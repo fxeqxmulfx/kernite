@@ -125,7 +125,7 @@ use kernite_compile::Spill;
 use kernite_core::Access::{self, Ignored, Read, ReadWrite, Write};
 use kernite_core::Width::{self, W32, W64, W128, W256};
 use kernite_core::{
-    Arg, Base, Class, Clobber, ConstId, Flow, FuncId, Imm, Inst, Item, Label, Mem, Operand, Program, RegInfo,
+    Arg, Base, Class, Clobber, ConstId, Flow, FuncId, Imm, Inst, Item, Label, Mem, Operand, PReg, Program, RegInfo,
     Signature, Slot, SlotId, StaticId, VReg,
 };
 use kernite_lang::{Fault, Guard, Operand as Given, Span, Target, Value, pointer, with_article};
@@ -1578,19 +1578,29 @@ impl Kernel {
 
     /// The operands of `form` built from `args`, which fit it, for the instruction `name`; those
     /// it reaches without writing them out: the vector of indices of a gather's memory, at its
-    /// width, and the accumulator; and the moves that follow the instruction, which give the
-    /// accumulator back.
+    /// width, and the registers it names; and the moves that follow the instruction, which give
+    /// those it writes back.
     fn build(&mut self, form: &Form, args: &[Given<Var>], name: &str) -> Result<(Args, Args, Moves), Fault> {
         let (mut out, mut implicit, mut back) = (vec![], vec![], vec![]);
-        let mut indices = None;
+        let (mut indices, mut writes) = (None, vec![]);
         for (i, (spec, a)) in form.operands.iter().zip(args).enumerate() {
             let mut access = spec.access;
             let operand = match a {
                 Given::Var(v) if let Some((reg, view)) = v.reg() => {
-                    if let Kind::Acc(w) = spec.kind {
-                        let (acc, give) = self.accumulator(name, i, &out, reg, w, access)?;
-                        implicit.push(acc);
-                        back.push(give);
+                    if access != Read {
+                        // A register the instruction names is a variable of its own, and a variable holds one value.
+                        let named = matches!(spec.kind, Kind::Fixed(..));
+                        if named && let Some(&(_, first)) = writes.iter().find(|&&(r, _)| r == reg) {
+                            let (held, first, second) = (self.p.var_name(reg), written(first), written(spec.kind));
+                            let msg = format!("`{name}` writes {first} and {second}: `{held}` is both");
+                            return Err(Fault::at(i, msg));
+                        }
+                        writes.push((reg, spec.kind));
+                    }
+                    if let Kind::Fixed(to, w) = spec.kind {
+                        let (placed, give) = self.place(reg, to, w, access);
+                        implicit.push(placed);
+                        back.extend(give);
                         continue;
                     }
                     // A write to a gpr's r16 or r8 keeps the rest of it, which it so reads.
@@ -1669,33 +1679,19 @@ impl Kernel {
         Ok(())
     }
 
-    /// The accumulator, the variable `reg` as the operand `at` of the instruction `name`, which follows the operands
-    /// `before` and reads and writes `w` of it with `access`: the operand it reaches without writing it out, and
-    /// the move that gives `reg` back what the instruction leaves in it.
+    /// The variable `reg` as an operand that the instruction names as the register `to`, at `w`, which it reads, and
+    /// writes if `access` says so: the operand it reaches without writing it out, and the move that gives `reg` back
+    /// what the instruction leaves in the register, if it writes it.
     ///
-    /// It is `rax`, where kernite places a variable as it places a call's argument and result: in a variable of
-    /// its own pinned there, which a move before the instruction fills. The moves are of the whole gpr, as a
-    /// call's are, so that the instruction changes what it writes of `reg` and no more.
-    fn accumulator(
-        &mut self,
-        name: &str,
-        at: usize,
-        before: &[Arg<VReg>],
-        reg: VReg,
-        w: Width,
-        access: Access,
-    ) -> Result<(Arg<VReg>, Inst<Op, VReg>), Fault> {
+    /// Kernite places `reg` as it places a call's argument and result: in a variable of its own pinned to the register,
+    /// which a move before the instruction fills. The moves are of the whole gpr, as a call's are, so that the
+    /// instruction changes what it writes of `reg` and no more.
+    fn place(&mut self, reg: VReg, to: PReg, w: Width, access: Access) -> (Arg<VReg>, Option<Inst<Op, VReg>>) {
         let held = self.p.var_name(reg).to_string();
-        // The instruction writes the first operand and this, and a variable holds one value.
-        let writes = |a: &Arg<VReg>| a.access != Read && matches!(a.operand, Operand::Reg(r, _) if r == reg);
-        if before.iter().any(writes) {
-            let msg = format!("`{name}` writes its first operand and the accumulator: `{held}` is both");
-            return Err(Fault::at(at, msg));
-        }
         let pinned = self.new_var(Class::Gpr, &held);
-        self.p.pinned.push((pinned, RAX));
+        self.p.pinned.push((pinned, to));
         self.p.body.push(Item::Inst(SysV.copy(pinned, reg, W64)));
-        Ok((Arg { operand: Operand::Reg(pinned, w), access }, SysV.copy(reg, pinned, W64)))
+        (Arg { operand: Operand::Reg(pinned, w), access }, (access != Read).then(|| SysV.copy(reg, pinned, W64)))
     }
 
     /// The memory `a`, the operand `arg` of the instruction `name`, which reaches what `kind` says with `access`.
@@ -2027,28 +2023,30 @@ impl Kernel {
         }
         let Kind::Aligned(_) = kind else { return Ok(()) };
         if memory.align < size {
-            // What mends it: the type with the alignment, for memory the kernel declares, and the instruction that
-            // takes any.
-            let mut mends = vec![];
-            if let Some(ty) = ty {
-                let stem = ty.trim_suffix('>');
-                let stem = match stem.rsplit_once(", ") {
-                    Some((stem, align)) if align.parse::<u64>().is_ok() => stem,
-                    _ => stem,
-                };
-                mends.push(format!("`{stem}, {size}>`"));
-            }
+            // What mends it: the type with the alignment, for memory the kernel declares, and elements of an aligned
+            // type, for a slice or an array it is given; and the instruction that takes any.
+            let mut mends = vec![match ty {
+                Some(ty) => {
+                    let stem = ty.trim_suffix('>');
+                    let stem = match stem.rsplit_once(", ") {
+                        Some((stem, align)) if align.parse::<u64>().is_ok() => stem,
+                        _ => stem,
+                    };
+                    format!("`{stem}, {size}>`")
+                }
+                None => format!("elements of a `#[repr(C, align({size}))]` type"),
+            }];
             match name {
                 "vmovaps" => mends.push("`vmovups` at any".into()),
                 "vmovapd" => mends.push("`vmovupd` at any".into()),
                 "vmovdqa" => mends.push("`vmovdqu` at any".into()),
                 _ => {}
             }
-            let mends = if mends.is_empty() { String::new() } else { format!(": {}", mends.join(", or ")) };
             return Err(format!(
                 "`{name}` {verb} {size} bytes at once, at an address that is a multiple of {size}; `{v}` is at a \
-                 multiple of {}{mends}",
-                memory.align
+                 multiple of {}: {}",
+                memory.align,
+                mends.join(", or ")
             ));
         }
         if !disp.unsigned_abs().is_multiple_of(size) {
@@ -2073,6 +2071,16 @@ struct Region<'a> {
     /// Its type, as declared: `local<[f32; 64], 32>`; none for an array or a slice the kernel is given, whose address
     /// is a multiple of its elements' alignment, whatever the kernel writes.
     ty: Option<&'a str>,
+}
+
+/// What a refusal calls an operand of `kind` that an instruction writes: `rax`, the accumulator; another register the
+/// instruction names, by its name; or else the first operand.
+fn written(kind: Kind) -> String {
+    match kind {
+        Kind::Fixed(RAX, _) => "the accumulator".into(),
+        Kind::Fixed(..) => format!("`{}`", kind.text()),
+        _ => "its first operand".into(),
+    }
 }
 
 /// What an instruction does to memory it reaches with `access`, in words.

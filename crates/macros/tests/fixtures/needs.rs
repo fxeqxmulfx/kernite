@@ -1,7 +1,8 @@
 //! Kernels that need CPU features past x86-64's own, three, two, one and none, whose `# Safety` says which, after the
-//! memory of the module's that a kernel names. A generic kernel's says those of every instance, each once, in the order
-//! of their names; a grid's kernel's launcher's, those of the kernel; and the `# Safety` that a kernel's docs have is
-//! followed by them, with no second heading.
+//! memory of the module's that a kernel names, and, of `cmpxchg16b`, that its memory is at a multiple of 16. A
+//! generic kernel's says those of every instance, each once, in the order of their names; a grid's kernel's
+//! launcher's, those of the kernel; and the `# Safety` that a kernel's docs have is followed by them, with no second
+//! heading.
 
 #[kernite_macros::kernels]
 pub mod kernels {
@@ -82,6 +83,15 @@ pub mod kernels {
             popcnt(x, x);
         }
         ret(x);
+    }
+
+    /// The low half of the pair at `p`, 16 bytes at a multiple of 16, read in one atomic step.
+    pub unsafe extern "sysv64" fn pair(p: *mut u64) -> u64 {
+        let (high, low): (gpr, gpr);
+        zero(high);
+        zero(low);
+        lock.cmpxchg16b([p], high, low, high, low);
+        ret(low);
     }
 
     /// How many bits are set of the word at `x`, once every thread of the grid is there.

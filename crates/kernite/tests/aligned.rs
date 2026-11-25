@@ -56,6 +56,80 @@ fn at_type(src: &str, ty: &str) -> Result<String> {
     Ok(format!("{line}:{}", column.parse::<usize>()? + "xs: ".len()))
 }
 
+/// A pair of numbers at a multiple of 16, which `cmpxchg16b` needs.
+const PAIR: &str = "\
+#[repr(C, align(16))]
+pub struct Q(pub [u64; 2]);
+";
+
+/// A safe kernel `k` of `params`, whose `xs` hold pairs, that takes the pair at `address` and gives it each number plus
+/// one, as one atomic step by `lock.cmpxchg16b`; `before` is what it runs first.
+fn takes(params: &str, before: &[&str], address: &str, after: &[&str]) -> String {
+    let high = address.replace(']', " + 8]");
+    let take = [
+        format!("mov(old_lo, {address});"),
+        format!("mov(old_hi, {high});"),
+        "label(again);".into(),
+        "lea(new_lo, [old_lo + 1]);".into(),
+        "lea(new_hi, [old_hi + 1]);".into(),
+        format!("lock.cmpxchg16b({address}, new_hi, new_lo, old_hi, old_lo);"),
+        "jne(again);".into(),
+    ];
+    let lets = "let (old_hi, old_lo, new_hi, new_lo, o): (gpr, gpr, gpr, gpr, gpr);";
+    let lines: Vec<&str> = [lets]
+        .into_iter()
+        .chain(before.iter().copied())
+        .chain(take.iter().map(String::as_str))
+        .chain(after.iter().copied())
+        .collect();
+    format!("{PAIR}pub extern \"sysv64\" fn k({params}) {{\n{}\n}}\n", lines.join("\n"))
+}
+
+/// A safe kernel takes a pair of a slice or an array of a type aligned to 16 by `lock.cmpxchg16b`, which needs a
+/// multiple of 16: of an array, and of a slice at an index a compare keeps, each element's number twice in a gpr, as
+/// written by hand.
+#[test]
+fn a_safe_kernel_takes_a_pair_of_a_type_aligned_to_16_by_cmpxchg16b() -> Result {
+    let array = takes("xs: &mut [Q; 1]", &[], "[xs]", &[]);
+    let want = [
+        "push rbx",
+        "mov rax, qword ptr [rdi]",
+        "mov rdx, qword ptr [rdi + 8]",
+        "2:",
+        "lea rbx, [rax + 1]",
+        "lea rcx, [rdx + 1]",
+        "lock cmpxchg16b xmmword ptr [rdi]",
+        "jne 2b",
+        "pop rbx",
+        "ret",
+    ];
+    assert_eq!(code(&array)?, want);
+    let slice = takes(
+        "xs: &mut [Q], i: usize",
+        &["cmp(i, xs.len);", "jae(done);", "lea(o, [i * 2]);"],
+        "[xs + o * 8]",
+        &["label(done);"],
+    );
+    let want = [
+        "push rbx",
+        "cmp rdx, rsi",
+        "jae 3f",
+        "lea rsi, [rdx*2]",
+        "mov rax, qword ptr [rdi + rsi*8]",
+        "mov rdx, qword ptr [rdi + rsi*8 + 8]",
+        "2:",
+        "lea rbx, [rax + 1]",
+        "lea rcx, [rdx + 1]",
+        "lock cmpxchg16b xmmword ptr [rdi + rsi*8]",
+        "jne 2b",
+        "3:",
+        "pop rbx",
+        "ret",
+    ];
+    assert_eq!(code(&slice)?, want);
+    Ok(())
+}
+
 /// The types and the kernel `k` that takes `params`, whose body is `lines`.
 fn program(params: &str, lines: &[&str]) -> String {
     format!("{TYPES}pub extern \"sysv64\" fn k({params}) {{\n{}\n}}\n", lines.join("\n"))
@@ -85,7 +159,7 @@ fn a_slice_is_at_a_multiple_of_the_alignment_of_its_type() -> Result {
     let sixteen = moves("F4", "vmovaps", "ymm", "[xs]");
     let want = format!(
         "{}: `vmovaps` reads 32 bytes at once, at an address that is a multiple of 32; `xs` is at a multiple of 16: \
-         `vmovups` at any",
+         elements of a `#[repr(C, align(32))]` type, or `vmovups` at any",
         at(&sixteen, "[xs]")?
     );
     assert_eq!(error(&sixteen)?, want);
@@ -109,7 +183,7 @@ fn a_slice_is_at_a_multiple_of_the_alignment_of_its_type() -> Result {
     let wide = moves("W", "vmovdqa", "xmm", "[xs]");
     let want = format!(
         "{}: `vmovdqa` reads 16 bytes at once, at an address that is a multiple of 16; `xs` is at a multiple of 4: \
-         `vmovdqu` at any",
+         elements of a `#[repr(C, align(16))]` type, or `vmovdqu` at any",
         at(&wide, "[xs]")?
     );
     assert_eq!(error(&wide)?, want);

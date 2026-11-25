@@ -170,14 +170,14 @@ fn an_address_in_an_array_is_checked_as_one_in_stack_memory() -> Result {
             "xs: &[f32; 8]",
             "let v: ymm; vmovaps(v, [xs]);",
             "2:24: `vmovaps` reads 32 bytes at once, at an address that is a multiple of 32; `xs` is at a multiple of \
-             4: `vmovups` at any"
+             4: elements of a `#[repr(C, align(32))]` type, or `vmovups` at any"
                 .to_string(),
         ),
         (
             "xs: &[f32; 16]",
             "let v: xmm; vmovaps(v, [xs + 8]);",
             "2:24: `vmovaps` reads 16 bytes at once, at an address that is a multiple of 16; `xs` is at a multiple of \
-             4: `vmovups` at any"
+             4: elements of a `#[repr(C, align(16))]` type, or `vmovups` at any"
                 .to_string(),
         ),
         (
