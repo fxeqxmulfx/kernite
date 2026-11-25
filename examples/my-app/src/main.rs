@@ -5,12 +5,12 @@
 //! and its listing to the one in `snapshots/`.
 
 /// The kernels for the cpu, and the memory of the module's, `COUNTS` and `WEIGHTS`, which they
-/// keep from call to call. `sum8`, `sum16`, `gcd` and `gcds` are safe functions: they reach no
+/// keep from call to call. `sum8`, `sum16`, `scale`, `gcd` and `gcds` are safe functions: they reach no
 /// memory but the arrays and slices they are given and their own frames, each element of a slice
 /// below its length by a compare of the kernel's own. Each other kernel reads what its pointers
 /// point at, or names the module's memory, or runs on a grid, so it is `unsafe`; all but
-/// `histogram`, which takes integers, need AVX, `dot` FMA as well, and `count_bytes` and
-/// `normalize` AVX2.
+/// `histogram`, which takes integers, need AVX, `dot` FMA as well, and `count_bytes`, `normalize`,
+/// `scale` and `scale_counted` AVX2.
 #[kernite_macros::kernels]
 mod kernels {
     /// The sum of the eight floats at `xs`.
@@ -31,6 +31,52 @@ mod kernels {
         call(high.xmm, sum8, [xs + 32]);
         vaddss(high.xmm, low.xmm, high.xmm);
         ret(high.xmm);
+    }
+
+    /// Eight floats at an address that is a multiple of 32, which `vmovaps` of a `ymm` needs: Rust keeps each of a
+    /// slice so, and a kernel that takes a slice of them knows it from the type, as it knows the bytes of a float.
+    #[repr(C, align(32))]
+    pub struct F8(pub [f32; 8]);
+
+    /// `s` times each float of `xs`, an `F8` at a time, each moved with `vmovaps`. An `F8` is 32 bytes, more than x86
+    /// scales an index by, so `o` holds the number of the `F8`, `i`, times 8, as `lea` makes it, and the address
+    /// scales it by the 4 that is left. The compare of `i` with `xs.len` keeps each address inside the slice, and the
+    /// kernel is `scale_counted`, instruction for instruction, where that takes a pointer and a count.
+    pub extern "sysv64" fn scale(xs: &mut [F8], s: f32) {
+        let (i, o): (gpr, gpr);
+        let (v, k): (ymm, ymm);
+        vbroadcastss(k, s);
+        zero(i);
+        label(top);
+        cmp(i, xs.len);
+        jae(done);
+        lea(o, [i * 8]);
+        vmovaps(v, [xs + o * 4]);
+        vmulps(v, v, k);
+        vmovaps([xs + o * 4], v);
+        inc(i);
+        jmp(top);
+        label(done);
+    }
+
+    /// `scale` of the `n` `F8`s at `xs`, written as an `unsafe fn`: a safe kernel is this, and kernite adds nothing to
+    /// it. Its caller promises that `xs` is at a multiple of 32, as it promises that the `n` `F8`s are there to
+    /// write.
+    pub unsafe extern "sysv64" fn scale_counted(xs: *mut F8, n: usize, s: f32) {
+        let (i, o): (gpr, gpr);
+        let (v, k): (ymm, ymm);
+        vbroadcastss(k, s);
+        zero(i);
+        label(top);
+        cmp(i, n);
+        jae(done);
+        lea(o, [i * 8]);
+        vmovaps(v, [xs + o * 4]);
+        vmulps(v, v, k);
+        vmovaps([xs + o * 4], v);
+        inc(i);
+        jmp(top);
+        label(done);
     }
 
     /// The dot product of the `n` floats at `x` and the `n` at `y`, `n` a multiple of
@@ -1090,6 +1136,19 @@ fn sums() {
     println!("sum16(1, ..., 16), which calls sum8 for each half = {}", kernels::sum16(&ones));
 }
 
+/// Prints what `scale` gives, for two `F8`s of ones and of twos, and what `scale_counted` gives of those. `scale` is a
+/// safe function that needs AVX2, so a function that has it calls it, as it calls any function; `scale_counted` takes a
+/// pointer and a count, which is `unsafe`.
+#[target_feature(enable = "avx2")]
+fn scales() {
+    let mut xs = [kernels::F8([1.0; 8]), kernels::F8([2.0; 8])];
+    kernels::scale(&mut xs, 3.0);
+    println!("an F8 of ones and one of twos, times 3, a vector at a time: {:?}", xs.each_ref().map(|x| x.0));
+    // SAFETY: Rust keeps each `F8` at a multiple of 32, and `xs` has the 2 that `scale_counted` writes.
+    unsafe { kernels::scale_counted(xs.as_mut_ptr(), xs.len(), 0.5) };
+    println!("and half of those, by a pointer and a count: {:?}", xs.each_ref().map(|x| x.0));
+}
+
 /// The dot product of `x` and `y`, which must be as long as each other and a multiple of
 /// eight floats, or it is an error: by four accumulators when it is a multiple of 32, else by one.
 fn dot(x: &[f32], y: &[f32]) -> Run<f32> {
@@ -1428,6 +1487,8 @@ fn main() -> Run {
     supported()?;
     // SAFETY: `supported` found AVX2, which is AVX and more, and `sums` needs AVX alone.
     unsafe { sums() };
+    // SAFETY: `supported` found AVX2, which `scales` needs.
+    unsafe { scales() };
     for n in [1024, 1000] {
         let x: Vec<f32> = Vec::from_fn(n, |i| (i % 7) as f32 - 3.0);
         let y: Vec<f32> = Vec::from_fn(n, |i| (i % 5) as f32 / 2.0);
@@ -1705,6 +1766,50 @@ mod tests {
             let want = sum_lanes(xs[..8].try_into()?) + sum_lanes(xs[8..].try_into()?);
             assert_eq!(kernels::sum16(&xs).to_bits(), want.to_bits(), "{xs:?}");
         }
+        Ok(())
+    }
+
+    /// `scale` of 0, 1 and 1 000 `F8`s, each float the one multiplied once, as the scalar reference does, bit for bit;
+    /// and `scale_counted` of the same, which writes what it does.
+    #[test]
+    fn scale_is_its_reference_bit_for_bit() -> Result {
+        super::supported()?;
+        // SAFETY: `supported` found AVX2, which `scale_against_its_reference` needs.
+        unsafe { scale_against_its_reference() }
+    }
+
+    /// `scale_is_its_reference_bit_for_bit`, in a function that has AVX2, which `scale` needs: a call of a safe
+    /// function.
+    #[target_feature(enable = "avx2")]
+    fn scale_against_its_reference() -> Result {
+        for n in [0, 1, 1000] {
+            let words = floats(8 * n + 1, n as u32 + 1);
+            let (s, floats) = (words[8 * n], &words[..8 * n]);
+            let want: Vec<u32> = floats.iter().map(|x| (x * s).to_bits()).collect();
+            let from = |floats: &[f32]| -> Vec<kernels::F8> {
+                floats.chunks(8).map(|chunk| kernels::F8(std::array::from_fn(|j| chunk[j]))).collect()
+            };
+            let bits = |xs: &[kernels::F8]| -> Vec<u32> { xs.iter().flat_map(|x| x.0).map(f32::to_bits).collect() };
+            let mut safe = from(floats);
+            kernels::scale(&mut safe, s);
+            assert_eq!(bits(&safe), want, "scale of {n}");
+            let mut counted = from(floats);
+            // SAFETY: a `Vec` of `F8`s is at a multiple of 32, and has the `n` `F8`s that `scale_counted` writes.
+            unsafe { kernels::scale_counted(counted.as_mut_ptr(), n, s) };
+            assert_eq!(bits(&counted), want, "scale_counted of {n}");
+        }
+        Ok(())
+    }
+
+    /// A safe kernel is its pointer and count's, instruction for instruction: `scale` and `scale_counted` differ in
+    /// the names of the length and the count, and in nothing the machine runs.
+    #[test]
+    fn scale_is_scale_counted_with_a_pointer_and_a_count() -> Result {
+        let listing = |name: &str| -> Result<Vec<String>> {
+            let (_, text) = kernels::LISTINGS.iter().find(|(n, _)| *n == name).ok_or("no such kernel")?;
+            Ok(text.lines().filter(|line| !line.starts_with('#')).map(str::to_string).collect())
+        };
+        assert_eq!(listing("scale")?, listing("scale_counted")?);
         Ok(())
     }
 
