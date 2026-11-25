@@ -422,6 +422,34 @@ pub fn array_ref(ty: &str) -> Option<(bool, &str, Option<&str>)> {
     })
 }
 
+/// The text that [`kernel`](crate::kernel) gives a machine for the elements of a reference to an array or a slice that
+/// are a struct of the module that aligns an array, `F8{[f32; 8], 32}`: the struct's name, its array, and what its
+/// address is a multiple of, as written. No Rust type is written so, so that no kernel can name such an element but by
+/// a struct that Rust lays out as kernite reads it.
+pub(crate) fn aligned_name(name: &str, elem: &str, len: usize, align: u64) -> String {
+    format!("{name}{{[{elem}; {len}], {align}}}")
+}
+
+/// The type `ty` of a parameter as the kernel wrote it: a reference to elements that `aligned_name` wrote as
+/// `F8{[f32; 8], 32}` is `&[F8]`, for a machine that refuses a type to say what the kernel wrote. Any other type is as
+/// it is.
+pub fn as_written(ty: &str) -> String {
+    let Some((write, elem, len)) = array_ref(ty) else { return ty.to_string() };
+    let Some((name, ..)) = aligned_elem(elem) else { return ty.to_string() };
+    let (write, len) = (if write { "mut " } else { "" }, len.map(|len| format!("; {len}")).unwrap_or_default());
+    format!("&{write}[{name}{len}]")
+}
+
+/// What `elem`, the elements of an [`array_ref`], says of the struct they are, if they are `F8{[f32; 8], 32}` as
+/// `aligned_name` writes them: its name, the type of its array's elements, their count and what its address is a
+/// multiple of at least; none for any other.
+pub fn aligned_elem(elem: &str) -> Option<(&str, &str, u64, u64)> {
+    let (name, rest) = elem.split_once('{')?;
+    let (array, align) = rest.strip_suffix('}')?.split_once("], ")?;
+    let (of, len) = array.strip_prefix('[')?.split_once("; ")?;
+    Some((name, of, len.parse().ok()?, align.parse().ok()?))
+}
+
 /// Whether the type `ty` has no size: a slice, a `str` or a `dyn`, or a tuple that ends in one.
 fn no_size(ty: &[Tree]) -> bool {
     match ty {

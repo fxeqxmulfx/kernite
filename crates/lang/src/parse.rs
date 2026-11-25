@@ -4,9 +4,10 @@ use std::collections::BTreeSet;
 
 use crate::ast::{
     BinOp, Block, Const, Cooperative, Directive, Expr, Fn, Generic, Instances, Item, ItemKind, Module, Param, Ret,
-    Static, Stmt, Type, UnOp,
+    Shape, Static, Stmt, Struct, Type, UnOp,
 };
 use crate::token::{Delim, Span, Tree, path, primitive, read_type, root, text, unraw};
+use crate::value::{self, Value, Want};
 use crate::{Error, nested};
 
 /// A GPU kernel's tuning directives, as PTX has them: each by its name, what it gives, and an
@@ -20,6 +21,43 @@ const DIRECTIVES: [(&str, &str, &str); 4] = [
 
 /// The words that follow `const` where it begins a function: `const fn`, `const unsafe fn`.
 const FN_WORDS: [&str; 4] = ["fn", "unsafe", "extern", "async"];
+
+/// What a struct that is refused as the elements of a slice or an array is told to be.
+const ALIGNED: &str = "an aligned type is a tuple struct of one array of Rust's numbers and an alignment: \
+                       `#[repr(C, align(32))] pub struct F8(pub [f32; 8]);`";
+
+/// The most that Rust's `repr(align(..))` takes, 2^29 bytes.
+const MOST_ALIGN: u64 = 1 << 29;
+
+/// What the `#[repr(..)]`s of an item say that kernite reads of a struct.
+#[derive(Default)]
+struct Repr {
+    /// Whether one says `packed`, or `packed(2)`.
+    packed: bool,
+    /// The most that an `align(..)` gives.
+    align: Option<u64>,
+}
+
+impl Repr {
+    /// Reads `rest`, what follows the word `repr` in an attribute, `(C, align(32))`.
+    fn add(&mut self, rest: &[Tree]) {
+        let [Tree::Group { delim: Delim::Paren, trees, .. }] = rest else { return };
+        for (at, tree) in trees.iter().enumerate() {
+            match (tree, trees.get(at + 1)) {
+                (Tree::Ident { name, .. }, _) if name == "packed" => self.packed = true,
+                (Tree::Ident { name, .. }, Some(Tree::Group { delim: Delim::Paren, trees, .. })) if name == "align" => {
+                    if let [Tree::Lit { text, .. }] = trees.as_slice()
+                        && let Ok(Value::Int(n, _)) = value::literal(text, Want::Any)
+                        && let Ok(n) = u64::try_from(n)
+                    {
+                        self.align = self.align.max(Some(n));
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+}
 
 /// The items of a module, from the tokens inside its braces. Each const, function and static
 /// has a name of its own. The first `given` tokens are consts the module takes from another;
@@ -74,7 +112,7 @@ fn named_once(items: &mut Vec<Item>, given: usize) -> Option<Error> {
                 ItemKind::Const(c) => (c.name.as_str(), c.span, (0, "constant")),
                 ItemKind::Fn(f) => (f.name.as_str(), f.span, (1, "function")),
                 ItemKind::Static(s) => (s.name.as_str(), s.span, (2, "static")),
-                ItemKind::Other => return None,
+                ItemKind::Struct(_) | ItemKind::Other => return None,
             };
             Some((item.tokens.start, name, span, kind))
         })
@@ -262,6 +300,7 @@ impl<'a> Parser<'a> {
             return Ok(self.made(start, ItemKind::Other));
         }
         let (mut instances, mut cooperative, mut directives, mut inline) = (None, None, vec![], None);
+        let mut repr = Repr::default();
         while self.is_op("#") && matches!(self.peek_at(1), Some(Tree::Group { delim: Delim::Bracket, .. })) {
             if let Some(Tree::Group { trees, .. }) = self.peek_at(1)
                 && let [Tree::Ident { name, span, .. }, rest @ ..] = trees.as_slice()
@@ -305,6 +344,7 @@ impl<'a> Parser<'a> {
                              should hold at once, at least",
                         );
                     }
+                    "repr" => repr.add(rest),
                     _ => {
                         if let Some(&(_, what, example)) = DIRECTIVES.iter().find(|(d, ..)| *d == name) {
                             let [Tree::Group { delim: Delim::Paren, trees: values, .. }] = rest else {
@@ -422,12 +462,69 @@ impl<'a> Parser<'a> {
         if let Some(e) = misplaced {
             return Err(e);
         }
+        // A struct is Rust's as it is, and read for the kernels that take slices and arrays of it.
+        if self.is_ident("struct") {
+            let from = self.pos;
+            self.pos += 1;
+            let kind = match self.ident() {
+                Ok((name, span)) => {
+                    let shape = self.shape(&name, &repr);
+                    ItemKind::Struct(Struct { name, span, shape })
+                }
+                Err(_) => ItemKind::Other,
+            };
+            self.pos = from;
+            self.skip();
+            return Ok(self.made(start, kind));
+        }
         // Anything else ends at its first `;`, or at its first brace group outside `<..>`, as `impl Foo<{ 3 }> {..}`
         // does at its body. An item cut short there, as `use a::{b, c};` is, goes on as another; they pass through
         // in order all the same.
         self.pos = qualifiers;
         self.skip();
         Ok(self.made(start, ItemKind::Other))
+    }
+
+    /// What follows the name of a struct, as the elements of a slice or an array of it need: `(pub [f32; 8]);`, and
+    /// the alignment the `#[repr(..)]`s give; or why it is not one.
+    fn shape(&mut self, name: &str, repr: &Repr) -> Result<Shape, String> {
+        let Some((inner, span)) = self.group(Delim::Paren) else {
+            let why = if self.is_op("<") {
+                "is generic, which has no size known now"
+            } else {
+                "is no tuple struct of one field"
+            };
+            return Err(format!("`{name}` {why}: {ALIGNED}"));
+        };
+        let mut field = Parser::new(inner, span);
+        if field.eat_ident("pub") {
+            field.group(Delim::Paren);
+        }
+        let ty = field.ty(1).map_err(|e| e.message)?;
+        field.eat_op(",");
+        if !field.done() {
+            return Err(format!("`{name}` has more than one field: {ALIGNED}"));
+        }
+        let Type::Array(elem, len, _) = ty else {
+            return Err(format!("`{name}`'s field is no array, `[f32; 8]`: {ALIGNED}"));
+        };
+        let Type::Name(elem, _) = *elem else {
+            return Err(format!("`{name}`'s array holds no number of Rust's, as `[f32; 8]` does: {ALIGNED}"));
+        };
+        if repr.packed {
+            return Err(format!("`{name}` is `repr(packed)`, which lays its field out at any address: {ALIGNED}"));
+        }
+        let Some(align) = repr.align else {
+            return Err(format!(
+                "`{name}` has no `repr(align(..))`, which says what its address is a multiple of: {ALIGNED}"
+            ));
+        };
+        if !align.is_power_of_two() || align > MOST_ALIGN {
+            return Err(format!(
+                "`{name}` aligns to {align} bytes, which is no power of 2 up to 2^29, as Rust says: {ALIGNED}"
+            ));
+        }
+        Ok(Shape { elem, len, align })
     }
 
     /// Skips to the end of an item. A `const` or a `static` ends at its first `;`, for its value may hold a brace

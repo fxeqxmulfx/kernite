@@ -8,14 +8,17 @@ use kernite::{Call, HostStatic, Naked, NativeInstance, NativeOut};
 
 use crate::cond::Cond;
 use crate::rust::{
-    Written, array_ref, asks, attrs, body_at, by_line, cfg_of, clashes, depends_on, ending_at, error_under, given_back,
+    Written, array_ref, attrs, body_at, by_line, cfg_of, clashes, depends_on, ending_at, error_under, given_back,
     gives_placeholder, hygienic, launcher_result, missing, naked_levels, name_after, name_at, never, parse, pick,
     pointer, position, primitive, probe, respan, result, section_ends, shared_indent, signature, span_of, stub,
-    unnamed, value_params, visibility, within, written, written_params,
+    unnamed, value_params, visibility, within, written_params, x86_asks,
 };
 
 /// The crate the Rust of a static or a cooperative kernel names.
 const CPU: &str = "kernite-cpu";
+
+/// The instances of an x86 kernel: the compile-time arguments of each, and the name of its function.
+type Arms = [(Vec<Value>, String)];
 
 /// `f` as an `#[unsafe(naked)]` function whose body is the listing of its one instance, and the
 /// statics its constants are, in a hidden module beside it. For a function of compile-time
@@ -85,7 +88,7 @@ pub(crate) fn naked(
             &format!("{hidden}::C"),
             callees(module, &one.calls, top, at),
             reached(module, listing, top, at),
-            probe(f, top),
+            probe(f, &k.params, top),
         );
         let mut body = unnamed(places);
         body.extend(code);
@@ -131,7 +134,7 @@ pub(crate) fn naked(
         }
         let features = features(instances);
         if cooperative {
-            out.extend(grid_launcher(f, Some(&arms), &features, named, cfg, top, places));
+            out.extend(grid_launcher(f, Some((&k.params, &arms)), &features, named, cfg, top, places));
         } else {
             out.extend(contract(attrs(f, top), named, &features, safe, end));
             out.extend(match (safe, features.is_empty()) {
@@ -143,7 +146,7 @@ pub(crate) fn naked(
                 out.extend(parse("#[allow(improper_ctypes_definitions)]"));
             }
             out.extend(signature(f, top));
-            let mut body = asks(f, top, written);
+            let mut body = x86_asks(f, &k.params, top);
             body.extend(unnamed(places));
             let call = parse(&format!("({})({})", chosen(f, &arms, top), names.join(", ")));
             body.extend(result(f, top, call));
@@ -522,7 +525,7 @@ fn erased(ty: &[TokenTree]) -> (String, String) {
 
 /// The instance `f` calls, as a Rust expression: the only one, `arms` having one that takes no arguments, by its name,
 /// else the one `f`'s compile-time arguments [`pick`].
-fn chosen(f: &Fn, arms: &[(Vec<Value>, String)], top: &[TokenTree]) -> String {
+fn chosen(f: &Fn, arms: &Arms, top: &[TokenTree]) -> String {
     match arms {
         [(args, kernel)] if args.is_empty() => kernel.clone(),
         _ => pick(f, arms, top),
@@ -533,10 +536,11 @@ fn chosen(f: &Fn, arms: &[(Vec<Value>, String)], top: &[TokenTree]) -> String {
 /// name and generics: it takes the grid, then `f`'s parameters, and each thread calls the
 /// instance `kernels` has for `f`'s compile-time arguments, given its place in the grid. A
 /// pointer reaches the threads as the address it is, which each makes a pointer again, as
-/// Rust's pointers do not cross threads. Without `kernels`, it never runs, for a kernel that
-/// did not compile. Its safety contract says that nothing else touches `named`, the module's memory, while the threads
-/// run, and, after it, which CPU `features` the kernels need, as [`needs`] says: the last paragraphs of the `# Safety`
-/// that `f`'s docs have, or in one of its own, at the end of the docs, as [`section_ends`] says. Its paragraph on the
+/// Rust's pointers do not cross threads. `kernels` are the types of `f`'s parameters and its
+/// instances; without them it never runs, for a kernel that did not compile. Its safety contract says that nothing
+/// else touches `named`, the module's memory, while the threads run, and, after it, which CPU
+/// `features` the kernels need, as [`needs`] says: the last paragraphs of the `# Safety` that
+/// `f`'s docs have, or in one of its own, at the end of the docs, as [`section_ends`] says. Its paragraph on the
 /// threads of the grid comes before the docs' first heading, so that no heading of the user's has it. It binds
 /// `__kernite_grid` for itself, which a parameter of `f` may be named as well; a compile-time argument may not, which
 /// is an error at its name, after the function, under `cfg`, `f`'s own; and the function never runs, as one of a kernel
@@ -545,7 +549,7 @@ fn chosen(f: &Fn, arms: &[(Vec<Value>, String)], top: &[TokenTree]) -> String {
 /// that Rust is told of by a statement, as [`naked`] says.
 fn grid_launcher(
     f: &Fn,
-    kernels: Option<&[(Vec<Value>, String)]>,
+    kernels: Option<(&[String], &Arms)>,
     features: &[String],
     named: &[String],
     cfg: &TokenStream,
@@ -623,7 +627,7 @@ fn grid_launcher(
     out.extend(parse("->"));
     out.extend(launcher_result(f, top, result));
     let text = match kernels {
-        Some(kernels) => {
+        Some((_, kernels)) => {
             let kernel = chosen(f, kernels, top);
             let (mut addresses, mut args) = (String::new(), vec![]);
             for Written { name, ty, .. } in written_params(f, top) {
@@ -645,7 +649,7 @@ fn grid_launcher(
         }
         None => format!("{}::core::unreachable!()", never(f, top)),
     };
-    let mut body = asks(f, top, written);
+    let mut body = x86_asks(f, kernels.map_or(&[], |(types, _)| types), top);
     body.extend(unnamed(places));
     body.extend(hygienic(&text, kernels.is_some()));
     out.extend([TokenTree::Group(Group::new(Delimiter::Brace, body))]);

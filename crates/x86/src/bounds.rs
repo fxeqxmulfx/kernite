@@ -10,6 +10,12 @@
 //! A variable is a number from 0 to 2^64 - 1, as a gpr holds it, so an addition that may wrap forgets the variable.
 //! The bounds are those of numbers that never wrap: a slice is no longer than memory, `isize::MAX` bytes, so an index
 //! below its length is far from 2^64.
+//!
+//! x86 scales an index by 8 at most, so a kernel reaches an element of more bytes by a variable that holds the
+//! element's number times a count known now, which `lea`, `shl` and `imul` make of a variable that holds the number.
+//! That is no bound of one variable over another, so the state keeps it as it is: `a` is `m` times the number in `b`.
+//! An address is inside if the number is, and the count is the one that the address's scale needs: it wraps in no
+//! address that is inside, for the index is below the length and the bytes of the slice are no more than `isize::MAX`.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -30,6 +36,9 @@ pub(crate) struct Inside {
     pub(crate) len: VReg,
     /// The variable that holds the index, if the address has one.
     pub(crate) index: Option<VReg>,
+    /// How many times the element's number the variable holds, where the element has more bytes than x86 scales an
+    /// index by: 1 where it holds the number.
+    pub(crate) times: u64,
     /// How many elements it reaches, from the index.
     pub(crate) reaches: u64,
     /// What is wrong if it is not kept inside, as the error says it.
@@ -111,6 +120,9 @@ struct State {
     bound: Vec<i128>,
     /// What the flags say.
     flags: Flags,
+    /// `scaled[a] = (b, m)` says that `a` is `m` times the number that `b` is, for `a` and `b` nodes: what `lea`,
+    /// `shl` and `imul` make of a number, and `mov` copies.
+    scaled: BTreeMap<usize, (usize, u64)>,
     /// Whether no way of running the kernel comes here: what is known contradicts itself.
     dead: bool,
     /// Whether `bound` has all that follows from it: the bounds kept by [`State::limit`] have, and those that
@@ -120,14 +132,22 @@ struct State {
 
 impl PartialEq for State {
     fn eq(&self, other: &State) -> bool {
-        self.dead == other.dead && (self.dead || (self.bound == other.bound && self.flags == other.flags))
+        self.dead == other.dead
+            && (self.dead || (self.bound == other.bound && self.flags == other.flags && self.scaled == other.scaled))
     }
 }
 
 impl State {
     /// A state of `n` nodes, of numbers from 0 up that are all that is known.
     fn new(n: usize) -> State {
-        let mut state = State { n, bound: vec![NONE; n * n], flags: Flags::Unknown, dead: false, closed: true };
+        let mut state = State {
+            n,
+            bound: vec![NONE; n * n],
+            flags: Flags::Unknown,
+            scaled: BTreeMap::new(),
+            dead: false,
+            closed: true,
+        };
         for a in 0..n {
             state.put(a, a, 0);
             state.put(ZERO, a, 0);
@@ -200,6 +220,36 @@ impl State {
         self.put(a, a, 0);
         self.limit(ZERO, a, 0);
         self.unflag(a);
+        self.unscale(a);
+    }
+
+    /// `a` is written, so it is no multiple of a number, and no number it is the root of is held by a multiple of it.
+    fn unscale(&mut self, a: usize) {
+        self.scaled.retain(|&x, &mut (root, _)| x != a && root != a);
+    }
+
+    /// What `a` is, as a multiple: the number `a` is `m` times, which is `a` itself, once, if `a` is no multiple of
+    /// another.
+    fn scaled_of(&self, a: usize) -> (usize, u64) {
+        self.scaled.get(&a).copied().unwrap_or((a, 1))
+    }
+
+    /// The node that `a` is `m` times, if `a` is that.
+    fn root_of(&self, a: usize, m: u64) -> Option<usize> {
+        match self.scaled_of(a) {
+            (root, k) if k == m => Some(root),
+            _ => None,
+        }
+    }
+
+    /// `a = b * k`, as numbers that wrap where they may: `a` is `k` times what `b` is `m` times, if that is known.
+    /// `b` may be `a`.
+    fn times(&mut self, a: usize, b: usize, k: u64) {
+        let (root, m) = self.scaled_of(b);
+        self.forget(a);
+        if let Some(m) = m.checked_mul(k).filter(|_| root != a) {
+            self.scaled.insert(a, (root, m));
+        }
     }
 
     /// The flags say nothing of `a`, which is not what they compared.
@@ -209,9 +259,10 @@ impl State {
         }
     }
 
-    /// `a = b + c`, as numbers, where that does not wrap; else `a` is a number of any value. `b` may be `a`.
+    /// `a = b + c`, as numbers, where that does not wrap, as a copy, `c` 0, never does; else `a` is a number of any
+    /// value. `b` may be `a`.
     fn assign(&mut self, a: usize, b: usize, c: i128) {
-        let fits = if c >= 0 { self.at(b, ZERO) <= i128::from(u64::MAX) - c } else { self.at(ZERO, b) <= c };
+        let fits = c == 0 || if c > 0 { self.at(b, ZERO) <= i128::from(u64::MAX) - c } else { self.at(ZERO, b) <= c };
         if !fits || self.dead {
             return self.forget(a);
         }
@@ -223,10 +274,15 @@ impl State {
                 self.put(x, a, plus(below, -c));
             }
             self.unflag(a);
+            self.unscale(a);
         } else {
+            let (root, m) = self.scaled_of(b);
             self.forget(a);
             self.limit(a, b, c);
             self.limit(b, a, -c);
+            if c == 0 && root != a {
+                self.scaled.insert(a, (root, m));
+            }
         }
     }
 
@@ -274,6 +330,7 @@ impl State {
         State {
             bound,
             flags: if self.flags == other.flags { self.flags } else { Flags::Unknown },
+            scaled: self.both_scaled(other),
             closed: self.closed && other.closed,
             ..self.clone()
         }
@@ -292,9 +349,15 @@ impl State {
         State {
             bound,
             flags: if self.flags == other.flags { self.flags } else { Flags::Unknown },
+            scaled: self.both_scaled(other),
             closed: false,
             ..self.clone()
         }
+    }
+
+    /// The multiples that hold in this state and in `other`.
+    fn both_scaled(&self, other: &State) -> BTreeMap<usize, (usize, u64)> {
+        self.scaled.iter().filter(|&(a, mult)| other.scaled.get(a) == Some(mult)).map(|(&a, &m)| (a, m)).collect()
     }
 }
 
@@ -325,11 +388,16 @@ impl Bounds {
         }
     }
 
-    /// Whether the address `o` is kept inside, where the state is `now`.
+    /// Whether the address `o` is kept inside, where the state is `now`: the element's number is below the length by
+    /// what the address reaches. It is the number the index is `o.times` times, and, where `o.times` is 1, the index
+    /// itself as well, whatever it is a multiple of.
     fn holds(&self, now: &State, o: &Inside) -> bool {
         let index = o.index.map_or(Some(ZERO), |i| self.node(i));
-        let len = self.node(o.len);
-        now.dead || index.zip(len).is_some_and(|(i, l)| now.at(i, l) <= -i128::from(o.reaches))
+        let numbers = [index.and_then(|i| now.root_of(i, o.times)), index.filter(|_| o.times == 1)];
+        now.dead
+            || self
+                .node(o.len)
+                .is_some_and(|len| numbers.into_iter().flatten().any(|i| now.at(i, len) <= -i128::from(o.reaches)))
     }
 
     /// Carries out the instruction `name` on `now`, where it is one of those whose result is known of the variables;
@@ -354,6 +422,20 @@ impl Bounds {
                     Some(b) => now.assign(a, b, i128::from(disp)),
                     None => return false,
                 },
+                (Some(a), Operand::Mem(Mem { base: Base::None, index: Some((b, k)), disp: 0, .. })) => {
+                    match self.node(b) {
+                        Some(b) => now.times(a, b, u64::from(k)),
+                        None => return false,
+                    }
+                }
+                _ => return false,
+            },
+            ("shl", [to, by]) => match (self.whole(to), Self::imm(by)) {
+                (Some(a), Some(c @ 0..=63)) => now.times(a, a, 1 << c),
+                _ => return false,
+            },
+            ("imul", [to, from, by]) => match (self.whole(to), self.whole(from), Self::imm(by)) {
+                (Some(a), Some(b), Some(c @ 1..)) => now.times(a, b, c as u64),
                 _ => return false,
             },
             ("add" | "sub", [to, by]) => match (self.whole(to), Self::imm(by)) {
@@ -414,22 +496,24 @@ impl Bounds {
     }
 }
 
-/// The two gprs, whole, that `inst` relates, if it is a `mov`, a `cmp` or a move on a condition of one to the other, or
-/// a `lea` of one at a displacement from the other: what the bounds of one say of the other.
+/// The two gprs, whole, that `inst` relates, if it is a `mov`, a `cmp`, an `imul` or a move on a condition of one to
+/// the other, or a `lea` of one at a displacement from the other, or of one times a scale: what the bounds of one say
+/// of the other, or the number it is a multiple of.
 fn relates(inst: &Inst<Op, VReg>) -> Option<(VReg, VReg)> {
     let name = inst.op.name();
-    let [Arg { operand: Operand::Reg(a, Width::W64), .. }, from] = inst.args.as_slice() else { return None };
+    let [Arg { operand: Operand::Reg(a, Width::W64), .. }, from, ..] = inst.args.as_slice() else { return None };
     let b = match from.operand {
-        Operand::Reg(b, Width::W64) if matches!(name, "mov" | "cmp") || name.starts_with("cmov") => b,
+        Operand::Reg(b, Width::W64) if matches!(name, "mov" | "cmp" | "imul") || name.starts_with("cmov") => b,
         Operand::Mem(Mem { base: Base::Reg(b), index: None, .. }) if name == "lea" => b,
+        Operand::Mem(Mem { base: Base::None, index: Some((b, _)), .. }) if name == "lea" => b,
         _ => return None,
     };
     (a.class == Class::Gpr && b.class == Class::Gpr).then_some((*a, b))
 }
 
-/// The gprs the proof needs a node for: each length and each index, and each gpr that a `mov`, a `cmp`, a `cmov` or a
-/// `lea` relates to one of them, and so on. A gpr of no node is a number of any value, which costs the proof nothing,
-/// however many the kernel has.
+/// The gprs the proof needs a node for: each length and each index, and each gpr that [`relates`] relates to one of
+/// them, and so on. A gpr of no node is a number of any value, which costs the proof nothing, however many the kernel
+/// has.
 fn needed(p: &Program<Op>, lengths: &[Length], inside: &[Inside]) -> BTreeSet<VReg> {
     let mut related: BTreeMap<VReg, Vec<VReg>> = BTreeMap::new();
     for item in &p.body {

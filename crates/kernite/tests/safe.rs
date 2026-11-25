@@ -575,7 +575,8 @@ fn a_non_temporal_store_is_ordered_before_a_safe_kernel_returns() -> Result {
 #[test]
 fn an_array_kernite_refuses_is_said_why() -> Result {
     let numbers = "an array by reference holds Rust's numbers, `u8` to `u64`, `i8` to `i64`, `usize`, `isize`, `f32` \
-                   and `f64`";
+                   and `f64`, or an aligned type of the module, \
+                   `#[repr(C, align(32))] pub struct F8(pub [f32; 8]);`";
     let cases = [
         ("&[bool; 8]", format!("1:30: {numbers}; not `bool`")),
         ("&mut [bool; 8]", format!("1:30: {numbers}; not `bool`")),

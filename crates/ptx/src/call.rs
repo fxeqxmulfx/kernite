@@ -50,7 +50,7 @@ pub fn passable(ty: &str) -> Result<Ty, String> {
                 "usize" => "PTX writes it `u64`",
                 _ => "as its variables are: `u32`, `f32`, `b64`",
             };
-            Err(format!("a function takes and returns PTX's types, {ptx}; not `{ty}`"))
+            Err(format!("a function takes and returns PTX's types, {ptx}; not `{}`", kernite_lang::as_written(ty)))
         }
     }
 }

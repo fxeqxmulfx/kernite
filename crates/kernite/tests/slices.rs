@@ -582,6 +582,18 @@ fn an_index_that_may_wrap_is_a_number_of_any_value() -> Result {
     Ok(())
 }
 
+/// An index that `lea`, `shl` or `imul` makes a multiple of another number is that number's 2 times, and, in a slice of
+/// elements of 8 bytes or fewer, the element's number too: its own compare with the length keeps it.
+#[test]
+fn an_index_that_is_a_multiple_is_kept_by_its_own_compare() -> Result {
+    for make in [&["lea(o, [i * 2]);"][..], &["mov(o, i);", "shl(o, 1);"], &["imul(o, i, 2);"]] {
+        let compare = ["cmp(o, xs.len);", "jae(done);", "add(s, [xs + o * 8]);", "label(done);"];
+        let src = kernel("xs: &[u64]", &[&["let (o, s): (gpr, gpr);", "zero(s);"], make, &compare].concat());
+        code(&src).map_err(|e| format!("{make:?}: {e}"))?;
+    }
+    Ok(())
+}
+
 /// The length of a slice stays as the kernel was given it, for the compares of it are what keep an address inside the
 /// slice: an instruction that writes it is refused, and a call that gives back its result to it, which says so and
 /// where; what the kernel does with the length is to copy it to a variable that it may change. An `unsafe fn` keeps no
@@ -664,7 +676,8 @@ fn a_slice_is_read_or_written_and_its_index_is_scaled_by_its_elements() -> Resul
 #[test]
 fn a_slice_holds_rusts_numbers() -> Result {
     let numbers = "a slice by reference holds Rust's numbers, `u8` to `u64`, `i8` to `i64`, `usize`, `isize`, `f32` \
-                   and `f64`";
+                   and `f64`, or an aligned type of the module, \
+                   `#[repr(C, align(32))] pub struct F8(pub [f32; 8]);`";
     for (ty, elem) in [
         ("&[bool]", "bool"),
         ("&mut [bool]", "bool"),

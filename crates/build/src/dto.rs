@@ -197,6 +197,10 @@ pub struct NativeOut {
     pub not_unsafe: Option<Error>,
     /// What is wrong with its `#[instances(..)]`; then nothing of it is compiled.
     pub said: Option<Error>,
+    /// The types of its parameters, worked out, as its first instance that compiled has them; none if none did.
+    /// Whatever writes it out for Rust asks Rust there whether the elements of an aligned type, which no
+    /// compile-time argument changes, are laid out as they were compiled.
+    pub params: Vec<String>,
     /// Each instance that compiled, in order.
     pub instances: Vec<NativeInstance>,
     /// Where the instances that compiled named an item of the module, or a constant of a module of Rust's by its

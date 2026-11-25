@@ -42,7 +42,7 @@ impl Item {
             ItemKind::Const(c) => Some(&c.name),
             ItemKind::Fn(f) => Some(&f.name),
             ItemKind::Static(s) => Some(&s.name),
-            ItemKind::Other => None,
+            ItemKind::Struct(_) | ItemKind::Other => None,
         }
     }
 }
@@ -57,8 +57,37 @@ pub enum ItemKind {
     /// Memory of the module's, which its kernels name, and which keeps what they write from one
     /// launch to the next.
     Static(Static),
+    /// A struct, which Rust has as it is. A kernel may take slices and arrays of one that aligns an array of Rust's
+    /// numbers, `#[repr(C, align(32))] pub struct F8(pub [f32; 8]);`: [`Struct::shape`] is what is read of it.
+    Struct(Struct),
     /// Anything else: Rust that passes through.
     Other,
+}
+
+/// `struct NAME(..);`, as a kernel takes the elements of a slice or an array of it, if it is of the one form kernite
+/// reads: a tuple struct of one array, aligned.
+#[derive(Clone, Debug)]
+pub struct Struct {
+    /// Its name.
+    pub name: String,
+    /// Where its name is.
+    pub span: Span,
+    /// What kernite reads of it, or what is wrong with it, said where a kernel takes it: the struct is Rust's as it is,
+    /// and Rust is no worse for a kernel that takes none of its kind.
+    pub shape: Result<Shape, String>,
+}
+
+/// What `#[repr(align(32))] struct F8([f32; 8]);` says: the array its one field is, and what its address is a multiple
+/// of at least.
+#[derive(Clone, Debug)]
+pub struct Shape {
+    /// The type of the array's elements: `f32`.
+    pub elem: String,
+    /// How many elements it has.
+    pub len: Expr,
+    /// What `align(..)` gives: the struct's address is a multiple of this, or of its array's elements' bytes where
+    /// that is more.
+    pub align: u64,
 }
 
 /// `const NAME: TYPE = VALUE;`.

@@ -279,7 +279,7 @@ pub fn mnemonics() -> impl Iterator<Item = &'static str> {
 
 /// A type SysV passes in a register: an integer or a pointer in a general one, a float in the
 /// low lanes of a vector one.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum Ty {
     Int,
     F32,
@@ -290,14 +290,50 @@ enum Ty {
     Slice(Slice),
 }
 
-/// An array a kernel is given by reference, `&[f32; 8]` or `&mut [f32; 8]`: a register holds its address, which Rust
-/// keeps a multiple of the bytes of an element, for as long as the kernel runs.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Array {
-    /// The type of its elements: one of Rust's numbers.
-    elem: &'static str,
-    /// The bytes of each element, which its address is a multiple of.
+/// What an array or a slice a kernel is given holds: one of Rust's numbers, or a struct of the module that aligns an
+/// array of them, `#[repr(C, align(32))] pub struct F8(pub [f32; 8]);`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Elem {
+    /// What the source calls it: `f32`, or `F8`.
+    name: String,
+    /// The bytes of each, which is how far one starts from the next.
     size: u64,
+    /// What the address of each is a multiple of: its bytes for a number, and for a struct what Rust keeps, the
+    /// alignment it is given or its array's, the greater.
+    align: u64,
+}
+
+impl Elem {
+    /// The elements `elem` of an array or a slice by reference, `f32`, or `F8{[f32; 8], 32}` for a struct of the module
+    /// as the language writes it; or why `what`, the array or the slice, holds none such.
+    fn of(what: &str, elem: &str) -> Result<Elem, String> {
+        let Some((name, number, count, align)) = kernite_lang::aligned_elem(elem) else {
+            let (number, size) = held(
+                what,
+                ", or an aligned type of the module, `#[repr(C, align(32))] pub struct F8(pub [f32; 8]);`",
+                elem,
+            )?;
+            return Ok(Elem { name: number.into(), size, align: size });
+        };
+        let (_, each) = held(&format!("`{name}`'s array"), "", number)?;
+        let align = align.max(each);
+        // As Rust lays it out, which the macro asks rustc: the array, filled up to its alignment.
+        match count.checked_mul(each).and_then(|bytes| bytes.checked_next_multiple_of(align)) {
+            Some(0) => Err(format!(
+                "`{name}` is 0 bytes, and a kernel reaches no memory in a slice of it: it holds a number or more"
+            )),
+            Some(size) if size <= isize::MAX.unsigned_abs() as u64 => Ok(Elem { name: name.into(), size, align }),
+            _ => Err(format!("`{name}` is more than `isize::MAX` bytes, the most Rust lays a type out as")),
+        }
+    }
+}
+
+/// An array a kernel is given by reference, `&[f32; 8]` or `&mut [f32; 8]`: a register holds its address, which Rust
+/// keeps a multiple of the alignment of an element, for as long as the kernel runs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Array {
+    /// What it holds.
+    elem: Elem,
     /// How many elements it has.
     len: u64,
     /// Whether the kernel writes it, `&mut`.
@@ -312,54 +348,51 @@ impl Array {
     /// reaches it is refused.
     fn of(ty: &str) -> Result<Option<Array>, String> {
         let Some((write, elem, Some(len))) = kernite_lang::array_ref(ty) else { return Ok(None) };
-        let (elem, size) = held("an array by reference", elem)?;
+        let elem = Elem::of("an array by reference", elem)?;
         let Ok(len) = len.parse::<u64>() else { return Ok(None) };
-        if len.checked_mul(size).is_none_or(|bytes| bytes > ARRAY) {
+        if len.checked_mul(elem.size).is_none_or(|bytes| bytes > ARRAY) {
             return Err(format!(
                 "`{ty}` is more than {ARRAY} bytes: a kernel reaches an array by reference at a displacement from its \
                  address, of 32 bits, signed"
             ));
         }
-        Ok(Some(Array { elem, size, len, write }))
+        Ok(Some(Array { elem, len, write }))
     }
 
     /// How many bytes it is.
-    fn bytes(self) -> u64 {
-        self.len * self.size
+    fn bytes(&self) -> u64 {
+        self.len * self.elem.size
     }
 
     /// Its type, as the source writes it.
-    fn ty(self) -> String {
+    fn ty(&self) -> String {
         let write = if self.write { "mut " } else { "" };
-        format!("&{write}[{}; {}]", self.elem, self.len)
+        format!("&{write}[{}; {}]", self.elem.name, self.len)
     }
 }
 
 /// A slice a kernel is given by reference, `&[f32]` or `&mut [f32]`: a register holds its address, which Rust keeps a
-/// multiple of the bytes of an element, and another its length in elements, for as long as the kernel runs.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// multiple of the alignment of an element, and another its length in elements, for as long as the kernel runs.
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct Slice {
-    /// The type of its elements: one of Rust's numbers.
-    elem: &'static str,
-    /// The bytes of each element, which its address is a multiple of.
-    size: u64,
+    /// What it holds.
+    elem: Elem,
     /// Whether the kernel writes it, `&mut`.
     write: bool,
 }
 
 impl Slice {
     /// The slice that `ty`, written `&[f32]` or `&mut [f32]`, is a reference to; none if `ty` is no such reference; or
-    /// why kernite refuses the slice: its elements are no number of Rust's.
+    /// why kernite refuses the slice: its elements are no number of Rust's, and no struct that aligns an array of them.
     fn of(ty: &str) -> Result<Option<Slice>, String> {
         let Some((write, elem, None)) = kernite_lang::array_ref(ty) else { return Ok(None) };
-        let (elem, size) = held("a slice by reference", elem)?;
-        Ok(Some(Slice { elem, size, write }))
+        Ok(Some(Slice { elem: Elem::of("a slice by reference", elem)?, write }))
     }
 
     /// Its type, as the source writes it.
-    fn ty(self) -> String {
+    fn ty(&self) -> String {
         let write = if self.write { "mut " } else { "" };
-        format!("&{write}[{}]", self.elem)
+        format!("&{write}[{}]", self.elem.name)
     }
 }
 
@@ -384,7 +417,7 @@ impl Ty {
         }
     }
 
-    fn class(self) -> Class {
+    fn class(&self) -> Class {
         match self {
             Ty::Int | Ty::Array(_) | Ty::Slice(_) => Class::Gpr,
             Ty::F32 | Ty::F64 => Class::Vec,
@@ -392,14 +425,14 @@ impl Ty {
     }
 
     /// How many bits of its register a value of this type is.
-    fn width(self) -> Width {
+    fn width(&self) -> Width {
         match self {
             Ty::F32 => W32,
             Ty::F64 | Ty::Int | Ty::Array(_) | Ty::Slice(_) => W64,
         }
     }
 
-    fn noun(self) -> String {
+    fn noun(&self) -> String {
         match self {
             Ty::Int => "an integer".into(),
             Ty::F32 => "an `f32`".into(),
@@ -411,7 +444,7 @@ impl Ty {
 }
 
 /// What a function gives back.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum Returns {
     /// Nothing, `()`.
     Nothing,
@@ -910,8 +943,8 @@ impl Kernel {
             let pinned = self.new_var(to.class, &name);
             self.p.pinned.push((pinned, to));
             let w = width(to.class, view);
-            self.pass(pinned, a, *ty, w).map_err(|m| Fault::at(at, m))?;
-            let read = if to.class == Class::Vec { self.named(reg, view, known.then_some(*ty)) } else { w };
+            self.pass(pinned, a, ty, w).map_err(|m| Fault::at(at, m))?;
+            let read = if to.class == Class::Vec { self.named(reg, view, known.then_some(ty)) } else { w };
             implicit.push(Arg { operand: Operand::Reg(pinned, read), access: Read });
         }
         let back = match (result.and_then(reg_of), kept) {
@@ -921,7 +954,7 @@ impl Kernel {
                 let pinned = self.new_var(from.class, &name);
                 self.p.pinned.push((pinned, from));
                 let w = if from.class == Class::Vec {
-                    self.named(Some(reg), view, known.then_some(ty))
+                    self.named(Some(reg), view, known.then_some(&ty))
                 } else {
                     width(from.class, view)
                 };
@@ -952,10 +985,10 @@ impl Kernel {
     /// How wide a call passes the vector `reg`, which it names as `view`, or takes it back: as wide as `ty`, the type
     /// of its callee, where that is known; else as the call names it, a float the kernel took as its type, and any
     /// other vector as `view`, an xmm or all of a ymm.
-    fn named(&self, reg: Option<VReg>, view: View, ty: Option<Ty>) -> Width {
+    fn named(&self, reg: Option<VReg>, view: View, ty: Option<&Ty>) -> Width {
         let float = reg.and_then(|r| self.floats.iter().find(|&&(f, _)| f == r)).filter(|_| view == View::Xmm);
         match (ty, float) {
-            (Some(ty), _) | (None, Some(&(_, ty))) => ty.width(),
+            (Some(ty), _) | (None, Some((_, ty))) => ty.width(),
             (None, None) => view.width(),
         }
     }
@@ -963,7 +996,7 @@ impl Kernel {
     /// Moves `a`, an argument of type `ty`, to `to`, the variable SysV passes it in: `width` of a variable, or a gpr's
     /// `r32` with the rest clear; an integer known now; or a float known now, from memory. An argument that is none of
     /// these is one that [`passing`](Self::passing) refuses.
-    fn pass(&mut self, to: VReg, a: &Given<Var>, ty: Ty, width: Width) -> Result<(), String> {
+    fn pass(&mut self, to: VReg, a: &Given<Var>, ty: &Ty, width: Width) -> Result<(), String> {
         // An array, by its address: the register of the array the kernel is given, and past it what `a` is at.
         if let Given::Mem(m) = a
             && let Some(Var(Place::Array(from))) = m.base
@@ -1015,7 +1048,7 @@ impl Kernel {
         result: Option<&Given<Var>>,
         at: usize,
     ) -> Result<(Vec<Ty>, Option<Ty>), Fault> {
-        let kept = match (proto.returns, result) {
+        let kept = match (&proto.returns, result) {
             (Returns::Value(t), None) => {
                 return Err(Fault::new(format!(
                     "`{f}` returns {}: `call(r, {f}, ..)` writes it to `r`, or `call(_, {f}, ..)` to nothing",
@@ -1024,9 +1057,9 @@ impl Kernel {
             }
             (Returns::Value(_), Some(Given::Special(s))) if s == "_" => None,
             (Returns::Value(t), Some(r)) => match reg_of(r) {
-                Some((reg, _)) if reg.class == t.class() => Some(t),
+                Some((reg, _)) if reg.class == t.class() => Some(t.clone()),
                 _ => {
-                    let into = if t == Ty::Int { "a gpr" } else { "a vector" };
+                    let into = if *t == Ty::Int { "a gpr" } else { "a vector" };
                     return Err(Fault::at(
                         0,
                         format!("`{f}` returns {}, to {into} or `_`; this is {}", t.noun(), given(r)),
@@ -1063,7 +1096,7 @@ impl Kernel {
                     ));
                 }
                 (Ty::Array(want), a) => {
-                    self.array_arg(f, *want, a).map_err(|m| Fault::at(at, m))?;
+                    self.array_arg(f, want, a).map_err(|m| Fault::at(at, m))?;
                     true
                 }
                 (_, Given::Var(v)) => v.reg().is_some_and(|(reg, _)| reg.class == t.class()),
@@ -1084,21 +1117,21 @@ impl Kernel {
                 let which = if proto.params.len() == 1 { String::new() } else { format!(" as argument {}", k + 1) };
                 return Err(Fault::at(at, format!("`{f}` takes {} `{name}`{which}; this is {what}", t.noun())));
             }
-            tys.push(*t);
+            tys.push(t.clone());
         }
         Ok((tys, kept))
     }
 
     /// Whether the call of `f` passes `a` as the array `want`: an array the kernel is given, whole, `[xs]`, or part of
-    /// it, `[xs + 32]`, of the bytes `want` has, at a multiple of its elements' bytes, and one it writes only if the
-    /// kernel may; or, in a kernel that is an `unsafe fn`, a gpr, as any pointer is passed; else why not.
-    fn array_arg(&self, f: &str, want: Array, a: &Given<Var>) -> Result<(), String> {
-        let ty = Ty::Array(want).noun();
+    /// it, `[xs + 32]`, of the bytes `want` has, at a multiple of its elements' alignment, and one it writes only if
+    /// the kernel may; or, in a kernel that is an `unsafe fn`, a gpr, as any pointer is passed; else why not.
+    fn array_arg(&self, f: &str, want: &Array, a: &Given<Var>) -> Result<(), String> {
+        let ty = Ty::Array(want.clone()).noun();
         let found = match a {
             Given::Var(v) if !self.safe && v.reg().is_some_and(|(reg, _)| reg.class == Class::Gpr) => return Ok(()),
             Given::Mem(m) if m.index.is_none() => m.base.and_then(|b| match b.0 {
                 Place::Array(reg) => {
-                    self.arrays.iter().find(|(r, _)| *r == reg).map(|&(reg, have)| (reg, have, m.disp))
+                    self.arrays.iter().find(|(r, _)| *r == reg).map(|(reg, have)| (*reg, have, m.disp))
                 }
                 _ => None,
             }),
@@ -1132,14 +1165,14 @@ impl Kernel {
                 have.ty()
             ));
         }
-        if have.size < want.size {
+        if have.elem.align < want.elem.align {
             return Err(format!(
                 "`{f}` takes {ty}, at a multiple of {}; `{xs}` is at a multiple of {}",
-                want.size, have.size
+                want.elem.align, have.elem.align
             ));
         }
-        if !disp.unsigned_abs().is_multiple_of(want.size) {
-            return Err(format!("`{f}` takes {ty}, at a multiple of {}; `{at}` is not one", want.size));
+        if !disp.unsigned_abs().is_multiple_of(want.elem.align) {
+            return Err(format!("`{f}` takes {ty}, at a multiple of {}; `{at}` is not one", want.elem.align));
         }
         Ok(())
     }
@@ -1225,7 +1258,7 @@ impl Kernel {
     /// of its register. It goes before [`finish`](Kernel::finish), which adds instructions to the body. A body that is
     /// not whole has no such instruction: allocating registers says what is wrong with it.
     pub(crate) fn unowned(&self) -> Option<(Option<Span>, String)> {
-        let start: Vec<_> = self.floats.iter().map(|&(v, ty)| (v, ty.width())).collect();
+        let start: Vec<_> = self.floats.iter().map(|(v, ty)| (*v, ty.width())).collect();
         let (i, message) = widths::check(&self.p, &start)?;
         Some((self.written_at(i).map(|s| s.1), message))
     }
@@ -1255,7 +1288,7 @@ impl Kernel {
         let lengths: Vec<_> = self
             .slices
             .iter()
-            .map(|&(_, var, slice)| Length { var, most: isize::MAX.unsigned_abs() as u64 / slice.size })
+            .map(|(_, var, slice)| Length { var: *var, most: isize::MAX.unsigned_abs() as u64 / slice.elem.size })
             .collect();
         let (at, operand, message) = bounds::unproven(&self.p, &lengths, &self.inside)?;
         let place = self.written_at(at).map(|(_, span, operands)| operands.get(operand).copied().unwrap_or(*span));
@@ -1486,7 +1519,7 @@ impl Kernel {
             [a] => reg_of(a).map(|(reg, _)| reg),
             _ => None,
         };
-        let (reg, width, at) = match (self.returns, args, given) {
+        let (reg, width, at) = match (&self.returns, args, given) {
             (Returns::Nothing, [], _) => {
                 self.push(Op::Ret, vec![], vec![], Flow::Return);
                 return Ok(());
@@ -1813,7 +1846,7 @@ impl Kernel {
                 }
                 return Ok(Mem { base: Base::Static(s), index: None, disp, width });
             }
-            Some(Place::Array(reg)) if let Some(&(_, array)) = self.arrays.iter().find(|(r, _)| *r == reg) => {
+            Some(Place::Array(reg)) if let Some((_, array)) = self.arrays.iter().find(|(r, _)| *r == reg) => {
                 let given = self.p.var_name(reg);
                 if !array.write && kind != Kind::Addr && matches!(access, Write | ReadWrite) {
                     return Err(format!(
@@ -1823,12 +1856,12 @@ impl Kernel {
                         array.ty()
                     ));
                 }
-                let memory = Region { name: given, bytes: Some(array.bytes()), align: array.size, ty: None };
+                let memory = Region { name: given, bytes: Some(array.bytes()), align: array.elem.align, ty: None };
                 self.within(memory, index, m.disp, kind, access, name)?;
                 let disp = i32::try_from(m.disp).map_err(|_| far())?;
                 return Ok(Mem { base: Base::Reg(reg), index, disp, width });
             }
-            Some(Place::Slice(reg)) if let Some(&(_, len, slice)) = self.slices.iter().find(|(r, ..)| *r == reg) => {
+            Some(Place::Slice(reg)) if let Some((_, len, slice)) = self.slices.iter().find(|(r, ..)| *r == reg) => {
                 let given = self.p.var_name(reg);
                 if !slice.write && kind != Kind::Addr && matches!(access, Write | ReadWrite) {
                     return Err(format!(
@@ -1838,13 +1871,13 @@ impl Kernel {
                         slice.ty()
                     ));
                 }
-                let memory = Region { name: given, bytes: None, align: slice.size, ty: None };
+                let memory = Region { name: given, bytes: None, align: slice.elem.align, ty: None };
                 self.within(memory, index, m.disp, kind, access, name)?;
                 let disp = i32::try_from(m.disp).map_err(|_| far())?;
                 if self.safe
                     && let Some(width) = kind.size()
                 {
-                    let inside = self.inside_slice((reg, len, slice), index, m.disp, width, name, arg)?;
+                    let inside = self.inside_slice((reg, *len, slice), index, m.disp, width, name, arg)?;
                     self.inside.push(inside);
                 }
                 return Ok(Mem { base: Base::Reg(reg), index, disp, width });
@@ -1883,14 +1916,17 @@ impl Kernel {
     /// kernite cannot keep it so.
     fn inside_slice(
         &self,
-        (ptr, len, slice): (VReg, VReg, Slice),
+        (ptr, len, slice): (VReg, VReg, &Slice),
         index: Option<(VReg, u8)>,
         disp: i64,
         width: Width,
         name: &str,
         arg: usize,
     ) -> Result<Inside, String> {
-        let (x, ty) = (self.p.var_name(ptr), slice.ty());
+        let (x, ty, size) = (self.p.var_name(ptr), slice.ty(), slice.elem.size);
+        // An index is the element's number scaled by its bytes. x86 scales by 8 at most, so an element of more bytes is
+        // reached by a register that holds the element's number `times` over, and a scale of what is left.
+        let mut times = 1;
         if let Some((i, scale)) = index {
             if i.class != Class::Gpr {
                 return Err(format!(
@@ -1898,18 +1934,33 @@ impl Kernel {
                      that does is an `unsafe fn`"
                 ));
             }
-            if u64::from(scale) != slice.size {
-                let right = self.address(x, Some((i, slice.size as u8)), 0);
+            let scale = u64::from(scale);
+            if scale != size && (size <= 8 || !size.is_multiple_of(scale)) {
+                if size <= 8 {
+                    let right = self.address(x, Some((i, size as u8)), 0);
+                    return Err(format!(
+                        "`{x}` is `{ty}`, so an index into it is scaled by the bytes of one element, {size}, as in \
+                         `{right}`; not by {scale}"
+                    ));
+                }
+                let by = 1u64 << size.trailing_zeros().min(3);
+                let right = self.address(x, Some((i, by as u8)), 0);
                 return Err(format!(
-                    "`{x}` is `{ty}`, so an index into it is scaled by the bytes of one element, {}, as in `{right}`; \
-                     not by {scale}",
-                    slice.size
+                    "`{x}` is `{ty}`, whose elements are {size} bytes, more than x86 scales an index by: an index into \
+                     it is a gpr that holds the element's number times {}, scaled by {by}, as in `{right}`; not by \
+                     {scale}",
+                    size / by
                 ));
             }
+            times = size / scale;
         }
-        let reaches = (disp.unsigned_abs() + u64::from(width.bytes())).div_ceil(slice.size);
+        let reaches = (disp.unsigned_abs() + u64::from(width.bytes())).div_ceil(size);
         let at = self.address(x, index, disp);
         let keeps = match index {
+            Some((i, _)) if times > 1 => format!(
+                "`i + {reaches}` at or below `{x}.len`, `i` the number that `{}` is {times} times",
+                self.p.var_name(i)
+            ),
             Some((i, _)) => format!("`{} + {reaches}` at or below `{x}.len`", self.p.var_name(i)),
             None => format!("`{x}.len` at {reaches} or more"),
         };
@@ -1917,7 +1968,7 @@ impl Kernel {
             "`{name}` reaches `{at}`, which kernite cannot keep inside `{x}`: no compare on every way to it keeps \
              {keeps}, so a kernel that does is an `unsafe fn`"
         );
-        Ok(Inside { at: self.p.body.len(), operand: arg, len, index: index.map(|(i, _)| i), reaches, message })
+        Ok(Inside { at: self.p.body.len(), operand: arg, len, index: index.map(|(i, _)| i), times, reaches, message })
     }
 
     /// Whether the instruction `name` stays inside `memory`, of the stack or of the module's,
@@ -2020,7 +2071,7 @@ struct Region<'a> {
     /// What its address is a multiple of.
     align: u64,
     /// Its type, as declared: `local<[f32; 64], 32>`; none for an array or a slice the kernel is given, whose address
-    /// is a multiple of its elements' bytes, whatever the kernel writes.
+    /// is a multiple of its elements' alignment, whatever the kernel writes.
     ty: Option<&'a str>,
 }
 
@@ -2034,11 +2085,12 @@ fn verb(access: Access) -> &'static str {
 }
 
 /// The Rust number `elem` is and the bytes of one, or why it is no element of `what`, memory of the stack, of the
-/// module's, or an array or a slice a kernel is given: all four hold Rust's numbers.
-fn held(what: &str, elem: &str) -> Result<(&'static str, u64), String> {
+/// module's, or an array or a slice a kernel is given: all four hold Rust's numbers, and `or` says what else.
+fn held(what: &str, or: &str, elem: &str) -> Result<(&'static str, u64), String> {
     HELD.iter().find(|(e, _)| *e == elem).copied().ok_or_else(|| {
         format!(
-            "{what} holds Rust's numbers, `u8` to `u64`, `i8` to `i64`, `usize`, `isize`, `f32` and `f64`; not `{elem}`"
+            "{what} holds Rust's numbers, `u8` to `u64`, `i8` to `i64`, `usize`, `isize`, `f32` and `f64`{or}; not \
+             `{elem}`"
         )
     })
 }
@@ -2072,7 +2124,7 @@ fn shape(ty: &str, word: &str) -> Result<(&'static str, u64, Option<u64>, u64), 
         },
         None => (array, Some(1)),
     };
-    let (elem, size) = held(what, elem)?;
+    let (elem, size) = held(what, "", elem)?;
     let align = match align {
         None => size,
         Some(a) => match a.parse::<u64>() {
@@ -2257,7 +2309,7 @@ impl Target for Kernel {
         if self.cooperative && returns != Returns::Nothing {
             return Err("a cooperative kernel's threads return nothing: they write what they compute to memory".into());
         }
-        if let Returns::Value(t) = returns {
+        if let Returns::Value(t) = &returns {
             self.p.signature.result = Some(t.class());
         }
         self.returns = returns;
@@ -2538,7 +2590,7 @@ impl Target for Kernel {
             Some(Item::Inst(inst)) => inst.flow.falls_through(),
             _ => true,
         };
-        match (open, self.returns) {
+        match (open, &self.returns) {
             (false, _) => Ok(()),
             (true, Returns::Nothing) => {
                 self.push(Op::Ret, vec![], vec![], Flow::Return);

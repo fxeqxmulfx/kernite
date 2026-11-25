@@ -216,7 +216,7 @@ pub(crate) fn name_at(item: &lang::Item, top: &[TokenTree], span: Span) -> Optio
         ItemKind::Const(_) => const_names(within(top, &item.tokens)).next()?,
         ItemKind::Static(s) => name_after(&s.vis, top)?,
         ItemKind::Fn(f) => name_after(&f.head, top)?,
-        ItemKind::Other => return None,
+        ItemKind::Struct(_) | ItemKind::Other => return None,
     }
     .clone();
     name.set_span(span);
@@ -586,11 +586,62 @@ pub(crate) fn asks(f: &Fn, top: &[TokenTree], pointee: fn(&[TokenTree]) -> Token
     out
 }
 
+/// What asks Rust of each type that `f`, an x86 kernel, takes or gives back: as [`asks`] says of its numbers and its
+/// pointers, written as they are, and as [`element_asks`] says of the elements of its arrays and slices, where `types`
+/// are its parameters' as kernite compiled it, `NativeOut::params`.
+pub(crate) fn x86_asks(f: &Fn, types: &[String], top: &[TokenTree]) -> TokenStream {
+    let mut out = asks(f, top, written);
+    out.extend(element_asks(f, types, top));
+    out
+}
+
+/// What asks Rust whether the elements of each array or slice that `f` takes by reference are laid out as kernite
+/// compiled `f` for them, where they are a struct of the module that aligns an array of Rust's numbers: an item of no
+/// name for each, `const _: () = { .. };`. It asks of the type as the parameter writes it, which is Rust's to find: a
+/// `use` or a `cfg` may make it another than the struct that kernite read, the first of its name, and a `cfg_attr` may
+/// lay that one out otherwise. Rust says at the type where it is not as kernite read it.
+fn element_asks(f: &Fn, types: &[String], top: &[TokenTree]) -> TokenStream {
+    let mut out = TokenStream::new();
+    for (param, ty) in written_params(f, top).into_iter().zip(types) {
+        if let Some((_, read, _)) = lang::array_ref(ty)
+            && let Some((name, number, len, align)) = lang::aligned_elem(read)
+            && let Some((_, elem, _)) = array_ref(&param.ty)
+        {
+            out.extend(unnamed(laid_out(&elem, name, number, len, align)));
+        }
+    }
+    out
+}
+
+/// What asks Rust whether `elem`, the tokens of the elements a parameter names, is laid out as kernite compiled for
+/// `name`: its one field `.0` is an array of `len` of `number`, and it is aligned to `align` or to its array's
+/// alignment, the greater, and as many bytes as its array, rounded up to that. Each token but the type's is the
+/// macro's, located where the type begins.
+fn laid_out(elem: &[TokenTree], name: &str, number: &str, len: u64, align: u64) -> TokenStream {
+    let at = span_of(elem.first());
+    let mut out = placed("type __KerniteElement =", at);
+    out.extend(elem.iter().cloned());
+    let array = format!("[{}; {len}]", primitive(number));
+    out.extend(placed(
+        &format!(
+            "; let _: fn(__KerniteElement) -> {array} = |s| s.0; \
+             ::core::assert!(::core::mem::align_of::<__KerniteElement>() == \
+             {{ let a = ::core::mem::align_of::<{array}>(); if a > {align} {{ a }} else {{ {align} }} }} \
+             && ::core::mem::size_of::<__KerniteElement>() == \
+             ::core::mem::size_of::<{array}>().next_multiple_of({align}), \
+             \"`{name}` is not laid out as kernite reads the module's struct `{name}`: aligned to {align} or its \
+             array's alignment, the greater, and as many bytes as its array, rounded up to that\");"
+        ),
+        at,
+    ));
+    out
+}
+
 /// The block of a `const` operand of a naked kernel's own `naked_asm!`, which asks Rust of each type
-/// the kernel takes or gives back, as [`asks`] says. A naked function has no body to write the
+/// the kernel takes or gives back, as [`x86_asks`] says. A naked function has no body to write the
 /// questions in. Nothing if the kernel has none to ask of.
-pub(crate) fn probe(f: &Fn, top: &[TokenTree]) -> Option<TokenStream> {
-    let mut block = asks(f, top, written);
+pub(crate) fn probe(f: &Fn, types: &[String], top: &[TokenTree]) -> Option<TokenStream> {
+    let mut block = x86_asks(f, types, top);
     (!block.is_empty()).then(|| {
         block.extend(parse("0"));
         block
@@ -1352,7 +1403,7 @@ pub(crate) fn value_params(f: &Fn, top: &[TokenTree]) -> TokenStream {
     let mut out = TokenStream::new();
     for p in written_params(f, top) {
         out.extend(p.head);
-        out.extend(value(&p.ty));
+        out.extend(value(&p.ty, top));
         out.extend(parse(","));
     }
     out
@@ -1850,24 +1901,35 @@ pub(crate) fn number_type(ty: &[TokenTree]) -> Option<TokenStream> {
 }
 
 /// `ty`, a type a kernel takes, as the Rust the macros write has it: [`number_type`] if it is a
-/// number's name, as written if it is a pointer or an array of numbers by reference, else
-/// [`refused`], for a kernel takes no other type. It is for the signatures [`signature`] writes
+/// number's name, as written if it is a pointer, or an array of numbers or of a struct of the module's by reference,
+/// else [`refused`], for a kernel takes no other type. It is for the signatures [`signature`] writes
 /// and an x86 kernel's instances and launcher. A GPU launcher's parameters are
-/// [`number_type`]'s, [`half`]'s or [`refused`].
-pub(crate) fn value(ty: &[TokenTree]) -> TokenStream {
-    if pointer(ty).is_some() || array_ref(ty).is_some_and(|(_, elem, _)| number_name(&elem).is_some()) {
+/// [`number_type`]'s, [`half`]'s or [`refused`]. `top` is the module's items, where a struct is.
+pub(crate) fn value(ty: &[TokenTree], top: &[TokenTree]) -> TokenStream {
+    let elements = |elem: &[TokenTree]| number_name(elem).is_some() || declared(elem, top);
+    if pointer(ty).is_some() || array_ref(ty).is_some_and(|(_, elem, _)| elements(&elem)) {
         return ty.iter().cloned().collect();
     }
     number_type(ty).unwrap_or_else(|| refused(ty))
 }
 
+/// Whether `name` is a struct that the module `top` declares: Rust finds it by that name, whether kernite reads it as
+/// an aligned type or says what is wrong with it, so Rust is told of the type as written.
+fn declared(name: &[TokenTree], top: &[TokenTree]) -> bool {
+    let [TokenTree::Ident(name)] = name else { return false };
+    let name = name.to_string();
+    top.windows(2)
+        .any(|w| w.first().is_some_and(|s| is_ident(s, "struct")) && w.get(1).is_some_and(|n| is_ident(n, &name)))
+}
+
 /// `ty`, a type a kernel gives back, as the Rust the macros write has it: as written if it is `()` or
-/// `!`, which a kernel gives back and does not take, else [`value`].
+/// `!`, which a kernel gives back and does not take, else [`value`], of no struct: a kernel gives back a number or a
+/// pointer.
 pub(crate) fn given_back(ty: &[TokenTree]) -> TokenStream {
     if unit(ty) || matches!(ty, [t] if is_punct(t, '!')) {
         return ty.iter().cloned().collect();
     }
-    value(ty)
+    value(ty, &[])
 }
 
 /// Whether `ty` is `()`.
