@@ -69,6 +69,9 @@
 //! is done, or waits for it, and another stream waits for it with no wait of the host. [`Cuda::timed_event`] makes one
 //! that times work, and [`Event::duration_since`] says the time between two.
 //!
+//! [`Cuda::profile`] runs a closure with NVIDIA's profilers told to profile what the program does on the GPU while it
+//! runs, and not before or after: its doc says how to start each profiler so that it waits for the closure.
+//!
 //! A kernel whose blocks wait for each other is launched cooperatively,
 //! [`Module::launch_cooperative`]: every block of the grid runs at once, so there are at most
 //! [`Module::resident`] of them, and the driver gives the launch a barrier for the grid.
@@ -87,6 +90,7 @@ mod graph;
 mod half;
 #[doc(hidden)]
 pub mod named;
+mod profile;
 mod reserve;
 mod safe;
 mod stream;
@@ -257,6 +261,8 @@ api! {
         Handle, c_uint, c_uint, c_uint, c_uint, c_uint, c_uint, c_uint, Handle, *mut *mut c_void
     );
     occupancy = c"cuOccupancyMaxActiveBlocksPerMultiprocessor"(*mut c_int, Handle, c_int, usize);
+    profiler_start = c"cuProfilerStart"();
+    profiler_stop = c"cuProfilerStop"();
     error_name = c"cuGetErrorName"(CuResult, *mut *const c_char);
     error_string = c"cuGetErrorString"(CuResult, *mut *const c_char);
     // These came with CUDA 12.2, which brought the NUMA node as a place.
@@ -1602,7 +1608,7 @@ mod tests {
         /// Where the fake driver puts the next memory it allocates.
         static NEXT: Cell<u64> = const { Cell::new(0x7000_0000_0000) };
         /// The context the fake driver works in: the one it was last made to make current.
-        static WORKING_IN: Cell<usize> = const { Cell::new(0) };
+        pub(super) static WORKING_IN: Cell<usize> = const { Cell::new(0) };
         /// How many streams the fake driver has made.
         static STREAMS_MADE: Cell<usize> = const { Cell::new(0) };
         /// How many events the fake driver has made.
@@ -2070,7 +2076,7 @@ mod tests {
     }
 
     /// `gpu_in(context)`, with the functions of its driver that `replace` changes.
-    fn gpu_replacing(context: usize, replace: impl FnOnce(&mut Api)) -> Result<Cuda> {
+    pub(super) fn gpu_replacing(context: usize, replace: impl FnOnce(&mut Api)) -> Result<Cuda> {
         start_over();
         let mut api = Api::refusing();
         api.device_count = device_count;

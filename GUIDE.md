@@ -1320,6 +1320,29 @@ an older driver all the same, and `capture` says so when it is called, before it
 no capture begins and the closure does not run: ``dlsym: the driver has no `cuGraphInstantiateWithFlags`:
 libcuda.so.1: undefined symbol: cuGraphInstantiateWithFlags``.
 
+`cuda.profile(|| ..)` tells NVIDIA's profilers which part of a program to profile, a region: what the closure does. It
+runs the closure between the driver's `cuProfilerStart` and `cuProfilerStop`, and gives what the closure returns, a
+`Result`, as `capture` does. A tool that is started to wait for the call profiles regions and nothing else. Nsight
+Compute started with `--profile-from-start off` profiles the kernels that each region's closure launches. Nsight Systems
+started with `--capture-range=cudaProfilerApi --capture-range-end=stop` holds what the GPU does while the first region's
+closure runs, and no later region: with `--capture-range-end=repeat` it writes a report of each region instead, whose
+names end `.1.nsys-rep`, `.2.nsys-rep` and so on.
+
+A launch, and a copy that does not wait, only queue their work, and the GPU may run it after the closure ends, so a
+closure that is to hold the work it enqueues waits for it, `cuda.sync()`, before it ends. A tool that was not told to
+wait profiles from the start of the program. Nsight Systems then holds all of it, and Nsight Compute stops at the end of
+the first closure, as it takes `cuProfilerStop` for the end of what it profiles, and goes on at the start of the next.
+With no tool attached the two calls do nothing, and on a Ryzen 5 5600H with an RTX 3050 and driver 620.70.10, `profile`
+costs 71 ns a region, as the mean of ten hot runs of 20 000.
+
+A region inside a region does not end the outer one, and nor does the region of another thread. The driver has one
+switch for the profilers of a GPU, which the first region of the GPU turns on and the last one to end turns off,
+whichever threads they are of. A region of another GPU is one of its own, as the driver's calls work on the current
+context, and `profile` makes this GPU's current for each. A closure that panics ends its region as the panic goes on.
+The error of `profile` is the closure's, where the closure returns one, and else the driver's: where `cuProfilerStart`
+fails the closure does not run, and where `cuProfilerStop` fails what the closure returned is dropped. In each case the
+region is over, and the next one starts the profilers again.
+
 A buffer is the GPU's own memory, which the host reaches by copies. Unified memory is reached by the host and by the
 GPU's kernels at one address, with no copy, and it is of one of four kinds. `cuda.managed::<f32>(len)` is `len` zeros of
 managed memory, which the driver moves to whichever of the host and the GPU touches it. `cuda.pinned::<f32>(len)` is
@@ -2165,7 +2188,7 @@ Each crate depends only on the layers inside it. `crates/kernite/tests/architect
 | adapters | `kernite-x86`, `kernite-ptx` | x86-64: its instructions, SysV, Intel syntax; PTX for NVIDIA GPUs |
 | composition | `kernite` | which machine and syntax each kernel compiles with |
 | delivery | `kernite-macros` | kernels as functions: `#[unsafe(naked)]`, and the safe functions that call them; launchers of a grid's threads, or launchers of PTX; the calls of a graph, as `calls!` writes them |
-| runtime | `kernite-cuda` | the CUDA driver: the GPUs, memory on each and how much of it is free, memory the host reaches too, even while kernels run, modules, launches and what a safe kernel's launch must hold, streams that launches, copies and zeroings go to, events that order and time them, graphs that record the work of a stream to launch it again, copies between GPUs; `f16` and `bf16`; depends on no other crate |
+| runtime | `kernite-cuda` | the CUDA driver: the GPUs, memory on each and how much of it is free, memory the host reaches too, even while kernels run, modules, launches and what a safe kernel's launch must hold, streams that launches, copies and zeroings go to, events that order and time them, graphs that record the work of a stream to launch it again, the part of a program that NVIDIA's profilers profile, copies between GPUs; `f16` and `bf16`; depends on no other crate |
 | runtime | `kernite-cpu` | the threads of a cooperative x86 kernel's grid, the CPUs they run on and the parts of slices they have, and the memory of a module of x86 kernels; depends on no other crate |
 | runtime | `kernite-graph` | a graph of calls: which waits for which, by the memory each reads and writes; the places they are made at, CPUs and a GPU's streams, and the `Queue` port of another device's; depends on `kernite-cuda` and `kernite-cpu` |
 | runtime | `kernite-graph-engine` | a machine's NUMA nodes: their cores, a graph's places on them, memory near each; and what the graph's runs take; depends on `kernite-graph`, `kernite-cuda` and `kernite-cpu` |

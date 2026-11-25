@@ -5,7 +5,8 @@ where there is none. It holds memory on the GPU, in buffers that may grow and sh
 much is free, copies it and zeros it without waiting, lends a part of it, `xs.part(3..10)`, to a kernel or a copy, holds
 memory that the host and the GPU both reach, a `Vec`'s too, even while kernels run, and loads and launches the PTX that
 `kernite-macros` writes, on its streams, which its events order and time, and whose work it records as a graph, to
-launch again for the cost of one launch. A crate with a GPU kernel adds it, beside `kernite-macros`.
+launch again for the cost of one launch. It tells NVIDIA's profilers which part of a program to profile, with
+`cuda.profile(|| ..)`. A crate with a GPU kernel adds it, beside `kernite-macros`.
 
 ```sh
 cargo add kernite-macros kernite-cuda
