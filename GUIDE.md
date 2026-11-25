@@ -1745,7 +1745,12 @@ and the threads, as a grid's does:
 ``... each block has 128 threads along x, and the kernel's `.reqntid 256` takes 256 exactly``, or
 ``... each block has 512 threads, and the kernel's `.maxntid 256` takes 256 at most``. The driver holds `.maxntid` to
 the threads of a block in all, of any shape, and `.reqntid` to the size along each of x, y and z. It lets a block of one
-thread through to a kernel of `.reqntid`, and starts the kernel's own threads in it.
+thread through to a kernel of `.reqntid`, and starts the kernel's own threads in it. The error is the same for PTX
+written by hand, and kernite reads its directive as the driver does: a comment is as a space, whatever it says, in the
+head of the kernel as in a directive; the head may be written in each way the driver takes it, with the parameters or
+without; a size may be written in each way PTX writes an integer, `128`, `0x80`, `0200` or `0b10000000`, with a `U`
+after it if it likes, and the error says it as a number; and of two `.maxntid`, or of two `.reqntid`, the last is the
+kernel's.
 
 A kernel is named in PTX as C++ names a function in the namespaces of its workspace, its crate and its modules, so
 that a profiler tells two crates' `saxpy` apart: `_ZN7kernite6my_app3gpu5saxpyE`, which `cu++filt`, Nsight and

@@ -1159,19 +1159,176 @@ fn a_launch_over_a_block_the_kernel_refuses_says_the_directive_and_the_threads()
     Ok(())
 }
 
-/// The directives of a kernel are read from the PTX's text, which has comments the driver does not read: a `.maxntid`
-/// in one, of three sizes of 18446744073709551615, is more threads in all than 128 bits hold. A launch the driver
-/// refuses is still told by the GPU's limit, and the product of the sizes does not overflow.
-#[test]
-fn a_launch_is_refused_in_words_where_a_comment_has_directive_sizes_that_no_128_bits_hold() -> Result {
-    let Some(cuda) = cuda() else { return Ok(()) };
-    let comment = "// .maxntid 18446744073709551615, 18446744073709551615, 18446744073709551615";
-    let module = Module::load(&cuda, &counting(&[("k", comment)]), &["k"], &[])?;
+/// A module of the kernels `heads` write, named `k0`, `k1` and so on, the last first, so that `k1` comes after `k10`:
+/// each head is what PTX has of a kernel before its body, from `.entry`, with `{k}` for its name and `{p}` for a
+/// parameter list of one pointer. Each kernel returns at once.
+fn headed(heads: &[&str]) -> String {
+    let mut ptx = ".version 3.0\n.target sm_30\n.address_size 64\n".to_string();
+    for (i, head) in heads.iter().enumerate().rev() {
+        let head = head.replace("{k}", &format!("k{i}")).replace("{p}", "(.param .u64 out_param)");
+        ptx += &format!("\n.visible {head}\n{{\n\tret;\n}}\n");
+    }
+    ptx
+}
+
+/// Each case is the head of a kernel, the threads of the block it is launched over along x, and what the driver says:
+/// `Some(said)` that it refuses the launch, as `said` after the `: `, and `None` that the kernel starts. The kernels
+/// are one module.
+fn launched_over(cuda: &Cuda, cases: &[(&str, u32, Option<&str>)]) -> Result {
+    let heads: Vec<&str> = cases.iter().map(|(head, ..)| *head).collect();
+    let names: Vec<String> = (0..cases.len()).map(|i| format!("k{i}")).collect();
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    let module = Module::load(cuda, &headed(&heads), &names, &[])?;
     let count = cuda.alloc::<u32>(1)?;
-    let grid = Grid { blocks: [1, 1, 1], threads: [2048, 1, 1], shared: 0 };
-    // SAFETY: the kernel takes a pointer, and adds to the word there, if it starts at all.
-    let e = unsafe { module.launch(0, grid, &[arg(&count.ptr())]) }.err().ok_or("value gave Ok")?;
-    refusal("cuLaunchKernel", &e, "each block has 2048 threads along x, and the GPU takes 1024 at most");
+    for (index, (head, threads, said)) in cases.iter().enumerate() {
+        let grid = Grid { blocks: [1, 1, 1], threads: [*threads, 1, 1], shared: 0 };
+        // SAFETY: each kernel returns at once, and the pointer it is given, which it need not take, is memory.
+        let launched = unsafe { module.launch(index, grid, &[arg(&count.ptr())]) };
+        match (launched, said) {
+            (Ok(()), None) => {}
+            (Err(e), Some(said)) => refusal("cuLaunchKernel", &e, said),
+            (launched, said) => {
+                return Err(format!("{head:?} over {threads} threads: {launched:?}, and it should be {said:?}").into());
+            }
+        }
+    }
+    cuda.sync()?;
+    Ok(())
+}
+
+/// The directive of a kernel is what the driver reads, and the driver reads no comment: a directive in one is not the
+/// kernel's, and a comment between the parts of the head or of a directive leaves it as it was. A string is not a
+/// comment, nor does it have one in it.
+#[test]
+fn a_launch_is_refused_naming_the_directive_the_driver_reads_not_one_in_a_comment() -> Result {
+    let Some(cuda) = cuda() else { return Ok(()) };
+    let req = "each block has 128 threads along x, and the kernel's `.reqntid 64` takes 64 exactly";
+    let max = "each block has 256 threads, and the kernel's `.maxntid 128` takes 128 at most";
+    let max_xyz = "each block has 256 threads, and the kernel's `.maxntid 128, 1, 1` takes 128 at most";
+    let cases = [
+        (".entry {k}{p}\n.reqntid 64\n// .maxntid 32", 128, Some(req)),
+        (".entry {k}{p}\n.reqntid 64\n/* .maxntid 32 */", 128, Some(req)),
+        (".entry {k}{p}\n// .maxntid 32\n.reqntid 64", 128, Some(req)),
+        (".entry {k}{p}\n/* .reqntid 32 */ .maxntid 128", 256, Some(max)),
+        (".entry {k}{p}\n.maxntid 128 // the most", 256, Some(max)),
+        (".entry {k}{p}\n.maxntid 128 /* the most */", 256, Some(max)),
+        (".entry {k}{p}\n.maxntid 128// the most", 256, Some(max)),
+        (".entry {k}{p}\n.maxntid 128/* the most */", 256, Some(max)),
+        (".entry {k}{p}\n.maxntid /* the most: */ 128", 256, Some(max)),
+        (".entry {k}{p}\n.maxntid // the most:\n128", 256, Some(max)),
+        (".entry {k}{p}\n.maxntid 128,/* y */1,// z\n1", 256, Some(max_xyz)),
+        // The head of a kernel in a comment, before the kernel's own, and the `)` of the parameters in one.
+        ("// .entry {k}() {\n.entry {k}{p}\n.maxntid 128", 256, Some(max)),
+        (".entry {k}(.param .u64 /* ) .maxntid 32 */ out_param)\n.maxntid 128", 256, Some(max)),
+        (".entry {k}(.param .u64 out_param // ) .maxntid 32\n)\n.maxntid 128", 256, Some(max)),
+        // A string with the start of a comment in it, and a comment with the quote of a string in it.
+        (".entry {k}{p}\n.pragma \"a // .maxntid 32\";\n.maxntid 128", 256, Some(max)),
+        (".entry {k}{p}\n.pragma \"/*\";\n.maxntid 128 // \" */", 256, Some(max)),
+    ];
+    launched_over(&cuda, &cases)
+}
+
+/// The directive of a kernel is found where the driver takes the head of the kernel: a space, a line or a comment
+/// between `.entry`, the name and the parameters; no parameters, with the `()` or without; the directive on the line of
+/// the name, right after the parameters' `)`, or beside another; and a kernel with none before one that has it.
+#[test]
+fn a_launch_is_refused_naming_the_directive_in_each_way_the_driver_takes_the_head_of_a_kernel() -> Result {
+    let Some(cuda) = cuda() else { return Ok(()) };
+    let max = "each block has 256 threads, and the kernel's `.maxntid 128` takes 128 at most";
+    let cases = [
+        (".entry {k} {p}\n.maxntid 128", 256, Some(max)),
+        (".entry {k}\n{p}\n.maxntid 128", 256, Some(max)),
+        (".entry {k} /* a */ {p}\n.maxntid 128", 256, Some(max)),
+        (".entry {k} // a\n{p}\n.maxntid 128", 256, Some(max)),
+        (".entry /* a */ {k}{p}\n.maxntid 128", 256, Some(max)),
+        (".entry/* a */{k}/* b */{p}\n.maxntid 128", 256, Some(max)),
+        (".entry\n{k}{p}\n.maxntid 128", 256, Some(max)),
+        (".entry {k}()\n.maxntid 128", 256, Some(max)),
+        (".entry {k}\n.maxntid 128", 256, Some(max)),
+        (".entry {k} .maxntid 128", 256, Some(max)),
+        (".entry {k}{p} .maxntid 128", 256, Some(max)),
+        (".entry {k}{p}.maxntid 128", 256, Some(max)),
+        (".entry {k}{p}\n.maxnreg 32 .maxntid 128", 256, Some(max)),
+        (".entry {k}{p}\n.maxntid 128\n.minnctapersm 2", 256, Some(max)),
+        (".entry {k}{p}\n.maxntid 128\n.pragma \"nounroll\";", 256, Some(max)),
+        // A kernel that has none starts, though the one after it has `.maxntid`.
+        (".entry {k}{p}", 256, None),
+        (".entry {k}{p}\n.maxntid 128", 256, Some(max)),
+        (".entry {k}", 256, None),
+        (".entry {k}\n.reqntid 256", 256, None),
+    ];
+    launched_over(&cuda, &cases)
+}
+
+/// A size is an integer as PTX writes one, in the form the driver takes it: decimal, hexadecimal, octal or binary, and
+/// a `U` after it. The error says the sizes as numbers.
+#[test]
+fn a_launch_is_refused_naming_the_directive_whose_sizes_are_written_as_the_driver_takes_them() -> Result {
+    let Some(cuda) = cuda() else { return Ok(()) };
+    let max = "each block has 256 threads, and the kernel's `.maxntid 128` takes 128 at most";
+    let cases = [
+        (".entry {k}{p}\n.maxntid 128U", 256, Some(max)),
+        (".entry {k}{p}\n.maxntid 0x80", 256, Some(max)),
+        (".entry {k}{p}\n.maxntid 0X80", 256, Some(max)),
+        (".entry {k}{p}\n.maxntid 0x80U", 256, Some(max)),
+        (".entry {k}{p}\n.maxntid 0200", 256, Some(max)),
+        (".entry {k}{p}\n.maxntid 0b10000000", 256, Some(max)),
+        (".entry {k}{p}\n.maxntid 0B10000000U", 256, Some(max)),
+        (
+            ".entry {k}{p}\n.maxntid 0x1, 0200 , 1U",
+            256,
+            Some("each block has 256 threads, and the kernel's `.maxntid 1, 128, 1` takes 128 at most"),
+        ),
+        (
+            ".entry {k}{p}\n.reqntid 0x10, 020",
+            32,
+            Some("each block has 32 threads along x, and the kernel's `.reqntid 16, 16` takes 16 exactly"),
+        ),
+    ];
+    launched_over(&cuda, &cases)
+}
+
+/// The driver takes the last of two `.maxntid`, or of two `.reqntid`, as the one the kernel has.
+#[test]
+fn a_launch_is_refused_naming_the_last_directive_where_a_kernel_says_it_twice() -> Result {
+    let Some(cuda) = cuda() else { return Ok(()) };
+    let cases = [
+        (
+            ".entry {k}{p}\n.maxntid 128\n.maxntid 64",
+            100,
+            Some("each block has 100 threads, and the kernel's `.maxntid 64` takes 64 at most"),
+        ),
+        (".entry {k}{p}\n.maxntid 64\n.maxntid 128", 100, None),
+        (".entry {k}{p}\n.reqntid 128\n.reqntid 256", 256, None),
+        (
+            ".entry {k}{p}\n.reqntid 256\n.reqntid 128",
+            256,
+            Some("each block has 256 threads along x, and the kernel's `.reqntid 128` takes 128 exactly"),
+        ),
+    ];
+    launched_over(&cuda, &cases)
+}
+
+/// What the product of a `.maxntid`'s sizes rests on: the driver takes no size of 2^32 or more, nor a fourth size, nor
+/// a size of 0, so that the product of the sizes of a kernel it loads fits 128 bits. It also dies of `SIGFPE` on some
+/// sizes below 2^32, as `crates/ptx/src/tuning.rs` says: none is tried here.
+#[test]
+fn the_driver_loads_no_kernel_whose_sizes_have_a_product_past_128_bits() -> Result {
+    let Some(cuda) = cuda() else { return Ok(()) };
+    for directive in [
+        ".maxntid 4294967296",
+        ".reqntid 4294967296",
+        ".maxntid 18446744073709551616",
+        ".maxntid 1, 1, 1, 1",
+        ".reqntid 1, 1, 1, 1",
+        ".maxntid 0",
+        ".maxntid 128, 0",
+    ] {
+        let ptx = headed(&[&format!(".entry {{k}}{{p}}\n{directive}")]);
+        let e = Module::load(&cuda, &ptx, &["k0"], &[]).err().ok_or("load gave Ok")?;
+        assert_eq!(e.call, "cuModuleLoadDataEx", "{directive}");
+        assert!(e.message.starts_with("CUDA_ERROR_INVALID_PTX"), "{directive}: {e}");
+    }
     Ok(())
 }
 

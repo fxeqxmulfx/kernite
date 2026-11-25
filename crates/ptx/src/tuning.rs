@@ -13,8 +13,9 @@
 //! - `.maxntid` and `.reqntid` take 1 to 3 sizes, each 1 or more, at most 1024 along x and along y
 //!   and 64 along z, as a block has them, and 1024 threads in all. `ptxas` takes `.reqntid 32, 33`
 //!   and `.reqntid 1, 1, 65`, which no launch matches, and ignores a `.maxntid` past 1024 threads.
-//!   It dies of `SIGFPE` on `.maxntid 4294967295`, in ptxas 13.5 and in the driver's own compiler,
-//!   that of CUDA 13.5; kernite writes no size past 1024.
+//!   It dies of `SIGFPE` on a size of 4294967265 to 4294967295, which a whole number of warps takes
+//!   past 32 bits, in ptxas 13.5 and in the driver's own compiler, that of 620.70.10; kernite writes
+//!   no size past 1024.
 //! - A kernel has `.maxntid` or `.reqntid`, not both: `ptxas` refuses a module that has both.
 //! - `.minnctapersm` is 1 to 16, with `.maxntid` or `.reqntid`, and no more than 32 warps in all.
 //!   `ptxas` ignores it alone, and ignores a number of blocks, or of warps, that the GPU's SM does
