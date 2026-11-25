@@ -1,5 +1,6 @@
-//! What proves a kernel with no `unsafe` safe, as its instructions are written: each load and store reaches one whole
-//! element, inside its memory at its alignment, no two threads write one address, and none reads what another writes.
+//! What proves a kernel with no `unsafe` safe, as its instructions are written: each load and store reaches whole
+//! elements, one for each of its scalars, inside its memory at its alignment, no two threads write one address, and
+//! none reads what another writes.
 //!
 //! The proof reads what [`Numbers`] knows of the kernel's variables, the thread's and the launch's numbers and the
 //! addresses they make of a pointer parameter. What it cannot prove at once, because it is about a number the launch
@@ -158,25 +159,32 @@ impl Proof {
             return Err(here("writes through a `*const` pointer, memory lent to be read"));
         }
         let bytes = i128::from(i.reach);
-        if !(1..=target).contains(&bytes) {
-            let what = format!("reaches {bytes} bytes at once, more than the {target} of what its pointer is to");
-            return Err(here(&what));
-        }
-        // PTX takes a vector as one access for each of its scalars, so one of fewer bytes than the element reaches part
-        // of it, as a scalar of fewer bytes does: the host may store the whole element, by its atomics, while the
-        // kernel runs, and a race of two sizes is outside PTX's memory model.
+        // PTX takes a vector as one access for each of its scalars, and each scalar is one access, which must be one
+        // whole element: one of fewer bytes reaches part of an element and one of more reaches more than one, and the
+        // host may store each element whole, by its atomics, while the kernel runs, and a race of two sizes is outside
+        // PTX's memory model.
         let scalar = i128::from(i.bound.scalar().unwrap_or(i.reach));
         if scalar < target {
             let what = format!("reaches part of an element, {scalar} of the {target} bytes of what its pointer is to");
             return Err(here(&what));
         }
-        if a.0.values().any(|c| c % bytes != 0) {
+        if scalar > target {
+            let what =
+                format!("reaches {scalar} bytes by one access, more than the {target} of what its pointer is to");
+            return Err(here(&what));
+        }
+        if a.0.values().any(|c| c.checked_rem(bytes) != Some(0)) {
             let what = format!("reaches an address that is not a multiple of {bytes} bytes from its pointer");
             return Err(here(&what));
         }
         self.inside(n, pointer, target, &a, bytes).map_err(here)?;
         if writable {
             self.apart(n, pointer, &a, bytes, write).map_err(here)?;
+        }
+        // The memory of a pointer is at a multiple of the bytes of what it points to, as Rust lays it out, and no more:
+        // an access that moves more is at a multiple of them if the launch says the memory is.
+        if bytes > target {
+            n.align(pointer, i.reach);
         }
         Ok(())
     }

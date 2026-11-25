@@ -575,6 +575,28 @@ mod gpu {
         st.global.f32([at_y], yi);
     }
 
+    /// `y[i] = a * x[i]` for each `i < 4 * quads`, rounded once: a thread for each four floats, which it loads and
+    /// stores at once, `ld.global.v4.f32`. So `x` and `y` are each at a multiple of 16 bytes, which a launch checks
+    /// before the kernel runs, as it checks that they have the `4 * quads` floats.
+    pub extern "ptx-kernel" fn scale4(a: f32, x: *const f32, y: *mut f32, quads: u32) {
+        let i: u32;
+        global_index(i);
+        let past: pred;
+        setp.ge.u32(past, i, quads);
+        if past {
+            ret();
+        }
+        let (at_x, at_y): (u64, u64);
+        mad.wide.u32(at_x, i, 16, x);
+        mad.wide.u32(at_y, i, 16, y);
+        let v: [f32; 4];
+        ld.global.v4.f32((v[0], v[1], v[2], v[3]), [at_x]);
+        for j in 0..4 {
+            mul.rn.f32(v[j], v[j], a);
+        }
+        st.global.v4.f32([at_y], (v[0], v[1], v[2], v[3]));
+    }
+
     /// `sums[b]`, the sum of the `N` floats of `x` from `N b`: a block of `N` threads each,
     /// adding in a tree in the shared memory it declares, half as many threads each level.
     /// `N` is a power of two, compiled for 256 and for 1024, as many threads as a block has.
@@ -1174,6 +1196,24 @@ fn saxpy(cuda: &Cuda, kernels: &gpu::Kernels, a: f32, x: &[f32], y: &mut [f32]) 
     Ok(ys.read_into(y)?)
 }
 
+/// `y = a * x` on the GPU, four floats a thread, each rounded once; `x` and `y` must be as long as each other, and a
+/// whole number of fours, or it is an error.
+fn scale4(cuda: &Cuda, kernels: &gpu::Kernels, a: f32, x: &[f32], y: &mut [f32]) -> Run {
+    if x.len() != y.len() {
+        return Err("x and y differ in length".into());
+    }
+    if !x.len().is_multiple_of(4) {
+        return Err(format!("{} floats are no whole number of fours", x.len()).into());
+    }
+    let quads = count(x.len() / 4, "fours")?;
+    if quads == 0 {
+        return Ok(());
+    }
+    let (xs, mut ys) = (cuda.upload(x)?, cuda.alloc::<f32>(y.len())?);
+    kernels.scale4(Grid::new(quads.div_ceil(256), 256), a, &xs, &mut ys, quads)?;
+    Ok(ys.read_into(y)?)
+}
+
 /// The sum of each run of `N` floats of `x`, on the GPU, added in a tree; `x` must be a whole
 /// number of runs, or it is an error, and `N` a run `gpu::block_sums` is compiled for, 256 or 1024:
 /// another is a compile error.
@@ -1439,6 +1479,11 @@ fn main() -> Run {
             match saxpy(&cuda, &kernels, 2.0, &x, &mut y) {
                 Ok(()) => println!("saxpy on the {}: 2 * {} + 1 = {}", cuda.name(), x[999], y[999]),
                 Err(e) => println!("saxpy failed on the {}: {e}", cuda.name()),
+            }
+            let mut scaled = [0.0; 8];
+            match scale4(&cuda, &kernels, 0.5, &x[..8], &mut scaled) {
+                Ok(()) => println!("the first 8 of them halved, four floats at once: {scaled:?}"),
+                Err(e) => println!("scale4 failed: {e}"),
             }
             let ones: Vec<f32> = Vec::from_fn(1024, |i| i as f32);
             match block_sums::<256>(&cuda, &kernels, &ones)
@@ -2749,6 +2794,82 @@ mod tests {
             refused_unless("y.len() >= n", "each element it reaches of `y` is inside it", "`y.len()` is 7, `n` is 10");
         assert_eq!(got, Some(want), "a part of `y` with fewer than `n`");
         assert_eq!(bits(&ys.read()?), bits(&y), "no kernel ran");
+        Ok(())
+    }
+
+    /// `scale4` against `a * x`, which rounds once as `mul.rn.f32` does, on a buffer of no floats, of four, of eight
+    /// and of a million: each float of it scaled, though it moves four at once. On a machine with no GPU, skipped.
+    #[test]
+    fn scale4_is_a_product_bit_for_bit() -> Result {
+        let Some((cuda, kernels)) = cuda()? else { return Ok(()) };
+        for n in [0, 4, 8, 1_000_000] {
+            let x = floats(n, 5 * n as u32 + 1);
+            let mut y = vec![7.0; n];
+            super::scale4(&cuda, &kernels, -2.5, &x, &mut y)?;
+            let want: Vec<u32> = x.iter().map(|x| (-2.5 * x).to_bits()).collect();
+            assert_eq!(y.iter().map(|y| y.to_bits()).collect::<Vec<_>>(), want, "{n} floats");
+        }
+        let mut y = [0.0; 6];
+        let got = super::scale4(&cuda, &kernels, 1.0, &[1.0; 6], &mut y).err().map(|e| e.to_string());
+        assert_eq!(got.as_deref(), Some("6 floats are no whole number of fours"));
+        Ok(())
+    }
+
+    /// A launch of a kernel that moves four floats at once is checked for where its memory is, as for how long it is.
+    /// `scale4` over the floats of a buffer from the second on, which are 4 bytes past a multiple of 16, or over a
+    /// slice the host lends at 4 bytes past one, is an error that says so, with the address, and no kernel runs; over
+    /// those from the fifth on, 16 bytes on, it runs. `saxpy`, which moves one float at a time, runs over them all. On
+    /// a machine with no GPU, skipped; and with no pageable memory, the slice the host lends is left out.
+    #[test]
+    fn a_launch_of_four_floats_at_once_is_refused_for_memory_not_at_a_multiple_of_16_bytes() -> Result {
+        let Some((cuda, kernels)) = cuda()? else { return Ok(()) };
+        let refused = |at: u64, past: u64| {
+            format!(
+                "cuLaunchKernel: `scale4` is safe on this launch only if `x` is at a multiple of 16 bytes, so that \
+                 each load and store of `x` is at a multiple of the bytes it moves, and that does not hold: `x` is at \
+                 {at:#x}, {past} bytes past a multiple of 16"
+            )
+        };
+        let bits = |v: &[f32]| v.iter().map(|v| v.to_bits()).collect::<Vec<_>>();
+        let grid = Grid::new(1, 256);
+        let (x, y) = (floats(1004, 1), floats(1000, 2));
+        let xs = cuda.upload(&x)?;
+        let mut ys = cuda.upload(&y)?;
+        assert_eq!(xs.ptr().addr() % 256, 0, "a buffer is at a multiple of 256 bytes");
+        // From the second float, 1003 of them, which hold the 250 fours: 4 bytes past a multiple of 16.
+        let second = xs.part(1..).ok_or("a buffer of 1004 floats has a second")?;
+        let got = kernels.scale4(grid, 3.0, &second, &mut ys, 250).err().map(|e| e.to_string());
+        assert_eq!(got, Some(refused(xs.ptr().addr() + 4, 4)));
+        assert_eq!(bits(&ys.read()?), bits(&y), "no kernel ran");
+        // From the fifth, 16 bytes on: the fours are scaled.
+        let fifth = xs.part(4..).ok_or("a buffer of 1004 floats has a fifth")?;
+        kernels.scale4(grid, 3.0, &fifth, &mut ys, 250)?;
+        let want: Vec<f32> = x[4..].iter().map(|x| 3.0 * x).collect();
+        assert_eq!(bits(&ys.read()?), bits(&want));
+        // `saxpy` moves one float at a time: from the second float it runs, and no address is checked.
+        kernels.saxpy(grid, 1.5, &second, &mut ys, 250)?;
+        let want: Vec<f32> = x[1..251].iter().zip(&want).map(|(x, y)| 1.5f32.mul_add(*x, *y)).collect();
+        assert_eq!(bits(&ys.read()?[..250]), bits(&want));
+        // A slice the host lends, which is at the address of its first float.
+        let leaked: &'static mut [f32] = Vec::leak(floats(1008, 3));
+        let past = (0..4).find(|k| (leaked.as_ptr() as usize + 4 * k) % 16 == 4).ok_or("no float is 4 bytes past")?;
+        let host = &mut leaked[past..past + 1000];
+        let at = host.as_ptr() as u64;
+        let held = host.to_vec();
+        let lent = match cuda.lend(host) {
+            Ok(lent) => lent,
+            Err(e) => {
+                eprintln!("no pageable memory: the lent slice is skipped. {e}");
+                return Ok(());
+            }
+        };
+        let mut zeros = cuda.upload(&[0.0f32; 1000])?;
+        let got = kernels.scale4(grid, 3.0, &lent, &mut zeros, 250).err().map(|e| e.to_string());
+        assert_eq!(got, Some(refused(at, 4)));
+        assert_eq!(bits(&zeros.read()?), bits(&[0.0; 1000]), "no kernel ran");
+        kernels.saxpy(Grid::new(4, 256), 1.5, &lent, &mut zeros, 1000)?;
+        let want: Vec<f32> = held.iter().map(|x| 1.5f32.mul_add(*x, 0.0)).collect();
+        assert_eq!(bits(&zeros.read()?), bits(&want));
         Ok(())
     }
 
