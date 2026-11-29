@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "kernite"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "kernite-build",
  "kernite-compile",
@@ -16,33 +16,33 @@ dependencies = [
 
 [[package]]
 name = "kernite-build"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "kernite-lang",
 ]
 
 [[package]]
 name = "kernite-compile"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "kernite-core",
 ]
 
 [[package]]
 name = "kernite-core"
-version = "0.8.0"
+version = "0.8.1"
 
 [[package]]
 name = "kernite-cpu"
-version = "0.8.0"
+version = "0.8.1"
 
 [[package]]
 name = "kernite-cuda"
-version = "0.8.0"
+version = "0.8.1"
 
 [[package]]
 name = "kernite-graph"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "kernite-cpu",
  "kernite-cuda",
@@ -50,7 +50,7 @@ dependencies = [
 
 [[package]]
 name = "kernite-graph-engine"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "kernite-cpu",
  "kernite-cuda",
@@ -59,18 +59,18 @@ dependencies = [
 
 [[package]]
 name = "kernite-lang"
-version = "0.8.0"
+version = "0.8.1"
 
 [[package]]
 name = "kernite-macros"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "kernite",
 ]
 
 [[package]]
 name = "kernite-ptx"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "kernite-build",
  "kernite-compile",
@@ -80,7 +80,7 @@ dependencies = [
 
 [[package]]
 name = "kernite-x86"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "kernite-build",
  "kernite-compile",
@@ -90,7 +90,7 @@ dependencies = [
 
 [[package]]
 name = "matmul"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "kernite-cpu",
  "kernite-cuda",
@@ -99,7 +99,7 @@ dependencies = [
 
 [[package]]
 name = "microgpt"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "kernite-cuda",
  "kernite-macros",
@@ -107,7 +107,7 @@ dependencies = [
 
 [[package]]
 name = "my-app"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "kernite-cpu",
  "kernite-cuda",
@@ -117,7 +117,7 @@ dependencies = [
 
 [[package]]
 name = "readmes"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "kernite",
  "kernite-build",

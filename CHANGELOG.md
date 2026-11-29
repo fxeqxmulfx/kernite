@@ -7,6 +7,8 @@ release gives it its version.
 
 ## Unreleased
 
+## 0.8.1 (2026-11-29)
+
 - kernite-graph, a new crate, calls kernels as a graph: in one graph the calls of kernels at CPUs and GPUs, and the
   copies between them, each of which waits for those that write what it reaches, or reach what it writes, and for
   nothing else. kernite-macros' `calls!` writes the calls as calls of functions.
