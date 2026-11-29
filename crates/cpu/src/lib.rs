@@ -79,17 +79,20 @@
 //! assert_eq!(cpu::RUNS.read(), [1]);
 //! ```
 //!
-//! The crate depends on no other. kernite-x86 writes the kernels, which read a place as [`Place`]
-//! lays it out, and the macro writes the launchers, which call [`launch`] and, in each thread,
-//! the kernel, and the statics. The only `unsafe` here is in `affinity`, which reads and sets the
-//! CPUs a thread may run on through the C library, as Rust has no call for that, and in the one function of `Global`
-//! that reads its elements, which Rust does not check one at a time, for that takes it 0.3 seconds for each MiB of a
-//! static. Each block says why it holds. Calling the kernel is `unsafe` too, and the launcher does that.
+//! The crate depends on no other. kernite-x86 writes the kernels, which read a place as [`Place`] lays it out, and the
+//! macro writes the launchers, which call [`launch`] and, in each thread, the kernel, and the statics. The only
+//! `unsafe` here is in `affinity`, which reads and sets the CPUs a thread may run on through the C library, as Rust has
+//! no call for that, in `post`, which lends a kernel that borrows from its caller to threads that outlast it, as Rust
+//! has no type for that, and in the one function of `Global` that reads its elements, which Rust does not check one at
+//! a time, for that takes it 0.3 seconds for each MiB of a static. Each block says why it holds. Calling the kernel is
+//! `unsafe` too, and the launcher does that.
 
-// The module the crate's lints let have `unsafe` in it; `Global` has one function that does.
+// The modules the crate's lints let have `unsafe` in them; `Global` has one function that does.
 #[allow(unsafe_code)]
 mod affinity;
 mod global;
+#[allow(unsafe_code)]
+mod post;
 
 use affinity::Cpus;
 
@@ -97,21 +100,15 @@ use affinity::Cpus;
 pub use global::Stub;
 pub use global::{Align, Alignment, Element, Global};
 
-use std::any::Any;
 use std::cell::{Cell, RefCell};
 use std::fmt;
-use std::hint::spin_loop;
 use std::io;
 use std::num::NonZero;
 use std::panic::{self, AssertUnwindSafe};
-use std::sync::atomic::{
-    AtomicU64,
-    Ordering::{AcqRel, Acquire, Relaxed},
-};
-use std::sync::mpsc::{self, Receiver, RecvError, Sender, SyncSender, TryRecvError, TrySendError};
-use std::sync::{Arc, LazyLock, Mutex, PoisonError};
-use std::thread::{self, JoinHandle, Thread};
-use std::time::{Duration, Instant};
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::sync::{LazyLock, Mutex, PoisonError};
+use std::thread::{self, JoinHandle};
+use std::time::Duration;
 
 /// How many threads a kernel runs on, each all of it, at once, where they run: on any CPU the
 /// caller's thread may run on, as the system likes, or on the CPUs the caller gives; and how long
@@ -279,7 +276,31 @@ fn checked(on: &[usize], home: &Cpus) -> Result<(), Error> {
 pub const SPIN: Duration = Duration::from_micros(200);
 
 /// Runs `kernel` on each thread of `grid`, given its place there, and returns once all have
-/// ended, everything they wrote seen by the caller. The caller's thread is the first; the
+/// ended, everything they wrote seen by the caller. So the kernel may borrow what the caller has,
+/// as a thread of [`std::thread::scope`] may, and each thread has the kernel itself, not a copy:
+///
+/// ```
+/// use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+///
+/// let (xs, sum) = ([1, 2, 3, 4], AtomicU64::new(0));
+/// kernite_cpu::launch(kernite_cpu::Grid::new(2), |place| {
+///     // Thread 0 has the first half, and thread 1 the other.
+///     let half = xs.chunks(2).nth(place.thread() as usize).unwrap_or_default();
+///     sum.fetch_add(half.iter().sum(), Relaxed);
+/// })?;
+/// assert_eq!(sum.into_inner(), 10);
+/// # Ok::<(), kernite_cpu::Error>(())
+/// ```
+///
+/// rustc refuses a kernel that has what one thread alone may:
+///
+/// ```compile_fail,E0277
+/// let count = std::cell::Cell::new(0);
+/// kernite_cpu::launch(kernite_cpu::Grid::new(1), |_| count.set(1))?;
+/// # Ok::<(), kernite_cpu::Error>(())
+/// ```
+///
+/// The caller's thread is the first; the
 /// others are threads kept from the caller's launches before, and those the grid needs that
 /// none has started are started now, with the stack Rust gives a thread, 2 MB unless
 /// `RUST_MIN_STACK` says otherwise. Each is the same thread of the grid in every launch, and
@@ -308,31 +329,37 @@ pub const SPIN: Duration = Duration::from_micros(200);
 /// lasts as long as its grid said. So a launch that moves threads first ends the spin of each kept
 /// thread on a CPU a thread moves to, and of each the system places, which may spin on any,
 /// however long it was to last: it sleeps until a launch uses it, and the launch does not wait for
-/// the spin. So does a kept thread that takes a launch of blocks late, after this one has begun: it
-/// sleeps once it has let go of it, and does not spin for it. A launch that moves none ends no
-/// spin. A thread a placed launch starts sleeps until the launch has put it on its CPU, and waits
-/// for launches there spinning, so that none spins on the caller's CPU, where the caller has to run
-/// to start the next.
+/// the spin. A launch that moves none ends no spin. A thread that a launch starts sleeps until all
+/// are where the launch puts them, so that none spins on the caller's CPU, where the caller has to
+/// run to start the next.
 ///
 /// Launches from threads at once run at once, each on threads of its own. A thread of the grid
-/// that panics ends the launch, when all have, with that panic in the caller; the threads are
-/// kept as they are.
-pub fn launch(grid: Grid<'_>, kernel: impl Fn(&Place) + Send + Sync + 'static) -> Result<(), Error> {
-    on_team(grid, |others, threads, id| run_on(others, threads, id, grid.spin, kernel))
+/// that panics ends the launch, when all have, with that panic in the caller, the first thread's
+/// if more than one panic; the threads are kept as they are.
+pub fn launch(grid: Grid<'_>, kernel: impl Fn(&Place) + Sync) -> Result<(), Error> {
+    on_team(grid, &kernel, None)
 }
 
 /// Runs `kernel` once for each block from 0 to `blocks`, on the threads of `grid`, and returns
-/// once the last block has ended. Each thread, the caller's the first, takes the next block when
-/// it ends one, so a thread that is late holds nothing back: the system may have put it aside for
-/// another process, and the others take its blocks. A launch of one block or of none wakes no
-/// thread, and one of `n` wakes `n - 1` at most, and none that has four launches waiting that it
-/// has not taken: the others take its blocks too, and no launch queues for it for ever.
+/// once the last block has ended, everything they wrote seen by the caller. Each thread, the
+/// caller's the first, takes the next block when it ends one, so a thread that is late holds
+/// nothing back: the system may have put it aside for another process, and the others take its
+/// blocks. A launch of one block or of none wakes no thread, and one of `n` wakes `n - 1` at most.
+/// The launch takes itself back from the threads that have not come when no block is left: they
+/// have nothing of it, and the caller drops the kernel.
 ///
-/// A thread that comes to a launch with no block left runs none, and lets go of the kernel. It may
-/// be the last to hold it, so the kernel is dropped on the thread that lets go of it last, which
-/// may be after the launch has returned. A panic in that drop is no launch's: the panic hook
-/// prints it, as it prints that of a thread that no one joins, and the thread goes on to the next
-/// launch.
+/// The kernel may borrow what the caller has, as a kernel of [`launch`] may:
+///
+/// ```
+/// use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+///
+/// let (xs, sum) = ([1, 2, 3, 4, 5], AtomicU64::new(0));
+/// kernite_cpu::launch_blocks(kernite_cpu::Grid::new(1), 5, |block| {
+///     sum.fetch_add(xs.get(block as usize).copied().unwrap_or_default(), Relaxed);
+/// })?;
+/// assert_eq!(sum.into_inner(), 15);
+/// # Ok::<(), kernite_cpu::Error>(())
+/// ```
 ///
 /// No block waits for another: the kernel is given the index of its block, and no [`Place`], whose
 /// barrier a `grid.sync()` waits at, and a block that waits for one taken later waits for ever, if
@@ -356,36 +383,47 @@ pub fn launch(grid: Grid<'_>, kernel: impl Fn(&Place) + Send + Sync + 'static) -
 /// The grid is as [`launch`] says: the same errors, in the same words, and no block runs when
 /// there is one. The kept threads, their CPUs and their spin are as [`launch`] leaves them, and a
 /// launch of blocks and a launch of threads each can follow the other on the same kept threads. A
-/// launch has `u64::MAX / 2` blocks at most, and says so if it has more.
-pub fn launch_blocks(grid: Grid<'_>, blocks: u64, kernel: impl Fn(u64) + Send + Sync + 'static) -> Result<(), Error> {
+/// thread that the launch wakes and takes itself back from waits for the next launch anew, spinning
+/// as after the last it ran. A launch has `u64::MAX / 2` blocks at most, and says so if it has more.
+pub fn launch_blocks(grid: Grid<'_>, blocks: u64, kernel: impl Fn(u64) + Sync) -> Result<(), Error> {
     if blocks > MOST_BLOCKS {
         let message = format!("a launch has {MOST_BLOCKS} blocks at most, and this has {blocks}");
         return Err(Error { message });
     }
-    on_team(grid, |others, threads, id| run_blocks(others, threads, id, grid.spin, blocks, kernel))
+    // The next block to take, which each try counts, and a thread that finds none tries no more:
+    // it is `blocks` or more when no block is left. And the first panic of a block.
+    let (next, panicked) = (AtomicU64::new(0), Mutex::new(None));
+    let take = |_: &Place| {
+        loop {
+            let block = next.fetch_add(1, Relaxed);
+            if block >= blocks {
+                return;
+            }
+            if let Err(payload) = panic::catch_unwind(AssertUnwindSafe(|| kernel(block))) {
+                panicked.lock().unwrap_or_else(PoisonError::into_inner).get_or_insert(payload);
+                next.fetch_max(blocks, Relaxed);
+            }
+        }
+    };
+    // The caller takes a block too.
+    let others = usize::try_from(blocks.saturating_sub(1)).unwrap_or(usize::MAX);
+    on_team(grid, &take, Some(others))?;
+    match panicked.into_inner().unwrap_or_else(PoisonError::into_inner) {
+        None => Ok(()),
+        Some(payload) => panic::resume_unwind(payload),
+    }
 }
-
-/// How many launches wait in a kept thread's queue at most. A queue that holds any number takes a block of memory for
-/// each 31 launches sent, and the queues of all the threads do so on the same launch. So the slowest launch of blocks
-/// in a hundred, on twelve threads, costs 7.5 to 7.9 microseconds with such a queue, and 1.5 to 2.6 with one that holds
-/// this many, which takes none. But this queue makes each launch of threads dearer: one of twelve threads by 0.2 to 0.4
-/// microseconds.
-const QUEUE: usize = 4;
 
 /// How many blocks a launch has at most: half of what a count holds, so that the count of the tries to
 /// take a block has room for the last try of each thread, which finds none.
 const MOST_BLOCKS: u64 = u64::MAX / 2;
 
-/// Puts the grid's threads where it says, starts those it needs that none has, and runs `run` on
-/// the kept threads, the grid's others, how many threads the grid has, and the number of the
-/// launch, which counts the launches that the caller's thread has made, a launch of blocks as one
-/// of threads: it says how they ended, or that a thread is gone. A launch gives its caller
-/// nothing, or the panic of a thread, which it passes on. A team that has a thread gone is no
-/// more: the next launch starts another.
-fn on_team(
-    grid: Grid<'_>,
-    run: impl FnOnce(&[Worker], usize, u64) -> Result<thread::Result<()>, Error>,
-) -> Result<(), Error> {
+/// Puts the grid's threads where it says, starts those it needs that none has, and runs `kernel` on
+/// each, given its place, the caller's the first. A thread of the grid that is gone, which no panic
+/// of a kernel's makes it, is an error, and a team that has one is no more: the next launch starts
+/// another. If `others` says a number, the launch is left for so many of the kept threads at most,
+/// and it takes itself back from those that have not come when the caller's has run the kernel.
+fn on_team(grid: Grid<'_>, kernel: &(dyn Fn(&Place) + Sync), others: Option<usize>) -> Result<(), Error> {
     let most = most()?;
     let threads = grid.threads;
     if threads == 0 {
@@ -405,159 +443,20 @@ fn on_team(
         Some(on) => put_on(&mut team, caller, on, id),
         None => put_anywhere(&mut team, caller, threads - 1),
     });
+    let barrier = Barrier::default();
+    let launch = post::Launch { kernel, threads: threads as u64, barrier: &barrier, spin: grid.spin };
     let ran = ready.and_then(|()| {
-        let others = team.get(..threads - 1).ok_or_else(|| gone(()));
-        others.and_then(|others| run(others, threads, id)).inspect_err(|_| team.clear())
+        if team.iter().take(threads - 1).any(|worker| worker.thread.is_finished()) {
+            team.clear();
+            return Err(Error { message: "a thread of the grid ended before its launch did".into() });
+        }
+        let most = others.unwrap_or(threads).min(threads - 1);
+        Ok(post::run(team.get_mut(..most).unwrap_or_default(), id, launch, others.is_some()))
     });
     KEPT.set(team);
     match ran? {
         Ok(()) => Ok(()),
         Err(payload) => panic::resume_unwind(payload),
-    }
-}
-
-/// Runs `kernel` as thread 0 on the caller's thread, and as the others on `others`, and says how
-/// they ended once all have; or that a thread of the grid is gone.
-fn run_on(
-    others: &[Worker],
-    threads: usize,
-    id: u64,
-    spin: Duration,
-    kernel: impl Fn(&Place) + Send + Sync + 'static,
-) -> Result<thread::Result<()>, Error> {
-    let launch: Arc<Launch> =
-        Arc::new(Launch { id, threads: threads as u64, spin, answers: true, barrier: Barrier::default(), kernel });
-    for worker in others {
-        worker.jobs.send(Some(Arc::clone(&launch))).map_err(gone)?;
-    }
-    let mut ended = launch.run(0);
-    for worker in others {
-        ended = ended.and(wait(&worker.done, spin, || false).map_err(gone)?);
-    }
-    Ok(ended)
-}
-
-/// Runs `kernel` for each of `blocks` on the caller's thread and on those of `others` that take
-/// it, and says how they ended once the last block has: nothing, or the first panic of a block;
-/// or that a thread of the grid is gone. It wakes a thread for each block but the caller's, at
-/// most, and none whose queue is full. None says how it ended, as the caller waits for the
-/// blocks, and not for them.
-fn run_blocks(
-    others: &[Worker],
-    threads: usize,
-    id: u64,
-    spin: Duration,
-    blocks: u64,
-    kernel: impl Fn(u64) + Send + Sync + 'static,
-) -> Result<thread::Result<()>, Error> {
-    let shared = Arc::new(Blocks {
-        blocks,
-        next: AtomicU64::new(0),
-        ended: AtomicU64::new(0),
-        panicked: Mutex::new(None),
-        caller: thread::current(),
-        kernel,
-    });
-    let taker = Arc::clone(&shared);
-    let launch: Arc<Launch> = Arc::new(Launch {
-        id,
-        threads: threads as u64,
-        spin,
-        answers: false,
-        barrier: Barrier::default(),
-        kernel: move |_: &Place| taker.take(),
-    });
-    let mut wake = usize::try_from(blocks.saturating_sub(1)).unwrap_or(usize::MAX);
-    for worker in others {
-        if wake == 0 {
-            break;
-        }
-        match worker.jobs.try_send(Some(Arc::clone(&launch))) {
-            Ok(()) => wake -= 1,
-            Err(TrySendError::Full(_)) => {}
-            Err(TrySendError::Disconnected(_)) => return Err(gone(())),
-        }
-    }
-    shared.take();
-    let began = Instant::now();
-    while shared.ended.load(Acquire) < blocks && began.elapsed() < spin {
-        spin_loop();
-    }
-    // A wake that is not the last block's, which `park` may give, finds the blocks not ended.
-    while shared.ended.load(Acquire) < blocks {
-        thread::park();
-    }
-    let panicked = shared.panicked.lock().unwrap_or_else(PoisonError::into_inner).take();
-    Ok(panicked.map_or(Ok(()), Err))
-}
-
-/// What the threads of a launch of blocks share: the kernel, and which blocks are taken and have
-/// ended.
-struct Blocks<K> {
-    blocks: u64,
-    /// The next block to take, which each try counts, and a thread that finds none tries no more:
-    /// it is `blocks` or more when no block is left.
-    next: AtomicU64,
-    /// How many blocks have ended, or never will be taken, because one panicked.
-    ended: AtomicU64,
-    /// The first panic of a block.
-    panicked: Mutex<Option<Box<dyn Any + Send>>>,
-    /// The caller's thread, which waits for the last block.
-    caller: Thread,
-    kernel: K,
-}
-
-impl<K: Fn(u64)> Blocks<K> {
-    /// Takes the next block and runs it, until none is left. The thread that ends the last block
-    /// wakes the caller. A block that panics keeps its panic if it is the first, and no block is
-    /// taken after it: the blocks not taken count as ended, once.
-    fn take(&self) {
-        loop {
-            let block = self.next.fetch_add(1, Relaxed);
-            if block >= self.blocks {
-                return;
-            }
-            let mut ended = 1;
-            if let Err(payload) = panic::catch_unwind(AssertUnwindSafe(|| (self.kernel)(block))) {
-                self.panicked.lock().unwrap_or_else(PoisonError::into_inner).get_or_insert(payload);
-                // The tries so far took a block each, but those that found none. The blocks left, which no
-                // thread will take, count as ended: by this thread alone, as it is the first to say none is left.
-                ended += self.blocks.saturating_sub(self.next.fetch_max(self.blocks, Relaxed));
-            }
-            if self.ended.fetch_add(ended, AcqRel) + ended == self.blocks {
-                self.caller.unpark();
-            }
-        }
-    }
-}
-
-/// What a launch says if a thread of its grid has ended, which a panic in the kernel does not
-/// make it do: the thread catches that.
-fn gone<E>(_: E) -> Error {
-    Error { message: "a thread of the grid ended before its launch did".into() }
-}
-
-/// What every thread of a launch shares: the kernel, and what its places hold.
-struct Launch<K: ?Sized = dyn Fn(&Place) + Send + Sync> {
-    /// Which launch of the caller's thread this is, counted from 1, a launch of blocks as one of threads: a kept
-    /// thread that takes it spins after it only if no launch with a later number has told the thread to rest.
-    id: u64,
-    threads: u64,
-    /// How long a kept thread waits spinning for the next launch after this one.
-    spin: Duration,
-    /// Whether each kept thread says how it ended, for the caller to wait for it: a launch waits for every thread, and
-    /// a launch of blocks for its blocks.
-    answers: bool,
-    barrier: Barrier,
-    /// The last field, for a launch of any kernel to be one of `dyn Fn`.
-    kernel: K,
-}
-
-impl Launch {
-    /// Runs the kernel as thread `t`, and says how it ended.
-    fn run(&self, t: u64) -> thread::Result<()> {
-        let place = Place { thread: t, threads: self.threads, barrier: &self.barrier };
-        panic::catch_unwind(AssertUnwindSafe(|| (self.kernel)(&place)))
     }
 }
 
@@ -581,6 +480,11 @@ fn put_on(team: &mut Vec<Worker>, caller: &mut Option<Placed>, on: &[usize], id:
     match caller {
         Some(placed) => {
             let same = placed.on == on;
+            let mut kept = team.iter().map(|worker| worker.at);
+            if same && others.iter().all(|&cpu| kept.next() == Some(Some(cpu))) {
+                // Each thread is where the grid puts it.
+                return Ok(());
+            }
             if !same {
                 checked(on, &placed.home)?;
             }
@@ -609,9 +513,8 @@ fn put_on(team: &mut Vec<Worker>, caller: &mut Option<Placed>, on: &[usize], id:
 /// Before any thread moves, ends the spin of each kept thread that a thread would wait for on its new CPU: those on a
 /// CPU a thread moves to, and those the system places, which may spin on any. A thread that may run on one CPU alone
 /// cannot run while another spins there, and a spin that no launch ends lasts as long as its grid said. A launch that
-/// moves no thread ends no spin. `here` is the CPU the caller's thread is on, if a launch placed it. It stores the
-/// launch's number, `id`, for each of them, so that a thread that takes late a launch handed to it before this one
-/// rests after that one too.
+/// moves no thread ends no spin. `here` is the CPU the caller's thread is on, if a launch placed it, and `id` the
+/// number of the launch.
 fn rest(team: &[Worker], here: Option<usize>, on: &[usize], id: u64) {
     let now = |t: usize| if t == 0 { here } else { team.get(t - 1).and_then(|worker| worker.at) };
     // The CPUs threads move to, in a set made once a thread moves, for the work to take time as the
@@ -624,7 +527,7 @@ fn rest(team: &[Worker], here: Option<usize>, on: &[usize], id: u64) {
     }
     if let Some(to) = to {
         for worker in team.iter().filter(|worker| worker.at.is_none_or(|cpu| to.contains(cpu))) {
-            worker.rest.store(id, Relaxed);
+            worker.post.rest(id);
         }
     }
 }
@@ -665,9 +568,8 @@ fn move_caller(cpu: usize) -> Result<(), Error> {
 
 /// Starts the kept threads that none has, for `workers` to be kept. A thread starts on the CPUs of
 /// its creator: the one CPU the caller's thread is on, if the grid is placed, as `on` says. It
-/// sleeps there, and only when the launch has put it on its CPU is it told to wait for launches,
-/// spinning, before the next starts: none spins on the caller's CPU, where the caller has to run
-/// to start the next.
+/// sleeps until a launch is left for it, which is when all are where the grid puts them: none spins
+/// on the caller's CPU, where the caller has to run to start the next.
 fn start(team: &mut Vec<Worker>, workers: usize, on: Option<&[usize]>) -> Result<(), Error> {
     while team.len() < workers {
         let t = team.len() + 1;
@@ -675,29 +577,27 @@ fn start(team: &mut Vec<Worker>, workers: usize, on: Option<&[usize]>) -> Result
         let mut worker = started.map_err(|e| Error { message: format!("a thread of the grid did not start: {e}") })?;
         if let Some(&cpu) = on.and_then(|on| on.get(t)) {
             worker.go_to(cpu)?;
-            worker.jobs.send(None).map_err(gone)?;
         }
         team.push(worker);
     }
     Ok(())
 }
 
-/// A thread kept for launches, and the two ends it is spoken to by: the launches to run its
-/// place in, and how each ended.
+/// A thread kept for launches.
 struct Worker {
-    /// A launch to run, or `None` to say that the thread is on its CPU, for it to wait spinning.
-    jobs: SyncSender<Option<Arc<Launch>>>,
-    done: Receiver<thread::Result<()>>,
+    /// Where launches are left for it.
+    post: post::Callers,
     /// The thread, whose CPUs [`Worker::go_to`] and [`Worker::free`] set.
     thread: JoinHandle<()>,
     /// The CPU the thread is placed on; none if it runs on any the caller's thread may.
     at: Option<usize>,
-    /// The number of the last launch that told the thread to stop spinning, which its spin reads. A launch that moves a
-    /// thread stores its number here for each thread on a CPU a thread moves to, and for each the system places. A
-    /// thread spins after a launch only if no launch with a later number has told it to stop, so after a launch that it
-    /// takes late, handed to it before the launch that moved a thread, it rests as well. A thread asleep is not woken
-    /// by it.
-    rest: Arc<AtomicU64>,
+}
+
+impl Drop for Worker {
+    fn drop(&mut self) {
+        self.post.end();
+        self.thread.thread().unpark();
+    }
 }
 
 impl Worker {
@@ -705,14 +605,10 @@ impl Worker {
     /// dropped. It is named by its place, `grid thread 3`, as a profiler or a debugger lists it. It starts on the CPUs
     /// of the caller's thread, which are the one CPU `at`, or any it may run on if there is none.
     fn start(t: u64, at: Option<usize>) -> io::Result<Worker> {
-        let (jobs, inbox) = mpsc::sync_channel::<Option<Arc<Launch>>>(QUEUE);
-        let (outbox, done) = mpsc::channel();
-        let rest = Arc::new(AtomicU64::new(0));
-        let resting = Arc::clone(&rest);
+        let (post, kept) = post::post();
         let name = format!("grid thread {t}");
-        let thread =
-            thread::Builder::new().name(name).spawn(move || serve(t, &inbox, &outbox, &resting, at.is_some()))?;
-        Ok(Worker { jobs, done, thread, at, rest })
+        let thread = thread::Builder::new().name(name).spawn(move || serve(t, kept))?;
+        Ok(Worker { post, thread, at })
     }
 
     /// Puts the thread on `cpu`, if it is not there already.
@@ -749,52 +645,11 @@ thread_local! {
     static LAUNCHES: Cell<u64> = const { Cell::new(0) };
 }
 
-/// What a kept thread does as thread `t`, until its `Worker` is dropped: takes each launch it is sent, in order, runs
-/// it, and says how it ended if the launch is of threads, which the caller waits for. A thread that is `placed` has
-/// been started on the one CPU of the caller's, where it must not spin: it sleeps until it is sent `None`. Until it has
-/// taken a launch it waits for one spinning for [`SPIN`], and after each for as long as that launch's grid says, unless
-/// a launch with a later number than the one it took has told it to rest, as `rest` says.
-///
-/// The thread may be the last to hold a launch of blocks, and then drops its kernel. A panic in that drop ends nothing:
-/// the hook prints it, as it prints that of a thread that no one joins, and the thread goes on to the next launch.
-fn serve(
-    t: u64,
-    inbox: &Receiver<Option<Arc<Launch>>>,
-    outbox: &Sender<thread::Result<()>>,
-    rest: &AtomicU64,
-    placed: bool,
-) {
-    let (mut spin, mut taken) = (SPIN, 0);
-    let spinning = |spin, taken| wait(inbox, spin, || rest.load(Relaxed) > taken);
-    let mut next = if placed { inbox.recv() } else { spinning(spin, taken) };
-    while let Ok(sent) = next {
-        if let Some(launch) = sent {
-            // A launch uses the thread, so it spins again after, for as long as the launch says.
-            (spin, taken) = (launch.spin, launch.id);
-            let ended = launch.run(t);
-            let answers = launch.answers;
-            // The launch ends when every thread has said, so this one lets go of it first.
-            let _ = panic::catch_unwind(AssertUnwindSafe(|| drop(launch)));
-            if answers {
-                let _ = outbox.send(ended);
-            }
-        }
-        next = spinning(spin, taken);
+/// What a kept thread does as thread `t`, until its `Worker` is dropped: runs its part of each launch left at its post.
+fn serve(t: u64, mut post: post::Kept) {
+    while post.wait() {
+        post.run(t);
     }
-}
-
-/// The next message from `from`, waited for by spinning for `spin`, or until `rest` says to stop,
-/// then asleep.
-fn wait<T>(from: &Receiver<T>, spin: Duration, rest: impl Fn() -> bool) -> Result<T, RecvError> {
-    let start = Instant::now();
-    while start.elapsed() < spin && !rest() {
-        match from.try_recv() {
-            Err(TryRecvError::Empty) => spin_loop(),
-            Ok(message) => return Ok(message),
-            Err(TryRecvError::Disconnected) => return Err(RecvError),
-        }
-    }
-    from.recv()
 }
 
 /// What the tests of how a grid's threads wait share, those in `tests/` and the crate's own.
@@ -808,16 +663,16 @@ mod tests {
     use std::mem::{align_of, offset_of, size_of};
     use std::panic;
     use std::path::PathBuf;
-    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::AcqRel, Ordering::Acquire, Ordering::Relaxed};
+    use std::sync::atomic::{
+        AtomicBool, AtomicU64, AtomicUsize,
+        Ordering::{Acquire, Relaxed, Release},
+    };
     use std::sync::{Arc, Mutex, PoisonError, mpsc};
     use std::thread;
     use std::time::Duration;
 
-    use super::{
-        Barrier, Cpus, Grid, Launch, Place, QUEUE, Worker, checked, cpus, launch, launch_blocks, most, put_on, rest,
-        serve,
-    };
-    use crate::waits::{HANG, Result, asleep, me, stops, until};
+    use super::{Barrier, Cpus, Grid, Place, Worker, checked, cpus, launch, launch_blocks, most, post, put_on, rest};
+    use crate::waits::{HANG, Result, asleep, me, until};
 
     #[test]
     fn each_thread_runs_the_kernel_once_given_its_place() -> Result {
@@ -958,12 +813,101 @@ mod tests {
         Ok(())
     }
 
+    /// Where more than one thread panics, the panic is that of the first of them in the grid, whichever panicked first:
+    /// thread 1 panics once thread 2 is about to.
+    #[test]
+    fn a_launch_whose_threads_panic_ends_with_the_panic_of_the_first_of_them() -> Result {
+        if most()? < 3 {
+            eprintln!("the process runs fewer than 3 threads at once: skipped");
+            return Ok(());
+        }
+        let second = AtomicBool::new(false);
+        let launched = panic::catch_unwind(panic::AssertUnwindSafe(|| {
+            launch(Grid::new(3), |place| match place.thread() {
+                0 => {}
+                1 => {
+                    let waited = until("thread 2 about to panic", || Ok(second.load(Acquire)));
+                    panic::resume_unwind(Box::new(waited.map_err(|e| e.to_string())));
+                }
+                _ => {
+                    second.store(true, Release);
+                    panic::resume_unwind(Box::new("thread 2 panics"));
+                }
+            })
+        }));
+        let payload = launched.err().ok_or("launched gave Ok")?;
+        assert_eq!(payload.downcast_ref::<Result<(), String>>(), Some(&Ok(())));
+        Ok(())
+    }
+
+    /// A kernel borrows from its caller: what it captures need be there for the launch alone. Each thread reads what
+    /// the caller has, and writes an element of its own, and the caller has both to itself once the launch has
+    /// returned.
+    #[test]
+    fn a_kernel_borrows_from_its_caller() -> Result {
+        for threads in 1..=most()?.min(4) {
+            let mut seen: Vec<AtomicU64> = (0..threads).map(|_| AtomicU64::new(0)).collect();
+            for round in 1..=100 {
+                let ten = String::from("ten bytes.");
+                launch(Grid::new(threads), |place| {
+                    if let Some(seen) = seen.get(place.thread() as usize) {
+                        seen.store(round * ten.len() as u64 + place.thread(), Relaxed);
+                    }
+                })?;
+                drop(ten);
+                let seen: Vec<u64> = seen.iter_mut().map(|seen| *seen.get_mut()).collect();
+                assert_eq!(seen, (0..threads as u64).map(|t| 10 * round + t).collect::<Vec<_>>());
+            }
+        }
+        Ok(())
+    }
+
+    /// The caller waits for the others where its own part panics too, as they may still be in what the kernel borrows:
+    /// the other thread goes on until the caller sleeps, as it waits, and the panic comes once it has ended.
+    #[test]
+    fn a_launch_whose_caller_panics_ends_once_the_other_threads_have() -> Result {
+        if most()? < 2 {
+            eprintln!("the process runs one thread at once: skipped");
+            return Ok(());
+        }
+        let (caller, waited) = (me()?, Mutex::new(None));
+        let launched = panic::catch_unwind(panic::AssertUnwindSafe(|| {
+            launch(Grid::new(2), |place| {
+                if place.thread() == 0 {
+                    panic::resume_unwind(Box::new("the caller panics"));
+                }
+                let slept = until("the caller asleep", || asleep(&caller));
+                *waited.lock().unwrap_or_else(PoisonError::into_inner) = Some(slept.map_err(|e| e.to_string()));
+            })
+        }));
+        let payload = launched.err().ok_or("launched gave Ok")?;
+        assert_eq!(payload.downcast_ref::<&str>(), Some(&"the caller panics"));
+        assert_eq!(waited.into_inner().unwrap_or_else(PoisonError::into_inner), Some(Ok(())));
+        Ok(())
+    }
+
+    /// A launch that comes as a thread goes to sleep wakes it: the threads of these launches, which follow each other
+    /// at once, do not spin, so each goes to sleep as the next launch comes, and the caller does as they end.
+    #[test]
+    fn a_launch_that_comes_as_a_thread_goes_to_sleep_wakes_it() -> Result {
+        let threads = most()?.min(3);
+        within("a launch waited for a thread that slept", move || {
+            let ran = AtomicU64::new(0);
+            for _ in 0..10_000 {
+                launch(Grid::new(threads).spin(Duration::ZERO), |_| _ = ran.fetch_add(1, Relaxed))?;
+            }
+            assert_eq!(ran.into_inner(), 10_000 * threads as u64);
+            Ok(())
+        })
+    }
+
     /// A launch of the placement the launch before it gave checks nothing again, and a launch of
     /// another checks it, and notes it when it passes. The first launch notes its placement, and a
     /// next that differs moves the threads, and notes that. Then the CPUs the caller's thread could
     /// run on are made ones that no placement fits, which a check would refuse: the placement noted
     /// is not checked again, so it passes, and any other is, so it fails and leaves the note as it
-    /// was.
+    /// was. A launch of the placement noted still puts each thread there that is not, as one that the
+    /// launch before could not move, or could not start.
     #[test]
     fn a_launch_of_the_placement_the_launch_before_gave_checks_nothing_again() -> Result {
         let all = cpus()?;
@@ -985,7 +929,14 @@ mod tests {
             first[0]
         );
         assert_eq!(put_on(&mut team, &mut caller, &first, 4).err().ok_or("put_on gave Ok")?.message, message);
-        assert_eq!(caller.ok_or("caller gave None")?.on, second);
+        assert_eq!(caller.as_ref().ok_or("as_ref gave None")?.on, second);
+        let at = |team: &[Worker]| team.iter().map(|worker| worker.at).collect::<Vec<_>>();
+        team[0].go_to(second[0])?;
+        put_on(&mut team, &mut caller, &second, 5)?;
+        assert_eq!(at(&team), [Some(second[1])], "where a thread is that was elsewhere");
+        team.clear();
+        put_on(&mut team, &mut caller, &second, 6)?;
+        assert_eq!(at(&team), [Some(second[1])], "where a thread is that was not there");
         Ok(())
     }
 
@@ -1027,83 +978,76 @@ mod tests {
             .find(|task| fs::read_to_string(task.join("comm")).is_ok_and(|comm| comm.trim_end() == name))
     }
 
-    /// A thread started where the caller's thread is on one CPU sleeps until it is told that it is on its CPU, so that
-    /// it never spins where the caller has to run. Told, it waits for launches there, spinning, and then sleeps again:
-    /// Linux counts one more stop to wait, and says it sleeps, which a spin without end never would. The thread is the
-    /// seventieth of a grid, which no other test of this file starts.
+    /// A thread that is started sleeps until a launch is left for it, so that it never spins on the CPU where it
+    /// started, the caller's, which has to run there to start the next: where the launch does not come, it stays
+    /// asleep. The thread is the seventieth of a grid, which no other test of this file starts, and the launch that
+    /// comes is of two.
     #[test]
-    fn a_thread_started_for_a_placed_grid_sleeps_until_it_is_told_and_after_its_spin() -> Result {
-        let worker = Worker::start(70, Some(0))?;
-        let name = "grid thread 70";
-        let mut task = None;
-        until(&format!("{name} asleep"), || {
-            task = task_named(name);
-            task.as_deref().map_or(Ok(false), asleep)
-        })?;
-        let task = task.ok_or("task_named gave None")?;
-        let before = stops(&task)?;
-        worker.jobs.send(None)?;
-        until(&format!("{name} asleep again, once told"), || Ok(stops(&task)? > before && asleep(&task)?))
-    }
-
-    /// A kept thread placed on `at`, as `rest` reads one: its CPU and its flag. A `Worker` holds
-    /// the handle of a thread, so this one has a thread, which ends at once; nothing speaks to it.
-    fn placed(at: usize) -> Worker {
-        let (jobs, _) = mpsc::sync_channel(QUEUE);
-        let (_, done) = mpsc::channel();
-        Worker { jobs, done, thread: thread::spawn(|| {}), at: Some(at), rest: Arc::new(AtomicU64::new(0)) }
-    }
-
-    /// A thread of the team that is gone, which a panic in the kernel does not make a thread, ends the launch
-    /// as an error, before any thread runs the kernel; and the team is no more, so the launch after starts
-    /// one, and runs.
-    #[test]
-    fn a_thread_that_is_gone_ends_the_launch_in_an_error_and_the_next_launch_starts_afresh() -> Result {
+    fn a_thread_that_is_started_sleeps_until_a_launch_is_left_for_it() -> Result {
         if most()? < 2 {
             eprintln!("the process runs one thread at once: skipped");
             return Ok(());
         }
-        let (jobs, _) = mpsc::sync_channel(QUEUE);
-        let (_, done) = mpsc::channel();
-        let gone = Worker { jobs, done, thread: thread::spawn(|| {}), at: None, rest: Arc::new(AtomicU64::new(0)) };
-        super::KEPT.set(vec![gone]);
-        let ran = Arc::new(AtomicU64::new(0));
-        let into = Arc::clone(&ran);
-        let refused = launch(Grid::new(2), move |_| {
-            into.fetch_add(1, Relaxed);
-        });
-        let refused = refused.err().ok_or("launch gave Ok")?;
+        let worker = Worker::start(70, None)?;
+        let name = "grid thread 70";
+        until(&format!("{name} asleep"), || task_named(name).as_deref().map_or(Ok(false), asleep))?;
+        super::KEPT.set(vec![worker]);
+        let (ran, places) = (AtomicU64::new(0), Mutex::new(vec![]));
+        launch(Grid::new(2), |place| {
+            ran.fetch_add(1, Relaxed);
+            places.lock().unwrap_or_else(PoisonError::into_inner).push(place.thread());
+        })?;
+        let mut places = places.into_inner().unwrap_or_else(PoisonError::into_inner);
+        places.sort();
+        assert_eq!((ran.into_inner(), places), (2, vec![0, 70]));
+        Ok(())
+    }
+
+    /// A kept thread placed on `at`, as `rest` reads one, of which the thread's half of the post is the test's: the
+    /// system does not run it, and it takes no launch but what the test has it run. A `Worker` holds the handle of a
+    /// thread, so this one has a thread, which waits until the sender that this gives is dropped, and ends.
+    fn fake(at: Option<usize>) -> (Worker, (post::Kept, mpsc::Sender<()>)) {
+        let (post, kept) = post::post();
+        let (alive, until) = mpsc::channel::<()>();
+        (Worker { post, thread: thread::spawn(move || _ = until.recv()), at }, (kept, alive))
+    }
+
+    /// Such kept threads, that the system places.
+    fn fakes(threads: usize) -> (Vec<Worker>, Vec<(post::Kept, mpsc::Sender<()>)>) {
+        (0..threads).map(|_| fake(None)).unzip()
+    }
+
+    /// Runs `launch`, of 2 threads or of 2 blocks, of a team of one thread that is gone, which a panic in the kernel
+    /// does not make a thread: it is an error, and no thread runs the kernel, which `launch` is given a count for. And
+    /// the team is no more, so the launch after starts one, and runs the kernel twice. A launch that the thread is not
+    /// in, on the caller's alone, runs before all that.
+    fn gone(launch: impl Fn(&AtomicU64) -> Result<(), super::Error>) -> Result {
+        if most()? < 2 {
+            eprintln!("the process runs one thread at once: skipped");
+            return Ok(());
+        }
+        let (team, held) = fakes(1);
+        drop(held);
+        until("a thread gone", || Ok(team.iter().all(|worker| worker.thread.is_finished())))?;
+        super::KEPT.set(team);
+        let ran = AtomicU64::new(0);
+        super::launch(Grid::new(1), |_| ())?;
+        let refused = launch(&ran).err().ok_or("launch gave Ok")?;
         assert_eq!(refused.message, "a thread of the grid ended before its launch did");
         assert_eq!(ran.load(Relaxed), 0);
-        let into = Arc::clone(&ran);
-        launch(Grid::new(2), move |_| {
-            into.fetch_add(1, Relaxed);
-        })?;
+        launch(&ran)?;
         assert_eq!(ran.load(Relaxed), 2);
         Ok(())
     }
 
-    /// The end of its channel that a kept thread takes its launches from.
-    type Inbox = mpsc::Receiver<Option<Arc<Launch>>>;
-
-    /// What a test holds of a kept thread it made by hand: the end of its channel the launches come out of, and the
-    /// end its answers would go into, which stays open, as the thread's would.
-    struct Held {
-        inbox: Inbox,
-        _answers: mpsc::Sender<thread::Result<()>>,
+    #[test]
+    fn a_thread_that_is_gone_ends_the_launch_in_an_error_and_the_next_launch_starts_afresh() -> Result {
+        gone(|ran| launch(Grid::new(2), |_| _ = ran.fetch_add(1, Relaxed)))
     }
 
-    /// The kept threads a test makes by hand, for the system not to run them: each takes no launch it is given, unless
-    /// the test runs it, from the end of its channel, which the test holds, and says nothing of how a launch ended.
-    fn fakes(threads: usize) -> (Vec<Worker>, Vec<Held>) {
-        (0..threads)
-            .map(|_| {
-                let (jobs, inbox) = mpsc::sync_channel(QUEUE);
-                let (answers, done) = mpsc::channel();
-                let rest = Arc::new(AtomicU64::new(0));
-                (Worker { jobs, done, thread: thread::spawn(|| {}), at: None, rest }, Held { inbox, _answers: answers })
-            })
-            .unzip()
+    #[test]
+    fn a_thread_that_is_gone_ends_a_launch_of_blocks_in_an_error_and_the_next_launch_starts_afresh() -> Result {
+        gone(|ran| launch_blocks(Grid::new(2), 2, |_| _ = ran.fetch_add(1, Relaxed)))
     }
 
     /// Runs `test` on a thread of its own, where it makes the kept threads it needs by hand, and says `waited` if it
@@ -1115,36 +1059,36 @@ mod tests {
         heard.recv_timeout(HANG).map_err(|_| format!("{waited}: not in {HANG:?}, a hang"))?
     }
 
-    /// A kept thread that never takes its launch holds a launch of blocks back by nothing: the caller runs each block,
-    /// once, and the launch returns, though the thread has both its channels open and the launch is in one.
+    /// A kept thread that never comes holds a launch of blocks back by nothing: the caller runs each block, once, and
+    /// takes back what it left for the thread, which finds nothing after.
     #[test]
     fn a_thread_that_never_comes_holds_a_launch_of_blocks_back_by_nothing() -> Result {
         if most()? < 2 {
             eprintln!("the process runs one thread at once: skipped");
             return Ok(());
         }
-        let (mut seen, caller, handed) = within("a launch of blocks waited for a thread that never comes", || {
+        let (mut seen, caller, left) = within("a launch of blocks waited for a thread that never comes", || {
             let (team, held) = fakes(1);
             super::KEPT.set(team);
-            let seen = Arc::new(Mutex::new(vec![]));
-            let into = Arc::clone(&seen);
-            launch_blocks(Grid::new(2), 100, move |block| {
-                into.lock().unwrap_or_else(PoisonError::into_inner).push((block, thread::current().id()));
+            let seen = Mutex::new(vec![]);
+            let was_left = AtomicBool::new(false);
+            launch_blocks(Grid::new(2), 100, |block| {
+                was_left.fetch_or(held.iter().all(|(kept, _)| kept.has_one()), Relaxed);
+                seen.lock().unwrap_or_else(PoisonError::into_inner).push((block, thread::current().id()));
             })?;
-            let seen = seen.lock().unwrap_or_else(PoisonError::into_inner).clone();
-            let handed = held.iter().flat_map(|held| held.inbox.try_iter()).filter(Option::is_some).count();
-            Ok((seen, thread::current().id(), handed))
+            let is_left = held.into_iter().any(|(mut kept, _)| kept.has_one() || kept.run(1).is_some());
+            let seen = seen.into_inner().unwrap_or_else(PoisonError::into_inner);
+            Ok((seen, thread::current().id(), (was_left.into_inner(), is_left)))
         })?;
         seen.sort_by_key(|&(block, _)| block);
         assert_eq!(seen.iter().map(|&(block, _)| block).collect::<Vec<_>>(), (0..100).collect::<Vec<_>>());
         assert!(seen.iter().all(|&(_, runner)| runner == caller), "a block ran on a thread that never came");
-        assert_eq!(handed, 1, "launches in the channel of the thread that never came");
+        assert_eq!(left, (true, false), "whether the launch was left for the thread while it ran, and after");
         Ok(())
     }
 
-    /// A launch of blocks hands its launch to a thread for each block but the caller's, and to no more: none for 0
-    /// blocks or 1, one for 2, two for 3, and two for any count above, of the three threads the grid has besides the
-    /// caller's.
+    /// A launch of blocks is left for a thread for each block but the caller's, and for no more: none for 0 blocks or
+    /// 1, one for 2, two for 3, and two for any count above, of the three threads the grid has besides the caller's.
     #[test]
     fn a_launch_of_blocks_wakes_a_thread_for_each_block_but_the_callers_at_most() -> Result {
         if most()? < 3 {
@@ -1154,141 +1098,57 @@ mod tests {
         for (blocks, woken) in [(0, 0), (1, 0), (2, 1), (3, 2), (4, 2), (100, 2)] {
             let (team, held) = fakes(2);
             super::KEPT.set(team);
-            launch_blocks(Grid::new(3), blocks, |_| {})?;
-            let handed = held.iter().filter(|held| held.inbox.try_recv().is_ok_and(|launch| launch.is_some())).count();
-            assert_eq!(handed, woken, "threads handed a launch of {blocks} blocks");
+            let most_left = AtomicUsize::new(0);
+            launch_blocks(Grid::new(3), blocks, |_| {
+                most_left.fetch_max(held.iter().filter(|(kept, _)| kept.has_one()).count(), Relaxed);
+            })?;
+            assert_eq!(most_left.into_inner(), woken, "threads that a launch of {blocks} blocks is left for");
         }
         Ok(())
     }
 
-    /// A kept thread with `QUEUE` launches waiting is handed no more by a launch of blocks, which hands its launch to
-    /// another thread, and does not wait for it: a thread so far behind holds nothing back, and no launch queues
-    /// for it for ever. The first of two kept threads, which takes none, gets the launches of `QUEUE` launches of two
-    /// blocks, which wake one thread each; the launch after finds its queue full, and the second gets it.
+    /// A kept thread that comes while a launch of blocks runs takes blocks of it, and the launch waits for the one that
+    /// it has. The first block of the launch has the thread come, a thread of the test's, and the caller's other blocks
+    /// wait until it has begun one, which goes on until the caller sleeps, as it waits. Each block runs once.
     #[test]
-    fn a_launch_of_blocks_hands_no_launch_to_a_thread_that_has_a_queue_of_them_waiting() -> Result {
-        if most()? < 3 {
-            eprintln!("the process runs fewer than 3 threads at once: skipped");
-            return Ok(());
-        }
-        let waiting = within("a launch of blocks waited for a thread whose queue is full", || {
-            let (team, held) = fakes(2);
-            super::KEPT.set(team);
-            for _ in 0..=QUEUE {
-                launch_blocks(Grid::new(3), 2, |_| {})?;
-            }
-            Ok(held.iter().map(|held| held.inbox.try_iter().count()).collect::<Vec<_>>())
-        })?;
-        assert_eq!(waiting, [QUEUE, 1], "launches waiting for each of the two threads");
-        Ok(())
-    }
-
-    /// A thread of the team that is gone ends a launch of blocks in the error a launch of threads has, in the same
-    /// words; and the team is no more, so the launch after starts one, and each block runs. No block runs before the
-    /// error here, since the team has the one thread, and a launch hands its launch to the threads in order: those
-    /// before a thread that is gone may run blocks.
-    #[test]
-    fn a_thread_that_is_gone_ends_a_launch_of_blocks_in_an_error_and_the_next_launch_starts_afresh() -> Result {
-        if most()? < 2 {
-            eprintln!("the process runs one thread at once: skipped");
-            return Ok(());
-        }
-        let (jobs, _) = mpsc::sync_channel(QUEUE);
-        let (_, done) = mpsc::channel();
-        let gone = Worker { jobs, done, thread: thread::spawn(|| {}), at: None, rest: Arc::new(AtomicU64::new(0)) };
-        super::KEPT.set(vec![gone]);
-        let ran = Arc::new(AtomicU64::new(0));
-        let into = Arc::clone(&ran);
-        let refused = launch_blocks(Grid::new(2), 8, move |_| _ = into.fetch_add(1, Relaxed));
-        let refused = refused.err().ok_or("launch_blocks gave Ok")?;
-        assert_eq!(refused.message, "a thread of the grid ended before its launch did");
-        assert_eq!(ran.load(Relaxed), 0);
-        let into = Arc::clone(&ran);
-        launch_blocks(Grid::new(2), 8, move |_| _ = into.fetch_add(1, Relaxed))?;
-        assert_eq!(ran.load(Relaxed), 8);
-        Ok(())
-    }
-
-    /// A kept thread that comes to a launch of blocks after it has ended runs no block of it, and lets go of it. Two
-    /// launches of 1000 blocks, back to back: the caller runs the first, since the thread, a thread of the test's, does
-    /// not come until the second has begun. The first block of the second launch opens the way, and waits until the
-    /// thread has run a block of that launch. Each block of each launch ran once, while its launch ran; the thread ran
-    /// none of the first launch, and some of the second.
-    #[test]
-    fn a_thread_that_comes_late_runs_no_block_of_a_launch_that_has_ended() -> Result {
+    fn a_thread_that_comes_to_a_launch_of_blocks_holds_it_back_by_the_block_it_has() -> Result {
         if most()? < 2 {
             eprintln!("the process runs one thread at once: skipped");
             return Ok(());
         }
         let (team, mut held) = fakes(1);
         super::KEPT.set(team);
-        let Held { inbox, _answers } = held.pop().ok_or("pop gave None")?;
+        let (mut kept, _alive) = held.pop().ok_or("pop gave None")?;
+        let (task, caller) = (me()?, thread::current().id());
         let (open, gate) = mpsc::channel();
         let late = thread::spawn(move || {
             let _ = gate.recv();
-            for launch in inbox.try_iter().flatten() {
-                let _ = launch.run(1);
-            }
+            kept.run(1)
         });
-        let late_id = late.thread().id();
-        // What each block of each launch saw: the launch, the block, who ran it, and whether the launch ran.
-        let live = Arc::new([AtomicBool::new(false), AtomicBool::new(false)]);
-        let (seen, waited) = (Arc::new(Mutex::new(vec![])), Arc::new(Mutex::new(None)));
-        for first in [true, false] {
-            let which = usize::from(!first);
-            let (live, seen, open, waits) = (Arc::clone(&live), Arc::clone(&seen), open.clone(), Arc::clone(&waited));
-            live[which].store(true, Relaxed);
-            let kernel = {
-                let live = Arc::clone(&live);
-                move |block: u64| {
-                    let ran = live[which].load(Relaxed);
-                    seen.lock().unwrap_or_else(PoisonError::into_inner).push((
-                        which,
-                        block,
-                        thread::current().id(),
-                        ran,
-                    ));
-                    if !first && block == 0 {
-                        // The thread comes now, to the first launch, which ended, and to this.
-                        let _ = open.send(());
-                        let late_ran = || {
-                            let seen = seen.lock().unwrap_or_else(PoisonError::into_inner);
-                            Ok(seen.iter().any(|seen| seen.0 == 1 && seen.2 == late_id))
-                        };
-                        let ran = until("the late thread runs a block of the second launch", late_ran);
-                        *waits.lock().unwrap_or_else(PoisonError::into_inner) = Some(ran.map_err(|e| e.to_string()));
-                    }
-                }
+        let (began, seen) = (AtomicBool::new(false), Mutex::new(vec![]));
+        launch_blocks(Grid::new(2), 100, |block| {
+            let waited = if thread::current().id() != caller {
+                began.store(true, Release);
+                until("the caller asleep", || asleep(&task))
+            } else {
+                let _ = open.send(());
+                until("the other thread in a block", || Ok(began.load(Acquire)))
             };
-            launch_blocks(Grid::new(2), 1000, kernel)?;
-            live[which].store(false, Relaxed);
-        }
-        late.join().map_err(|_| "the late thread panicked")?;
-        let seen = seen.lock().unwrap_or_else(PoisonError::into_inner);
-        for which in [0, 1] {
-            let mut blocks: Vec<u64> = seen.iter().filter(|seen| seen.0 == which).map(|seen| seen.1).collect();
-            blocks.sort();
-            assert_eq!(blocks, (0..1000).collect::<Vec<_>>(), "launch {which}: the blocks that ran");
-        }
-        assert!(seen.iter().all(|seen| seen.3), "a block ran when its launch had ended");
-        assert!(
-            seen.iter().all(|seen| seen.0 == 1 || seen.2 != late_id),
-            "the late thread ran a block of the first launch"
-        );
-        assert_eq!(*waited.lock().unwrap_or_else(PoisonError::into_inner), Some(Ok(())));
+            let waited = waited.map_err(|e| e.to_string());
+            seen.lock().unwrap_or_else(PoisonError::into_inner).push((block, thread::current().id(), waited));
+        })?;
+        let mut seen = seen.into_inner().unwrap_or_else(PoisonError::into_inner);
+        seen.sort_by_key(|&(block, ..)| block);
+        assert_eq!(seen.iter().map(|&(block, ..)| block).collect::<Vec<_>>(), (0..100).collect::<Vec<_>>());
+        assert!(seen.iter().all(|(.., waited)| *waited == Ok(())), "{seen:?}");
+        assert_eq!(seen.iter().filter(|&&(_, runner, _)| runner != caller).count(), 1, "blocks of the other thread");
+        assert_eq!(late.join().map_err(|_| "the late thread panicked")?, Some(super::LAUNCHES.get()));
         Ok(())
     }
 
-    /// The kernel of a launch of blocks is dropped by the thread that lets go of it last. A launch that hands no thread
-    /// its launch drops the kernel in the caller, before it returns. One whose thread does not come, as the test holds
-    /// it back, returns with the kernel in the thread's channel, still held; the thread drops it when it has found no
-    /// block in the launch, and lets go.
+    /// A launch of blocks drops its kernel in the caller, before it returns, whoever ran its blocks.
     #[test]
-    fn the_kernel_of_a_launch_of_blocks_is_dropped_by_the_thread_that_lets_go_of_it_last() -> Result {
-        if most()? < 2 {
-            eprintln!("the process runs one thread at once: skipped");
-            return Ok(());
-        }
+    fn a_launch_of_blocks_drops_its_kernel_in_the_caller_before_it_returns() -> Result {
         /// Says which thread dropped it.
         struct Guard(mpsc::Sender<thread::ThreadId>);
         impl Drop for Guard {
@@ -1296,89 +1156,12 @@ mod tests {
                 let _ = self.0.send(thread::current().id());
             }
         }
-        let (team, mut held) = fakes(1);
-        super::KEPT.set(team);
-        let Held { inbox, _answers } = held.pop().ok_or("pop gave None")?;
         let (dropped, said) = mpsc::channel();
-        // One block wakes no thread: the caller runs it, and lets go of the kernel when the launch ends.
-        let guard = Guard(dropped.clone());
-        launch_blocks(Grid::new(2), 1, move |_| _ = &guard)?;
-        assert_eq!(
-            said.try_recv(),
-            Ok(thread::current().id()),
-            "the kernel of a launch that handed no thread its launch"
-        );
-        // Two blocks hand the thread the launch, which it does not take: the launch returns, the kernel held.
-        let guard = Guard(dropped);
-        launch_blocks(Grid::new(2), 2, move |_| _ = &guard)?;
-        assert_eq!(said.try_recv(), Err(mpsc::TryRecvError::Empty), "the kernel was dropped while a thread held it");
-        let late = thread::spawn(move || {
-            for launch in inbox.try_iter().flatten() {
-                let _ = launch.run(1);
-            }
-        });
-        let late_id = late.thread().id();
-        late.join().map_err(|_| "the late thread panicked")?;
-        assert_eq!(said.try_recv(), Ok(late_id), "the thread that dropped the kernel of a launch it came to late");
-        Ok(())
-    }
-
-    /// A panic in the drop of a kernel on a kept thread ends nothing of the thread: it goes on to the next launch, and
-    /// runs some of the blocks of each launch after it, each of which runs each of its blocks once, before it returns,
-    /// as when no kernel panics. The thread comes late to a launch of two blocks that the caller has ended, as the test
-    /// holds it back, and drops the kernel, as the last to hold it, which panics there. In each launch after, the
-    /// blocks the caller runs wait until the thread has begun one.
-    #[test]
-    fn a_panic_in_the_drop_of_a_kernel_on_a_kept_thread_ends_nothing_of_the_thread() -> Result {
-        if most()? < 2 {
-            eprintln!("the process runs one thread at once: skipped");
-            return Ok(());
+        for threads in 1..=most()?.min(3) {
+            let guard = Guard(dropped.clone());
+            launch_blocks(Grid::new(threads), 100, move |_| _ = &guard)?;
+            assert_eq!(said.try_recv(), Ok(thread::current().id()), "the thread that dropped the kernel");
         }
-        /// Says it is dropped on the thread named `late`, and panics there, without the message a hook would print.
-        struct Bomb(mpsc::Sender<()>);
-        impl Drop for Bomb {
-            fn drop(&mut self) {
-                if thread::current().name() == Some("late") {
-                    let _ = self.0.send(());
-                    panic::resume_unwind(Box::new("the kernel's drop panics on the late thread"));
-                }
-            }
-        }
-        let (team, mut held) = fakes(1);
-        super::KEPT.set(team);
-        let Held { inbox, _answers } = held.pop().ok_or("pop gave None")?;
-        let (dropped, said) = mpsc::channel();
-        let bomb = Bomb(dropped);
-        launch_blocks(Grid::new(2), 2, move |_| _ = &bomb)?;
-        let late = thread::Builder::new().name("late".into()).spawn(move || {
-            let (outbox, rest) = (mpsc::channel().0, AtomicU64::new(0));
-            serve(1, &inbox, &outbox, &rest, false);
-        })?;
-        said.recv_timeout(HANG)
-            .map_err(|_| format!("the kernel not dropped on the late thread in {HANG:?}, a hang"))?;
-        for launches in 0..3 {
-            // The caller takes blocks as the kept thread does, and could run each launch alone, if it did not wait.
-            let (ran, by_late) = (Arc::new(AtomicU64::new(0)), Arc::new(AtomicU64::new(0)));
-            let waited: Arc<Mutex<Vec<Result<(), String>>>> = Arc::default();
-            let (into, late_into, waits) = (Arc::clone(&ran), Arc::clone(&by_late), Arc::clone(&waited));
-            launch_blocks(Grid::new(2), 50, move |_| {
-                if thread::current().name() == Some("late") {
-                    late_into.fetch_add(1, AcqRel);
-                } else {
-                    let came = until("the late thread begins a block", || Ok(late_into.load(Acquire) > 0));
-                    waits.lock().unwrap_or_else(PoisonError::into_inner).push(came.map_err(|e| e.to_string()));
-                }
-                into.fetch_add(1, Relaxed);
-            })?;
-            assert_eq!(ran.load(Relaxed), 50, "launch {launches}: blocks that had run when it returned");
-            assert!(by_late.load(Acquire) > 0, "launch {launches}: the late thread ran no block");
-            let waited = waited.lock().unwrap_or_else(PoisonError::into_inner);
-            assert!(waited.iter().all(std::result::Result::is_ok), "launch {launches}: {waited:?}");
-        }
-        assert!(!late.is_finished(), "the thread ended");
-        // The thread ends when its team does.
-        super::KEPT.take();
-        late.join().map_err(|_| "the late thread panicked")?;
         Ok(())
     }
 
@@ -1390,71 +1173,39 @@ mod tests {
         let on: Vec<usize> = (0..8).collect();
         let mut before = on.clone();
         before.swap(1, 2);
-        let team: Vec<Worker> = before[1..].iter().map(|&cpu| placed(cpu)).collect();
+        let (team, kept): (Vec<_>, Vec<_>) = before[1..].iter().map(|&cpu| fake(Some(cpu))).unzip();
         rest(&team, Some(0), &on, 1);
-        let ended: Vec<usize> = (0..team.len()).filter(|&i| team[i].rest.load(Relaxed) == 1).collect();
+        let ended: Vec<usize> = (0..team.len()).filter(|&i| kept[i].0.is_to_rest()).collect();
         assert_eq!(ended, [0, 1]);
     }
 
-    /// A kept thread that takes a launch of blocks late, after a launch with a later number has told it to rest, as one
-    /// that moves threads does, sleeps once it has let go of it, and does not spin for it, though its grid says to spin
-    /// without end: a thread that spun would never sleep. The thread, a thread of the test's, comes to the launch once
-    /// the caller has run each block of it, and the launch has returned.
+    /// A kept thread that a launch of blocks wakes, and that comes when that has ended, waits for the next anew,
+    /// spinning as after the launch it ran last, for the next to find it awake. The thread is the test's, whose first
+    /// wait puts it to sleep, as it has run none, and ends when it is woken, with nothing to run. The launch that comes
+    /// meanwhile does not wake it, as its `Worker` has the handle of another thread, and the test does, once the launch
+    /// has ended.
     #[test]
-    fn a_thread_told_to_rest_that_takes_a_launch_of_blocks_late_sleeps_once_it_lets_go_of_it() -> Result {
+    fn a_thread_that_comes_to_a_launch_of_blocks_too_late_waits_for_the_next_anew() -> Result {
         if most()? < 2 {
             eprintln!("the process runs one thread at once: skipped");
             return Ok(());
         }
-        let (team, mut held) = fakes(1);
-        let resting = Arc::clone(&team.first().ok_or("first gave None")?.rest);
-        super::KEPT.set(team);
-        let Held { inbox, _answers } = held.pop().ok_or("pop gave None")?;
-        launch_blocks(Grid::new(2).spin(Duration::MAX), 2, |_| {})?;
-        resting.store(super::LAUNCHES.get() + 1, Relaxed);
-        let (said, heard) = mpsc::channel();
-        let late = thread::spawn(move || {
-            _ = said.send(me().map_err(|e| e.to_string()));
-            let outbox = mpsc::channel().0;
-            serve(1, &inbox, &outbox, &resting, false);
-        });
-        let task = heard.recv()??;
-        until("the late thread asleep, once it has let go of the launch", || asleep(&task))?;
-        // The thread ends when its team does.
-        super::KEPT.take();
-        late.join().map_err(|_| "the late thread panicked")?;
-        Ok(())
-    }
-
-    /// No kept thread says how a launch of blocks ended, as the caller waits for its blocks and not for the threads: an
-    /// answer left in a thread's channel would be the next launch of threads', which would take it for that thread's,
-    /// and return before the thread had run. Each thread takes one of as many blocks as the grid has threads, as each
-    /// block waits until all have begun; once each kept thread sleeps, its spin of none over, no answer waits.
-    #[test]
-    fn a_launch_of_blocks_leaves_no_answer_for_the_launch_after_it() -> Result {
-        let threads = most()?.min(3);
-        let caller = thread::current().id();
-        let (began, tasks) = (Arc::new(AtomicU64::new(0)), Arc::new(Mutex::new(vec![])));
-        let into = Arc::clone(&tasks);
-        launch_blocks(Grid::new(threads).spin(Duration::ZERO), threads as u64, move |_| {
-            began.fetch_add(1, AcqRel);
-            let all = until("all the blocks begun", || Ok(began.load(Acquire) >= threads as u64));
-            if thread::current().id() != caller {
-                into.lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .push(all.and_then(|()| me()).map_err(|e| e.to_string()));
-            }
+        let late = within("a thread woken for nothing slept on", || {
+            let (team, mut held) = fakes(1);
+            super::KEPT.set(team);
+            let (mut kept, _alive) = held.pop().ok_or("pop gave None")?;
+            let (said, heard) = mpsc::channel();
+            let late = thread::spawn(move || {
+                _ = said.send(me().map_err(|e| e.to_string()));
+                (kept.wait(), kept.run(1))
+            });
+            let task = heard.recv()??;
+            until("the thread asleep", || asleep(&task))?;
+            launch_blocks(Grid::new(2), 2, |_| {})?;
+            late.thread().unpark();
+            Ok(late.join().map_err(|_| "the thread panicked")?)
         })?;
-        let tasks = tasks.lock().unwrap_or_else(PoisonError::into_inner).clone();
-        assert_eq!(tasks.len(), threads - 1, "blocks run by the kept threads");
-        for task in tasks {
-            let task = task?;
-            until(&format!("{} asleep", task.display()), || asleep(&task))?;
-        }
-        let answers = super::KEPT.with_borrow(|team| {
-            team.iter().filter(|worker| !matches!(worker.done.try_recv(), Err(mpsc::TryRecvError::Empty))).count()
-        });
-        assert_eq!(answers, 0, "answers waiting from the kept threads");
+        assert_eq!(late, (true, None), "whether the thread goes on, and the launch that it ran");
         Ok(())
     }
 
