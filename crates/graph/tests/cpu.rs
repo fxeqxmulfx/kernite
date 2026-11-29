@@ -6,7 +6,7 @@ use std::fs;
 use std::panic::{self, AssertUnwindSafe};
 use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::Duration;
 
@@ -515,7 +515,38 @@ impl Drop for Says {
     }
 }
 
-/// A graph that is moved finds its memory where it was.
+/// A graph that is moved finds its memory where it was. The calls of a graph that is cleared are dropped, with what
+/// they have, and it has no error of theirs. Its places make the calls written after, which find what those before have
+/// left.
+#[test]
+fn a_graph_that_is_cleared_has_its_places_and_memory_and_no_call() -> Result {
+    let [cpu0, cpu1] = places()?;
+    let (mut g, mut other, has) = (Graph::new(), Graph::new(), Arc::new(()));
+    let (cpu0, cpu1) = (g.cpu(cpu0), g.cpu(cpu1));
+    let (mut x, not_mine) = (g.memory(vec![0; 4])?, other.memory(vec![0])?);
+    for cpu in [cpu0, cpu1] {
+        let has = Arc::clone(&has);
+        cpu.call(&mut g, x.part_mut(..), move |x| {
+            let _ = &has;
+            x.iter_mut().for_each(|x| *x += 1);
+        });
+    }
+    g.run()?;
+    cpu0.call(&mut g, not_mine.part(..), |_| ());
+    assert!(g.run().is_err(), "a call of another graph's memory");
+    assert_eq!(Arc::strong_count(&has), 3);
+
+    g.clear();
+    assert_eq!(Arc::strong_count(&has), 1);
+    g.run()?;
+    assert_eq!(x.host(&g)?, [2; 4], "what the calls left, of which there are none now");
+    cpu1.call(&mut g, x.part_mut(..), |x| x.iter_mut().for_each(|x| *x += 1));
+    cpu0.call(&mut g, x.part_mut(..), |x| x.iter_mut().for_each(|x| *x *= 10));
+    g.run()?;
+    assert_eq!(x.host(&g)?, [30; 4]);
+    Ok(())
+}
+
 #[test]
 fn a_graph_is_moved_between_its_runs() -> Result {
     let [cpu0, cpu1] = places()?;

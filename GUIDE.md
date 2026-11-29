@@ -1943,6 +1943,10 @@ call that returns an error ends the run: no call begins after that, those that h
 run's error says where the call is written, `the call at src/main.rs:20:9: ..`. A call that panics ends it as well, and
 the panic goes on in the thread that runs the graph. After either, the graph can be run again.
 
+`g.clear()` drops the calls written so far. The places and the memory stay the graph's, and the memory is as the calls
+have left it, for others to be written: those that load what the graph works on, each at the place that it is near, are
+run once, and then come those that work on it.
+
 `g.run_timed()` makes the calls as `g.run()` does, and gives a `Timing` for each, those of the calls that began first
 first: where it is written, the name of the function that it is of, the number of its place, 0 for the first that joined
 the graph, and when it began and ended, since the run began. `calls!` names a call, and one that is written by hand is

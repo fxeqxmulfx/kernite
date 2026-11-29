@@ -227,6 +227,39 @@ impl<'env, Q: Queue> Graph<'env, Q> {
         Ok(Mem { graph: self.id, number: self.plan.memory(), base, len })
     }
 
+    /// Drops the calls written so far, and with them what they have borrowed. The places and the memory stay the
+    /// graph's, and the memory is as the calls have left it, for others to be written: those that load what the graph
+    /// works on, say, each at the place that it is near, are run once, and then come those that work on it.
+    ///
+    /// ```
+    /// use kernite_graph::{Cpu, Graph};
+    ///
+    /// let mut g = Graph::new();
+    /// let cpu0 = g.cpu(Cpu::on(&kernite_cpu::cpus()?[..1])?);
+    /// let mut x = g.memory(vec![0; 100])?;
+    /// cpu0.call(&mut g, x.part_mut(..), |x| x.fill(1));
+    /// g.run()?;
+    /// g.clear();
+    /// cpu0.call(&mut g, x.part_mut(..), |x| x.iter_mut().for_each(|x| *x *= 2));
+    /// g.run()?;
+    /// g.run()?;
+    /// assert_eq!(x.host(&g)?, [4; 100]);
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn clear(&mut self) {
+        self.plan.clear();
+        self.refused = None;
+        for calls in &mut self.calls {
+            match calls {
+                Calls::Cpu(_, calls) => calls.clear(),
+                Calls::Queue(_, calls, marks) => {
+                    calls.clear();
+                    marks.clear();
+                }
+            }
+        }
+    }
+
     /// The call written at `at` is at another graph's place, or of another's memory, as `why` says.
     fn refuse(&mut self, at: &'static Location<'static>, why: &'static str) {
         self.refused.get_or_insert((at, why));

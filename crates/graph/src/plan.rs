@@ -90,6 +90,12 @@ impl Plan {
         self.uses.len() - 1
     }
 
+    /// Drops the calls. The places and the memories are as they were.
+    pub fn clear(&mut self) {
+        self.places.iter_mut().for_each(|place| place.steps.clear());
+        self.uses.iter_mut().for_each(Vec::clear);
+    }
+
     /// The calls of `place`.
     pub fn steps(&self, place: usize) -> &[Step] {
         self.places.get(place).map_or(&[], |place| &place.steps)
@@ -206,6 +212,18 @@ mod tests {
         assert_eq!(call(&mut plan, 3, &[write(0, 8)]), [vec![(1, 1), (2, 1)], vec![]], "a write after the reads");
         assert_eq!(call(&mut plan, 0, &[write(0, 8)]), [vec![(3, 1)], vec![]], "a write after the write");
         assert_eq!(call(&mut plan, 0, &[read(0, 8)]), NOTHING, "a read at the place of the write");
+    }
+
+    /// Calls written once others were dropped wait for none of them, and for one another as any do.
+    #[test]
+    fn calls_that_were_dropped_are_not_waited_for() {
+        let mut plan = plan(&[0, 0]);
+        call(&mut plan, 0, &[write(0, 8)]);
+        call(&mut plan, 1, &[write(0, 8)]);
+        plan.clear();
+        assert!(plan.steps(0).is_empty() && plan.steps(1).is_empty());
+        assert_eq!(call(&mut plan, 0, &[write(0, 8)]), NOTHING);
+        assert_eq!(call(&mut plan, 1, &[read(0, 8)]), [vec![], vec![(0, 1)]]);
     }
 
     #[test]

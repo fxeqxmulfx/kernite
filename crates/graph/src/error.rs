@@ -6,7 +6,7 @@ use std::panic::Location;
 /// An error of any kind, as a call returns it.
 pub type AnyError = Box<dyn std::error::Error + Send + Sync>;
 
-/// Why a place was not made, or a graph did not run to its end.
+/// Why a place or memory was not made, or a graph did not run to its end.
 #[derive(Debug)]
 pub struct Error {
     /// Where the call that failed was written; none if no call did.
@@ -15,8 +15,8 @@ pub struct Error {
 }
 
 impl Error {
-    /// An error of no call's.
-    pub(crate) fn of(why: impl Into<AnyError>) -> Error {
+    /// An error of no call's: what makes places or memory for graphs says by one why it has not.
+    pub fn of(why: impl Into<AnyError>) -> Error {
         Error { call: None, why: why.into() }
     }
 

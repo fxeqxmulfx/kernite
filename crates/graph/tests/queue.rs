@@ -271,6 +271,31 @@ fn a_call_that_is_waited_for_has_a_mark_which_each_run_records() -> Result {
     Ok(())
 }
 
+/// The calls written once a graph was cleared wait for one another alone, each with a mark of its own.
+#[test]
+fn the_calls_at_a_queue_of_a_graph_that_was_cleared_wait_for_one_another() -> Result {
+    let (device, mut cpu0) = (Rc::new(Device::default()), cpu()?);
+    let (mut a, mut b) = (device.queue(), device.queue());
+    let (its, mut x) = (&device, [0; 1]);
+    graph(|g| -> Result {
+        let (a, b, cpu0) = (g.queue(&mut a), g.queue(&mut b), g.cpu(&mut cpu0));
+        let mut x = g.memory(&mut x[..])?;
+        for (first, then, digits) in [(a, b, [1, 2, 3]), (b, a, [4, 5, 6])] {
+            g.clear();
+            x.host_mut(g)?[0] = 0;
+            let [i, j, k] = digits;
+            first.call(g, x.part_mut(..), move |x| its.work(NONE, x, move |_, x| append(x, i)));
+            then.call(g, x.part_mut(..), move |x| its.work(NONE, x, move |_, x| append(x, j)));
+            cpu0.call(g, x.part_mut(..), move |x| append(x, k));
+            g.run()?;
+            assert_eq!(x.host(g)?, [i * 100 + j * 10 + k]);
+        }
+        Ok(())
+    })?;
+    assert_eq!(device.marks.get(), 4, "two calls of three are waited for, of each two graphs");
+    Ok(())
+}
+
 /// A timed run marks the end of each call at a queue, where a run marks those that are waited for. A call there had
 /// ended when the thread that runs the graph saw that its work had, and one at a CPU that waits for it began once it
 /// had.
