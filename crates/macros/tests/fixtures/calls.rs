@@ -410,6 +410,32 @@ mod tests {
         Ok(())
     }
 
+    /// A call is named by the function that it is of, or the method, and one of what has no name by none.
+    #[test]
+    fn a_call_is_named_by_its_function() -> Result {
+        let [mut cpu0, _] = places()?;
+        let (pair, mut x, mut sums) = ([Adds(vec![1, 2]), Adds(vec![10, 20])], [1; 5], [0; 1]);
+        let timings = graph(|g| {
+            let (cpu0, mut x) = (g.cpu(&mut cpu0), g.memory(&mut x[..])?);
+            let mut sums = g.memory(&mut sums[..])?;
+            calls! { g =>
+                cpu0: bump(&mut x, 1);
+                cpu0: all::<u32, { 1 + 2 }>(&mut x, 7);
+                cpu0: <[u32]>::fill(&mut x[..1], 5);
+                cpu0: sums[0] = self::total(&x[1..]);
+                cpu0: pair[1].to(&mut x);
+                cpu0: pair[0].many::<3>(&mut x);
+                cpu0: unsafe { kernels::set(&raw mut x, 2, 7) };
+                cpu0: [drop::<&[u32]>][0](&x);
+            }
+            g.run_timed()
+        })?;
+        let names: Vec<&str> = timings.iter().map(|timing| timing.name).collect();
+        assert_eq!(names, ["bump", "all", "fill", "total", "to", "many", "set", ""]);
+        assert_eq!((x, sums), ([7, 7, 7, 2, 2], [7 + 7 + 2 + 2]));
+        Ok(())
+    }
+
     /// Copies, launchers with no `unsafe` and launchers of addresses go to the GPU, beside calls at two CPUs.
     #[test]
     fn launchers_and_copies_are_called_at_a_gpu() -> Result {

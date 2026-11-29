@@ -154,7 +154,7 @@ impl Lane {
                 Some(timer) => make(place, steps, calls, progress, self.spin, |step, call| {
                     let began = timer.now();
                     let made = call();
-                    timer.time(step.at, place, began);
+                    timer.time(step, place, began);
                     made
                 }),
             }

@@ -274,8 +274,8 @@ fn a_graph_is_run_again_with_the_calls_written_since() -> Result {
     Ok(())
 }
 
-/// A timed run makes the calls, and gives of each where it is written, its place, and when it began and ended: one that
-/// waits for another began once that had ended.
+/// A timed run makes the calls, and gives of each where it is written, its name, if it has one, its place, and when it
+/// began and ended: one that waits for another began once that had ended.
 #[test]
 fn a_timed_run_gives_when_each_call_began_and_ended() -> Result {
     let [mut cpu0, mut cpu1] = places()?;
@@ -285,7 +285,7 @@ fn a_timed_run_gives_when_each_call_began_and_ended() -> Result {
         let mut x = g.memory(&mut x[..])?;
         line = line!() + 2;
         for _ in 0..3 {
-            cpu0.call(g, x.part_mut(..), |x| x[0] = x[0] * 10 + 1);
+            cpu0.named("one").call(g, x.part_mut(..), |x| x[0] = x[0] * 10 + 1);
             cpu1.call(g, x.part_mut(..), |x| x[0] = x[0] * 10 + 2);
         }
         g.run()?;
@@ -298,7 +298,7 @@ fn a_timed_run_gives_when_each_call_began_and_ended() -> Result {
     assert_eq!([of(0).count(), of(1).count(), timings.len()], [3, 3, 6]);
     for timing in &timings {
         assert_eq!(timing.at.file(), file!());
-        assert_eq!(timing.at.line(), line + if timing.place == 0 { 0 } else { 1 });
+        assert_eq!((timing.name, timing.at.line()), [("one", line), ("", line + 1)][timing.place]);
     }
     // By turns: each began once the one before it had ended, and ended after it began.
     let times: Vec<Duration> = of(0).zip(of(1)).flat_map(|(a, b)| [a.began, a.ended, b.began, b.ended]).collect();

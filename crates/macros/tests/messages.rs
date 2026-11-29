@@ -7301,7 +7301,7 @@ fn a_launcher_that_is_no_unsafe_fn_takes_a_buffer_that_grew() -> Result {
 #[test]
 fn calls_writes_the_calls_of_a_graph_in_each_form() -> Result {
     let printed = runs_quietly(&["test"], "calls")?;
-    assert!(printed.contains("test result: ok. 10 passed"), "fixtures/calls.rs ran its tests, and printed:\n{printed}");
+    assert!(printed.contains("test result: ok. 11 passed"), "fixtures/calls.rs ran its tests, and printed:\n{printed}");
     Ok(())
 }
 

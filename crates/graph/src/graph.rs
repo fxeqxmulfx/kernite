@@ -175,9 +175,8 @@ impl<Q: Queue> Default for Graph<'_, Q> {
 impl<'env, Q: Queue> Graph<'env, Q> {
     /// Makes `cpu` a place of the graph, which has it to itself: a [`Cpu`], or a `&mut Cpu` that outlasts the graph.
     pub fn cpu(&mut self, cpu: impl Into<Own<'env, Cpu>>) -> CpuPlace {
-        let cpu = cpu.into();
-        let made =
-            CpuPlace { graph: self.id, place: self.plan.place(self.calls.len()), cpus: cpu.cpus, spin: cpu.spin };
+        let (cpu, place) = (cpu.into(), self.plan.place(self.calls.len()));
+        let made = CpuPlace { graph: self.id, place, cpus: cpu.cpus, spin: cpu.spin, name: "" };
         self.calls.push(Calls::Cpu(cpu, vec![]));
         made
     }
@@ -190,7 +189,7 @@ impl<'env, Q: Queue> Graph<'env, Q> {
         let device = self.calls.iter().position(beside).unwrap_or(self.calls.len());
         let place = self.plan.place(device);
         self.calls.push(Calls::Queue(queue, vec![], vec![]));
-        QueuePlace { graph: self.id, place, of: PhantomData }
+        QueuePlace { graph: self.id, place, name: "", of: PhantomData }
     }
 
     /// Makes what `memory` dereferences to memory of the graph, which its calls read and write: the elements of a
@@ -259,11 +258,13 @@ impl<'env, Q: Queue> Graph<'env, Q> {
     /// let mut g = Graph::new();
     /// let cpu0 = g.cpu(Cpu::on(&kernite_cpu::cpus()?[..1])?);
     /// let mut x = g.memory(vec![1; 100])?;
-    /// cpu0.call(&mut g, x.part_mut(..), |x| x.iter_mut().for_each(|x| *x *= 2));
-    /// cpu0.call(&mut g, x.part_mut(..), |x| x.sort());
-    /// for timing in g.run_timed()? {
-    ///     println!("{}: {:?} after {:?}", timing.at, timing.ended - timing.began, timing.began);
+    /// cpu0.named("double").call(&mut g, x.part_mut(..), |x| x.iter_mut().for_each(|x| *x *= 2));
+    /// cpu0.named("sort").call(&mut g, x.part_mut(..), |x| x.sort());
+    /// let timings = g.run_timed()?;
+    /// for timing in &timings {
+    ///     println!("{}: {:?} after {:?}", timing.name, timing.ended - timing.began, timing.began);
     /// }
+    /// assert_eq!(timings.iter().map(|timing| timing.name).collect::<Vec<_>>(), ["double", "sort"]);
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     ///
@@ -372,6 +373,7 @@ pub struct CpuPlace {
     place: usize,
     cpus: &'static [usize],
     spin: Duration,
+    name: &'static str,
 }
 
 impl CpuPlace {
@@ -395,6 +397,12 @@ impl CpuPlace {
     /// ```
     pub fn grid(self) -> Grid<'static> {
         Grid::on(self.cpus).spin(self.spin)
+    }
+
+    /// The place, with `name` as that of the calls written at it, by which a [timed run](Graph::run_timed) lists them.
+    /// `calls!` names a call by the function that it is of.
+    pub fn named(self, name: &'static str) -> CpuPlace {
+        CpuPlace { name, ..self }
     }
 
     /// Writes a call at this place, after the calls written before. Each run makes it on the place's thread, once the
@@ -443,7 +451,7 @@ impl CpuPlace {
             // part that it writes overlaps another of its own, as each borrowed its memory.
             call(unsafe { A::give(&kept) }?).outcome()
         }));
-        graph.plan.call(self.place, at, &uses);
+        graph.plan.call(self.place, at, self.name, &uses);
     }
 }
 
@@ -451,6 +459,7 @@ impl CpuPlace {
 pub struct QueuePlace<Q: Queue = Gpu> {
     graph: u64,
     place: usize,
+    name: &'static str,
     of: PhantomData<fn(&Q)>,
 }
 
@@ -463,6 +472,11 @@ impl<Q: Queue> Clone for QueuePlace<Q> {
 impl<Q: Queue> Copy for QueuePlace<Q> {}
 
 impl<Q: Queue> QueuePlace<Q> {
+    /// The place, with `name` as that of the calls written at it, as [`CpuPlace::named`] gives one.
+    pub fn named(self, name: &'static str) -> QueuePlace<Q> {
+        QueuePlace { name, ..self }
+    }
+
     /// Writes a call at this place, after the calls written before. Each run makes it on the thread that runs the
     /// graph, and gives `call` the parts of memory that `access` says, and the work that `call` gives the GPU goes to
     /// this queue. The call has ended once that work has.
@@ -486,6 +500,6 @@ impl<Q: Queue> QueuePlace<Q> {
             call(unsafe { A::give(&kept) }?).outcome()
         }));
         marks.push(OnceCell::new());
-        graph.plan.call(self.place, at, &uses);
+        graph.plan.call(self.place, at, self.name, &uses);
     }
 }

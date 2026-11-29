@@ -11,7 +11,7 @@ use std::thread::{self, Thread};
 use std::time::{Duration, Instant};
 
 use crate::error::Error;
-use crate::plan::First;
+use crate::plan::{First, Step};
 
 /// What stopped a run.
 pub enum Failure {
@@ -27,6 +27,9 @@ pub enum Failure {
 pub struct Timing {
     /// Where the call is written.
     pub at: &'static Location<'static>,
+    /// The name of the function that the call is of, which `calls!` gives it, or the one that
+    /// [`CpuPlace::named`](crate::CpuPlace::named) does; empty if neither has.
+    pub name: &'static str,
     /// The number of its place: how many joined the graph before it.
     pub place: usize,
     /// When it began.
@@ -52,9 +55,9 @@ impl Timer {
         self.run.elapsed()
     }
 
-    /// The call written `at`, at the place numbered `place`, which began then, has ended.
-    pub fn time(&self, at: &'static Location<'static>, place: usize, began: Duration) {
-        let timing = Timing { at, place, began, ended: self.now() };
+    /// The call whose step is `step`, at the place numbered `place`, which began then, has ended.
+    pub fn time(&self, step: &Step, place: usize, began: Duration) {
+        let timing = Timing { at: step.at, name: step.name, place, began, ended: self.now() };
         lock(&self.timings).push(timing);
     }
 

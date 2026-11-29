@@ -1915,10 +1915,11 @@ run's error says where the call is written, `the call at src/main.rs:20:9: ..`. 
 the panic goes on in the thread that runs the graph. After either, the graph can be run again.
 
 `g.run_timed()` makes the calls as `g.run()` does, and gives a `Timing` for each, those of the calls that began first
-first: where it is written, the number of its place, 0 for the first that joined the graph, and when it began and ended,
-since the run began. A call at a GPU began when it was made, though the GPU may begin its work later, and had ended when
-the thread that runs the graph saw that its work had. So the GPU marks the end of each, where in `g.run()` it marks the
-end of those that another waits for.
+first: where it is written, the name of the function that it is of, the number of its place, 0 for the first that joined
+the graph, and when it began and ended, since the run began. `calls!` names a call, and one that is written by hand is
+named by its place, `cpu0.named("sort").call(..)`, or not at all. A call at a GPU began when it was made, though the GPU
+may begin its work later, and had ended when the thread that runs the graph saw that its work had. So the GPU marks the
+end of each, where in `g.run()` it marks the end of those that another waits for.
 
 On two Xeon E5-2680 v4 and a GTX 1050, as the median of 2000 runs, the middle of three measurements, a run of one call
 at a CPU takes 0.6 microseconds, and one of 100 there 1.2. In a chain of calls at CPUs of the two sockets by turns, a

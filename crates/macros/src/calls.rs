@@ -1,7 +1,7 @@
 //! The calls of a graph, as `calls!` is given them: each is written as a call of its place's `call`, which is given the
 //! parts of memory that it reads and writes, and a closure that makes it.
 
-use proc_macro::{Delimiter, Group, Ident, Punct, Spacing, Span, TokenStream, TokenTree};
+use proc_macro::{Delimiter, Group, Ident, Literal, Punct, Spacing, Span, TokenStream, TokenTree};
 
 use crate::rust::{depends_on, error, is_ident, is_punct, needs_dependency, placed, span_of};
 
@@ -141,9 +141,29 @@ fn written<'t>(
     call.extend(made);
     let mut out = values;
     out.extend(place.iter().cloned());
-    out.extend([punct('.', first.span()), Ident::new("call", first.span()).into()]);
-    out.extend([group(Delimiter::Parenthesis, call, end), punct(';', end)]);
+    let mut name = Literal::string(&name(callee));
+    name.set_span(at);
+    for (method, given) in [("named", TokenTree::from(name).into()), ("call", call)] {
+        out.extend([punct('.', first.span()), Ident::new(method, first.span()).into()]);
+        out.extend([group(Delimiter::Parenthesis, given, end)]);
+    }
+    out.extend([punct(';', end)]);
     Ok(out)
+}
+
+/// The name of the function or the method that `callee` is, `step` of `layers[0].step::<4>`: the last that is in no
+/// angle brackets, and none of a closure.
+fn name(callee: &[TokenTree]) -> String {
+    let (mut open, mut name) = (0, None);
+    for token in callee {
+        match token {
+            TokenTree::Punct(p) if p.as_char() == '<' => open += 1,
+            TokenTree::Punct(p) if p.as_char() == '>' => open -= 1,
+            TokenTree::Ident(ident) if open == 0 => name = Some(ident),
+            _ => {}
+        }
+    }
+    name.map(Ident::to_string).unwrap_or_default()
 }
 
 /// If `callee` is a method, `gpu.scale` or `layers[0].step::<4>`: its receiver, and the method from its dot on.

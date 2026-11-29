@@ -284,8 +284,8 @@ fn a_timed_run_marks_the_end_of_each_call() -> Result {
         let mut x = g.memory(&mut x[..])?;
         queue.call(g, x.part_mut(..1), move |x| its.work(NONE, x, |_, x| append(x, 1)));
         cpu0.call(g, x.part_mut(..1), |x| append(x, 2));
-        for digit in [3, 4] {
-            queue.call(g, x.part_mut(1..), move |x| its.work(NONE, x, move |_, x| append(x, digit)));
+        for (digit, name) in [(3, "three"), (4, "four")] {
+            queue.named(name).call(g, x.part_mut(1..), move |x| its.work(NONE, x, move |_, x| append(x, digit)));
         }
         g.run()?;
         assert_eq!(its.marks.get(), 1, "the calls that are waited for");
@@ -298,6 +298,7 @@ fn a_timed_run_marks_the_end_of_each_call() -> Result {
                 return Err(format!("not three calls at the queue and one at the CPU: {timings:?}").into());
             };
             assert!([first.began, first.ended, waits.began, waits.ended].is_sorted(), "{timings:?}");
+            assert!(queued.iter().map(|timing| timing.name).eq(["", "three", "four"]), "{timings:?}");
             let in_order =
                 queued.is_sorted_by_key(|timing| timing.began) && queued.is_sorted_by_key(|timing| timing.ended);
             assert!(in_order, "{timings:?}");

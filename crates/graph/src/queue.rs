@@ -134,7 +134,7 @@ impl<'l, Q: Queue> Lane<'l, Q> {
     /// The calls of `first`, whose last has the step `step`, have ended.
     fn pass(&self, first: First, step: &Step, progress: &Progress) {
         if let (Some(timer), Some(began)) = (progress.timer(), self.began.borrow().get(self.past.get())) {
-            timer.time(step.at, self.place, *began);
+            timer.time(step, self.place, *began);
         }
         self.past.set(first.calls);
         progress.end(first);

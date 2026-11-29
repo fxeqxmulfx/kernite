@@ -47,6 +47,8 @@ pub struct First {
 pub struct Step {
     /// Where it was written.
     pub at: &'static Location<'static>,
+    /// The name of what it calls.
+    pub name: &'static str,
     /// The calls it begins after the end of, which its thread waits for.
     pub after: Vec<First>,
     /// The calls at its own device that its work begins after the end of, which the device waits for.
@@ -98,8 +100,8 @@ impl Plan {
         self.steps(first.place).get(first.calls.checked_sub(1)?)
     }
 
-    /// Writes a call at `place` after the calls written before, which makes `uses` of memory.
-    pub fn call(&mut self, place: usize, at: &'static Location<'static>, uses: &[Use]) {
+    /// Writes a call at `place`, named `name`, after the calls written before, which makes `uses` of memory.
+    pub fn call(&mut self, place: usize, at: &'static Location<'static>, name: &'static str, uses: &[Use]) {
         let mut ended = self.steps(place).last().map_or_else(Vec::new, |last| last.ended.clone());
         ended.resize(self.places.len(), 0);
         let me = First { calls: self.steps(place).len() + 1, place };
@@ -121,7 +123,7 @@ impl Plan {
             *mine = me.calls;
         }
         if let Some(place) = self.places.get_mut(place) {
-            place.steps.push(Step { at, after, behind, awaited: false, followed: false, ended });
+            place.steps.push(Step { at, name, after, behind, awaited: false, followed: false, ended });
         }
 
         for used in uses {
@@ -185,7 +187,7 @@ mod tests {
     /// Writes a call at `place` that makes `uses`, and gives what it waits for: what its thread does, and what its
     /// device does, each as the place and how many of its calls.
     fn call(plan: &mut Plan, place: usize, uses: &[Use]) -> [Vec<(usize, usize)>; 2] {
-        plan.call(place, Location::caller(), uses);
+        plan.call(place, Location::caller(), "", uses);
         let pairs = |firsts: &[First]| firsts.iter().map(|first| (first.place, first.calls)).collect();
         plan.steps(place).last().map_or_else(Default::default, |step| [pairs(&step.after), pairs(&step.behind)])
     }
@@ -338,7 +340,7 @@ mod tests {
                     Use { memory: numbers.below(memories), from, to: from + len, writes: numbers.below(3) == 0 }
                 });
                 let uses: Vec<Use> = uses.collect();
-                plan.call(place, Location::caller(), &uses);
+                plan.call(place, Location::caller(), "", &uses);
                 calls.push(Drawn { first: First { calls: plan.steps(place).len(), place }, uses });
             }
             let step = |call: &Drawn| plan.step(call.first).ok_or("a call has no step");
