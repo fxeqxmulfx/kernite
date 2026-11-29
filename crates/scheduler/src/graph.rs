@@ -121,7 +121,8 @@ impl<'g, 'env, Q: Queue> Graph<'g, 'env, Q> {
     /// # Ok::<(), Error>(())
     /// ```
     ///
-    /// What no call writes need not be the graph's: a call's closure has a reference to it.
+    /// What no call writes need not be the graph's: a call's closure has a reference to it, and `calls!` takes one as a
+    /// value.
     ///
     /// [`Unified::host_mut`]: kernite_cuda::Unified::host_mut
     pub fn memory<M: Memory + ?Sized>(&mut self, memory: &'env mut M) -> Result<Mem<'g, M>, Error> {

@@ -73,7 +73,7 @@ the list of crates in the repository's `README.md`. `architecture.rs` fails with
 - `kernite-cuda`, `kernite-cpu`: what the generated code runs on: the CUDA driver, and an x86 grid's
   threads and module memory. Neither depends on another crate.
 - `kernite-scheduler`: calls of kernels as a graph, at places on `kernite-cpu`'s threads and `kernite-cuda`'s
-  streams, the two crates it depends on.
+  streams, the two crates it depends on. `calls!`, which writes the calls, is kernite-macros'.
 - `examples/my-app`, `examples/microgpt`, `examples/matmul`: kernite used as a crate outside it
   would be. Their tests hold each kernel to a scalar reference, bit for bit, and each listing to
   `snapshots/`.

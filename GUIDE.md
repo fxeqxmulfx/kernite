@@ -1838,13 +1838,15 @@ graph(|g| {
     let (cpu0, cpu1, gpu0) = (g.cpu(&mut cpu0), g.cpu(&mut cpu1), g.queue(&mut gpu0));
     let (mut x, mut y, mut a) = (g.memory(&mut x)?, g.memory(&mut y)?, g.memory(&mut a)?);
     let mut sums = g.memory(&mut sums[..])?;
-    cpu0.call(g, x.part_mut(..500), |x| cpu::fill(x, 1));
-    cpu1.call(g, x.part_mut(500..), |x| cpu::fill(x, 2));
-    gpu0.call(g, (x.part(..), a.part_mut(..)), |(x, mut a)| cuda.copy(&mut a, &x));
-    gpu0.call(g, a.part_mut(..), |mut a| kernels.times(Grid::new(4, 256), 3, &mut a, 1000));
-    gpu0.call(g, (a.part(..), y.part_mut(..)), |(a, mut y)| cuda.copy(&mut y, &a));
-    cpu0.call(g, (y.part(..500), sums.part_mut(..1)), |(y, sum)| sum[0] = cpu::sum(y));
-    cpu1.call(g, (y.part(500..), sums.part_mut(1..)), |(y, sum)| sum[0] = cpu::sum(y));
+    calls! { g =>
+        cpu0: cpu::fill(&mut x[..500], 1);
+        cpu1: cpu::fill(&mut x[500..], 2);
+        gpu0: cuda.copy(&mut a, &x);
+        gpu0: kernels.times(Grid::new(4, 256), 3, &mut a, 1000);
+        gpu0: cuda.copy(&mut y, &a);
+        cpu0: sums[0] = cpu::sum(&y[..500]);
+        cpu1: sums[1] = cpu::sum(&y[500..]);
+    }
     g.run()
 })?;
 ```
@@ -1859,11 +1861,11 @@ that do not overlap. The tests draw graphs at random, and hold each to its calls
 
 `Cpu::on(&[0, 1, 2, 3])` is a place on these CPUs. The calls there are made one at a time, on a thread of the place's
 own on the first of them, which ends when the place is dropped. `cpu0.grid()` is a grid with a thread on each of them,
-for a call to launch a cooperative kernel on: the place's thread is the grid's first, and the others are kept for it.
-Threads of the place that wait spin for 200 microseconds, and then sleep; `Cpu::on(..)?.spin(time)` says another time. A
-launch on another grid moves the place's thread, as a launch moves the thread that makes it, until the next one on the
-place's. What a launch on the grid refuses, `Cpu::on` does: a CPU that the thread may not run on, one given twice, and
-none.
+for a call to launch a cooperative kernel on, `cpu0: unsafe { kernels::normalize(cpu0.grid(), &raw mut x, &raw mut sums,
+n) }`: the place's thread is the grid's first, and the others are kept for it. Threads of the place that wait spin for
+200 microseconds, and then sleep; `Cpu::on(..)?.spin(time)` says another time. A launch on another grid moves the
+place's thread, as a launch moves the thread that makes it, until the next one on the place's. What a launch on the grid
+refuses, `Cpu::on` does: a CPU that the thread may not run on, one given twice, and none.
 
 `Gpu::new(&cuda)` is a place on the null stream of a GPU, and `unsafe { Gpu::stream(&cuda)? }` is one on a stream of its
 own, whose work runs beside that of other such streams, a copy each way beside kernels. The calls there are made in
@@ -1883,12 +1885,19 @@ an error of the call: `the memory is on another GPU than the call is at`. Betwee
 slice of memory that it reaches, and `x.host_mut(g)` one to write. What no call writes need not be the graph's: a call
 has a reference to it.
 
-A call is written as `cpu0.call(g, (x.part(..500), y.part_mut(..)), |(x, y)| ..)`: at its place, with what it reads and
-writes, a part of memory or a tuple of parts, `x.part(..500)` to read and `y.part_mut(..)` to write, and a closure,
-which is lent them in each run. The closure returns nothing, or a `Result<(), E>`. Rust checks a call as it checks a
-function's: it refuses one that is lent one memory twice and writes it, `(x.part(..10), x.part_mut(10..))`. A part that
-ends past the end of its memory, or before it starts, is an error of the call when it is made: `a part from element 500
-up to 1001 of memory of 1000 elements`.
+`calls!` takes a call as a function's is written, after its place. `&x` lends it memory to read, and `&mut x` memory to
+write: all of it, or the part that the brackets at its end say, `&x[..500]`, so `&mut layers[0][..]` is all of the
+memory `layers[0]`. `&raw const x` and `&raw mut x[500..]` give it the address, for a kernel that is an `unsafe fn`, in
+an `unsafe { .. }`. Any other argument is a value, worked out once, when the call is written, and copied for each run,
+so its type is `Copy`. What a method is called on is borrowed when the call is written. A call returns nothing, or a
+`Result<(), E>`, or a value that goes to an element of memory, `sums[0] = cpu::sum(&y[..500])`. Any function is called
+so: `disk: file.read_exact_at(&mut x[..n], 0)` reads a file, beside the kernels where `disk` is a place of its own. The
+graph, the places and the memory are any expressions. Rust checks a call as it checks a function's: it refuses one that
+is lent one memory twice and writes it, `cpu0: copy(&x[..10], &mut x[10..])`, and says what is wrong at the tokens that
+are. A part that ends past the end of its memory, or before it starts, is an error of the call when it is made: `a part
+from element 500 up to 1001 of memory of 1000 elements`. A call that does more than call one function is written by
+hand, as `calls!` writes it: `cpu0.call(g, (x.part(..), y.part_mut(..)), |(x, y)| ..)`. A crate that uses `calls!` needs
+a dependency named `kernite-scheduler`, not renamed in `Cargo.toml`. kernite says so at each `calls!` when it has none.
 
 `g.run()` makes the calls written so far, and returns once the last has ended. A graph is run as often as it is asked:
 each run begins with the first call, and finds what the run before it left, and what the host wrote between the two. A
@@ -1968,7 +1977,7 @@ Each crate depends only on the layers inside it. `crates/kernite/tests/architect
 | use cases | `kernite-build` | what kernite does with a module: ABIs, its rules, compiling each function; the ports a machine implements |
 | adapters | `kernite-x86`, `kernite-ptx` | x86-64: its instructions, SysV, Intel syntax; PTX for NVIDIA GPUs |
 | composition | `kernite` | which machine and syntax each kernel compiles with |
-| delivery | `kernite-macros` | kernels as functions: `#[unsafe(naked)]`, and the safe functions that call them; launchers of a grid's threads, or launchers of PTX |
+| delivery | `kernite-macros` | kernels as functions: `#[unsafe(naked)]`, and the safe functions that call them; launchers of a grid's threads, or launchers of PTX; the calls of a graph, as `calls!` writes them |
 | runtime | `kernite-cuda` | the CUDA driver: the GPUs, memory on each and how much of it is free, memory the host reaches too, even while kernels run, modules, launches and what a safe kernel's launch must hold, streams that launches, copies and zeroings go to, events that order and time them, graphs that record the work of a stream to launch it again, copies between GPUs; `f16` and `bf16`; depends on no other crate |
 | runtime | `kernite-cpu` | the threads of a cooperative x86 kernel's grid and the CPUs they run on, and the memory of a module of x86 kernels; depends on no other crate |
 | runtime | `kernite-scheduler` | a graph of calls: which waits for which, by the memory each reads and writes; the places they are made at, CPUs and a GPU's streams, and the `Queue` port of another device's; depends on `kernite-cuda` and `kernite-cpu` |

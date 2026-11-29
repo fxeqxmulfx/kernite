@@ -2,11 +2,11 @@
 
 use std::ops::Range;
 
-use kernite_cuda::{Buffer, Cuda, Event, MemoryMut, Part, Plain, Stream, Unified};
+use kernite_cuda::{Buffer, Cuda, Event, Memory as _, MemoryMut, Part, Plain, Ptr, Stream, Unified};
 
 use crate::error::{AnyError, Error};
 use crate::memory::sealed::{Seal, Sealed};
-use crate::memory::{Hosted, Lend, Memory, Reach, Slice, past};
+use crate::memory::{Arg, Hosted, Lend, Memory, Reach, Slice, past};
 use crate::queue::Queue;
 
 /// A stream of a GPU, as a place for the calls of graphs. The calls there are made on the thread that runs the graph:
@@ -179,6 +179,38 @@ impl<M: Device> Lend for OnGpu<M> {
         };
         let elements = memory.elements();
         memory.elements_mut_in(from..to).ok_or_else(|| past(from, to, elements))
+    }
+}
+
+impl<M: Device> Arg for Part<&M> {
+    type Lent<'a>
+        = &'a Self
+    where
+        Self: 'a;
+    type Address = Ptr<M::Element>;
+
+    fn lend(&mut self) -> &Self {
+        self
+    }
+
+    fn address(&mut self) -> Ptr<M::Element> {
+        self.ptr()
+    }
+}
+
+impl<M: Device> Arg for Part<&mut M> {
+    type Lent<'a>
+        = &'a mut Self
+    where
+        Self: 'a;
+    type Address = Ptr<M::Element>;
+
+    fn lend(&mut self) -> &mut Self {
+        self
+    }
+
+    fn address(&mut self) -> Ptr<M::Element> {
+        self.ptr()
     }
 }
 

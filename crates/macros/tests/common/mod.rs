@@ -24,11 +24,12 @@ pub fn fixture(name: &str) -> MutexGuard<'static, ()> {
     one.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Fixture `name` written as the `src/lib.rs` of a crate that depends on kernite-macros, kernite-cuda and kernite-cpu,
-/// as a user's does: the crate's directory. The crate is a workspace of its own in `CARGO_TARGET_TMPDIR`. Few fixtures
-/// use all three dependencies, so its manifest allows `unused_dependencies`, Cargo's lint of a dependency that a crate
-/// does not use, and ends with what `{name}.toml` beside the fixture says of the workspace, if there is one. The files
-/// of the folder `{name}/` beside it, if there is one, are the crate's other files: `src/macros.rs`, for `mod macros;`.
+/// Fixture `name` written as the `src/lib.rs` of a crate that depends on kernite-macros, kernite-cuda, kernite-cpu and
+/// kernite-scheduler, as a user's does: the crate's directory. The crate is a workspace of its own in
+/// `CARGO_TARGET_TMPDIR`. Few fixtures use all four dependencies, so its manifest allows `unused_dependencies`, Cargo's
+/// lint of a dependency that a crate does not use, and ends with what `{name}.toml` beside the fixture says of the
+/// workspace, if there is one. The files of the folder `{name}/` beside it, if there is one, are the crate's other
+/// files: `src/macros.rs`, for `mod macros;`.
 pub fn written(name: &str) -> Result<PathBuf> {
     crate_of(name, |fixtures, dir| {
         fs::copy(fixtures.join(format!("{name}.rs")), dir.join("src/lib.rs"))?;
@@ -50,7 +51,7 @@ pub fn crate_of(name: &str, files: impl FnOnce(&Path, &Path) -> Result) -> Resul
     let dir = Path::new(ROOT).join(name).join("project");
     fs::create_dir_all(dir.join("src"))?;
     let path = |c: &str| crates.join(c).display().to_string();
-    let (macros, cuda, cpu) = (path("macros"), path("cuda"), path("cpu"));
+    let [macros, cuda, cpu, scheduler] = ["macros", "cuda", "cpu", "scheduler"].map(path);
     let manifest = format!(
         r#"[package]
 name = {name:?}
@@ -62,6 +63,7 @@ publish = false
 kernite-macros = {{ path = {macros:?} }}
 kernite-cuda = {{ path = {cuda:?} }}
 kernite-cpu = {{ path = {cpu:?} }}
+kernite-scheduler = {{ path = {scheduler:?} }}
 
 [lints.cargo]
 unused_dependencies = "allow"

@@ -406,7 +406,7 @@ tuples! {
 /// What a call returns: nothing, or a result whose error the graph's run returns.
 #[diagnostic::on_unimplemented(
     message = "a call of a graph returns `()` or a `Result<(), E>`, and not `{Self}`",
-    note = "what it works out goes to memory of the graph, which the call writes"
+    note = "what it works out goes to memory of the graph, as `calls!` writes it for `cpu0: sums[0] = kernel(&x)`"
 )]
 pub trait Outcome {
     /// The result.
@@ -425,3 +425,66 @@ impl<E: Into<AnyError>> Outcome for Result<(), E> {
         self.map_err(Into::into)
     }
 }
+
+/// What a call is given of a part, as kernite-macros' `calls!` hands it on: lent, where the call says `&x` or `&mut x`,
+/// and its address, where it says `&raw const x` or `&raw mut x`.
+#[doc(hidden)]
+pub trait Arg {
+    /// The part, lent.
+    type Lent<'a>
+    where
+        Self: 'a;
+
+    /// The address of its first element.
+    type Address;
+
+    /// The part, lent.
+    fn lend(&mut self) -> Self::Lent<'_>;
+
+    /// The address of its first element.
+    fn address(&mut self) -> Self::Address;
+}
+
+impl<T> Arg for &[T] {
+    type Lent<'a>
+        = &'a [T]
+    where
+        Self: 'a;
+    type Address = *const T;
+
+    fn lend(&mut self) -> &[T] {
+        self
+    }
+
+    fn address(&mut self) -> *const T {
+        self.as_ptr()
+    }
+}
+
+impl<T> Arg for &mut [T] {
+    type Lent<'a>
+        = &'a mut [T]
+    where
+        Self: 'a;
+    type Address = *mut T;
+
+    fn lend(&mut self) -> &mut [T] {
+        self
+    }
+
+    fn address(&mut self) -> *mut T {
+        self.as_mut_ptr()
+    }
+}
+
+/// What a method of a call is called on, as kernite-macros' `calls!` borrows it when the call is written: a value where
+/// it is, and what a reference is to for as long as the reference lasts, as a method's lookup finds `&self` of either.
+#[doc(hidden)]
+pub trait Receiver {
+    /// The receiver, borrowed.
+    fn __kernite_borrowed(&self) -> &Self {
+        self
+    }
+}
+
+impl<T: ?Sized> Receiver for T {}

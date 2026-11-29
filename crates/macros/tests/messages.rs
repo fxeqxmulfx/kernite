@@ -5347,8 +5347,9 @@ fn clippy_says_nothing_of_the_rust_the_macro_writes() -> Result {
             "primitive_names",
             "underscore",
             "docs_instructions",
+            "calls",
         ] {
-            let (done, said) = cargo(&["clippy"], name)?;
+            let (done, said) = cargo(&["clippy", "--all-targets"], name)?;
             assert!(done && said.is_empty(), "fixtures/{name}.rs: Clippy {done}, and said:\n{}", said.join("\n"));
         }
     }
@@ -7291,5 +7292,159 @@ fn a_launcher_that_is_no_unsafe_fn_takes_a_buffer_that_grew() -> Result {
         printed.contains("test result: ok. 1 passed"),
         "fixtures/reserved.rs ran its test, and printed:\n{printed}"
     );
+    Ok(())
+}
+
+/// The calls of a graph, in each form that `calls!` takes, leave what they leave written by hand: functions, x86
+/// kernels and GPU launchers, on memory whole, in parts and by address, with results that go to elements of memory.
+/// Rust builds the crate without a word, under `#![deny(warnings)]`, and so does Clippy.
+#[test]
+fn calls_writes_the_calls_of_a_graph_in_each_form() -> Result {
+    let printed = runs_quietly(&["test"], "calls")?;
+    assert!(printed.contains("test result: ok. 9 passed"), "fixtures/calls.rs ran its tests, and printed:\n{printed}");
+    Ok(())
+}
+
+/// What `calls!` cannot read as the calls of a graph is refused where it is, and the calls beside it are written, so
+/// that Rust says of them what it has to say: of a place, a kernel or memory that there is not, of a call of the wrong
+/// arguments, of memory that the call's place does not reach, and of a result that goes nowhere. Each is said at the
+/// user's tokens.
+#[test]
+fn what_calls_refuses_and_what_rust_does_of_its_calls_is_said_where_it_is() -> Result {
+    let graph = "`calls!` is given a graph and calls of it, as `g => cpu0: kernel(&x, n);`";
+    let call = "a call of a graph is a place, a colon and the call, as `cpu0: kernel(&x, n)`";
+    let result = "what a call returns goes to an element of memory, as in `cpu0: sums[0] = kernel(&x, n)`";
+    let refused = [
+        ("20:9", graph),
+        ("21:18", graph),
+        ("22:18", graph),
+        ("24:13", call),
+        ("25:19", call),
+        ("26:19", call),
+        ("27:13", call),
+        ("28:19", call),
+        ("29:19", call),
+        ("30:19", call),
+        ("31:19", call),
+        ("32:13", call),
+        ("33:19", result),
+        ("34:19", result),
+    ];
+    let no_memory = "`Vec<f32>` is no memory of a graph's: the trait `kernite_scheduler::Memory` is not implemented for \
+                     `Vec<f32>`";
+    let rusts = [
+        ("43:40", "E0277", no_memory),
+        ("43:31", "E0277", no_memory),
+        ("64:19", "E0425", "cannot find function `none` in this scope: not found in this scope"),
+        ("66:19", "E0061", "this function takes 1 argument but 2 arguments were supplied"),
+        (
+            "69:24",
+            "E0599",
+            "no method named `part` found for struct `String` in the current scope: method not found in `String`",
+        ),
+        ("70:23", "E0308", "mismatched types: expected `&[f32]`, found `Mem<'_, [f32]>`"),
+        ("71:23", "E0308", "mismatched types: expected `&[f32]`, found `&[u64]`"),
+        (
+            "72:26",
+            "E0277",
+            "the trait bound `{integer}: RangeBounds<usize>` is not satisfied: the trait `RangeBounds<usize>` is not \
+             implemented for `{integer}`",
+        ),
+        (
+            "73:13",
+            "E0277",
+            "a call of a graph returns `()` or a `Result<(), E>`, and not `u64`: the trait `Outcome` is not \
+             implemented for `u64`",
+        ),
+        ("74:26", "E0308", "mismatched types: expected `u64`, found `()`"),
+        ("75:21", "E0308", "mismatched types: expected `usize`, found `bool`"),
+        ("76:24", "E0599", "no method named `none` found for reference `&String` in the current scope"),
+        (
+            "77:13",
+            "E0277",
+            "the host does not reach `Buffer<f32>`: the trait `Hosted` is not implemented for `Buffer<f32>`",
+        ),
+        (
+            "78:13",
+            "E0277",
+            "a call at `Cpu` does not reach `[Rc<f32>]`: the trait `Reach<Cpu>` is not implemented for `[Rc<f32>]`",
+        ),
+        ("79:23", "E0308", "mismatched types: expected `&[f32]`, found `&Part<&Buffer<f32>>`"),
+        (
+            "80:20",
+            "E0529",
+            "expected an array or slice, found `Part<&mut Buffer<f32>>`: pattern cannot match with input type \
+             `Part<&mut Buffer<f32>>`",
+        ),
+    ];
+    let mut lines: Vec<String> = refused.map(|(at, said)| format!("src/lib.rs:{at}: error: {said}")).into();
+    lines.extend([no_value("63:13", "cpu9"), no_value("65:24", "z"), no_value("68:17", "three")]);
+    lines.extend(rusts.map(|(at, code, said)| format!("src/lib.rs:{at}: error[{code}]: {said}")));
+    lines.push("error: could not compile `calls_refused` (lib) due to 34 previous errors".into());
+    refuses("calls_refused", &lines.iter().map(String::as_str).collect::<Vec<_>>())
+}
+
+/// What a call borrows and moves is as a function's is, and Rust refuses in its own words, where it is: one memory lent
+/// twice and written, a value that is gone after a run, what a method is called on that is gone before the graph, the
+/// host's slice of memory held while the graph is written, a graph's place out of it, a graph's memory and its place in
+/// another, though both graphs have what they have for good, what one thread alone reaches in a call at a CPU, and a
+/// CPU of a graph twice.
+#[test]
+fn rust_refuses_what_calls_may_not_borrow_where_it_is() -> Result {
+    let immutable = "as immutable because it is also borrowed as mutable: immutable borrow occurs here";
+    let mutable = "as mutable because it is also borrowed as immutable: mutable borrow occurs here";
+    let twice = "as mutable more than once at a time: second mutable borrow occurs here";
+    let escapes =
+        |graph: &str| format!("borrowed data escapes outside of closure: `{graph}` escapes the closure body here");
+    let rusts = [
+        (
+            "118:29",
+            "E0277",
+            "`Rc<i32>` cannot be sent between threads safely: `Rc<i32>` cannot be sent between threads safely".into(),
+        ),
+        ("33:37", "E0502", format!("cannot borrow `x` {mutable}")),
+        ("34:42", "E0499", format!("cannot borrow `x` {twice}")),
+        ("35:31", "E0502", format!("cannot borrow `x` {immutable}")),
+        (
+            "45:29",
+            "E0596",
+            "cannot borrow `x` as mutable, as it is not declared as mutable: cannot borrow as mutable".into(),
+        ),
+        ("45:41", "E0502", format!("cannot borrow `x` {immutable}")),
+        (
+            "54:39",
+            "E0507",
+            "cannot move out of `__kernite_1`, a captured variable in an `FnMut` closure: captured outer variable, \
+             `__kernite_1` is moved here"
+                .into(),
+        ),
+        ("64:29", "E0597", "`adds` does not live long enough: borrowed value does not live long enough".into()),
+        ("74:23", "E0502", format!("cannot borrow `*g` {mutable}")),
+        ("82:15", "E0521", escapes("g")),
+        ("92:38", "E0521", escapes("h")),
+        ("106:13", "E0521", escapes("h")),
+        ("126:42", "E0499", format!("cannot borrow `*cpu0` {twice}")),
+    ];
+    let mut lines: Vec<String> = rusts.map(|(at, code, said)| format!("src/lib.rs:{at}: error[{code}]: {said}")).into();
+    lines.push("error: could not compile `calls_borrowed` (lib) due to 13 previous errors".into());
+    refuses("calls_borrowed", &lines.iter().map(String::as_str).collect::<Vec<_>>())
+}
+
+/// A crate that does not depend on `kernite-scheduler`, or that renames it, is told at each `calls!`, by kernite and
+/// not by Rust, which would say that `kernite_scheduler` is not found, at the macro.
+#[test]
+fn a_crate_without_kernite_scheduler_is_told_at_each_calls() -> Result {
+    let renamed = ("kernite-scheduler = {", "scheduler = { package = \"kernite-scheduler\",");
+    for edit in [("kernite-scheduler =", "# kernite-scheduler ="), renamed] {
+        let (built, said) = cargo_in(&["build"], &edited("no_scheduler", &[edit])?)?;
+        assert!(!built, "fixtures/no_scheduler.rs built");
+        let needs = "`calls!` needs a dependency named `kernite-scheduler`, which this crate does not have";
+        let lines = [
+            format!("src/lib.rs:7:5: error: {needs}"),
+            format!("src/lib.rs:8:5: error: {needs}"),
+            "error: could not compile `no_scheduler` (lib) due to 2 previous errors".to_string(),
+        ];
+        assert_eq!(said, lines);
+    }
     Ok(())
 }

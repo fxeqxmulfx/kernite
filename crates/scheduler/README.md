@@ -3,7 +3,8 @@
 kernite-scheduler calls kernels as a graph. Each call is made at a place, the threads of some CPUs or a stream of a GPU,
 and says what memory it reads and writes. It waits for the calls before it that write what it reaches, or reach what it
 writes, and for no other, so the rest run at once: kernels on two sockets and a GPU, and the copies between them. A
-crate of kernels adds it, beside `kernite-macros`.
+crate of kernels adds it, beside `kernite-macros`, whose `calls!` writes a call of a graph as the call of a function is
+written.
 
 ```sh
 cargo add kernite-macros kernite-cuda kernite-cpu kernite-scheduler
@@ -11,6 +12,7 @@ cargo add kernite-macros kernite-cuda kernite-cpu kernite-scheduler
 
 ```rust,no_run
 use kernite_cuda::{Cuda, Grid};
+use kernite_macros::calls;
 use kernite_scheduler::{Cpu, Gpu, graph};
 
 #[kernite_macros::kernels]
@@ -79,13 +81,15 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         let (cpu0, cpu1, gpu0) = (g.cpu(&mut cpu0), g.cpu(&mut cpu1), g.queue(&mut gpu0));
         let (mut x, mut y, mut a) = (g.memory(&mut x)?, g.memory(&mut y)?, g.memory(&mut a)?);
         let mut sums = g.memory(&mut sums[..])?;
-        cpu0.call(g, x.part_mut(..500), |x| cpu::fill(x, 1));
-        cpu1.call(g, x.part_mut(500..), |x| cpu::fill(x, 2));
-        gpu0.call(g, (x.part(..), a.part_mut(..)), |(x, mut a)| cuda.copy(&mut a, &x));
-        gpu0.call(g, a.part_mut(..), |mut a| kernels.times(Grid::new(4, 256), 3, &mut a, 1000));
-        gpu0.call(g, (a.part(..), y.part_mut(..)), |(a, mut y)| cuda.copy(&mut y, &a));
-        cpu0.call(g, (y.part(..500), sums.part_mut(..1)), |(y, sum)| sum[0] = cpu::sum(y));
-        cpu1.call(g, (y.part(500..), sums.part_mut(1..)), |(y, sum)| sum[0] = cpu::sum(y));
+        calls! { g =>
+            cpu0: cpu::fill(&mut x[..500], 1);
+            cpu1: cpu::fill(&mut x[500..], 2);
+            gpu0: cuda.copy(&mut a, &x);
+            gpu0: kernels.times(Grid::new(4, 256), 3, &mut a, 1000);
+            gpu0: cuda.copy(&mut y, &a);
+            cpu0: sums[0] = cpu::sum(&y[..500]);
+            cpu1: sums[1] = cpu::sum(&y[500..]);
+        }
         g.run()
     })?;
     assert_eq!(sums, [1500, 3000]);

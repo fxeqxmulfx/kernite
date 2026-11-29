@@ -12,7 +12,28 @@
 //!   [`y.part_mut(half..)`](Mem::part_mut) to write, and is lent them as a function is, so rustc checks how it borrows
 //!   them.
 //!
-//! [`CpuPlace::call`] and [`QueuePlace::call`] write a call, which is given the parts and a closure:
+//! kernite-macros' `calls!` writes a call of a graph as the call of a function is written:
+//!
+//! ```ignore
+//! graph(|g| {
+//!     let (cpu0, cpu1, gpu0) = (g.cpu(&mut cpu0), g.cpu(&mut cpu1), g.queue(&mut gpu0));
+//!     let (mut x, mut y, mut a) = (g.memory(&mut x)?, g.memory(&mut y)?, g.memory(&mut a)?);
+//!     let mut sums = g.memory(&mut sums[..])?;
+//!     calls! { g =>
+//!         cpu0: cpu::fill(&mut x[..half], 1);
+//!         cpu1: cpu::fill(&mut x[half..], 2);
+//!         gpu0: cuda.copy(&mut a, &x);
+//!         gpu0: kernels.times(grid, 3, &mut a, n);
+//!         gpu0: cuda.copy(&mut y, &a);
+//!         cpu0: sums[0] = cpu::sum(&y[..half]);
+//!         cpu1: sums[1] = cpu::sum(&y[half..]);
+//!     }
+//!     g.run()
+//! })?;
+//! ```
+//!
+//! What it writes for a call, and what a program writes by hand for one that does more than call a function, is
+//! [`CpuPlace::call`] or [`QueuePlace::call`], which is given the parts and a closure:
 //!
 //! ```
 //! use kernite_scheduler::{Cpu, graph};
@@ -65,4 +86,6 @@ pub use error::{AnyError, Error};
 pub use gpu::Gpu;
 pub use graph::{CpuPlace, Graph, QueuePlace, graph, graph_of};
 pub use memory::{Access, Hosted, Mem, Memory, Outcome, Reach, Read, Write};
+#[doc(hidden)]
+pub use memory::{Arg, Receiver};
 pub use queue::Queue;
