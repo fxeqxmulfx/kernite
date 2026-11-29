@@ -99,8 +99,9 @@ the list of crates in the repository's `README.md`. `architecture.rs` fails with
   builds with one.
 - `unsafe_code` is forbidden everywhere but in kernite-cuda; in kernite-cpu's `affinity` module, which calls the C
   library to read and set the CPUs a thread may run on, in its `post` module, which lends a kernel that borrows from its
-  caller to threads that outlast it, in its `Global::cells`, which reads the elements of a static kept as bytes for Rust
-  to check at once, and in its test of where pages are, `tests/nodes.rs`; in kernite-graph's `cpu`, `gpu`, `graph`,
+  caller to threads that outlast it, in its `split` module, which lends the threads of a launch parts of a slice, in its
+  `Global::cells`, which reads the elements of a static kept as bytes for Rust to check at once, and in its test of
+  where pages are, `tests/nodes.rs`; in kernite-graph's `cpu`, `gpu`, `graph`,
   `memory` and `queue` modules, which lend a graph's memory to calls on several threads and give the calls to threads
   that outlast it, and in its tests of a queue and a GPU, `tests/queue.rs` and `tests/gpu.rs`; and in the examples,
   which call kernels. Each `unsafe` block says why it holds. kernite-cuda, kernite-cpu and kernite-graph keep lints

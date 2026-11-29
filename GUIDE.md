@@ -736,6 +736,33 @@ to back and 1.5 to 1.8 when it comes 100 microseconds after the last, where a la
 are medians: the slowest launch of blocks in a hundred costs 3.3 to 3.9 microseconds back to back and 2.1 to 2.3 when
 100 apart, in three runs. A launch of 224 blocks of 2 microseconds takes 35 microseconds.
 
+A closure that `launch` runs has what its threads write in an atomic, or behind a lock, or the thread's own part of a
+slice, which `kernite_cpu::launch_parts(grid, of, kernel)` gives it beside its place, with no `unsafe`. `Rows::new(&mut
+x, width)` is a slice in rows, as many as are whole: `.by_columns(16)` splits it into parts of some columns of each row,
+in whole units of 16, for vectors and cache lines to be of one thread, and `.by_rows(1)` into parts of some rows, where
+each thread has as many units as another, or one more. A tuple of 8 at most gives each thread a tuple:
+
+```rust
+let of = (Rows::new(&mut y, 100).by_columns(16), Rows::new(&mut sums, 1).by_rows(1));
+launch_parts(grid, of, |place, (mut y, mut sums)| {
+    for row in y.rows() {
+        let (to, columns) = (y.row_mut(row).unwrap_or_default(), y.columns());
+        // ..
+    }
+})?;
+```
+
+A part's rows and columns have the numbers that they have in the whole, and `y.row_mut(row)` is the elements of a row in
+the columns that the thread has, or none where the row is not its own. `rows.split_at_column(n)` is two, whose columns
+are split each its own way. `Items::new(count, of)` are items for the threads to take, each with its own part: the loop
+`for (item, part) in &items` takes the next when it has done with one, so that a thread which is put aside holds back
+the items it has, and no others, and any number of slices' items are taken in one launch, one slice's after another's.
+`rows.by_tiles(2, 48)` splits into tiles of 2 rows of 48 columns, of which item `i` has tile `i`, those of the first
+rows first, and none past the last; `by_rows` and `by_columns` of as many units as items give each item a unit, and `()`
+gives none a part. A split of another shape is a type that implements `Split`, which is an `unsafe trait`: its parts are
+apart. rustc refuses a part of what one thread alone may reach, and the slice while its parts are there, which may be
+after the launch, if a thread has left its part to its caller.
+
 Where a grid's threads run is the system's to say, unless the caller places them. A `Grid::new(4)` runs each thread on
 any CPU the caller's thread may run on, and the system moves it from one to another as it likes. A
 `kernite_cpu::Grid::on(&[0, 2, 4, 6])` runs thread 0 on CPU 0, thread 1 on CPU 2, thread 2 on CPU 4 and thread 3 on CPU
@@ -1891,10 +1918,9 @@ is page-locked memory, and `Common::new(None, n)?` the host's alone. A call at a
 memory, as slices, whose elements are `Send` and `Sync`. A call at a GPU is lent buffers, unified and common memory, as
 the `Part`s of them that launchers and copies take, and slices, as they are when the call is made. Memory of another GPU
 than the call is at is an error of the call, `the memory is on another GPU than the call is at`, and so is common memory
-that no GPU reaches, `the memory is the host's alone`. Between two
-runs, `x.host(&g)?` is the host's slice of memory that it reaches, and `x.host_mut(&g)?` one to write. Another graph's
-memory is an error: `the memory is another graph's`. What no call writes need not be the graph's: a call has a reference
-to it.
+that no GPU reaches, `the memory is the host's alone`. Between two runs, `x.host(&g)?` is the host's slice of memory
+that it reaches, and `x.host_mut(&g)?` one to write. Another graph's memory is an error: `the memory is another
+graph's`. What no call writes need not be the graph's: a call has a reference to it.
 
 `calls!` takes a call as a function's is written, after its place. `&x` lends it memory to read, and `&mut x` memory to
 write: all of it, or the part that the brackets at its end say, `&x[..500]`, so `&mut layers[0][..]` is all of the
@@ -1999,7 +2025,7 @@ Each crate depends only on the layers inside it. `crates/kernite/tests/architect
 | composition | `kernite` | which machine and syntax each kernel compiles with |
 | delivery | `kernite-macros` | kernels as functions: `#[unsafe(naked)]`, and the safe functions that call them; launchers of a grid's threads, or launchers of PTX; the calls of a graph, as `calls!` writes them |
 | runtime | `kernite-cuda` | the CUDA driver: the GPUs, memory on each and how much of it is free, memory the host reaches too, even while kernels run, modules, launches and what a safe kernel's launch must hold, streams that launches, copies and zeroings go to, events that order and time them, graphs that record the work of a stream to launch it again, copies between GPUs; `f16` and `bf16`; depends on no other crate |
-| runtime | `kernite-cpu` | the threads of a cooperative x86 kernel's grid and the CPUs they run on, and the memory of a module of x86 kernels; depends on no other crate |
+| runtime | `kernite-cpu` | the threads of a cooperative x86 kernel's grid, the CPUs they run on and the parts of slices they have, and the memory of a module of x86 kernels; depends on no other crate |
 | runtime | `kernite-graph` | a graph of calls: which waits for which, by the memory each reads and writes; the places they are made at, CPUs and a GPU's streams, and the `Queue` port of another device's; depends on `kernite-cuda` and `kernite-cpu` |
 
 ## Guarantees

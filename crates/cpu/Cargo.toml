@@ -13,8 +13,9 @@ categories.workspace = true
 
 # Not the workspace's lints: placing a thread is a call to the C library, which only `unsafe`
 # reaches. `unsafe` is denied here but in the module `affinity`, which makes the calls, in the module
-# `post`, which lends a kernel to the threads of a grid, in the one function of `Global` that reads its
-# elements, and in the tests that read back where a page is. Each `unsafe` block says why it holds.
+# `post`, which lends a kernel to the threads of a grid, in the module `split`, which lends them parts of
+# a slice, in the one function of `Global` that reads its elements, and in the tests that read back where
+# a page is. Each `unsafe` block says why it holds.
 [lints.rust]
 unsafe_code = "deny"
 missing_docs = "warn"

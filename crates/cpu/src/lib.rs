@@ -6,6 +6,8 @@
 //!   holds the barrier its `grid.sync()` waits at.
 //! - [`launch_blocks`] runs a kernel once for each of some blocks, on the threads of a [`Grid`]:
 //!   each thread takes the next block when it ends one, and no block waits for another.
+//! - [`launch_parts`] runs a kernel on each thread of a [`Grid`], given its own part of some slices
+//!   in [`Rows`], which it writes, and [`Items`] are parts that the threads of a launch take.
 //! - [`Global`] is a static of the module's, which its kernels name and the host reads and
 //!   writes: `kernels::COUNTS.read()`.
 //!
@@ -83,9 +85,10 @@
 //! macro writes the launchers, which call [`launch`] and, in each thread, the kernel, and the statics. The only
 //! `unsafe` here is in `affinity`, which reads and sets the CPUs a thread may run on through the C library, as Rust has
 //! no call for that, in `post`, which lends a kernel that borrows from its caller to threads that outlast it, as Rust
-//! has no type for that, and in the one function of `Global` that reads its elements, which Rust does not check one at
-//! a time, for that takes it 0.3 seconds for each MiB of a static. Each block says why it holds. Calling the kernel is
-//! `unsafe` too, and the launcher does that.
+//! has no type for that, in `split`, which lends the threads of a launch parts of a slice that Rust does not see are
+//! apart, and in the one function of `Global` that reads its elements, which Rust does not check one at a time, for
+//! that takes it 0.3 seconds for each MiB of a static. Each block says why it holds. Calling the kernel is `unsafe`
+//! too, and the launcher does that.
 
 // The modules the crate's lints let have `unsafe` in them; `Global` has one function that does.
 #[allow(unsafe_code)]
@@ -93,12 +96,15 @@ mod affinity;
 mod global;
 #[allow(unsafe_code)]
 mod post;
+#[allow(unsafe_code)]
+mod split;
 
 use affinity::Cpus;
 
 #[doc(hidden)]
 pub use global::Stub;
 pub use global::{Align, Alignment, Element, Global};
+pub use split::{Items, Rows, Shares, Split, Tiles, launch_parts};
 
 use std::cell::{Cell, RefCell};
 use std::fmt;
