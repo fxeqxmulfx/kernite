@@ -1871,10 +1871,11 @@ own, whose work runs beside that of other such streams, a copy each way beside k
 order, on the thread that runs the graph. One gives the stream work, launches, copies and zeros, and has ended once the
 GPU has done it. A call that waits for one at another stream of its own GPU is made before that has ended, and the GPU
 does the waiting. A call at a CPU that waits for one at a GPU begins once the thread that runs the graph has seen that
-it ended. A GPU wakes no thread, so that thread asks it again and again, and needs a CPU that no place has.
-`Gpu::stream` is `unsafe`, as the graph does not see what a call reaches besides the graph's memory, a buffer in a
-`RefCell` that calls at two streams borrow, say. `Queue` is what the queue of another device implements to be a place,
-of a graph that `graph_of` gives.
+it ended. A GPU wakes no thread, so that thread asks it again and again, and needs a CPU that no place has, the other
+hyperthread of a place's core say. A launch of nothing on a grid of that CPU moves it there. `Gpu::stream` is `unsafe`,
+as the graph does not see what a call reaches besides the graph's memory, a buffer in a `RefCell` that calls at two
+streams borrow, say. `Queue` is what the queue of another device implements to be a place, of a graph that `graph_of`
+gives.
 
 Memory joins a graph, which has it to itself until it ends: a slice, `&mut x[..]` of a `Vec`, a `Buffer`, and `Unified`
 memory of `'static`, which a GPU and the host both reach. A call at a CPU is lent slices and unified memory, as slices,

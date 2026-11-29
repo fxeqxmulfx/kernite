@@ -141,7 +141,8 @@ impl<'g, 'env, Q: Queue> Graph<'g, 'env, Q> {
     /// too, and the panic goes on in this thread. The graph can be run again after either, from its first call.
     ///
     /// The calls at a [`Gpu`] are made on this thread. While a call at a CPU waits for one of them, this thread asks
-    /// the GPU again and again whether it has ended, as a GPU wakes no thread, so it needs a CPU that no place has.
+    /// the GPU again and again whether it has ended, as a GPU wakes no thread, so it needs a CPU that no place has, the
+    /// other hyperthread of a place's core say.
     pub fn run(&mut self) -> Result<(), Error> {
         self.make(&Arc::new(Progress::new(self.calls.len(), false)))
     }
