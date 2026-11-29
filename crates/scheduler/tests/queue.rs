@@ -12,7 +12,7 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
-use kernite_scheduler::{AnyError, Cpu, Queue, graph_of};
+use kernite_scheduler::{AnyError, Cpu, Queue, Timing, graph_of};
 
 type Result<T = (), E = Box<dyn std::error::Error + Send + Sync>> = std::result::Result<T, E>;
 
@@ -263,6 +263,44 @@ fn a_call_that_is_waited_for_has_a_mark_which_each_run_records() -> Result {
         Ok(())
     })?;
     assert_eq!(device.marks.get(), 3, "the last call is waited for by none");
+    Ok(())
+}
+
+/// A timed run marks the end of each call at a queue, where a run marks those that are waited for. A call there had
+/// ended when the thread that runs the graph saw that its work had, and one at a CPU that waits for it began once it
+/// had.
+#[test]
+fn a_timed_run_marks_the_end_of_each_call() -> Result {
+    let (device, mut cpu0) = (Rc::new(Device::default()), cpu()?);
+    let mut queue = device.queue();
+    let (its, mut x) = (&device, [0; 2]);
+    graph_of(|g| -> Result {
+        let (queue, cpu0) = (g.queue(&mut queue), g.cpu(&mut cpu0));
+        let mut x = g.memory(&mut x[..])?;
+        queue.call(g, x.part_mut(..1), move |x| its.work(NONE, x, |_, x| append(x, 1)));
+        cpu0.call(g, x.part_mut(..1), |x| append(x, 2));
+        for digit in [3, 4] {
+            queue.call(g, x.part_mut(1..), move |x| its.work(NONE, x, move |_, x| append(x, digit)));
+        }
+        g.run()?;
+        assert_eq!(its.marks.get(), 1, "the calls that are waited for");
+        for _ in 0..20 {
+            x.host_mut(g).fill(0);
+            let timings = g.run_timed()?;
+            assert_eq!(x.host(g), [12, 34]);
+            let (queued, waits): (Vec<Timing>, Vec<Timing>) = timings.iter().partition(|timing| timing.place == 0);
+            let ([first, _, _], [waits]) = (&queued[..], &waits[..]) else {
+                return Err(format!("not three calls at the queue and one at the CPU: {timings:?}").into());
+            };
+            assert!([first.began, first.ended, waits.began, waits.ended].is_sorted(), "{timings:?}");
+            let in_order =
+                queued.is_sorted_by_key(|timing| timing.began) && queued.is_sorted_by_key(|timing| timing.ended);
+            assert!(in_order, "{timings:?}");
+        }
+        assert_eq!(its.marks.get(), 3, "each call at the queue");
+        Ok(g.run()?)
+    })?;
+    assert_eq!(x, [1212, 3434]);
     Ok(())
 }
 

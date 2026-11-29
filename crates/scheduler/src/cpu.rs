@@ -132,7 +132,16 @@ impl Lane {
                 let steps = &*self.steps;
                 (steps, slice::from_raw_parts_mut(self.calls, steps.len()))
             };
-            make(self.place, steps, calls, progress, self.spin);
+            let place = self.place;
+            match progress.timer() {
+                None => make(place, steps, calls, progress, self.spin, |_, call| call()),
+                Some(timer) => make(place, steps, calls, progress, self.spin, |step, call| {
+                    let began = timer.now();
+                    let made = call();
+                    timer.time(step.at, place, began);
+                    made
+                }),
+            }
         }));
         if let Err(panicked) = made {
             progress.stop(Failure::Panic(panicked));
@@ -140,13 +149,21 @@ impl Lane {
     }
 }
 
-/// Makes `calls` in order, each once the calls that its step waits for have ended, until one fails, here or elsewhere.
-fn make(place: usize, steps: &[Step], calls: &mut [Call], progress: &Progress, spin: Duration) {
+/// Makes `calls` in order, each as `made` does, once the calls that its step waits for have ended, until one fails,
+/// here or elsewhere.
+fn make(
+    place: usize,
+    steps: &[Step],
+    calls: &mut [Call],
+    progress: &Progress,
+    spin: Duration,
+    made: impl Fn(&Step, &mut Call) -> Result<(), AnyError>,
+) {
     for (before, (step, call)) in steps.iter().zip(calls).enumerate() {
         if !progress.wait_for(spin, || step.after.iter().all(|first| progress.has_ended(first))) {
             return;
         }
-        if let Err(why) = call() {
+        if let Err(why) = made(step, call) {
             return progress.stop(Failure::Error(Error::at(step.at, why)));
         }
         if step.awaited {

@@ -1,9 +1,10 @@
 //! How far a run of a graph has come: how many calls of each place have ended, which the places' threads wait to see,
-//! and whether a call has failed, which stops them.
+//! and whether a call has failed, which stops them; and when each call began and ended, of a run that is timed.
 
 use std::any::Any;
 use std::hint::spin_loop;
 use std::mem;
+use std::panic::Location;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, Thread};
@@ -18,6 +19,51 @@ pub enum Failure {
     Error(Error),
     /// A call panicked, with this.
     Panic(Box<dyn Any + Send>),
+}
+
+/// When a call of a run began and ended, as [`Graph::run_timed`](crate::Graph::run_timed) gives it: since the run
+/// began.
+#[derive(Clone, Copy, Debug)]
+pub struct Timing {
+    /// Where the call is written.
+    pub at: &'static Location<'static>,
+    /// The number of its place: how many joined the graph before it.
+    pub place: usize,
+    /// When it began.
+    pub began: Duration,
+    /// When it had ended.
+    pub ended: Duration,
+}
+
+/// What times the calls of a run.
+pub struct Timer {
+    run: Instant,
+    timings: Mutex<Vec<Timing>>,
+}
+
+impl Timer {
+    /// The timer of a run that begins.
+    fn new() -> Timer {
+        Timer { run: Instant::now(), timings: Mutex::default() }
+    }
+
+    /// How long ago the run began.
+    pub fn now(&self) -> Duration {
+        self.run.elapsed()
+    }
+
+    /// The call written `at`, at the place numbered `place`, which began then, has ended.
+    pub fn time(&self, at: &'static Location<'static>, place: usize, began: Duration) {
+        let timing = Timing { at, place, began, ended: self.now() };
+        lock(&self.timings).push(timing);
+    }
+
+    /// When the calls began and ended: those that began first are first.
+    pub fn timings(&self) -> Vec<Timing> {
+        let mut timings = mem::take(&mut *lock(&self.timings));
+        timings.sort_by_key(|timing| timing.began);
+        timings
+    }
 }
 
 /// How far a run has come.
@@ -41,6 +87,8 @@ pub struct Progress {
     asleep: AtomicUsize,
     sleep: Mutex<()>,
     moved: Condvar,
+    /// What times the calls, if the run is timed.
+    timer: Option<Timer>,
 }
 
 /// How many calls of a place have ended. It has the two cache lines that the CPU fetches at once to itself: the place's
@@ -70,8 +118,8 @@ fn spin_until(spin: Duration, now: impl Fn() -> bool) -> bool {
 }
 
 impl Progress {
-    /// A run of a graph of `places` places, at its beginning, by this thread.
-    pub fn new(places: usize) -> Progress {
+    /// A run of a graph of `places` places, at its beginning, timed or not, by this thread.
+    pub fn new(places: usize, timed: bool) -> Progress {
         Progress {
             ended: (0..places).map(|_| Ended::default()).collect(),
             running: AtomicUsize::new(0),
@@ -81,7 +129,13 @@ impl Progress {
             asleep: AtomicUsize::new(0),
             sleep: Mutex::new(()),
             moved: Condvar::new(),
+            timer: timed.then(Timer::new),
         }
+    }
+
+    /// What times the calls, if the run is timed.
+    pub fn timer(&self) -> Option<&Timer> {
+        self.timer.as_ref()
     }
 
     /// Whether the calls `first` says have ended.
@@ -131,7 +185,9 @@ impl Progress {
     }
 
     /// Waits until `now` says so, or a call has failed: spinning for `spin`, and then asleep until something moves.
-    /// Gives whether no call has failed.
+    /// Gives whether no call has failed. It is inlined in each loop that waits, where a call that need not wait then
+    /// costs a few loads.
+    #[inline]
     pub fn wait_for(&self, spin: Duration, now: impl Fn() -> bool) -> bool {
         let now = || self.has_stopped() || now();
         if !spin_until(spin, now) {
@@ -211,10 +267,10 @@ mod tests {
     #[test]
     fn a_thread_that_sleeps_until_a_call_has_ended_is_woken_by_it_and_by_a_failure() -> Result {
         let wait = |progress: &Progress| progress.wait_for(Duration::ZERO, || progress.has_ended(&FIRST));
-        let progress = Arc::new(Progress::new(2));
+        let progress = Arc::new(Progress::new(2, false));
         assert!(woken(&progress, wait, |progress| progress.end(FIRST))?, "the call has ended");
         assert!(wait(&progress), "it has ended before");
-        let progress = Arc::new(Progress::new(2));
+        let progress = Arc::new(Progress::new(2, false));
         // A call of another place that ends wakes the thread, which sleeps again.
         let others = |progress: &Progress| {
             progress.end(First { calls: 1, place: 1 });
@@ -235,7 +291,7 @@ mod tests {
         }
         let (outbox, inbox) = mpsc::channel();
         let runner = thread::spawn(move || -> Result {
-            let progress = Arc::new(Progress::new(1));
+            let progress = Arc::new(Progress::new(1, false));
             let task = Path::new("/proc").join(fs::read_link("/proc/thread-self")?);
             outbox.send((task, Arc::clone(&progress), [progress.enter(), progress.enter()]))?;
             progress.wait_for_all(Duration::ZERO);
@@ -265,7 +321,7 @@ mod tests {
     /// As many calls have ended as were said to last, and not a call of another place, nor of a place there is not.
     #[test]
     fn the_calls_that_have_ended_are_the_places_first() {
-        let progress = Progress::new(2);
+        let progress = Progress::new(2, false);
         progress.end(First { calls: 2, place: 1 });
         let ended = |calls, place| progress.has_ended(&First { calls, place });
         assert_eq!([ended(1, 1), ended(2, 1), ended(3, 1)], [true, true, false]);
@@ -283,7 +339,7 @@ mod tests {
                 let _ = self.0.send(thread::current().id());
             }
         }
-        let progress = Arc::new(Progress::new(1));
+        let progress = Arc::new(Progress::new(1, false));
         let (outbox, inbox) = mpsc::channel();
         assert!(progress.failure().is_none() && !progress.has_stopped());
         progress.stop(Failure::Error(Error::of("the first")));

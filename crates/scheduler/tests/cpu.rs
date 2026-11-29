@@ -10,7 +10,7 @@ use std::sync::{Mutex, PoisonError};
 use std::thread;
 use std::time::Duration;
 
-use kernite_scheduler::{Cpu, Error, graph};
+use kernite_scheduler::{Cpu, Error, Timing, graph};
 
 type Result<T = (), E = Box<dyn std::error::Error + Send + Sync>> = std::result::Result<T, E>;
 
@@ -266,6 +266,59 @@ fn a_graph_is_run_again_with_the_calls_written_since() -> Result {
         Ok(())
     })?;
     assert_eq!(x, [0, 30, 6], "what the graph left");
+    Ok(())
+}
+
+/// A timed run makes the calls, and gives of each where it is written, its place, and when it began and ended: one that
+/// waits for another began once that had ended.
+#[test]
+fn a_timed_run_gives_when_each_call_began_and_ended() -> Result {
+    let [mut cpu0, mut cpu1] = places()?;
+    let (mut x, mut line) = ([0; 1], 0);
+    let timings = graph(|g| -> Result<Vec<Timing>> {
+        let (cpu0, cpu1) = (g.cpu(&mut cpu0), g.cpu(&mut cpu1));
+        let mut x = g.memory(&mut x[..])?;
+        line = line!() + 2;
+        for _ in 0..3 {
+            cpu0.call(g, x.part_mut(..), |x| x[0] = x[0] * 10 + 1);
+            cpu1.call(g, x.part_mut(..), |x| x[0] = x[0] * 10 + 2);
+        }
+        g.run()?;
+        assert_eq!(x.host(g), [121212]);
+        x.host_mut(g)[0] = 0;
+        Ok(g.run_timed()?)
+    })?;
+    assert_eq!(x, [121212]);
+    let of = |place| timings.iter().filter(move |timing| timing.place == place);
+    assert_eq!([of(0).count(), of(1).count(), timings.len()], [3, 3, 6]);
+    for timing in &timings {
+        assert_eq!(timing.at.file(), file!());
+        assert_eq!(timing.at.line(), line + if timing.place == 0 { 0 } else { 1 });
+    }
+    // By turns: each began once the one before it had ended, and ended after it began.
+    let times: Vec<Duration> = of(0).zip(of(1)).flat_map(|(a, b)| [a.began, a.ended, b.began, b.ended]).collect();
+    assert!(times.is_sorted(), "{timings:?}");
+    Ok(())
+}
+
+/// Of two calls of a timed run, the first is the one that began first, though the other ended before it.
+#[test]
+fn the_calls_of_a_timed_run_that_began_first_are_first() -> Result {
+    let [mut cpu0, mut cpu1] = places()?;
+    let ((begins, begun), (ends, ended)) = (mpsc::channel(), mpsc::channel());
+    let timings = graph(|g| {
+        let (cpu0, cpu1) = (g.cpu(&mut cpu0), g.cpu(&mut cpu1));
+        cpu0.call(g, (), move |()| -> Result {
+            begins.send(())?;
+            Ok(ended.recv_timeout(HANG)?)
+        });
+        // The second of these begins once that call has begun, and has ended when the third lets that call end.
+        cpu1.call(g, (), move |()| begun.recv_timeout(HANG));
+        cpu1.call(g, (), |()| ());
+        cpu1.call(g, (), move |()| ends.send(()));
+        g.run_timed()
+    })?;
+    assert!(timings.len() == 4 && timings.is_sorted_by_key(|timing| timing.began), "{timings:?}");
     Ok(())
 }
 

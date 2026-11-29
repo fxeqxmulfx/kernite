@@ -1,6 +1,6 @@
 //! A queue of a device as a place: calls that give it work, and end when the work does.
 
-use std::cell::{Cell, OnceCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::hint::spin_loop;
 use std::slice::IterMut;
 use std::thread;
@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use crate::error::{AnyError, Error};
 use crate::plan::{First, Step};
-use crate::progress::{Failure, Progress};
+use crate::progress::{Failure, Progress, Timer};
 
 /// A call at a queue, which returns once the work it gives is queued.
 pub type Call<'g> = Box<dyn FnMut() -> Result<(), AnyError> + 'g>;
@@ -63,12 +63,14 @@ pub struct Lane<'l, Q: Queue> {
     made: Cell<usize>,
     /// How many of those are past: each has ended, as far as a thread waits for it.
     past: Cell<usize>,
+    /// When each of those made was, if the run is timed.
+    began: RefCell<Vec<Duration>>,
 }
 
 impl<'l, Q: Queue> Lane<'l, Q> {
     /// The calls at `queue`, the place numbered `place`, which are as many as `steps` and `marks`.
     pub fn new(place: usize, queue: &'l Q, steps: &'l [Step], marks: &'l [OnceCell<Q::Mark>]) -> Lane<'l, Q> {
-        Lane { place, queue, steps, marks, made: Cell::new(0), past: Cell::new(0) }
+        Lane { place, queue, steps, marks, made: Cell::new(0), past: Cell::new(0), began: RefCell::default() }
     }
 
     /// The next call to make, if there is one.
@@ -95,7 +97,8 @@ impl<'l, Q: Queue> Lane<'l, Q> {
     }
 
     /// Makes `call`, whose step is `step`, the next one.
-    fn make(&self, step: &Step, call: &mut Call, lanes: &[Lane<Q>]) -> Result<(), AnyError> {
+    fn make(&self, step: &Step, call: &mut Call, lanes: &[Lane<Q>], progress: &Progress) -> Result<(), AnyError> {
+        self.began.borrow_mut().extend(progress.timer().map(Timer::now));
         self.queue.give(|| {
             for first in &step.behind {
                 if let Some(mark) = lanes.iter().find_map(|lane| lane.mark(first)) {
@@ -103,7 +106,8 @@ impl<'l, Q: Queue> Lane<'l, Q> {
                 }
             }
             call()?;
-            if let Some(kept) = self.marks.get(self.made.get()).filter(|_| step.awaited || step.followed) {
+            let is_marked = step.followed || is_awaited(step, progress);
+            if let Some(kept) = self.marks.get(self.made.get()).filter(|_| is_marked) {
                 let mark = match kept.get() {
                     Some(mark) => mark,
                     None => {
@@ -120,12 +124,26 @@ impl<'l, Q: Queue> Lane<'l, Q> {
     }
 
     /// The first of the calls made that a thread waits for and is not past, and its step.
-    fn awaited(&self) -> Option<(First, &'l Step)> {
+    fn awaited(&self, progress: &Progress) -> Option<(First, &'l Step)> {
         let made = self.steps.get(self.past.get()..self.made.get())?;
-        let past = self.past.get() + made.iter().take_while(|step| !step.awaited).count();
+        let past = self.past.get() + made.iter().take_while(|step| !is_awaited(step, progress)).count();
         self.past.set(past);
         Some((First { calls: past + 1, place: self.place }, self.steps.get(past).filter(|_| past < self.made.get())?))
     }
+
+    /// The calls of `first`, whose last has the step `step`, have ended.
+    fn pass(&self, first: First, step: &Step, progress: &Progress) {
+        if let (Some(timer), Some(began)) = (progress.timer(), self.began.borrow().get(self.past.get())) {
+            timer.time(step.at, self.place, *began);
+        }
+        self.past.set(first.calls);
+        progress.end(first);
+    }
+}
+
+/// Whether a thread waits for the call whose step is `step`: in a run that is timed, it does for each.
+fn is_awaited(step: &Step, progress: &Progress) -> bool {
+    step.awaited || progress.timer().is_some()
 }
 
 /// Makes the calls of `lanes`, whose `calls` are in the same order, each once it may, and says of each that a thread
@@ -142,18 +160,17 @@ pub fn drive<Q: Queue>(lanes: &[Lane<Q>], calls: &mut [IterMut<Call>], progress:
             if let Some(step) = lane.ready(lanes, progress)
                 && let Some(call) = calls.next()
             {
-                if let Err(why) = lane.make(step, call, lanes) {
+                if let Err(why) = lane.make(step, call, lanes, progress) {
                     return progress.stop(Failure::Error(Error::at(step.at, why)));
                 }
                 moved = true;
             }
-            if let Some((first, step)) = lane.awaited() {
+            if let Some((first, step)) = lane.awaited(progress) {
                 flies = true;
                 match lane.mark(&first).map_or(Ok(false), |mark| lane.queue.has_ended(mark)) {
                     Ok(false) => {}
                     Ok(true) => {
-                        lane.past.set(first.calls);
-                        progress.end(first);
+                        lane.pass(first, step, progress);
                         moved = true;
                     }
                     Err(why) => return progress.stop(Failure::Error(Error::at(step.at, why))),

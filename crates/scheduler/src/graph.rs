@@ -12,7 +12,7 @@ use crate::error::Error;
 use crate::gpu::Gpu;
 use crate::memory::{Access, Hosted, Mem, Memory, Of, Outcome};
 use crate::plan::Plan;
-use crate::progress::{Failure, Progress};
+use crate::progress::{Failure, Progress, Timer, Timing};
 use crate::queue::{self, Queue};
 
 /// The calls of a place.
@@ -143,7 +143,41 @@ impl<'g, 'env, Q: Queue> Graph<'g, 'env, Q> {
     /// The calls at a [`Gpu`] are made on this thread. While a call at a CPU waits for one of them, this thread asks
     /// the GPU again and again whether it has ended, as a GPU wakes no thread, so it needs a CPU that no place has.
     pub fn run(&mut self) -> Result<(), Error> {
-        let progress = Arc::new(Progress::new(self.calls.len()));
+        self.make(&Arc::new(Progress::new(self.calls.len(), false)))
+    }
+
+    /// Runs the calls as [`run`](Graph::run) does, and gives when each began and ended, those that began first first.
+    /// So a program sees what takes its time, and which calls the others wait for:
+    ///
+    /// ```
+    /// use kernite_scheduler::{Cpu, graph};
+    ///
+    /// let mut cpu0 = Cpu::on(&kernite_cpu::cpus()?[..1])?;
+    /// let mut x = vec![1; 100];
+    /// graph(|g| {
+    ///     let cpu0 = g.cpu(&mut cpu0);
+    ///     let mut x = g.memory(&mut x[..])?;
+    ///     cpu0.call(g, x.part_mut(..), |x| x.iter_mut().for_each(|x| *x *= 2));
+    ///     cpu0.call(g, x.part_mut(..), |x| x.sort());
+    ///     for timing in g.run_timed()? {
+    ///         println!("{}: {:?} after {:?}", timing.at, timing.ended - timing.began, timing.began);
+    ///     }
+    ///     Ok::<(), kernite_scheduler::Error>(())
+    /// })?;
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    ///
+    /// A call at a [`Gpu`] began when it was made, though the GPU may begin its work later, and had ended when this
+    /// thread saw that its work had. So the GPU marks the end of each, where in a [`run`](Graph::run) it marks the end
+    /// of those that another waits for.
+    pub fn run_timed(&mut self) -> Result<Vec<Timing>, Error> {
+        let progress = Arc::new(Progress::new(self.calls.len(), true));
+        self.make(&progress)?;
+        Ok(progress.timer().map(Timer::timings).unwrap_or_default())
+    }
+
+    /// Makes the calls of a run, which `progress` is of.
+    fn make(&mut self, progress: &Arc<Progress>) -> Result<(), Error> {
         let spins = self.calls.iter().filter_map(|calls| match calls {
             Calls::Cpu(cpu, _) => Some(cpu.spin),
             Calls::Queue(..) => None,
@@ -168,7 +202,7 @@ impl<'g, 'env, Q: Queue> Graph<'g, 'env, Q> {
                     }
                 }
             }
-            queue::drive(&lanes, &mut queued, &progress, spin);
+            queue::drive(&lanes, &mut queued, progress, spin);
         }));
         if let Err(panicked) = made {
             progress.stop(Failure::Panic(panicked));

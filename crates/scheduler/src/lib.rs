@@ -88,4 +88,5 @@ pub use graph::{CpuPlace, Graph, QueuePlace, graph, graph_of};
 pub use memory::{Access, Hosted, Mem, Memory, Outcome, Reach, Read, Write};
 #[doc(hidden)]
 pub use memory::{Arg, Receiver};
+pub use progress::Timing;
 pub use queue::Queue;
