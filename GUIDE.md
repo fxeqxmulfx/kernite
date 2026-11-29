@@ -691,50 +691,77 @@ unsafe { kernels::normalize(kernite_cpu::Grid::new(4), x.as_mut_ptr(), sums.as_m
 `normalize` becomes the function that launches it, which takes a [`kernite_cpu::Grid`](crates/cpu/src/lib.rs) and the
 kernel's parameters, runs the kernel on a thread for each of the grid's, the caller's the first, and returns when all
 have ended. A thread that waits spins, so it needs a core: a grid of more threads than the process runs at once,
-`kernite_cpu::most()`, is an error, as a GPU's grid of more blocks than it runs at once is.
+`kernite_cpu::most()`, is an error, as a GPU's grid of more blocks than it runs at once is. `kernite_cpu::launch(grid,
+kernel)` runs a Rust closure so, given its place, which says `place.thread()` and `place.threads()`. The closure may
+borrow what the caller has, as each thread has ended its part when the launch returns, and a launch copies and allocates
+nothing.
 
 The grid's other threads are kept. The first launch from a thread starts them, each with the stack Rust gives a thread,
-and the launches after it from that thread hand them the kernel and start none. On a Ryzen 5 5600H a launch of a kernel
-that returns at once costs 50 ns on one thread, which makes no system call, and 0.2 microseconds on two, 1.0 on six and
-2.3 on twelve, placed one on each CPU, as the mean of ten hot runs of 20 000 launches, the middle one of three. A grid
-whose threads the system places costs 0.3 microseconds on two, 0.8 to 1.0 on six and 3.9 to 4.1 on twelve, where a batch
-of 20 000 costs from 2.1 to 12 a launch, though its median launch costs 2.1. A kept thread with no kernel to run spins
-for 200 microseconds, `kernite_cpu::SPIN`, for the next to come, and then sleeps, using no CPU, and the caller spins as
-long for each of the others to end. A launch that comes 0.4 milliseconds after the last, and finds the threads asleep,
-costs 6 microseconds on two threads, 11 on six and 17 to 18 on twelve, and 50 to 300 when the machine has been idle for
-2 milliseconds, as the system wakes its cores; these are medians of 400 launches. The threads end when the thread that
-launched does.
+and the launches after it from that thread hand them the kernel and start none. On two Xeon E5-2680 v4, which have 14
+cores each, a launch of a kernel that returns at once costs 75 ns on one thread, which makes no system call, and 0.28
+microseconds on two, 0.4 on 7, 0.52 on 14 and 2.3 on 28, placed one on each core, as the mean of ten hot runs of 20 000
+launches, the middle one of three. A grid whose threads the system places costs 0.2 microseconds on two, 0.35 on 7, 1.0
+to 1.7 on 14 and 2.1 to 2.6 on 28. A kept thread with no kernel to run spins for 200 microseconds, `kernite_cpu::SPIN`,
+for the next to come, and then sleeps, using no CPU, and the caller spins as long for each of the others to end. A
+launch that comes 0.4 milliseconds after the last, and finds the threads asleep, costs 12 microseconds on two threads,
+73 on 7 and 87 on 14, and 64, 81 and 104 when the machine has been idle for 2.4 milliseconds, as the system wakes its
+cores; these are medians of 400 launches. The threads end when the thread that launched does.
 
 A grid whose launches come further apart than 200 microseconds finds its threads asleep each time.
 `kernite_cpu::Grid::on(&cpus).spin(Duration::from_millis(10))` has its threads, the caller's too, spin for 10
-milliseconds in place of the 200 microseconds, so that a launch that comes within them finds the threads awake. On
-twelve threads placed one on each CPU, a launch of nothing that comes 0.4 milliseconds after the last costs 2.4
-microseconds with the spin, where back to back it costs 2.3, and 17.6 without; one that comes 5 milliseconds after costs
-2.5, and 371 without. A launch of 192 chunks of 2 microseconds each, which takes 72 back to back, takes 72 to 73 with
-the spin however far apart, and 85 and 354 without it, 0.4 and 5 milliseconds apart. These are medians of 1 000
-launches, the middle one of three runs; the slowest launch of nothing in a hundred, 5 milliseconds after the last, took
-4 microseconds to 1 millisecond with the spin and 0.7 to 2 milliseconds without it, in the three runs. A spin costs CPU:
-each kept thread uses its CPU for the spin after each launch that uses it, whether another launch comes or not. A grid
-that launches once an hour spends 10 milliseconds of the CPU of each kept thread on each launch, and `Duration::ZERO`
-has its threads sleep at once.
+milliseconds in place of the 200 microseconds, so that a launch that comes within them finds the threads awake. On 14
+threads placed one on each core of a Xeon E5-2680 v4, a launch of nothing that comes 0.4 milliseconds after the last
+costs 0.9 microseconds with the spin, where back to back it costs 0.5, and 76 without; one that comes 5 milliseconds
+after costs 2.7, and 104 without. A launch of 224 chunks of 2 microseconds each, which takes 34 back to back, takes 33
+to 35 with the spin however far apart, and 116 and 137 without it, 0.4 and 5 milliseconds apart. These are medians of
+1 000 launches, the middle one of three runs; the slowest launch of nothing in a hundred, 5 milliseconds after the last,
+took 3 to 4 microseconds with the spin and 120 to 136 without it, in the three runs. A spin costs CPU: each kept thread
+uses its CPU for the spin after each launch that uses it, whether another launch comes or not. A grid that launches once
+an hour spends 10 milliseconds of the CPU of each kept thread on each launch, and `Duration::ZERO` has its threads sleep
+at once.
 
 A kernel whose blocks wait for none runs by `kernite_cpu::launch_blocks(grid, blocks, kernel)`: `kernel(block)`, a Rust
 closure, runs once for each `block` below `blocks`, on the threads of the grid, the caller's the first, and the launch
-returns when the last block has ended. Each thread takes the next block when it ends one, so a thread that the system
-has put aside holds the launch back by the block it has, and the others take the blocks it has not: a launch of threads
-waits for each of them. A thread that comes to a launch after its blocks have ended finds none, runs none, and lets go
-of the kernel, which it may be the last to hold, so the kernel is dropped on the thread that lets go of it last, which
-may be after the launch has returned. A panic in that drop is no launch's: the panic hook prints it, as it prints that
-of a thread that no one joins, and the thread goes on to the next launch. The kernel is given the index of its block and
-no place, so it has no `grid.sync()`: no block waits for another, and a block that waits for one taken later waits for
-ever, if every thread is in one. A launch of `n` blocks wakes `n - 1` threads at most, and none that has four launches
-waiting that it has not taken, whose blocks the others take. A block that panics ends the launch, once every block taken
-has ended, with its panic in the caller, the first if more than one panicked, and no block is taken after it. A launch
-of blocks and a launch of threads share the grid's kept threads, and each can follow the other. On twelve threads placed
-one on each CPU, a launch of 12 blocks that do nothing costs 1.2 microseconds back to back and 1.3 when it comes 100
-microseconds after the last, where a launch of threads costs 2.3 in both. These are medians: the slowest launch of
-blocks in a hundred costs 1.5 to 1.8 microseconds back to back and 1.6 when 100 apart, in three runs. A launch of 192
-blocks of 2 microseconds takes 72 microseconds.
+returns when the last block has ended. The closure may borrow what the caller has, as one that `launch` runs may. Each
+thread takes the next block when it ends one, so a thread that the system has put aside holds the launch back by the
+block it has, and the others take the blocks it has not: a launch of threads waits for each of them. The launch takes
+itself back from the threads that have not come to it when no block is left. One that it has woken waits for the next
+launch anew, spinning as after the last it ran. The kernel is given the index of its block and no place, so it has no
+`grid.sync()`: no block waits for another, and a block that waits for one taken later waits for ever, if every thread is
+in one. A launch of `n` blocks wakes `n - 1` threads at most. A block that panics ends the launch, once every block
+taken has ended, with its panic in the caller, the first if more than one panicked, and no block is taken after it. A
+launch of blocks and a launch of threads share the grid's kept threads, and each can follow the other. On 14 threads
+placed one on each core of a Xeon E5-2680 v4, a launch of 14 blocks that do nothing costs 2.1 to 2.6 microseconds back
+to back and 1.5 to 1.8 when it comes 100 microseconds after the last, where a launch of threads costs 0.5 and 0.9. These
+are medians: the slowest launch of blocks in a hundred costs 3.3 to 3.9 microseconds back to back and 2.1 to 2.3 when
+100 apart, in three runs. A launch of 224 blocks of 2 microseconds takes 35 microseconds.
+
+A closure that `launch` runs has what its threads write in an atomic, or behind a lock, or the thread's own part of a
+slice, which `kernite_cpu::launch_parts(grid, of, kernel)` gives it beside its place, with no `unsafe`. `Rows::new(&mut
+x, width)` is a slice in rows, as many as are whole: `.by_columns(16)` splits it into parts of some columns of each row,
+in whole units of 16, for vectors and cache lines to be of one thread, and `.by_rows(1)` into parts of some rows, where
+each thread has as many units as another, or one more. A tuple of 8 at most gives each thread a tuple:
+
+```rust
+let of = (Rows::new(&mut y, 100).by_columns(16), Rows::new(&mut sums, 1).by_rows(1));
+launch_parts(grid, of, |place, (mut y, mut sums)| {
+    for row in y.rows() {
+        let (to, columns) = (y.row_mut(row).unwrap_or_default(), y.columns());
+        // ..
+    }
+})?;
+```
+
+A part's rows and columns have the numbers that they have in the whole, and `y.row_mut(row)` is the elements of a row in
+the columns that the thread has, or none where the row is not its own. `rows.split_at_column(n)` is two, whose columns
+are split each its own way. `Items::new(count, of)` are items for the threads to take, each with its own part: the loop
+`for (item, part) in &items` takes the next when it has done with one, so that a thread which is put aside holds back
+the items it has, and no others, and any number of slices' items are taken in one launch, one slice's after another's.
+`rows.by_tiles(2, 48)` splits into tiles of 2 rows of 48 columns, of which item `i` has tile `i`, those of the first
+rows first, and none past the last; `by_rows` and `by_columns` of as many units as items give each item a unit, and `()`
+gives none a part. A split of another shape is a type that implements `Split`, which is an `unsafe trait`: its parts are
+apart. rustc refuses a part of what one thread alone may reach, and the slice while its parts are there, which may be
+after the launch, if a thread has left its part to its caller.
 
 Where a grid's threads run is the system's to say, unless the caller places them. A `Grid::new(4)` runs each thread on
 any CPU the caller's thread may run on, and the system moves it from one to another as it likes. A
@@ -762,10 +789,9 @@ placement ask it nothing about CPUs. The first launch that places the caller's t
 placed none, also asks once which CPUs the thread may run on. A thread that may run on one CPU alone cannot run while
 another spins there, and a spin that no launch ends lasts as long as its grid said, 200 microseconds if it said none, so
 a launch that moves threads first ends the spin of each kept thread on a CPU a thread moves to, and of each the system
-places, however long it was to last: it sleeps until a launch uses it. So does a kept thread that takes a launch of
-blocks late, after this one has begun: it sleeps once it has let go of it, and does not spin for it. A launch that moves
-none ends no spin. Kept threads of two callers that two placed grids put on one CPU share it while they spin, as any two
-threads on one CPU do: a launch waits for its thread to get the CPU, and not for the other's spin to end.
+places, however long it was to last: it sleeps until a launch uses it. A launch that moves none ends no spin. Kept
+threads of two callers that two placed grids put on one CPU share it while they spin, as any two threads on one CPU do:
+a launch waits for its thread to get the CPU, and not for the other's spin to end.
 
 A page of memory is on the NUMA node of the CPU that first writes it, if that node has room, whichever thread asked for
 the buffer. `vec![0.0; n]`, for a large `n`, writes no page, so the first thread to write one gives it its node, and
@@ -1824,6 +1850,166 @@ bytes. What reaches global memory and has no line: `prefetch`, `prefetchu`, `app
 no value, and `tex`, `tld4`, `suld`, `sust` and `sured`, which reach it by a handle that is no pointer of the kernel's.
 What reaches shared, local or constant memory has no line either.
 
+## A graph of calls
+
+A program of kernels on two sockets and a GPU has each wait for what it needs of the others, and for nothing else.
+`kernite-graph` has it say so as a graph of calls. Each call is made at a place, the threads of some CPUs or a stream of
+a GPU, and says what memory it reads and writes; which call waits for which follows. One graph has any kernels, and the
+copies between them. For `fill` and `sum`, which are x86 kernels, and `times`, a GPU's, of [its
+README](crates/graph/README.md):
+
+```rust
+let mut g = Graph::new();
+let (cpu0, cpu1) = (g.cpu(Cpu::on(&[0, 1, 2, 3])?), g.cpu(Cpu::on(&[4, 5, 6, 7])?));
+let gpu0 = g.queue(Gpu::new(&cuda));
+let (mut x, mut y, mut a) = (g.memory(&mut x)?, g.memory(&mut y)?, g.memory(&mut a)?);
+let mut sums = g.memory(vec![0; 2])?;
+calls! { &mut g =>
+    cpu0: cpu::fill(&mut x[..500], 1);
+    cpu1: cpu::fill(&mut x[500..], 2);
+    gpu0: cuda.copy(&mut a, &x);
+    gpu0: kernels.times(Grid::new(4, 256), 3, &mut a, 1000);
+    gpu0: cuda.copy(&mut y, &a);
+    cpu0: sums[0] = cpu::sum(&y[..500]);
+    cpu1: sums[1] = cpu::sum(&y[500..]);
+}
+g.run()?;
+```
+
+The two fills run at once. The first copy waits for both. The kernel waits for that copy, and the second copy for the
+kernel, on the GPU, with no thread waiting. The two sums wait for the second copy, and run at once.
+
+A call waits for each call before it that writes what it reads or writes, or reads what it writes, and for the calls
+before it at its own place. It waits for no other. So the calls leave what they leave made one after another, in the
+order they are written, and calls at two places run at once where they only read what they share, or reach parts of it
+that do not overlap. The tests draw graphs at random, and hold each to its calls made one after another.
+
+A graph is a value: `Graph::new()` has no calls, and places and memory join it. It has them to itself until it is
+dropped, those that it is given, `g.cpu(cpu0)`, and those that it is lent, `g.cpu(&mut cpu0)`, which are free again
+then. A graph that is lent nothing, and whose calls have borrowed nothing, is a `Graph<'static>`, which a struct has
+beside its places and its memory. A place and memory are of their graph alone. Where a call is written at another
+graph's place, or of another's memory, each run of the graph it was written to is an error that says so, and makes no
+call: `the call at src/main.rs:20:9: the memory is another graph's`. A graph stays on its thread, and a place's grid is
+one of `'static`, which a call has beside its memory.
+
+`Cpu::on(&[0, 1, 2, 3])` is a place on these CPUs. The calls there are made one at a time, on a thread of the place's
+own on the first of them, which ends when the place is dropped. `cpu0.grid()` is a grid with a thread on each of them,
+for a call to launch a cooperative kernel on, `cpu0: unsafe { kernels::normalize(cpu0.grid(), &raw mut x, &raw mut sums,
+n) }`: the place's thread is the grid's first, and the others are kept for it. Threads of the place that wait spin for
+200 microseconds, and then sleep; `Cpu::on(..)?.spin(time)` says another time. A launch on another grid moves the
+place's thread, as a launch moves the thread that makes it, until the next one on the place's. What a launch on the grid
+refuses, `Cpu::on` does: a CPU that the thread may not run on, one given twice, and none.
+
+`Gpu::new(&cuda)` is a place on the null stream of a GPU, and `unsafe { Gpu::stream(&cuda)? }` is one on a stream of its
+own, whose work runs beside that of other such streams, a copy each way beside kernels. The calls there are made in
+order, on the thread that runs the graph. One gives the stream work, launches, copies and zeros, and has ended once the
+GPU has done it. A call that waits for one at another stream of its own GPU is made before that has ended, and the GPU
+does the waiting. A call at a CPU that waits for one at a GPU begins once the thread that runs the graph has seen that
+it ended. A GPU wakes no thread, so that thread asks it again and again, and needs a CPU that no place has, the other
+hyperthread of a place's core say. A launch of nothing on a grid of that CPU moves it there. `Gpu::stream` is `unsafe`,
+as the graph does not see what a call reaches besides the graph's memory, a buffer in a `RefCell` that calls at two
+streams borrow, say. `Queue` is what the queue of another device implements to be a place, of a graph that
+`Graph::default()` gives.
+
+`g.memory(x)` makes memory of what `x` dereferences to: a slice, of a `Vec` or lent as `&mut x[..]`, a `Buffer`,
+`Unified` memory of `'static`, which a GPU and the host both reach, and `Common` memory, each in a `Box` or lent. Common
+memory is of one type with a GPU and without, so that a graph is written once for both: `Common::new(Some(&cuda), n)?`
+is page-locked memory, and `Common::new(None, n)?` the host's alone. A call at a CPU is lent slices, unified and common
+memory, as slices, whose elements are `Send` and `Sync`. A call at a GPU is lent buffers, unified and common memory, as
+the `Part`s of them that launchers and copies take, and slices, as they are when the call is made. Memory of another GPU
+than the call is at is an error of the call, `the memory is on another GPU than the call is at`, and so is common memory
+that no GPU reaches, `the memory is the host's alone`. Between two runs, `x.host(&g)?` is the host's slice of memory
+that it reaches, and `x.host_mut(&g)?` one to write. Another graph's memory is an error: `the memory is another
+graph's`. What no call writes need not be the graph's: a call has a reference to it.
+
+`calls!` takes a call as a function's is written, after its place. `&x` lends it memory to read, and `&mut x` memory to
+write: all of it, or the part that the brackets at its end say, `&x[..500]`, so `&mut layers[0][..]` is all of the
+memory `layers[0]`. `&raw const x` and `&raw mut x[500..]` give it the address, for a kernel that is an `unsafe fn`, in
+an `unsafe { .. }`. Any other argument is a value, worked out once, when the call is written, and copied for each run,
+so its type is `Copy`. What a method is called on is borrowed when the call is written. A call returns nothing, or a
+`Result<(), E>`, or a value that goes to an element of memory, `sums[0] = cpu::sum(&y[..500])`. Any function is called
+so: `disk: file.read_exact_at(&mut x[..n], 0)` reads a file, beside the kernels where `disk` is a place of its own. The
+graph, the places and the memory are any expressions. Rust checks a call as it checks a function's: it refuses one that
+is lent one memory twice and writes it, `cpu0: copy(&x[..10], &mut x[10..])`, and says what is wrong at the tokens that
+are. A part that ends past the end of its memory, or before it starts, is an error of the call when it is made: `a part
+from element 500 up to 1001 of memory of 1000 elements`. A call that does more than call one function is written by
+hand, as `calls!` writes it: `cpu0.call(&mut g, (x.part(..), y.part_mut(..)), |(x, y)| ..)`, with a tuple of tuples
+where it has more than 12 parts. A crate that uses `calls!` needs a dependency named `kernite-graph`, not renamed in
+`Cargo.toml`. kernite says so at each `calls!` when it has none.
+
+`g.run()` makes the calls written so far, and returns once the last has ended. A graph is run as often as it is asked:
+each run begins with the first call, and finds what the run before it left, and what the host wrote between the two. A
+call that returns an error ends the run: no call begins after that, those that have begun run to their end, and the
+run's error says where the call is written, `the call at src/main.rs:20:9: ..`. A call that panics ends it as well, and
+the panic goes on in the thread that runs the graph. After either, the graph can be run again.
+
+`g.clear()` drops the calls written so far. The places and the memory stay the graph's, and the memory is as the calls
+have left it, for others to be written: those that load what the graph works on, each at the place that it is near, are
+run once, and then come those that work on it.
+
+`g.run_timed()` makes the calls as `g.run()` does, and gives a `Timing` for each, those of the calls that began first
+first: where it is written, the name of the function that it is of, the number of its place, 0 for the first that joined
+the graph, and when it began and ended, since the run began. `calls!` names a call, and one that is written by hand is
+named by its place, `cpu0.named("sort").call(..)`, or not at all. A call at a GPU began when it was made, though the GPU
+may begin its work later, and had ended when the thread that runs the graph saw that its work had. So the GPU marks the
+end of each, where in `g.run()` it marks the end of those that another waits for.
+
+On two Xeon E5-2680 v4 and a GTX 1050, as the median of 2000 runs, the middle of three measurements, a run of one call
+at a CPU takes 0.6 microseconds, and one of 100 there 1.2. In a chain of calls at CPUs of the two sockets by turns, a
+call takes 0.3 microseconds. A run of one launch at a GPU takes 5.2 microseconds, where the launch and `cuda.sync()`
+take 5.1 by hand, and one of 100 takes 196, where they take 191. In a chain of launches of a kernel that does nothing
+and calls at a CPU by turns, a call takes 1.8 microseconds, and in one of launches on two streams 2.3. To write a call
+takes 0.6.
+
+## A graph's engine
+
+A program that has a machine to itself, a model's engine say, has a place of its graph on each socket, with a thread on
+each core, and memory near each, as a core reads that of its own socket twice as fast as the other's.
+`kernite-graph-engine` finds the sockets, makes the places, takes the memory, and adds up what the calls take:
+
+```rust
+let mut e = Engine::on(nodes::<2>()?, SPIN)?;
+let mut x = e.near(|node| node.zeros::<f32>(1 << 20))?;
+let [cpu0, cpu1] = e.cpus;
+calls! { &mut e.graph =>
+    cpu0: scale(cpu0, &mut x[0][..]);
+    cpu1: scale(cpu1, &mut x[1][..]);
+}
+e.run()?;
+```
+
+`nodes::<2>()` is the machine as two nodes: its first two NUMA nodes, of those that have a CPU which the thread may run
+on, or, where it has one, that in two parts, with as many cores as each other or one more. It is an error where a part
+would have no core. A node has its number, its cores, each the CPUs of one, its hyperthreads, and the memory near them.
+Where the system does not say which CPUs are of which node, they are of node 0, and where it does not say which are of
+one core, each is a core. A program that wants fewer threads cuts the list of cores, `node.cores.truncate(8)`. One that
+has a GPU takes a CPU of a node's for the thread that runs the graph, which is busy asking the GPU whether work of it
+has ended: `node.spare()` is the other hyperthread of the last core, or that core, which the node then has no more.
+
+`Engine::on(nodes, spin)` has a graph, `e.graph`, and a place of it on each node, `e.cpus`, with a thread on the first
+CPU of each core, which waits spinning for `spin`. What else the graph has joins it as it joins any: memory, and a GPU,
+`e.graph.queue(Gpu::new(&cuda))`.
+
+`node.zeros::<f32>(n)`, `node.filled(n, value)` and `node.copied(&from)` take memory on a node, of elements of any type
+that is `Copy`, and of numbers where they are zero. Each page of it is on the node, whichever thread writes it first,
+and is one of 2 MiB, where the system has nodes and such pages. What is taken is a `Near`, a slice as a `Vec` is, and
+memory of a graph's, by `g.memory(near)`: `e.near(|node| ..)` is memory of the engine's graph that is taken so on each
+node. Two of them are a page apart or more, so that a CPU which reads one to its end fetches none of the next, and begin
+at offsets in a page that differ, so that a CPU takes no read of one for a read of what it has just written of another,
+which it tells first by the low 12 bits of their addresses.
+
+A program asks the system for 256 MiB of a node at a time, or for more where one needs more, and has it as it writes it,
+a page at a time. Memory of a node is of that node alone: where the node has no page left, the system ends the program.
+So asking for more than the node has left is an error, where the system says: `3221250048 bytes on node 1, which has
+1073741824 left`. A program that takes much, and writes it later, adds it up first, and holds it to what
+`node.available()` says that the node can still give. The memory is the system's again once each `Near` of it is
+dropped, and the node is, or was given other memory since.
+
+`e.run()` runs the graph, and adds what its calls took to `e.profile`, if there is one: for each name of a call's, at
+each place, how many calls there were, how long the place waited to begin each, from the end of the one before, and how
+long they ran. Of calls at a GPU, which begin before those before them have ended, each runs from then on. Displayed, a
+profile is a table of milliseconds a run, the names first whose calls took a place the longest.
+
 ## Examples
 
 [`examples/my-app`](examples/my-app/src/main.rs) uses kernite as a crate outside it would: for the CPU `sum8`, a safe
@@ -1838,9 +2024,10 @@ the module's global memory from launch to launch, and `weigh`, by weights in its
 over them; and `matmul` on the tensor cores, by `cp.async`, `ldmatrix` and `mma`, in a module of its own, since it needs
 an Ampere GPU, `sm_80`; and in another, for Pascal's, `sm_60`, `normalize`, whose threads keep their floats in registers
 while the grid waits for every block's sum, and `diffuse`, which takes any number of steps in one launch, the grid
-waiting between them. Its tests hold each kernel to a scalar reference that does the same float operations in the same
-order, bit for bit, or the tensor cores, which add in an order of their own, to products of integers, exact in any
-order; and its listings to [`snapshots/`](examples/my-app/snapshots/).
+waiting between them. One of its functions calls `gcds` at two places of the CPU and on the GPU at once, as a graph,
+with the copies to the GPU and back. Its tests hold each kernel to a scalar reference that does the same float
+operations in the same order, bit for bit, or the tensor cores, which add in an order of their own, to products of
+integers, exact in any order; and its listings to [`snapshots/`](examples/my-app/snapshots/).
 
 ```
 cargo run -p my-app
@@ -1889,9 +2076,11 @@ Each crate depends only on the layers inside it. `crates/kernite/tests/architect
 | use cases | `kernite-build` | what kernite does with a module: ABIs, its rules, compiling each function; the ports a machine implements |
 | adapters | `kernite-x86`, `kernite-ptx` | x86-64: its instructions, SysV, Intel syntax; PTX for NVIDIA GPUs |
 | composition | `kernite` | which machine and syntax each kernel compiles with |
-| delivery | `kernite-macros` | kernels as functions: `#[unsafe(naked)]`, and the safe functions that call them; launchers of a grid's threads, or launchers of PTX |
+| delivery | `kernite-macros` | kernels as functions: `#[unsafe(naked)]`, and the safe functions that call them; launchers of a grid's threads, or launchers of PTX; the calls of a graph, as `calls!` writes them |
 | runtime | `kernite-cuda` | the CUDA driver: the GPUs, memory on each and how much of it is free, memory the host reaches too, even while kernels run, modules, launches and what a safe kernel's launch must hold, streams that launches, copies and zeroings go to, events that order and time them, graphs that record the work of a stream to launch it again, copies between GPUs; `f16` and `bf16`; depends on no other crate |
-| runtime | `kernite-cpu` | the threads of a cooperative x86 kernel's grid and the CPUs they run on, and the memory of a module of x86 kernels; depends on no other crate |
+| runtime | `kernite-cpu` | the threads of a cooperative x86 kernel's grid, the CPUs they run on and the parts of slices they have, and the memory of a module of x86 kernels; depends on no other crate |
+| runtime | `kernite-graph` | a graph of calls: which waits for which, by the memory each reads and writes; the places they are made at, CPUs and a GPU's streams, and the `Queue` port of another device's; depends on `kernite-cuda` and `kernite-cpu` |
+| runtime | `kernite-graph-engine` | a machine's NUMA nodes: their cores, a graph's places on them, memory near each; and what the graph's runs take; depends on `kernite-graph`, `kernite-cuda` and `kernite-cpu` |
 
 ## Guarantees
 

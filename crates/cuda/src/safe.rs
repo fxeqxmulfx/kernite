@@ -14,6 +14,12 @@ use super::{Buffer, Cuda, Error, Grid, Module, Plain, Ptr, same_len, sealed};
 /// `mem::forget` of what [`Cuda::lend`](super::Cuda::lend) or [`Cuda::register`](super::Cuda::register) gave would give
 /// it back to the host with no wait.
 pub trait Memory<T: Plain>: sealed::Sealed {
+    /// The address of its first element, for a kernel that is an `unsafe fn` to be given.
+    fn ptr(&self) -> Ptr<T>;
+
+    /// Whether it is memory of the GPU of `cuda`.
+    fn is_on(&self, cuda: &Cuda) -> bool;
+
     /// Its address and how many elements it has, as a kernel of `module` is lent them. It is an error if it is memory
     /// of another GPU than the module's.
     fn lend(&self, module: &Module) -> Result<(Ptr<T>, usize), Error>;
@@ -50,6 +56,14 @@ pub trait MemoryMut<T: Plain>: Memory<T> {}
 impl<T: Plain> sealed::Sealed for Buffer<T> {}
 
 impl<T: Plain> Memory<T> for Buffer<T> {
+    fn ptr(&self) -> Ptr<T> {
+        Buffer::ptr(self)
+    }
+
+    fn is_on(&self, cuda: &Cuda) -> bool {
+        self.driver.is(&cuda.driver)
+    }
+
     fn lend(&self, module: &Module) -> Result<(Ptr<T>, usize), Error> {
         module.reaches(&self.driver)?;
         Ok((self.ptr(), self.len))
@@ -152,6 +166,14 @@ pub(super) fn bounds(range: impl RangeBounds<usize>, len: usize) -> Option<(usiz
 impl<R> sealed::Sealed for Part<R> {}
 
 impl<T: Plain, M: Memory<T>, R: Deref<Target = M>> Memory<T> for Part<R> {
+    fn ptr(&self) -> Ptr<T> {
+        Ptr::new(self.addr)
+    }
+
+    fn is_on(&self, cuda: &Cuda) -> bool {
+        self.of.is_on(cuda)
+    }
+
     fn lend(&self, module: &Module) -> Result<(Ptr<T>, usize), Error> {
         self.of.lend(module)?;
         Ok((Ptr::new(self.addr), self.len))

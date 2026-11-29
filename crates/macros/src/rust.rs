@@ -640,7 +640,7 @@ fn number(name: &str, ty: &[TokenTree]) -> TokenStream {
 }
 
 /// The tokens `s` writes, each located at `at` and of the macro's hygiene.
-fn placed(s: &str, at: Span) -> TokenStream {
+pub(crate) fn placed(s: &str, at: Span) -> TokenStream {
     respan(parse(s), at.resolved_at(Span::mixed_site()))
 }
 

@@ -1038,6 +1038,8 @@ mod pascal {
 use std::sync::{Mutex, PoisonError};
 
 use kernite_cuda::{Cuda, Grid, f16};
+use kernite_graph::{Cpu, Gpu, Graph};
+use kernite_macros::calls;
 
 /// What a function below gives, or why it did not run its kernel: what it was given did not fit, or the cpu or the
 /// GPU said so.
@@ -1240,6 +1242,50 @@ fn gcds(cuda: &Cuda, kernels: &gpu::Kernels, a: &[u32], b: &[u32]) -> Run<Vec<u3
     Ok(g)
 }
 
+/// The greatest common divisor of each `a[i]` and `b[i]`, a third of them worked out at each of two places of the cpu
+/// and on the GPU, at once, by one graph of calls. The GPU's third goes there and back through page-locked memory,
+/// which the cpu and the GPU both reach, by copies that are calls of the graph as the kernels are. `a` and `b` must be
+/// as long as each other, or it is an error.
+fn gcds_at_once(cpus: &mut [Cpu; 2], cuda: &Cuda, gpu: &gpu::Kernels, a: &[u32], b: &[u32]) -> Run<Vec<u32>> {
+    if a.len() != b.len() {
+        return Err("a and b differ in length".into());
+    }
+    let third = a.len() / 3;
+    let ((a0, rest), (b0, others)) = (a.split_at(third), b.split_at(third));
+    let ((a1, a2), (b1, b2)) = (rest.split_at(third), others.split_at(third));
+    let n = count(a2.len(), "pairs")?;
+    let mut g = vec![0; a.len()];
+    if n == 0 {
+        return Ok(g);
+    }
+    let pinned = || cuda.pinned::<u32>(a2.len());
+    let (mut x, mut y, mut z) = (pinned()?, pinned()?, pinned()?);
+    let alloc = || cuda.alloc::<u32>(a2.len());
+    let (mut xs, mut ys, mut zs) = (alloc()?, alloc()?, alloc()?);
+    let grid = Grid::new(n.div_ceil(256), 256);
+    let [cpu0, cpu1] = cpus;
+    let mut graph = Graph::new();
+    let (cpu0, cpu1, gpu0) = (graph.cpu(cpu0), graph.cpu(cpu1), graph.queue(Gpu::new(cuda)));
+    let (mut x, mut y, mut z) = (graph.memory(&mut x)?, graph.memory(&mut y)?, graph.memory(&mut z)?);
+    let (mut xs, mut ys, mut zs) = (graph.memory(&mut xs)?, graph.memory(&mut ys)?, graph.memory(&mut zs)?);
+    let mut to = graph.memory(&mut g[..])?;
+    // SAFETY: `n` integers behind each pointer, in buffers that the graph has until each call has ended.
+    calls! { &mut graph =>
+        cpu0: <[u32]>::copy_from_slice(&mut x, a2);
+        cpu1: <[u32]>::copy_from_slice(&mut y, b2);
+        gpu0: cuda.copy(&mut xs, &x);
+        gpu0: cuda.copy(&mut ys, &y);
+        cpu0: kernels::gcds(a0, b0, &mut to[..third]);
+        cpu1: kernels::gcds(a1, b1, &mut to[third..2 * third]);
+        gpu0: unsafe { gpu.gcds(grid, &raw const xs, &raw const ys, &raw mut zs, n) };
+        gpu0: cuda.copy(&mut z, &zs);
+        cpu0: <[u32]>::copy_from_slice(&mut to[2 * third..], &z);
+    }
+    graph.run()?;
+    drop(graph);
+    Ok(g)
+}
+
 /// Adds each of `x` to its bin of `gpu::COUNTS`, by its top four bits, on the GPU, which keeps
 /// the counts from one call to the next: `kernels.COUNTS()` reads them, writes them, and
 /// zeroes them.
@@ -1422,6 +1468,18 @@ fn main() -> Run {
                 }
                 Err(e) => println!("gcds failed: {e}"),
             }
+            let at_once = || -> Run<_> {
+                let cpus = kernite_cpu::cpus()?;
+                let (first, last) = cpus.first().zip(cpus.last()).ok_or("no cpu to run on")?;
+                let mut places = [Cpu::on(&[*first])?, Cpu::on(&[*last])?];
+                gcds_at_once(&mut places, &cuda, &kernels, &[1071, 48, 17], &[462, 18, 51])
+            };
+            match at_once() {
+                Ok(g) => {
+                    println!("the gcds of (1071, 462), (48, 18) and (17, 51), at two cpus and the GPU at once: {g:?}")
+                }
+                Err(e) => println!("gcds_at_once failed: {e}"),
+            }
             let seen = (0..2).try_fold(vec![], |mut seen, launch| -> Run<_> {
                 histogram(&cuda, &kernels, &[launch << 28, 0x1000_0000, u32::MAX])?;
                 seen.push(kernels.COUNTS()?.read()?.into_iter().take(4).collect::<Vec<u32>>());
@@ -1489,7 +1547,7 @@ mod tests {
 
     use kernite_cuda::{Cuda, Grid, f16};
 
-    use super::{ampere, gpu, kernels, pascal};
+    use super::{Cpu, ampere, gpu, kernels, pascal};
 
     type Result<T = (), E = Box<dyn std::error::Error + Send + Sync>> = std::result::Result<T, E>;
 
@@ -2058,6 +2116,23 @@ mod tests {
         let Some((cuda, kernels)) = cuda()? else { return Ok(()) };
         let (a, b, want) = gcd_pairs();
         assert_eq!(super::gcds(&cuda, &kernels, &a, &b)?, want);
+        Ok(())
+    }
+
+    /// `gcds` on two places of the cpu and on the GPU, in one graph, against Euclid's algorithm in Rust: on
+    /// `gcd_pairs`, twice at the same places, and on so few pairs that a place has none.
+    #[test]
+    fn gcds_at_once_are_euclids() -> Result {
+        let Some((cuda, kernels)) = cuda()? else { return Ok(()) };
+        let cpus = kernite_cpu::cpus()?;
+        let mut places = [Cpu::on(&cpus[..1])?, Cpu::on(&cpus[cpus.len() - 1..])?];
+        let (a, b, want) = gcd_pairs();
+        for pairs in [a.len(), a.len() - 1, 2, 1, 0] {
+            let got = super::gcds_at_once(&mut places, &cuda, &kernels, &a[..pairs], &b[..pairs])?;
+            assert_eq!(got, want[..pairs], "{pairs} pairs");
+        }
+        let e = super::gcds_at_once(&mut places, &cuda, &kernels, &a, &b[1..]).err().ok_or("gcds_at_once gave Ok")?;
+        assert_eq!(e.to_string(), "a and b differ in length");
         Ok(())
     }
 

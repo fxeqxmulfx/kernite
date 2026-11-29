@@ -18,6 +18,8 @@ kernite = { workspace = true }
 kernite-macros = { workspace = true }
 kernite-cuda = { workspace = true }
 kernite-cpu = { workspace = true }
+kernite-graph = { workspace = true }
+kernite-graph-engine = { workspace = true }
 
 [lints]
 workspace = true

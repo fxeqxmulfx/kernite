@@ -42,5 +42,13 @@ struct KerniteCuda;
 struct KerniteCpu;
 
 #[cfg(doctest)]
+#[doc = include_str!("../../../crates/graph/README.md")]
+struct KerniteGraph;
+
+#[cfg(doctest)]
+#[doc = include_str!("../../../crates/graph-engine/README.md")]
+struct KerniteGraphEngine;
+
+#[cfg(doctest)]
 #[doc = include_str!("../../../README.md")]
 struct Repository;

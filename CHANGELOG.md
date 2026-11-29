@@ -1,11 +1,28 @@
 # Changelog
 
-Every crate of kernite has the same version, and each release publishes all ten to crates.io. A release that may
+Every crate of kernite has the same version, and each release publishes all twelve to crates.io. A release that may
 break a crate built on the one before raises the minor version, as Cargo reads it: 0.6.0 may break what built with
 0.5.0, and 0.3.2 may not break what built with 0.3.1. Unreleased is what master has that no release has yet, and a
 release gives it its version.
 
 ## Unreleased
+
+- kernite-graph, a new crate, calls kernels as a graph: in one graph the calls of kernels at CPUs and GPUs, and the
+  copies between them, each of which waits for those that write what it reaches, or reach what it writes, and for
+  nothing else. kernite-macros' `calls!` writes the calls as calls of functions.
+- `g.run_timed()` runs a graph and says of each call its name, where it is written, its place, and when it began and
+  ended.
+- kernite-graph's `Common::new(cuda, n)` is memory of the host's that a GPU reaches, or of the host's alone where there
+  is none, and one type either way.
+- `g.clear()` drops a graph's calls, for others to be written, and keeps its places and memory.
+- kernite-graph-engine, a new crate, finds a machine's NUMA nodes, `nodes`, and has a graph with a place on each,
+  `Engine::on(nodes, spin)`, memory near each and a profile of what the calls of its runs take.
+- kernite-cpu's `launch` and `launch_blocks` take a kernel that borrows from its caller. A launch on 14 threads that the
+  caller keeps costs 0.5 µs, and on 28 threads 2.6 µs, where they cost 4.6 µs and 14.4 µs.
+- kernite-cpu's `launch_parts(grid, of, kernel)` gives each thread its own part of some slices, with no `unsafe`: some
+  of the rows or of the columns, or tiles that the threads take as they are done.
+- kernite-cuda's `Memory` gives the address of its first element, `ptr`, and says whether it is memory of a GPU,
+  `is_on`. A `Cuda` is cloned, and two of one GPU are equal.
 
 ## 0.8.0 (2026-11-27)
 

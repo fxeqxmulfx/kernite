@@ -1,0 +1,246 @@
+//! A launch as it goes to the kept threads and comes back: by a post each, where the caller leaves the launch, and the
+//! thread says that it has ended its part.
+//!
+//! A launch is of a kernel that borrows from its caller, for less time than a kept thread lives. So a thread reaches it
+//! only from when it begins its part until it has said that it has ended it, and [`run`] returns once no thread is in
+//! its part, and none may begin it: a launch of threads waits for each, and one of blocks takes itself back from those
+//! that have not come.
+
+use std::any::Any;
+use std::cell::UnsafeCell;
+use std::hint::spin_loop;
+use std::mem;
+use std::panic::{self, AssertUnwindSafe};
+use std::sync::Arc;
+use std::sync::atomic::{
+    AtomicBool, AtomicU64,
+    Ordering::{Acquire, Relaxed, Release, SeqCst},
+    fence,
+};
+use std::thread::{self, Thread};
+use std::time::{Duration, Instant};
+
+use crate::{Barrier, Place, Worker};
+
+/// What a launch gives each of its threads.
+#[derive(Clone, Copy)]
+pub struct Launch<'k> {
+    /// What each runs, given its place.
+    pub kernel: &'k (dyn Fn(&Place) + Sync),
+    pub threads: u64,
+    pub barrier: &'k Barrier,
+    /// How long a kept thread waits spinning for the launch after this one, and the caller for each of them to end.
+    pub spin: Duration,
+}
+
+impl Launch<'_> {
+    /// Runs the part of `thread`, and says how it ended.
+    fn run(&self, thread: u64) -> thread::Result<()> {
+        let place = Place { thread, threads: self.threads, barrier: self.barrier };
+        panic::catch_unwind(AssertUnwindSafe(|| (self.kernel)(&place)))
+    }
+}
+
+/// What the caller's thread and a kept one share: a cache line that the caller writes, and one that the kept one does.
+#[derive(Default)]
+struct Post {
+    down: Down,
+    up: Up,
+}
+
+/// What the kept thread looks at as it waits.
+#[derive(Default)]
+#[repr(align(64))]
+struct Down {
+    /// The number of the last launch left here, with [`OPEN`] while that may be taken back. It is `ended` when the
+    /// thread has run it, or none is left, or the one that was has been taken back.
+    left: AtomicU64,
+    /// That launch, which is here before its number is.
+    launch: UnsafeCell<Option<Launch<'static>>>,
+    /// Whether the thread sleeps, or is about to, so that the caller wakes it.
+    asleep: AtomicBool,
+    /// Whether the thread is to end.
+    over: AtomicBool,
+}
+
+/// What the caller looks at as it waits.
+#[derive(Default)]
+#[repr(align(64))]
+struct Up {
+    /// The number of the last launch whose part the thread has ended.
+    ended: AtomicU64,
+    /// What the thread panicked with in it, if it did.
+    panicked: UnsafeCell<Option<Box<dyn Any + Send>>>,
+    /// Whether the caller sleeps until the thread has ended its part, or is about to, so that the thread wakes it.
+    awaited: AtomicBool,
+    /// The number of the last launch that told the thread to spin no more until it has run that one, or one after.
+    rest: AtomicU64,
+}
+
+/// What the number of a launch has that the thread may take, as it begins its part, or the caller take back.
+const OPEN: u64 = 1 << 63;
+
+// SAFETY: but for `launch` and `panicked`, it is of atomics. The caller's half alone reaches those two while `left` is
+// `ended`, and it makes `left` another number. The thread's half alone reaches them while that is so, and `OPEN` is not
+// in it, and it makes `ended` that number. Each sees what the other wrote before, and what the two hold is `Send`.
+unsafe impl Sync for Post {}
+
+/// The caller's half of a post.
+pub struct Callers(Arc<Post>);
+
+/// The kept thread's half of a post.
+pub struct Kept {
+    post: Arc<Post>,
+    /// The thread that keeps this one, and launches on it.
+    caller: Thread,
+    /// How long the thread spins as it waits for a launch, as the last that it ran says.
+    spin: Duration,
+}
+
+/// The two halves of a post of the calling thread and one that it keeps, which spins for no launch until it has run
+/// one.
+pub fn post() -> (Callers, Kept) {
+    let post = Arc::new(Post::default());
+    (Callers(Arc::clone(&post)), Kept { post, caller: thread::current(), spin: Duration::ZERO })
+}
+
+/// Leaves each of `workers` the launch numbered `id`, the first of them as thread 1, runs the part of thread 0, and
+/// says how the parts ended once all have: with the panic of the first thread of those that panicked. An `open` launch
+/// is taken back from the threads that have not begun their parts when this one has ended.
+pub fn run(workers: &mut [Worker], id: u64, launch: Launch, open: bool) -> thread::Result<()> {
+    // SAFETY: it says for how long what the launch borrows is there, and nothing else of it. `close` returns once the
+    // thread reaches the launch no more, and it is called for each thread before this returns, as nothing before it
+    // unwinds: `launch.run` gives a panic of the kernel's.
+    let lasting = unsafe { mem::transmute::<Launch, Launch<'static>>(launch) };
+    for worker in &mut *workers {
+        worker.post.leave(if open { id | OPEN } else { id }, lasting);
+    }
+    // A thread that is about to sleep sees what is left for it, or this sees that it sleeps.
+    fence(SeqCst);
+    for worker in &*workers {
+        if worker.post.0.down.asleep.load(Relaxed) {
+            worker.post.0.down.asleep.store(false, Relaxed);
+            worker.thread.thread().unpark();
+        }
+    }
+    let mine = launch.run(0);
+    for worker in &*workers {
+        worker.post.close(launch.spin);
+    }
+    workers.iter_mut().map(|worker| worker.post.take_panicked()).fold(mine, thread::Result::and)
+}
+
+impl Callers {
+    /// Leaves the thread the launch numbered `id`, as none is left for it.
+    fn leave(&mut self, id: u64, launch: Launch<'static>) {
+        // SAFETY: `left` is `ended`, as `close` saw to for the launch before, and this is the caller's half.
+        unsafe { *self.0.down.launch.get() = Some(launch) };
+        self.0.down.left.store(id, Release);
+    }
+
+    /// Sees to it that `left` is `ended`: takes the launch back, if it may, or waits until the thread has ended its
+    /// part, spinning for `spin`, and then asleep.
+    fn close(&self, spin: Duration) {
+        let Post { down, up } = &*self.0;
+        let left = down.left.load(Relaxed);
+        if left & OPEN != 0 && down.left.compare_exchange(left, up.ended.load(Relaxed), Relaxed, Relaxed).is_ok() {
+            return;
+        }
+        let id = left & !OPEN;
+        if up.ended.load(Acquire) == id {
+            return;
+        }
+        let began = Instant::now();
+        while began.elapsed() < spin {
+            if up.ended.load(Acquire) == id {
+                return;
+            }
+            spin_loop();
+        }
+        up.awaited.store(true, SeqCst);
+        // A wake that is not the thread's, which `park` may give, finds the part not ended.
+        while up.ended.load(SeqCst) != id {
+            thread::park();
+        }
+        up.awaited.store(false, Relaxed);
+    }
+
+    /// What the thread panicked with in the last launch, if it did.
+    fn take_panicked(&mut self) -> thread::Result<()> {
+        // SAFETY: `left` is `ended`, as `close` has seen to, and this is the caller's half.
+        let panicked = unsafe { &mut *self.0.up.panicked.get() };
+        // To write what is seldom there would take the line from the thread.
+        if panicked.is_none() {
+            return Ok(());
+        }
+        panicked.take().map_or(Ok(()), Err)
+    }
+
+    /// The launch numbered `id` tells the thread to spin no more until it has run that one, or one after.
+    pub fn rest(&self, id: u64) {
+        self.0.up.rest.store(id, Relaxed);
+    }
+
+    /// Tells the thread to end, which it does once it is woken.
+    pub fn end(&self) {
+        self.0.down.over.store(true, Relaxed);
+    }
+}
+
+impl Kept {
+    /// Whether a launch is left here that the thread has not run.
+    pub fn has_one(&self) -> bool {
+        self.post.down.left.load(SeqCst) != self.post.up.ended.load(Relaxed)
+    }
+
+    /// Whether a launch has told the thread to spin no more.
+    pub fn is_to_rest(&self) -> bool {
+        self.post.up.rest.load(Relaxed) > self.post.up.ended.load(Relaxed)
+    }
+
+    /// Runs the part of thread `t` of the launch that is left here, says that it has ended, and gives the launch's
+    /// number; none, if there is none, or the caller has taken it back.
+    pub fn run(&mut self, t: u64) -> Option<u64> {
+        let Post { down, up } = &*self.post;
+        let left = down.left.load(Acquire);
+        let id = left & !OPEN;
+        if left == up.ended.load(Relaxed)
+            || left != id && down.left.compare_exchange(left, id, Acquire, Relaxed).is_err()
+        {
+            return None;
+        }
+        // SAFETY: `left` is not `ended`, and is open no more, and this is the thread's half.
+        let launch = unsafe { *down.launch.get() }?;
+        self.spin = launch.spin;
+        if let Err(payload) = launch.run(t) {
+            // SAFETY: as above.
+            unsafe { *up.panicked.get() = Some(payload) };
+        }
+        up.ended.store(id, SeqCst);
+        if up.awaited.load(SeqCst) {
+            self.caller.unpark();
+        }
+        Some(id)
+    }
+
+    /// Waits until a launch is left here, and says whether the thread goes on, or is to end: spinning, if it is not to
+    /// rest, for as long as the last launch that it ran says, and then asleep. If it is woken for a launch that has
+    /// been taken back when it looks, it goes on with none left.
+    pub fn wait(&self) -> bool {
+        let down = &self.post.down;
+        let is_idle = || !self.has_one() && !down.over.load(Relaxed);
+        let began = Instant::now();
+        while is_idle() {
+            if self.is_to_rest() || began.elapsed() >= self.spin {
+                down.asleep.store(true, SeqCst);
+                while is_idle() && down.asleep.load(Relaxed) {
+                    thread::park();
+                }
+                down.asleep.store(false, Relaxed);
+                break;
+            }
+            spin_loop();
+        }
+        !down.over.load(Relaxed)
+    }
+}

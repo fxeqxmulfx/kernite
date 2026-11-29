@@ -317,6 +317,27 @@
 //! a dependency named `kernite-cpu` for it, not renamed in `Cargo.toml`, and the error is at the
 //! kernel when it has none.
 //!
+//! `calls!` writes calls of kernels to a graph of `kernite-graph`'s, each as a call of a function is written, after
+//! the place that it is made at:
+//!
+//! ```ignore
+//! calls! { &mut g =>
+//!     cpu0: cpu::fill(&mut x[..half], 1);
+//!     cpu1: unsafe { cpu::bump(cpu1.grid(), &raw mut x[half..], n) };
+//!     gpu0: cuda.copy(&mut a, &x);
+//!     gpu0: kernels.times(grid, 3, &mut a, n);
+//!     cpu0: sums[0] = cpu::sum(&y[..half]);
+//! }
+//! ```
+//!
+//! An argument `&x` lends the call memory of the graph to read, and `&mut x` memory to write: all of it, or the part
+//! that the brackets at its end say, `&x[..half]`. `&raw const x` and `&raw mut x[half..]` give it the address, for a
+//! kernel that is an `unsafe fn`. Any other argument is a value, worked out when the call is written and copied for
+//! each run, so its type is `Copy`; and what a method is called on is borrowed when the call is written. A call returns
+//! nothing, or a `Result<(), E>`, or a value that goes to an element of memory, `sums[0] = ..`. The graph, the places
+//! and the memory are any expressions. A crate that uses `calls!` needs a dependency named `kernite-graph`, not
+//! renamed in `Cargo.toml`, and the error is at each `calls!` when it has none.
+//!
 //! A GPU kernel is named in PTX as C++ names a function in namespaces, those of the
 //! workspace, the crate and its modules, mangled under Itanium's ABI:
 //! `_ZN7kernite6my_app3gpu5scaleE`, which `cu++filt`, Nsight and `cuda-gdb` show as
@@ -394,6 +415,7 @@
 
 extern crate proc_macro;
 
+mod calls;
 mod cond;
 mod expand;
 mod gpu;
@@ -467,6 +489,12 @@ pub fn kernels(attr: TokenStream, item: TokenStream) -> TokenStream {
     inner.extend([TokenTree::Group(call)]);
     drop(site);
     module(head, braces, inner)
+}
+
+/// See the crate documentation.
+#[proc_macro]
+pub fn calls(input: TokenStream) -> TokenStream {
+    calls::calls(input)
 }
 
 /// See the crate documentation.
