@@ -79,7 +79,7 @@ mod queue;
 
 pub use cpu::Cpu;
 pub use error::{AnyError, Error};
-pub use gpu::Gpu;
+pub use gpu::{Common, Gpu};
 pub use graph::{CpuPlace, Graph, Own, QueuePlace};
 pub use memory::{Access, Hosted, Mem, Memory, Outcome, Reach, Read, Write};
 #[doc(hidden)]

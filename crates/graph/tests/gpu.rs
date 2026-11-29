@@ -13,7 +13,7 @@ use std::sync::atomic::Ordering;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use kernite_cuda::{Buffer, Cuda, Grid, Memory, MemoryMut, Module, Ptr, arg};
-use kernite_graph::{Cpu, Error, Gpu, Graph};
+use kernite_graph::{Common, Cpu, Error, Gpu, Graph, Mem};
 
 type Result<T = (), E = Box<dyn std::error::Error + Send + Sync>> = std::result::Result<T, E>;
 
@@ -424,4 +424,41 @@ fn memory_of_another_gpu_than_the_call_is_at_is_an_error_of_the_call() -> Result
         assert_eq!(why(g.run()), want, "memory that the host reaches too, to read");
         Ok(())
     })
+}
+
+/// Memory that the host and a GPU have in common is reached by calls at both. The host's alone, of the same type, is
+/// reached by calls at CPUs, and is an error of a call at a GPU.
+#[test]
+fn common_memory_is_reached_by_the_host_and_by_a_gpu_where_there_is_one() -> Result {
+    let cpu0 = || -> Result<Cpu> { Ok(Cpu::on(&kernite_cpu::cpus()?[..1])?) };
+    let written = |g: &mut Graph, cuda: Option<&Cuda>| -> Result<Mem<Common<u32>>> {
+        let cpu0 = g.cpu(cpu0()?);
+        let mut x = g.memory(Box::new(Common::new(cuda, 4)?))?;
+        assert_eq!((x.len(), x.host(g)?), (4, &[0; 4][..]));
+        x.host_mut(g)?[3] = 5;
+        cpu0.call(g, x.part_mut(1..3), |x| x.fill(2));
+        Ok(x)
+    };
+    let mut g = Graph::new();
+    let x = written(&mut g, None)?;
+    g.run()?;
+    assert_eq!(x.host(&g)?, [0, 2, 2, 5]);
+
+    let Some((cuda, _, _alone)) = gpu()? else { return Ok(()) };
+    let gpu0 = g.queue(Gpu::new(&cuda));
+    gpu0.call(&mut g, x.part(..), |_| ());
+    assert_eq!(g.run().err().ok_or("run gave Ok")?.why().to_string(), "the memory is the host's alone");
+
+    let mut g = Graph::new();
+    let mut x = written(&mut g, Some(&cuda))?;
+    let gpu0 = g.queue(Gpu::new(&cuda));
+    let mut a = g.memory(Box::new(cuda.alloc::<u32>(4)?))?;
+    gpu0.call(&mut g, (x.part(1..), a.part_mut(..3)), |(x, mut a)| cuda.copy(&mut a, &x));
+    gpu0.call(&mut g, (a.part(..2), x.part_mut(..2)), |(a, mut x)| cuda.copy(&mut x, &a));
+    g.run()?;
+    assert_eq!(x.host(&g)?, [2, 2, 2, 5]);
+    gpu0.call(&mut g, x.part(3..5), |_| ());
+    let said = "a part from element 3 up to 5 of memory of 4 elements";
+    assert_eq!(g.run().err().ok_or("run gave Ok")?.why().to_string(), said);
+    Ok(())
 }

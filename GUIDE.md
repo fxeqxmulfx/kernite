@@ -1884,11 +1884,14 @@ as the graph does not see what a call reaches besides the graph's memory, a buff
 streams borrow, say. `Queue` is what the queue of another device implements to be a place, of a graph that
 `Graph::default()` gives.
 
-`g.memory(x)` makes memory of what `x` dereferences to: a slice, of a `Vec` or lent as `&mut x[..]`, a `Buffer`, and
-`Unified` memory of `'static`, which a GPU and the host both reach, each in a `Box` or lent. A call at a CPU is lent
-slices and unified memory, as slices, whose elements are `Send` and `Sync`. A call at a GPU is lent buffers and unified
-memory, as the `Part`s of them that launchers and copies take, and slices, as they are when the call is made. Memory of
-another GPU than the call is at is an error of the call: `the memory is on another GPU than the call is at`. Between two
+`g.memory(x)` makes memory of what `x` dereferences to: a slice, of a `Vec` or lent as `&mut x[..]`, a `Buffer`,
+`Unified` memory of `'static`, which a GPU and the host both reach, and `Common` memory, each in a `Box` or lent. Common
+memory is of one type with a GPU and without, so that a graph is written once for both: `Common::new(Some(&cuda), n)?`
+is page-locked memory, and `Common::new(None, n)?` the host's alone. A call at a CPU is lent slices, unified and common
+memory, as slices, whose elements are `Send` and `Sync`. A call at a GPU is lent buffers, unified and common memory, as
+the `Part`s of them that launchers and copies take, and slices, as they are when the call is made. Memory of another GPU
+than the call is at is an error of the call, `the memory is on another GPU than the call is at`, and so is common memory
+that no GPU reaches, `the memory is the host's alone`. Between two
 runs, `x.host(&g)?` is the host's slice of memory that it reaches, and `x.host_mut(&g)?` one to write. Another graph's
 memory is an error: `the memory is another graph's`. What no call writes need not be the graph's: a call has a reference
 to it.

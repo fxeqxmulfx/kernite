@@ -1,6 +1,7 @@
 //! A GPU as a place, and its memory as the calls there reach it.
 
 use std::ops::Range;
+use std::ptr::NonNull;
 
 use kernite_cuda::{Buffer, Cuda, Event, Memory as _, MemoryMut, Part, Plain, Ptr, Stream, Unified};
 
@@ -125,12 +126,9 @@ macro_rules! device {
 device!(Buffer<T>);
 device!(Unified<'static, T>);
 
-/// The address of memory of a GPU's, and whether it is the GPU that a call which reaches it is at.
+/// The address of memory of the GPU that a call which reaches it is at; or why it is of none there.
 #[doc(hidden)]
-pub struct OnGpu<M> {
-    memory: *mut M,
-    is_here: bool,
-}
+pub struct OnGpu<M>(Result<*mut M, &'static str>);
 
 impl<M> Clone for OnGpu<M> {
     fn clone(&self) -> OnGpu<M> {
@@ -148,15 +146,10 @@ impl<M: Device> OnGpu<M> {
     /// The memory is there, and nothing reaches it.
     unsafe fn at(memory: *mut M, gpu: &Gpu) -> OnGpu<M> {
         // SAFETY: the caller's.
-        OnGpu { memory, is_here: unsafe { (*memory).is_on(&gpu.cuda) } }
-    }
-
-    /// The address of memory of the GPU that the call is at: the work that a launch gives another is not of the call's
-    /// stream.
-    fn here(self) -> Result<*mut M, AnyError> {
-        match self.is_here {
-            true => Ok(self.memory),
-            false => Err("the memory is on another GPU than the call is at".into()),
+        match unsafe { (*memory).is_on(&gpu.cuda) } {
+            true => OnGpu(Ok(memory)),
+            // The work that a launch gives another GPU is not of the call's stream.
+            false => OnGpu(Err("the memory is on another GPU than the call is at")),
         }
     }
 }
@@ -168,13 +161,13 @@ impl<M: Device> Lend for OnGpu<M> {
     unsafe fn read<'a>(self, from: usize, to: usize) -> Result<Part<&'a M>, AnyError> {
         // SAFETY: the memory is there: the caller's. What the host has of it is reached by the calls at GPUs alone,
         // which are made one at a time, on the thread that runs the graph, and this one reads it.
-        let memory = unsafe { &*self.here()? };
+        let memory = unsafe { &*self.0? };
         memory.elements_in(from..to).ok_or_else(|| past(from, to, memory.elements()))
     }
 
     unsafe fn write<'a>(self, from: usize, to: usize) -> Result<Part<&'a mut M>, AnyError> {
         // SAFETY: as in `read`, and this call reaches it here alone.
-        let memory = unsafe { &mut *self.here()? };
+        let memory = unsafe { &mut *self.0? };
         let elements = memory.elements();
         memory.elements_mut_in(from..to).ok_or_else(|| past(from, to, elements))
     }
@@ -254,5 +247,84 @@ impl<T: Plain + 'static> Reach<Gpu> for Unified<'static, T> {
     unsafe fn lend((memory, _): Self::Base, gpu: &Gpu, _: Seal) -> OnGpu<Unified<'static, T>> {
         // SAFETY: the caller's.
         unsafe { OnGpu::at(memory, gpu) }
+    }
+}
+
+/// Memory that the host and a GPU both reach, or the host alone, where the program has no GPU. Its type is the same
+/// either way, and so is the graph that has it: calls at CPUs reach it, and only those at a GPU are written or not.
+///
+/// ```
+/// use kernite_cuda::Cuda;
+/// use kernite_graph::{Common, Cpu, Gpu, Graph};
+///
+/// let cuda = Cuda::new().ok();
+/// let mut g = Graph::new();
+/// let cpu0 = g.cpu(Cpu::on(&kernite_cpu::cpus()?[..1])?);
+/// let mut x = g.memory(Box::new(Common::new(cuda.as_ref(), 1000)?))?;
+/// cpu0.call(&mut g, x.part_mut(..), |x| x.fill(1));
+/// if let Some(cuda) = &cuda {
+///     let gpu0 = g.queue(Gpu::new(cuda));
+///     let mut a = g.memory(Box::new(cuda.alloc(1000)?))?;
+///     gpu0.call(&mut g, (x.part(..), a.part_mut(..)), |(x, mut a)| cuda.copy(&mut a, &x));
+/// }
+/// g.run()?;
+/// assert_eq!(x.host(&g)?.iter().sum::<u32>(), 1000);
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
+pub enum Common<T: Plain + 'static> {
+    /// The host's alone. A call at a GPU that is given it is an error: `the memory is the host's alone`.
+    Host(Vec<T>),
+    /// The host's and a GPU's.
+    Both(Unified<'static, T>),
+}
+
+impl<T: Plain + 'static> Common<T> {
+    /// `len` elements, all zero: page-locked memory, which the GPU of `cuda` reaches as well, or the host's, where
+    /// there is none.
+    pub fn new(cuda: Option<&Cuda>, len: usize) -> Result<Common<T>, Error> {
+        match cuda {
+            Some(cuda) => Ok(Common::Both(cuda.pinned(len).map_err(Error::of)?)),
+            None => Ok(Common::Host(vec![T::default(); len])),
+        }
+    }
+}
+
+impl<T: Plain + 'static> Sealed for Common<T> {}
+
+impl<T: Plain + 'static> Memory for Common<T> {
+    /// What the host has of what a GPU reaches, if one does, and the host's slice.
+    type Base = (Option<NonNull<Unified<'static, T>>>, Slice<T>);
+
+    fn base(&mut self) -> Result<(Self::Base, usize), AnyError> {
+        match self {
+            Common::Host(x) => {
+                let (host, len) = x.as_mut_slice().base()?;
+                Ok(((None, host), len))
+            }
+            Common::Both(x) => {
+                let ((memory, host), len) = x.base()?;
+                Ok(((NonNull::new(memory), host), len))
+            }
+        }
+    }
+}
+
+impl<T: Plain + 'static> Hosted for Common<T> {
+    type Element = T;
+
+    fn slice((_, host): Self::Base) -> Slice<T> {
+        host
+    }
+}
+
+impl<T: Plain + 'static> Reach<Gpu> for Common<T> {
+    type Lend = OnGpu<Unified<'static, T>>;
+
+    unsafe fn lend((memory, _): Self::Base, gpu: &Gpu, _: Seal) -> OnGpu<Unified<'static, T>> {
+        match memory {
+            // SAFETY: the caller's.
+            Some(memory) => unsafe { OnGpu::at(memory.as_ptr(), gpu) },
+            None => OnGpu(Err("the memory is the host's alone")),
+        }
     }
 }

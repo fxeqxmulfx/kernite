@@ -20,11 +20,13 @@ pub(crate) mod sealed {
 }
 
 /// Memory that the calls of a graph read and write, which [`Graph::memory`](crate::Graph::memory) is given what
-/// dereferences to: a slice of the host's, a [`Buffer`](kernite_cuda::Buffer) of a GPU's, and
-/// [`Unified`](kernite_cuda::Unified) memory of `'static`, which a GPU and the host both reach.
+/// dereferences to: a slice of the host's, a [`Buffer`](kernite_cuda::Buffer) of a GPU's,
+/// [`Unified`](kernite_cuda::Unified) memory of `'static`, which a GPU and the host both reach, and
+/// [`Common`](crate::Common) memory, which a GPU reaches where there is one.
 #[diagnostic::on_unimplemented(
     message = "`{Self}` is no memory of a graph's",
-    note = "a graph has slices, a `Vec`'s or `&mut x[..]` of an array, buffers, and unified memory of `'static`"
+    note = "a graph has slices, a `Vec`'s or `&mut x[..]` of an array, buffers, unified memory of `'static`, and \
+            common memory"
 )]
 pub trait Memory: Sealed {
     /// Where it is.
@@ -36,8 +38,8 @@ pub trait Memory: Sealed {
     fn base(&mut self) -> Result<(Self::Base, usize), AnyError>;
 }
 
-/// Memory that the host reaches, as a slice: a slice of its own, and unified memory. A call at a [`Cpu`] is given a
-/// part of it, where its elements are `Send` and `Sync`, and the host has all of it between two runs, by
+/// Memory that the host reaches, as a slice: a slice of its own, and unified and common memory. A call at a [`Cpu`] is
+/// given a part of it, where its elements are `Send` and `Sync`, and the host has all of it between two runs, by
 /// [`Mem::host`](crate::Mem::host). A buffer is none:
 ///
 /// ```compile_fail,E0277
@@ -63,8 +65,8 @@ pub trait Hosted: Memory {
 }
 
 /// Memory that calls at a place `P` reach. A call at a [`Cpu`] reaches what the host does. A call at a
-/// [`Gpu`](crate::Gpu) reaches a buffer and unified memory, and is given a [`Part`](kernite_cuda::Part) of them, which
-/// launchers and copies take; and it reaches a slice, as the host does.
+/// [`Gpu`](crate::Gpu) reaches a buffer, unified memory and common memory, and is given a [`Part`](kernite_cuda::Part)
+/// of them, which launchers and copies take; and it reaches a slice, as the host does.
 #[diagnostic::on_unimplemented(
     message = "a call at `{P}` does not reach `{Self}`",
     note = "a call at a CPU is given memory that the host reaches, of elements that are `Send` and `Sync`"
