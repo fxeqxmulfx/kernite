@@ -103,6 +103,7 @@ dependencies = [
  "kernite-cpu",
  "kernite-cuda",
  "kernite-macros",
+ "kernite-scheduler",
 ]
 
 [[package]]

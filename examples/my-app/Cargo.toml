@@ -11,6 +11,7 @@ publish = false
 kernite-cpu = { workspace = true }
 kernite-cuda = { workspace = true }
 kernite-macros = { workspace = true }
+kernite-scheduler = { workspace = true }
 
 # Not the workspace's lints: calling a kernel is unsafe, and this crate is where it happens.
 [lints.rust]

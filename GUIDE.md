@@ -1926,9 +1926,10 @@ the module's global memory from launch to launch, and `weigh`, by weights in its
 over them; and `matmul` on the tensor cores, by `cp.async`, `ldmatrix` and `mma`, in a module of its own, since it needs
 an Ampere GPU, `sm_80`; and in another, for Pascal's, `sm_60`, `normalize`, whose threads keep their floats in registers
 while the grid waits for every block's sum, and `diffuse`, which takes any number of steps in one launch, the grid
-waiting between them. Its tests hold each kernel to a scalar reference that does the same float operations in the same
-order, bit for bit, or the tensor cores, which add in an order of their own, to products of integers, exact in any
-order; and its listings to [`snapshots/`](examples/my-app/snapshots/).
+waiting between them. One of its functions calls `gcds` at two places of the CPU and on the GPU at once, as a graph,
+with the copies to the GPU and back. Its tests hold each kernel to a scalar reference that does the same float
+operations in the same order, bit for bit, or the tensor cores, which add in an order of their own, to products of
+integers, exact in any order; and its listings to [`snapshots/`](examples/my-app/snapshots/).
 
 ```
 cargo run -p my-app
