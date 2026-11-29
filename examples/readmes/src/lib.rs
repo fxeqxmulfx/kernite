@@ -42,5 +42,9 @@ struct KerniteCuda;
 struct KerniteCpu;
 
 #[cfg(doctest)]
+#[doc = include_str!("../../../crates/scheduler/README.md")]
+struct KerniteScheduler;
+
+#[cfg(doctest)]
 #[doc = include_str!("../../../README.md")]
 struct Repository;

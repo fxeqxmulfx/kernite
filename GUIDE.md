@@ -1824,6 +1824,85 @@ bytes. What reaches global memory and has no line: `prefetch`, `prefetchu`, `app
 no value, and `tex`, `tld4`, `suld`, `sust` and `sured`, which reach it by a handle that is no pointer of the kernel's.
 What reaches shared, local or constant memory has no line either.
 
+## A graph of calls
+
+A program of kernels on two sockets and a GPU has each wait for what it needs of the others, and for nothing else.
+`kernite-scheduler` has it say so as a graph of calls. Each call is made at a place, the threads of some CPUs or a
+stream of a GPU, and says what memory it reads and writes; which call waits for which follows. One graph has any
+kernels, and the copies between them. For `fill` and `sum`, which are x86 kernels, and `times`, a GPU's, of [its
+README](crates/scheduler/README.md):
+
+```rust
+let (mut cpu0, mut cpu1, mut gpu0) = (Cpu::on(&[0, 1, 2, 3])?, Cpu::on(&[4, 5, 6, 7])?, Gpu::new(&cuda));
+graph(|g| {
+    let (cpu0, cpu1, gpu0) = (g.cpu(&mut cpu0), g.cpu(&mut cpu1), g.queue(&mut gpu0));
+    let (mut x, mut y, mut a) = (g.memory(&mut x)?, g.memory(&mut y)?, g.memory(&mut a)?);
+    let mut sums = g.memory(&mut sums[..])?;
+    cpu0.call(g, x.part_mut(..500), |x| cpu::fill(x, 1));
+    cpu1.call(g, x.part_mut(500..), |x| cpu::fill(x, 2));
+    gpu0.call(g, (x.part(..), a.part_mut(..)), |(x, mut a)| cuda.copy(&mut a, &x));
+    gpu0.call(g, a.part_mut(..), |mut a| kernels.times(Grid::new(4, 256), 3, &mut a, 1000));
+    gpu0.call(g, (a.part(..), y.part_mut(..)), |(a, mut y)| cuda.copy(&mut y, &a));
+    cpu0.call(g, (y.part(..500), sums.part_mut(..1)), |(y, sum)| sum[0] = cpu::sum(y));
+    cpu1.call(g, (y.part(500..), sums.part_mut(1..)), |(y, sum)| sum[0] = cpu::sum(y));
+    g.run()
+})?;
+```
+
+The two fills run at once. The first copy waits for both. The kernel waits for that copy, and the second copy for the
+kernel, on the GPU, with no thread waiting. The two sums wait for the second copy, and run at once.
+
+A call waits for each call before it that writes what it reads or writes, or reads what it writes, and for the calls
+before it at its own place. It waits for no other. So the calls leave what they leave made one after another, in the
+order they are written, and calls at two places run at once where they only read what they share, or reach parts of it
+that do not overlap. The tests draw graphs at random, and hold each to its calls made one after another.
+
+`Cpu::on(&[0, 1, 2, 3])` is a place on these CPUs. The calls there are made one at a time, on a thread of the place's
+own on the first of them, which ends when the place is dropped. `cpu0.grid()` is a grid with a thread on each of them,
+for a call to launch a cooperative kernel on: the place's thread is the grid's first, and the others are kept for it.
+Threads of the place that wait spin for 200 microseconds, and then sleep; `Cpu::on(..)?.spin(time)` says another time. A
+launch on another grid moves the place's thread, as a launch moves the thread that makes it, until the next one on the
+place's. What a launch on the grid refuses, `Cpu::on` does: a CPU that the thread may not run on, one given twice, and
+none.
+
+`Gpu::new(&cuda)` is a place on the null stream of a GPU, and `unsafe { Gpu::stream(&cuda)? }` is one on a stream of its
+own, whose work runs beside that of other such streams, a copy each way beside kernels. The calls there are made in
+order, on the thread that runs the graph. One gives the stream work, launches, copies and zeros, and has ended once the
+GPU has done it. A call that waits for one at another stream of its own GPU is made before that has ended, and the GPU
+does the waiting. A call at a CPU that waits for one at a GPU begins once the thread that runs the graph has seen that
+it ended. A GPU wakes no thread, so that thread asks it again and again, and needs a CPU that no place has.
+`Gpu::stream` is `unsafe`, as the graph does not see what a call reaches besides the graph's memory, a buffer in a
+`RefCell` that calls at two streams borrow, say. `Queue` is what the queue of another device implements to be a place,
+of a graph that `graph_of` gives.
+
+Memory joins a graph, which has it to itself until it ends: a slice, `&mut x[..]` of a `Vec`, a `Buffer`, and `Unified`
+memory of `'static`, which a GPU and the host both reach. A call at a CPU is lent slices and unified memory, as slices,
+whose elements are `Send` and `Sync`. A call at a GPU is lent buffers and unified memory, as the `Part`s of them that
+launchers and copies take, and slices, as they are when the call is made. Memory of another GPU than the call is at is
+an error of the call: `the memory is on another GPU than the call is at`. Between two runs, `x.host(g)` is the host's
+slice of memory that it reaches, and `x.host_mut(g)` one to write. What no call writes need not be the graph's: a call
+has a reference to it.
+
+A call is written as `cpu0.call(g, (x.part(..500), y.part_mut(..)), |(x, y)| ..)`: at its place, with what it reads and
+writes, a part of memory or a tuple of parts, `x.part(..500)` to read and `y.part_mut(..)` to write, and a closure,
+which is lent them in each run. The closure returns nothing, or a `Result<(), E>`. Rust checks a call as it checks a
+function's: it refuses one that is lent one memory twice and writes it, `(x.part(..10), x.part_mut(10..))`. A part that
+ends past the end of its memory, or before it starts, is an error of the call when it is made: `a part from element 500
+up to 1001 of memory of 1000 elements`.
+
+`g.run()` makes the calls written so far, and returns once the last has ended. A graph is run as often as it is asked:
+each run begins with the first call, and finds what the run before it left, and what the host wrote between the two. A
+call that returns an error ends the run: no call begins after that, those that have begun run to their end, and the
+run's error says where the call is written, `the call at src/main.rs:20:9: ..`. A call that panics ends it as well, and
+the panic goes on in the thread that runs the graph. After either, the graph can be run again.
+
+On two Xeon E5-2680 v4 and a GTX 1050, as the median of 2000 runs, the middle of three measurements, a run of one call
+at a CPU takes 0.6 microseconds, and one of 100 there 1.2. In a chain of calls at CPUs of the two sockets by turns, a
+call takes 0.3 microseconds. A run of one launch at a GPU takes 5.2 microseconds, where the launch and `cuda.sync()`
+take 5.1 by hand, and one of 100 takes 196, where they take 191. In a chain of launches of a kernel that does nothing
+and calls at a CPU by turns, a call takes 1.8 microseconds, and in one of launches on two streams 2.3. To write a call
+takes 0.6.
+
 ## Examples
 
 [`examples/my-app`](examples/my-app/src/main.rs) uses kernite as a crate outside it would: for the CPU `sum8`, a safe
@@ -1892,6 +1971,7 @@ Each crate depends only on the layers inside it. `crates/kernite/tests/architect
 | delivery | `kernite-macros` | kernels as functions: `#[unsafe(naked)]`, and the safe functions that call them; launchers of a grid's threads, or launchers of PTX |
 | runtime | `kernite-cuda` | the CUDA driver: the GPUs, memory on each and how much of it is free, memory the host reaches too, even while kernels run, modules, launches and what a safe kernel's launch must hold, streams that launches, copies and zeroings go to, events that order and time them, graphs that record the work of a stream to launch it again, copies between GPUs; `f16` and `bf16`; depends on no other crate |
 | runtime | `kernite-cpu` | the threads of a cooperative x86 kernel's grid and the CPUs they run on, and the memory of a module of x86 kernels; depends on no other crate |
+| runtime | `kernite-scheduler` | a graph of calls: which waits for which, by the memory each reads and writes; the places they are made at, CPUs and a GPU's streams, and the `Queue` port of another device's; depends on `kernite-cuda` and `kernite-cpu` |
 
 ## Guarantees
 

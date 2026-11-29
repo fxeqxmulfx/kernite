@@ -1,0 +1,489 @@
+//! Calls at CPUs, on real threads: which are made at once, in what order, on which thread, and what a call that fails
+//! does to the run. Calls that must run at once send each other a message and wait for the other's: if one of them
+//! waits for the other to end, none comes, and the test says that it hangs. No test holds a time.
+
+use std::fs;
+use std::panic::{self, AssertUnwindSafe};
+use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Mutex, PoisonError};
+use std::thread;
+use std::time::Duration;
+
+use kernite_scheduler::{Cpu, Error, graph};
+
+type Result<T = (), E = Box<dyn std::error::Error + Send + Sync>> = std::result::Result<T, E>;
+
+/// How long a call waits for another before it says that it hangs.
+const HANG: Duration = Duration::from_secs(60);
+
+/// Two places: on the first of the CPUs that the test may run on, and on the last, which is the first where there is
+/// one.
+fn places() -> Result<[Cpu; 2]> {
+    let cpus = kernite_cpu::cpus()?;
+    let (first, last) = (cpus.first().ok_or("no CPU")?, cpus.last().ok_or("no CPU")?);
+    Ok([Cpu::on(&[*first])?, Cpu::on(&[*last])?])
+}
+
+/// Two ends of which each sends to the other and waits for it: two calls that meet run at once.
+fn meeting() -> [impl FnMut() -> Result + Send; 2] {
+    fn end(to: Sender<()>, from: Receiver<()>) -> impl FnMut() -> Result + Send {
+        move || {
+            to.send(())?;
+            from.recv_timeout(HANG).map_err(|_| "the calls do not run at once".into())
+        }
+    }
+    let ((to_b, from_a), (to_a, from_b)) = (mpsc::channel(), mpsc::channel());
+    [end(to_b, from_b), end(to_a, from_a)]
+}
+
+#[test]
+fn calls_at_two_places_that_share_no_memory_run_at_once() -> Result {
+    let [mut cpu0, mut cpu1] = places()?;
+    let (mut x, mut y) = ([0; 4], [0; 4]);
+    let [mut a, mut b] = meeting();
+    graph(|g| -> Result {
+        let (cpu0, cpu1) = (g.cpu(&mut cpu0), g.cpu(&mut cpu1));
+        let (mut x, mut y) = (g.memory(&mut x[..])?, g.memory(&mut y[..])?);
+        cpu0.call(g, x.part_mut(..), move |x| {
+            x.fill(1);
+            a()
+        });
+        cpu1.call(g, y.part_mut(..), move |y| {
+            y.fill(2);
+            b()
+        });
+        // As often as it is run.
+        (0..3).try_for_each(|_| Ok(g.run()?))
+    })?;
+    assert_eq!((x, y), ([1; 4], [2; 4]));
+    Ok(())
+}
+
+#[test]
+fn calls_that_only_read_what_they_share_run_at_once() -> Result {
+    let [mut cpu0, mut cpu1] = places()?;
+    let mut x = [7; 4];
+    let [mut a, mut b] = meeting();
+    graph(|g| {
+        let (cpu0, cpu1) = (g.cpu(&mut cpu0), g.cpu(&mut cpu1));
+        let x = g.memory(&mut x[..])?;
+        cpu0.call(g, x.part(..), move |x| {
+            assert_eq!(x, [7; 4]);
+            a()
+        });
+        cpu1.call(g, x.part(..), move |x| {
+            assert_eq!(x, [7; 4]);
+            b()
+        });
+        g.run()
+    })?;
+    Ok(())
+}
+
+#[test]
+fn parts_of_one_memory_that_do_not_overlap_are_written_at_once() -> Result {
+    let [mut cpu0, mut cpu1] = places()?;
+    let mut x = [0; 5];
+    let [mut a, mut b] = meeting();
+    graph(|g| {
+        let (cpu0, cpu1) = (g.cpu(&mut cpu0), g.cpu(&mut cpu1));
+        let mut x = g.memory(&mut x[..])?;
+        cpu0.call(g, x.part_mut(..2), move |x| {
+            x.fill(1);
+            a()
+        });
+        cpu1.call(g, x.part_mut(2..=3), move |x| {
+            x.fill(2);
+            b()
+        });
+        g.run()
+    })?;
+    assert_eq!(x, [1, 1, 2, 2, 0]);
+    Ok(())
+}
+
+/// A call finds what the calls before it wrote, at its place and at the other, and the calls after it find what it
+/// wrote.
+#[test]
+fn each_call_finds_what_the_calls_before_it_wrote() -> Result {
+    let [mut cpu0, mut cpu1] = places()?;
+    let (mut x, mut steps) = ([1u64; 1], [0; 1]);
+    graph(|g| -> Result {
+        let (cpu0, cpu1) = (g.cpu(&mut cpu0), g.cpu(&mut cpu1));
+        let (mut x, mut steps) = (g.memory(&mut x[..])?, g.memory(&mut steps[..])?);
+        for step in 0..1000 {
+            // What a call works out depends on each of those before it, and on the order.
+            let next = move |x: &mut [u64]| x[0] = x[0].wrapping_mul(31).wrapping_add(step);
+            match step % 3 {
+                0 => cpu0.call(g, x.part_mut(..), next),
+                1 => cpu1.call(g, (x.part_mut(..), steps.part_mut(..)), move |(x, steps)| {
+                    next(x);
+                    steps[0] += 1;
+                }),
+                _ => cpu0.call(g, (x.part_mut(..),), move |(x,)| next(x)),
+            }
+        }
+        for _ in 0..3 {
+            x.host_mut(g)[0] = 1;
+            steps.host_mut(g)[0] = 0;
+            g.run()?;
+            let want = (0..1000u64).fold(1u64, |x, step| x.wrapping_mul(31).wrapping_add(step));
+            assert_eq!((x.host(g), steps.host(g)), (&[want][..], &[333][..]));
+        }
+        Ok(())
+    })
+}
+
+/// Which CPUs the calling thread may run on, as Linux lists them, if it does: `3`.
+fn allowed() -> Option<String> {
+    let status = fs::read_to_string("/proc/thread-self/status").ok()?;
+    Some(status.lines().find_map(|line| line.strip_prefix("Cpus_allowed_list:"))?.trim().to_string())
+}
+
+/// What each call of a test says of itself, in order.
+#[derive(Default)]
+struct Log(Mutex<Vec<String>>);
+
+impl Log {
+    fn say(&self, what: impl Into<String>) {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).push(what.into());
+    }
+
+    fn said(&self) -> Vec<String> {
+        std::mem::take(&mut self.0.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+}
+
+#[test]
+fn a_place_makes_its_calls_in_order_on_one_thread_that_is_on_the_first_of_its_cpus() -> Result {
+    let cpus = kernite_cpu::cpus()?;
+    let last = *cpus.last().ok_or("no CPU")?;
+    let mut cpu0 = Cpu::on(&[last])?;
+    let log = Log::default();
+    graph(|g| -> Result {
+        let cpu0 = g.cpu(&mut cpu0);
+        for call in 0..100 {
+            let log = &log;
+            cpu0.call(g, (), move |()| {
+                let thread = thread::current();
+                let (name, allowed) = (thread.name().unwrap_or("no name"), allowed());
+                log.say(format!("{call} on {name} {:?}, {allowed:?}", thread.id()));
+            });
+        }
+        g.run()?;
+        let first = log.said();
+        let said: Vec<&str> = first.iter().filter_map(|line| line.split_once(' ')).map(|(_, rest)| rest).collect();
+        let numbers: Vec<&str> = first.iter().filter_map(|line| line.split(' ').next()).collect();
+        assert_eq!(numbers, (0..100).map(|call| call.to_string()).collect::<Vec<_>>());
+        assert!(said.iter().all(|line| *line == said[0]), "{said:?}");
+        assert!(said[0].starts_with(&format!("on calls on CPU {last} ")), "{}", said[0]);
+        match allowed() {
+            Some(_) => assert!(said[0].ends_with(&format!("{:?}", Some(last.to_string()))), "{}", said[0]),
+            None => eprintln!("no /proc/thread-self: the CPU is not checked"),
+        }
+        g.run()?;
+        assert_eq!(log.said(), first, "the next run, on the same thread");
+        Ok(())
+    })
+}
+
+#[test]
+fn a_call_launches_a_kernel_on_the_grid_of_its_place_a_thread_on_each_of_its_cpus() -> Result {
+    let cpus = kernite_cpu::cpus()?;
+    let on: Vec<usize> = cpus.iter().copied().rev().take(3).collect();
+    let mut cpu0 = Cpu::on(&on)?;
+    let threads = Log::default();
+    let threads = &threads;
+    graph(|g| -> Result {
+        let cpu0 = g.cpu(&mut cpu0);
+        cpu0.call(g, (), move |()| -> Result<(), kernite_cpu::Error> {
+            let (outbox, inbox) = mpsc::channel();
+            let outbox = Mutex::new(outbox);
+            kernite_cpu::launch(cpu0.grid(), move |place| {
+                let outbox = outbox.lock().unwrap_or_else(PoisonError::into_inner);
+                let _ = outbox.send((place.thread(), place.threads(), allowed()));
+            })?;
+            let mut said: Vec<_> = inbox.try_iter().collect();
+            said.sort();
+            said.into_iter().for_each(|said| threads.say(format!("{said:?}")));
+            Ok(())
+        });
+        Ok(g.run()?)
+    })?;
+    let want = on.iter().enumerate().map(|(thread, cpu)| {
+        let cpu = allowed().map(|_| cpu.to_string());
+        format!("{:?}", (thread as u64, on.len() as u64, cpu))
+    });
+    assert_eq!(threads.said(), want.collect::<Vec<_>>());
+    Ok(())
+}
+
+/// A launch on another grid moves the place's thread, as it moves any, until the next launch on the place's own.
+#[test]
+fn a_launch_on_another_grid_moves_the_places_thread_until_the_next_on_its_own() -> Result {
+    let cpus = kernite_cpu::cpus()?;
+    let (first, mine) = (*cpus.first().ok_or("no CPU")?, allowed());
+    let (mut cpu0, log) = (Cpu::on(&[first])?, Log::default());
+    let log = &log;
+    graph(|g| -> Result {
+        let cpu0 = g.cpu(&mut cpu0);
+        cpu0.call(g, (), move |()| {
+            log.say(format!("{:?}", allowed()));
+            kernite_cpu::launch(kernite_cpu::Grid::new(1), |_| ())
+        });
+        cpu0.call(g, (), move |()| {
+            log.say(format!("{:?}", allowed()));
+            kernite_cpu::launch(cpu0.grid(), |_| ())
+        });
+        cpu0.call(g, (), move |()| log.say(format!("{:?}", allowed())));
+        Ok(g.run()?)
+    })?;
+    let placed = mine.as_ref().map(|_| first.to_string());
+    assert_eq!(log.said(), [&placed, &mine, &placed].map(|cpus| format!("{cpus:?}")));
+    Ok(())
+}
+
+/// The graph is run again from its first call, with the calls written since the last run, and finds what that left, and
+/// what the host wrote between.
+#[test]
+fn a_graph_is_run_again_with_the_calls_written_since() -> Result {
+    let [mut cpu0, _] = places()?;
+    let mut x = [0; 3];
+    graph(|g| -> Result {
+        let cpu0 = g.cpu(&mut cpu0);
+        g.run()?;
+        let mut x = g.memory(&mut x[..])?;
+        assert_eq!((x.len(), x.is_empty(), g.memory(&mut [0; 0][..])?.is_empty()), (3, false, true));
+        cpu0.call(g, x.part_mut(1..), |x| x.iter_mut().for_each(|x| *x += 1));
+        g.run()?;
+        g.run()?;
+        assert_eq!(x.host(g), [0, 2, 2]);
+        x.host_mut(g)[2] = 5;
+        cpu0.call(g, x.part_mut(..=1), |x| x.iter_mut().for_each(|x| *x *= 10));
+        g.run()?;
+        assert_eq!(x.host(g), [0, 30, 6]);
+        Ok(())
+    })?;
+    assert_eq!(x, [0, 30, 6], "what the graph left");
+    Ok(())
+}
+
+/// A call that fails once, and the calls that count what is made beside it.
+#[test]
+fn a_call_that_returns_an_error_ends_the_run_and_the_error_says_where_it_was_written() -> Result {
+    let [mut cpu0, mut cpu1] = places()?;
+    let (mut x, made, runs) = ([0; 1], AtomicUsize::new(0), AtomicUsize::new(0));
+    let (mut line, made, runs) = (0, &made, &runs);
+    let e = graph(|g| -> Result<Error> {
+        let (cpu0, cpu1) = (g.cpu(&mut cpu0), g.cpu(&mut cpu1));
+        let mut x = g.memory(&mut x[..])?;
+        line = line!() + 1;
+        cpu0.call(g, x.part_mut(..), |_| match runs.fetch_add(1, SeqCst) {
+            0 => Err("it is the first run"),
+            _ => Ok(()),
+        });
+        cpu0.call(g, (), |()| _ = made.fetch_add(1, SeqCst));
+        cpu1.call(g, x.part(..), |_| _ = made.fetch_add(10, SeqCst));
+        let e = g.run().err().ok_or("run gave Ok")?;
+        assert_eq!(made.load(SeqCst), 0, "a call was made after the one that failed, or beside it");
+        g.run()?;
+        assert_eq!(made.load(SeqCst), 11, "the calls of the second run");
+        Ok(e)
+    })?;
+    assert_eq!(e.to_string(), format!("the call at {}:{line}:14: it is the first run", file!()));
+    assert_eq!(e.why().to_string(), "it is the first run");
+    Ok(())
+}
+
+/// A call that has begun runs to its end when one at another place fails, and a call that waits for both is not made.
+#[test]
+fn the_calls_that_have_begun_when_one_fails_run_to_their_end_and_no_other_begins() -> Result {
+    let [mut cpu0, mut cpu1] = places()?;
+    let (mut x, log) = ([0; 1], Log::default());
+    let (log, (begins, begun), (fails, failed)) = (&log, mpsc::channel(), mpsc::channel());
+    let e = graph(|g| -> Result<Error> {
+        let (cpu0, cpu1) = (g.cpu(&mut cpu0), g.cpu(&mut cpu1));
+        let mut x = g.memory(&mut x[..])?;
+        cpu0.call(g, x.part_mut(..), move |x| -> Result {
+            begins.send(())?;
+            failed.recv_timeout(HANG)?;
+            x[0] = 1;
+            log.say("to its end");
+            Ok(())
+        });
+        cpu1.call(g, (), move |()| -> Result {
+            begun.recv_timeout(HANG)?;
+            fails.send(())?;
+            Err("it fails".into())
+        });
+        cpu1.call(g, x.part(..), |_| log.say("after both"));
+        Ok(g.run().err().ok_or("run gave Ok")?)
+    })?;
+    assert!(e.to_string().ends_with(": it fails"), "{e}");
+    assert_eq!(log.said(), ["to its end"]);
+    assert_eq!(x, [1]);
+    Ok(())
+}
+
+#[test]
+fn a_call_that_panics_ends_the_run_with_its_panic_in_the_caller_and_the_places_work_on() -> Result {
+    let [mut cpu0, mut cpu1] = places()?;
+    let (mut x, made, panics) = ([0; 1], AtomicUsize::new(0), AtomicUsize::new(0));
+    let (made, panics) = (&made, &panics);
+    graph(|g| -> Result {
+        let (cpu0, cpu1) = (g.cpu(&mut cpu0), g.cpu(&mut cpu1));
+        let mut x = g.memory(&mut x[..])?;
+        cpu0.call(g, x.part_mut(..), |_| {
+            if panics.fetch_add(1, SeqCst) == 0 {
+                // Without the message that a hook would print.
+                panic::resume_unwind(Box::new("the call panics"));
+            }
+        });
+        cpu1.call(g, x.part(..), |_| _ = made.fetch_add(1, SeqCst));
+        let panicked = panic::catch_unwind(AssertUnwindSafe(|| g.run())).err().ok_or("run did not panic")?;
+        assert_eq!(panicked.downcast_ref(), Some(&"the call panics"));
+        assert_eq!(made.load(SeqCst), 0, "a call was made after the one that panicked");
+        g.run()?;
+        assert_eq!(made.load(SeqCst), 1, "the calls of the second run");
+        Ok(())
+    })
+}
+
+/// A part past the end of its memory, or that ends before it starts, is an error of its call's, which is not made. No
+/// part of no element is.
+#[test]
+fn a_part_that_the_memory_does_not_have_is_an_error_of_the_call() -> Result {
+    let [mut cpu0, _] = places()?;
+    let (mut x, made) = ([0u8; 10], AtomicUsize::new(0));
+    let made = &made;
+    let mut error = |from, to| -> Result<String> {
+        let e = graph(|g| {
+            let cpu0 = g.cpu(&mut cpu0);
+            let mut x = g.memory(&mut x[..])?;
+            cpu0.call(g, x.part(from..to), |_| _ = made.fetch_add(1, SeqCst));
+            cpu0.call(g, x.part_mut(from..to), |_| _ = made.fetch_add(1, SeqCst));
+            g.run()
+        });
+        Ok(e.err().ok_or("run gave Ok")?.why().to_string())
+    };
+    assert_eq!(error(5, 11)?, "a part from element 5 up to 11 of memory of 10 elements");
+    assert_eq!(error(11, 11)?, "a part from element 11 up to 11 of memory of 10 elements");
+    assert_eq!(error(4, 3)?, "a part from element 4 up to 3 of memory of 10 elements");
+    assert_eq!(made.load(SeqCst), 0, "a call was made");
+    graph(|g| -> Result {
+        let cpu0 = g.cpu(&mut cpu0);
+        let mut x = g.memory(&mut x[..])?;
+        cpu0.call(g, x.part(10..), |x| _ = made.fetch_add(1 + x.len(), SeqCst));
+        cpu0.call(g, x.part_mut(3..3), |x| _ = made.fetch_add(1 + x.len(), SeqCst));
+        Ok(g.run()?)
+    })?;
+    assert_eq!(made.load(SeqCst), 2, "the calls of no element");
+    Ok(())
+}
+
+#[test]
+fn a_call_reads_several_parts_of_one_memory_and_writes_another() -> Result {
+    let [mut cpu0, _] = places()?;
+    let (mut x, mut y) = ([1, 2, 3, 4], [0; 2]);
+    graph(|g| {
+        let cpu0 = g.cpu(&mut cpu0);
+        let (x, mut y) = (g.memory(&mut x[..])?, g.memory(&mut y[..])?);
+        cpu0.call(g, (x.part(..2), x.part(1..), y.part_mut(..)), |(a, b, y)| {
+            y[0] = a.iter().sum();
+            y[1] = b.iter().sum();
+        });
+        g.run()
+    })?;
+    assert_eq!(y, [3, 9]);
+    Ok(())
+}
+
+/// A call runs a graph of its own, at places of its own.
+#[test]
+fn a_call_runs_a_graph() -> Result {
+    let [mut cpu0, mut cpu1] = places()?;
+    let mut x = [0; 2];
+    graph(|g| {
+        let cpu0 = g.cpu(&mut cpu0);
+        let mut x = g.memory(&mut x[..])?;
+        let cpu1 = &mut cpu1;
+        cpu0.call(g, x.part_mut(..), move |x| {
+            graph(|g| {
+                let cpu1 = g.cpu(cpu1);
+                let mut x = g.memory(x)?;
+                cpu1.call(g, x.part_mut(..), |x| x.iter_mut().for_each(|x| *x += 1));
+                g.run()
+            })
+        });
+        g.run()?;
+        g.run()
+    })?;
+    assert_eq!(x, [2; 2]);
+    Ok(())
+}
+
+#[test]
+fn a_place_of_no_cpu_of_one_twice_or_of_one_that_the_thread_may_not_run_on_is_an_error() -> Result {
+    let cpus = kernite_cpu::cpus()?;
+    let first = *cpus.first().ok_or("no CPU")?;
+    let error = |on: &[usize]| -> Result<String> { Ok(Cpu::on(on).err().ok_or("on gave Ok")?.to_string()) };
+    assert_eq!(error(&[])?, "a grid has one thread at least, and this has none");
+    let twice = format!(
+        "threads 0 and 1 of the grid are both placed on CPU {first}, and a thread that waits needs a CPU of its own"
+    );
+    if cpus.len() > 1 {
+        assert_eq!(error(&[first, first])?, twice);
+    }
+    let said = error(&[1 << 20])?;
+    let start = "thread 0 of the grid is placed on CPU 1048576, and the caller's thread may run on CPUs ";
+    assert!(said.starts_with(start), "{said}");
+    Ok(())
+}
+
+/// The thread of a place ends when the place is dropped, and with it what it kept.
+#[test]
+fn the_thread_of_a_place_ends_when_the_place_is_dropped() -> Result {
+    /// Says when it is dropped: with the thread that has it.
+    struct Says(Sender<()>);
+    impl Drop for Says {
+        fn drop(&mut self) {
+            let _ = self.0.send(());
+        }
+    }
+    thread_local! {
+        static KEPT: std::cell::RefCell<Option<Says>> = const { std::cell::RefCell::new(None) };
+    }
+    for spin in [Duration::ZERO, HANG] {
+        let [cpu0, _] = places()?;
+        let mut cpu0 = cpu0.spin(spin);
+        let (ended, ends) = mpsc::channel();
+        graph(|g| {
+            let cpu0 = g.cpu(&mut cpu0);
+            cpu0.call(g, (), |()| KEPT.set(Some(Says(ended.clone()))));
+            g.run()
+        })?;
+        assert!(ends.try_recv().is_err(), "the thread ended with the run");
+        drop(cpu0);
+        ends.recv_timeout(HANG).map_err(|_| "the thread runs on, its place dropped")?;
+    }
+    Ok(())
+}
+
+/// The threads of a place wait asleep, with no time to spin, and are woken.
+#[test]
+fn places_that_do_not_spin_are_woken() -> Result {
+    let [cpu0, cpu1] = places()?;
+    let (mut cpu0, mut cpu1) = (cpu0.spin(Duration::ZERO), cpu1.spin(Duration::ZERO));
+    let mut x = [0; 1];
+    graph(|g| -> Result {
+        let (cpu0, cpu1) = (g.cpu(&mut cpu0), g.cpu(&mut cpu1));
+        let mut x = g.memory(&mut x[..])?;
+        for call in 0..100 {
+            [cpu0, cpu1][call % 2].call(g, x.part_mut(..), |x| x[0] += 1);
+        }
+        (0..10).try_for_each(|_| Ok(g.run()?))
+    })?;
+    assert_eq!(x, [1000]);
+    Ok(())
+}

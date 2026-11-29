@@ -72,13 +72,15 @@ the list of crates in the repository's `README.md`. `architecture.rs` fails with
   compiling. `kernite-macros`: the proc macros.
 - `kernite-cuda`, `kernite-cpu`: what the generated code runs on: the CUDA driver, and an x86 grid's
   threads and module memory. Neither depends on another crate.
+- `kernite-scheduler`: calls of kernels as a graph, at places on `kernite-cpu`'s threads and `kernite-cuda`'s
+  streams, the two crates it depends on.
 - `examples/my-app`, `examples/microgpt`, `examples/matmul`: kernite used as a crate outside it
   would be. Their tests hold each kernel to a scalar reference, bit for bit, and each listing to
   `snapshots/`.
 - `examples/readmes`: runs the example of each crate's `README.md` and of the repository's as a
-  doctest, all together, built against the crates as a crate of a user's is. kernite-cpu's and
-  kernite-cuda's cannot run in their own crates: they need kernite-macros, and `architecture.rs`
-  lets neither depend on another crate.
+  doctest, all together, built against the crates as a crate of a user's is. kernite-cpu's,
+  kernite-cuda's and kernite-scheduler's cannot run in their own crates: they need kernite-macros,
+  and `architecture.rs` lets none of them depend on it.
 
 ## Rules the code keeps
 
@@ -97,9 +99,11 @@ the list of crates in the repository's `README.md`. `architecture.rs` fails with
   builds with one.
 - `unsafe_code` is forbidden everywhere but in kernite-cuda; in kernite-cpu's `affinity` module, which calls the C
   library to read and set the CPUs a thread may run on, in its `Global::cells`, which reads the elements of a static
-  kept as bytes for Rust to check at once, and in its test of where pages are, `tests/nodes.rs`; and in the examples,
-  which call kernels. Each `unsafe` block says why it holds. kernite-cuda and kernite-cpu keep lints of their own for
-  this, as a workspace's lints cannot be eased for a part of a crate.
+  kept as bytes for Rust to check at once, and in its test of where pages are, `tests/nodes.rs`; in kernite-scheduler's
+  `cpu`, `gpu`, `graph`, `memory` and `queue` modules, which lend a graph's memory to calls on several threads and give
+  the calls to threads that outlast it, and in its tests of a queue and a GPU, `tests/queue.rs` and `tests/gpu.rs`; and
+  in the examples, which call kernels. Each `unsafe` block says why it holds. kernite-cuda, kernite-cpu and
+  kernite-scheduler keep lints of their own for this, as a workspace's lints cannot be eased for a part of a crate.
 - Every public item has a doc comment: `missing_docs` warns, and `./make.py check` denies warnings.
 - PTX: take what `ptxas` takes beyond PTX's ISA where it reads it as the ISA reads the rest. Refuse every
   value `ptxas` or the instruction would cut, every value the ISA leaves undefined, and anything that looks

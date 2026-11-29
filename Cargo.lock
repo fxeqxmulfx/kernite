@@ -62,6 +62,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "kernite-scheduler"
+version = "0.8.0"
+dependencies = [
+ "kernite-cpu",
+ "kernite-cuda",
+]
+
+[[package]]
 name = "kernite-x86"
 version = "0.8.0"
 dependencies = [
@@ -110,5 +118,6 @@ dependencies = [
  "kernite-lang",
  "kernite-macros",
  "kernite-ptx",
+ "kernite-scheduler",
  "kernite-x86",
 ]

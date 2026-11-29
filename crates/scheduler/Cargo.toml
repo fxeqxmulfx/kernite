@@ -1,0 +1,33 @@
+[package]
+name = "kernite-scheduler"
+description = "Calls of kernels as a graph: each at a place, a CPU's threads or a GPU's queue, waiting for the calls before it that it shares memory with, and for no other"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[dependencies]
+kernite-cuda = { workspace = true }
+kernite-cpu = { workspace = true }
+
+# Not the workspace's lints: a graph lends its memory to calls on several threads, and gives them to threads that last
+# longer than it, which Rust has no types for. `unsafe` is denied here but in the modules that do it. Each `unsafe`
+# block says why it holds.
+[lints.rust]
+unsafe_code = "deny"
+missing_docs = "warn"
+
+[lints.clippy]
+disallowed_types = "deny"
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+unreachable = "deny"
+todo = "deny"
+unimplemented = "deny"
+indexing_slicing = "deny"
+string_slice = "deny"
+undocumented_unsafe_blocks = "warn"
