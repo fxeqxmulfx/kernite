@@ -5,8 +5,8 @@
 //!
 //! - [`Cpu`] is a place on CPUs of the host's, those of a socket say, and [`Gpu`] one on a stream of a GPU. [`Queue`]
 //!   is what the queue of another device implements to be one.
-//! - [`graph`] gives a [`Graph`], which places and memory join, calls are written to, and which is [run](Graph::run),
-//!   as often as it is asked.
+//! - A [`Graph`] is a value, which places and memory join, calls are written to, and which is [run](Graph::run), as
+//!   often as it is asked.
 //! - [`Mem`] is memory of a graph's: a slice of the host's, a buffer of a GPU's, or memory that both reach. A call
 //!   reaches the parts of it that it says, [`x.part(..half)`](Mem::part) to read and
 //!   [`y.part_mut(half..)`](Mem::part_mut) to write, and is lent them as a function is, so rustc checks how it borrows
@@ -15,47 +15,43 @@
 //! kernite-macros' `calls!` writes a call of a graph as the call of a function is written:
 //!
 //! ```ignore
-//! graph(|g| {
-//!     let (cpu0, cpu1, gpu0) = (g.cpu(&mut cpu0), g.cpu(&mut cpu1), g.queue(&mut gpu0));
-//!     let (mut x, mut y, mut a) = (g.memory(&mut x)?, g.memory(&mut y)?, g.memory(&mut a)?);
-//!     let mut sums = g.memory(&mut sums[..])?;
-//!     calls! { g =>
-//!         cpu0: cpu::fill(&mut x[..half], 1);
-//!         cpu1: cpu::fill(&mut x[half..], 2);
-//!         gpu0: cuda.copy(&mut a, &x);
-//!         gpu0: kernels.times(grid, 3, &mut a, n);
-//!         gpu0: cuda.copy(&mut y, &a);
-//!         cpu0: sums[0] = cpu::sum(&y[..half]);
-//!         cpu1: sums[1] = cpu::sum(&y[half..]);
-//!     }
-//!     g.run()
-//! })?;
+//! let mut g = Graph::new();
+//! let (cpu0, cpu1, gpu0) = (g.cpu(cpu0), g.cpu(cpu1), g.queue(gpu0));
+//! let (mut x, mut y, mut a) = (g.memory(&mut x)?, g.memory(&mut y)?, g.memory(&mut a)?);
+//! let mut sums = g.memory(vec![0; 2])?;
+//! calls! { &mut g =>
+//!     cpu0: cpu::fill(&mut x[..half], 1);
+//!     cpu1: cpu::fill(&mut x[half..], 2);
+//!     gpu0: cuda.copy(&mut a, &x);
+//!     gpu0: kernels.times(grid, 3, &mut a, n);
+//!     gpu0: cuda.copy(&mut y, &a);
+//!     cpu0: sums[0] = cpu::sum(&y[..half]);
+//!     cpu1: sums[1] = cpu::sum(&y[half..]);
+//! }
+//! g.run()?;
 //! ```
 //!
 //! What it writes for a call, and what a program writes by hand for one that does more than call a function, is
 //! [`CpuPlace::call`] or [`QueuePlace::call`], which is given the parts and a closure:
 //!
 //! ```
-//! use kernite_graph::{Cpu, graph};
+//! use kernite_graph::{Cpu, Graph};
 //!
 //! let cpus = kernite_cpu::cpus()?;
-//! let (mut cpu0, mut cpu1) = (Cpu::on(&cpus[..1])?, Cpu::on(&cpus[cpus.len() - 1..])?);
-//! let (mut x, mut y, mut sums) = (vec![0; 1000], vec![5; 1000], [0; 2]);
-//! graph(|g| {
-//!     let (cpu0, cpu1) = (g.cpu(&mut cpu0), g.cpu(&mut cpu1));
-//!     let (mut x, mut y, mut sums) = (g.memory(&mut x[..])?, g.memory(&mut y[..])?, g.memory(&mut sums[..])?);
-//!     // These two run at once.
-//!     cpu0.call(g, x.part_mut(..500), |x| x.fill(1));
-//!     cpu1.call(g, x.part_mut(500..), |x| x.fill(2));
-//!     // Each of these waits for the one that filled what it reads, of the other place.
-//!     cpu0.call(g, (x.part(500..), y.part_mut(..500)), |(x, y)| y.copy_from_slice(x));
-//!     cpu1.call(g, (x.part(..500), y.part_mut(500..)), |(x, y)| y.copy_from_slice(x));
-//!     // And each of these, of the place that wrote what it reads, for none.
-//!     cpu0.call(g, (y.part(..500), sums.part_mut(..1)), |(y, sum)| sum[0] = y.iter().sum());
-//!     cpu1.call(g, (y.part(500..), sums.part_mut(1..)), |(y, sum)| sum[0] = y.iter().sum());
-//!     g.run()
-//! })?;
-//! assert_eq!(sums, [1000, 500]);
+//! let mut g = Graph::new();
+//! let (cpu0, cpu1) = (g.cpu(Cpu::on(&cpus[..1])?), g.cpu(Cpu::on(&cpus[cpus.len() - 1..])?));
+//! let (mut x, mut y, mut sums) = (g.memory(vec![0; 1000])?, g.memory(vec![5; 1000])?, g.memory(vec![0; 2])?);
+//! // These two run at once.
+//! cpu0.call(&mut g, x.part_mut(..500), |x| x.fill(1));
+//! cpu1.call(&mut g, x.part_mut(500..), |x| x.fill(2));
+//! // Each of these waits for the one that filled what it reads, of the other place.
+//! cpu0.call(&mut g, (x.part(500..), y.part_mut(..500)), |(x, y)| y.copy_from_slice(x));
+//! cpu1.call(&mut g, (x.part(..500), y.part_mut(500..)), |(x, y)| y.copy_from_slice(x));
+//! // And each of these, of the place that wrote what it reads, for none.
+//! cpu0.call(&mut g, (y.part(..500), sums.part_mut(..1)), |(y, sum)| sum[0] = y.iter().sum());
+//! cpu1.call(&mut g, (y.part(500..), sums.part_mut(1..)), |(y, sum)| sum[0] = y.iter().sum());
+//! g.run()?;
+//! assert_eq!(sums.host(&g)?, [1000, 500]);
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 //!
@@ -84,7 +80,7 @@ mod queue;
 pub use cpu::Cpu;
 pub use error::{AnyError, Error};
 pub use gpu::Gpu;
-pub use graph::{CpuPlace, Graph, QueuePlace, graph, graph_of};
+pub use graph::{CpuPlace, Graph, Own, QueuePlace};
 pub use memory::{Access, Hosted, Mem, Memory, Outcome, Reach, Read, Write};
 #[doc(hidden)]
 pub use memory::{Arg, Receiver};

@@ -10,12 +10,17 @@ use std::sync::{Mutex, PoisonError};
 use std::thread;
 use std::time::Duration;
 
-use kernite_graph::{Cpu, Error, Timing, graph};
+use kernite_graph::{Cpu, Error, Graph, Timing};
 
 type Result<T = (), E = Box<dyn std::error::Error + Send + Sync>> = std::result::Result<T, E>;
 
 /// How long a call waits for another before it says that it hangs.
 const HANG: Duration = Duration::from_secs(60);
+
+/// Gives `write` a graph, which is dropped when it returns, so that what was lent to it is free again.
+fn graph<'env, R>(write: impl FnOnce(&mut Graph<'env>) -> R) -> R {
+    write(&mut Graph::new())
+}
 
 /// Two places: on the first of the CPUs that the test may run on, and on the last, which is the first where there is
 /// one.
@@ -125,11 +130,11 @@ fn each_call_finds_what_the_calls_before_it_wrote() -> Result {
             }
         }
         for _ in 0..3 {
-            x.host_mut(g)[0] = 1;
-            steps.host_mut(g)[0] = 0;
+            x.host_mut(g)?[0] = 1;
+            steps.host_mut(g)?[0] = 0;
             g.run()?;
             let want = (0..1000u64).fold(1u64, |x, step| x.wrapping_mul(31).wrapping_add(step));
-            assert_eq!((x.host(g), steps.host(g)), (&[want][..], &[333][..]));
+            assert_eq!((x.host(g)?, steps.host(g)?), (&[want][..], &[333][..]));
         }
         Ok(())
     })
@@ -258,11 +263,11 @@ fn a_graph_is_run_again_with_the_calls_written_since() -> Result {
         cpu0.call(g, x.part_mut(1..), |x| x.iter_mut().for_each(|x| *x += 1));
         g.run()?;
         g.run()?;
-        assert_eq!(x.host(g), [0, 2, 2]);
-        x.host_mut(g)[2] = 5;
+        assert_eq!(x.host(g)?, [0, 2, 2]);
+        x.host_mut(g)?[2] = 5;
         cpu0.call(g, x.part_mut(..=1), |x| x.iter_mut().for_each(|x| *x *= 10));
         g.run()?;
-        assert_eq!(x.host(g), [0, 30, 6]);
+        assert_eq!(x.host(g)?, [0, 30, 6]);
         Ok(())
     })?;
     assert_eq!(x, [0, 30, 6], "what the graph left");
@@ -284,8 +289,8 @@ fn a_timed_run_gives_when_each_call_began_and_ended() -> Result {
             cpu1.call(g, x.part_mut(..), |x| x[0] = x[0] * 10 + 2);
         }
         g.run()?;
-        assert_eq!(x.host(g), [121212]);
-        x.host_mut(g)[0] = 0;
+        assert_eq!(x.host(g)?, [121212]);
+        x.host_mut(g)?[0] = 0;
         Ok(g.run_timed()?)
     })?;
     assert_eq!(x, [121212]);
@@ -435,6 +440,126 @@ fn a_part_that_the_memory_does_not_have_is_an_error_of_the_call() -> Result {
     Ok(())
 }
 
+/// A call at another graph's place, or of another's memory, is an error of each run, which makes no call, and says
+/// where the first such was written. The host is refused another graph's memory.
+#[test]
+fn what_is_another_graphs_is_an_error_of_the_run_and_of_the_host() -> Result {
+    let [cpu0, cpu1] = places()?;
+    let (mut g, mut other) = (Graph::new(), Graph::new());
+    let (cpu0, cpu1) = (g.cpu(cpu0), other.cpu(cpu1));
+    let (mut x, mut y) = (g.memory(vec![1; 4])?, other.memory(vec![2; 4])?);
+    let (made, at) = (AtomicUsize::new(0), AtomicUsize::new(0));
+    let (made, line) = (&made, &at);
+    let mut g = {
+        let mut g = g;
+        cpu0.call(&mut g, x.part(..), |_| _ = made.fetch_add(1, SeqCst));
+        line.store(line!() as usize + 1, SeqCst);
+        cpu0.call(&mut g, (x.part_mut(..), y.part_mut(..)), |_| _ = made.fetch_add(1, SeqCst));
+        cpu1.call(&mut g, (), |()| _ = made.fetch_add(1, SeqCst));
+        g
+    };
+    let want = format!("the call at {}:{}:14: the memory is another graph's", file!(), line.load(SeqCst));
+    for _ in 0..2 {
+        assert_eq!(g.run().err().ok_or("run gave Ok")?.to_string(), want);
+        assert_eq!(g.run_timed().err().ok_or("run_timed gave Ok")?.to_string(), want);
+    }
+    let mut third = Graph::new();
+    let at = line!() + 1;
+    cpu0.call(&mut third, (), |()| _ = made.fetch_add(1, SeqCst));
+    let want = format!("the call at {}:{at}:10: the place is another graph's", file!());
+    assert_eq!(third.run().err().ok_or("run gave Ok")?.to_string(), want);
+    assert_eq!(made.load(SeqCst), 0, "a call was made");
+    other.run()?;
+
+    let want = "the memory is another graph's";
+    assert_eq!(x.host(&other).err().ok_or("host gave Ok")?.to_string(), want);
+    assert_eq!(y.host_mut(&g).err().ok_or("host_mut gave Ok")?.to_string(), want);
+    assert_eq!((x.host_mut(&g)?, y.host(&other)?), (&mut [1; 4][..], &[2; 4][..]));
+    Ok(())
+}
+
+/// A graph's memory is what it is given, a `Vec` or a box say, or what it is lent, and that is free again once the
+/// graph is dropped.
+#[test]
+fn a_graph_has_what_it_is_given_and_what_it_is_lent() -> Result {
+    let [mut cpu0, _] = places()?;
+    let (mut x, mut array) = (vec![1], [2; 3]);
+    let mut g = Graph::new();
+    let place = g.cpu(&mut cpu0);
+    let (mut x_of, mut array_of) = (g.memory(&mut x[..])?, g.memory(&mut array[..])?);
+    let (mut vec, mut boxed) = (g.memory(vec![3; 2])?, g.memory(Box::<[i32]>::from([4; 4]))?);
+    for of in [&mut x_of, &mut array_of, &mut vec, &mut boxed] {
+        place.call(&mut g, of.part_mut(..), |x| x.iter_mut().for_each(|x| *x *= 10));
+    }
+    g.run()?;
+    assert_eq!((vec.host(&g)?, boxed.host(&g)?), (&[30; 2][..], &[40; 4][..]));
+    drop(g);
+    assert_eq!((x, array), (vec![10], [20; 3]));
+
+    // The place that was lent is free too, for another graph.
+    let mut g = Graph::new();
+    let place = g.cpu(&mut cpu0);
+    let mut x = g.memory(vec![0])?;
+    place.call(&mut g, x.part_mut(..), |x| x[0] = 5);
+    g.run()?;
+    assert_eq!(x.host(&g)?, [5]);
+    Ok(())
+}
+
+/// Says what it is when it is dropped.
+struct Says(&'static str, Sender<&'static str>);
+
+impl Drop for Says {
+    fn drop(&mut self) {
+        let _ = self.1.send(self.0);
+    }
+}
+
+/// A graph that is moved finds its memory where it was.
+#[test]
+fn a_graph_is_moved_between_its_runs() -> Result {
+    let [cpu0, cpu1] = places()?;
+    let mut g = Graph::new();
+    let places = [g.cpu(cpu0), g.cpu(cpu1)];
+    let mut x = g.memory(vec![1; 100])?;
+    for place in places {
+        place.call(&mut g, x.part_mut(..), |x| x.iter_mut().for_each(|x| *x += 1));
+    }
+    g.run()?;
+    let mut moved = Box::new((x, g));
+    moved.1.run()?;
+    let (mut x, mut g) = *moved;
+    // Memory that joins now moves what the graph has of the first.
+    for _ in 0..100 {
+        g.memory(vec![0; 1])?;
+    }
+    assert_eq!(x.host(&g)?, [5; 100]);
+    x.host_mut(&g)?.fill(0);
+    g.run()?;
+    assert_eq!(x.host(&g)?, [2; 100]);
+    Ok(())
+}
+
+/// A graph drops what it has when it is dropped, its calls before its memory, and lets go of nothing before.
+#[test]
+fn a_graph_drops_its_calls_and_then_its_memory() -> Result {
+    let [cpu0, _] = places()?;
+    let (says, said) = mpsc::channel();
+    let mut g = Graph::new();
+    let cpu0 = g.cpu(cpu0);
+    let x = g.memory(vec![Says("the first of the memory", says.clone()), Says("the second", says.clone())])?;
+    let call = Says("the call", says);
+    cpu0.call(&mut g, x.part(..), move |x| {
+        let call = &call;
+        assert_eq!((x.len(), call.0), (2, "the call"));
+    });
+    g.run()?;
+    assert!(said.try_recv().is_err(), "something was dropped while the graph is there");
+    drop(g);
+    assert_eq!(said.try_iter().collect::<Vec<_>>(), ["the call", "the first of the memory", "the second"]);
+    Ok(())
+}
+
 /// Of more than 12 parts, a call is given a tuple of tuples.
 #[test]
 fn a_call_is_given_the_parts_of_a_tuple_of_tuples() -> Result {
@@ -478,7 +603,7 @@ fn a_call_runs_a_graph() -> Result {
         let cpu1 = &mut cpu1;
         cpu0.call(g, x.part_mut(..), move |x| {
             graph(|g| {
-                let cpu1 = g.cpu(cpu1);
+                let cpu1 = g.cpu(&mut *cpu1);
                 let mut x = g.memory(x)?;
                 cpu1.call(g, x.part_mut(..), |x| x.iter_mut().for_each(|x| *x += 1));
                 g.run()
@@ -509,31 +634,37 @@ fn a_place_of_no_cpu_of_one_twice_or_of_one_that_the_thread_may_not_run_on_is_an
     Ok(())
 }
 
-/// The thread of a place ends when the place is dropped, and with it what it kept.
+/// The thread of a place ends when the place is dropped, with the graph that was given it say, and with it what it
+/// kept.
 #[test]
 fn the_thread_of_a_place_ends_when_the_place_is_dropped() -> Result {
-    /// Says when it is dropped: with the thread that has it.
-    struct Says(Sender<()>);
-    impl Drop for Says {
-        fn drop(&mut self) {
-            let _ = self.0.send(());
-        }
-    }
     thread_local! {
         static KEPT: std::cell::RefCell<Option<Says>> = const { std::cell::RefCell::new(None) };
     }
     for spin in [Duration::ZERO, HANG] {
-        let [cpu0, _] = places()?;
-        let mut cpu0 = cpu0.spin(spin);
-        let (ended, ends) = mpsc::channel();
-        graph(|g| {
-            let cpu0 = g.cpu(&mut cpu0);
-            cpu0.call(g, (), |()| KEPT.set(Some(Says(ended.clone()))));
-            g.run()
-        })?;
-        assert!(ends.try_recv().is_err(), "the thread ended with the run");
-        drop(cpu0);
-        ends.recv_timeout(HANG).map_err(|_| "the thread runs on, its place dropped")?;
+        for given in [false, true] {
+            let [cpu0, _] = places()?;
+            let mut cpu0 = cpu0.spin(spin);
+            let (ended, ends) = mpsc::channel();
+            let keep = move |()| KEPT.set(Some(Says("the thread", ended.clone())));
+            match given {
+                true => {
+                    let mut g = Graph::new();
+                    g.cpu(cpu0).call(&mut g, (), keep);
+                    g.run()?;
+                    assert!(ends.try_recv().is_err(), "the thread ended with the run");
+                }
+                false => {
+                    graph(|g| {
+                        g.cpu(&mut cpu0).call(g, (), keep);
+                        g.run()
+                    })?;
+                    assert!(ends.try_recv().is_err(), "the thread ended with the graph, which was lent the place");
+                    drop(cpu0);
+                }
+            }
+            ends.recv_timeout(HANG).map_err(|_| "the thread runs on, its place dropped")?;
+        }
     }
     Ok(())
 }

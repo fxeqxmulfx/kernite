@@ -12,12 +12,17 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
-use kernite_graph::{AnyError, Cpu, Queue, Timing, graph_of};
+use kernite_graph::{AnyError, Cpu, Graph, Queue, Timing};
 
 type Result<T = (), E = Box<dyn std::error::Error + Send + Sync>> = std::result::Result<T, E>;
 
 /// How long a call waits for another before it says that it hangs.
 const HANG: Duration = Duration::from_secs(60);
+
+/// Gives `write` a graph, which is dropped when it returns, so that what was lent to it is free again.
+fn graph<'env, R>(write: impl FnOnce(&mut Graph<'env, Fake>) -> R) -> R {
+    write(&mut Graph::default())
+}
 
 /// A point in a queue's work: how many times it was recorded, and how many times reached.
 #[derive(Default)]
@@ -183,7 +188,7 @@ fn a_call_at_a_queue_has_ended_once_its_work_has() -> Result {
     let (device, mut cpu0) = (Rc::new(Device::default()), cpu()?);
     let mut queue = device.queue();
     let (device, mut x) = (&device, [0; 2]);
-    graph_of(|g| -> Result {
+    graph(|g| -> Result {
         let (cpu0, queue) = (g.cpu(&mut cpu0), g.queue(&mut queue));
         let mut x = g.memory(&mut x[..])?;
         for digit in [1, 3, 5, 7] {
@@ -191,9 +196,9 @@ fn a_call_at_a_queue_has_ended_once_its_work_has() -> Result {
             cpu0.call(g, x.part_mut(..), move |x| append(x, digit + 1));
         }
         for _ in 0..20 {
-            x.host_mut(g).fill(0);
+            x.host_mut(g)?.fill(0);
             g.run()?;
-            assert_eq!(x.host(g), [12345678; 2]);
+            assert_eq!(x.host(g)?, [12345678; 2]);
         }
         Ok(())
     })
@@ -204,7 +209,7 @@ fn the_calls_at_a_queue_are_made_in_order_on_the_thread_that_runs_the_graph() ->
     let device = Rc::new(Device::default());
     let (mut queue, mut other, made) = (device.queue(), device.queue(), RefCell::new(vec![]));
     let made = &made;
-    graph_of(|g| {
+    graph(|g| {
         let (queue, other) = (g.queue(&mut queue), g.queue(&mut other));
         for call in 0..10 {
             queue.call(g, (), move |()| made.borrow_mut().push((thread::current().id(), call)));
@@ -225,7 +230,7 @@ fn the_device_waits_for_its_own_calls_and_the_thread_for_another_devices() -> Re
     let (mut a, mut b, mut c) = (here.queue(), here.queue(), there.queue());
     let (mut x, made) = ([0; 1], RefCell::new(vec![]));
     let made = &made;
-    graph_of(|g| {
+    graph(|g| {
         let (a, b, c) = (g.queue(&mut a), g.queue(&mut b), g.queue(&mut c));
         let mut x = g.memory(&mut x[..])?;
         for (place, device, digit) in [(a, here, 1), (b, here, 2), (c, there, 3)] {
@@ -249,16 +254,16 @@ fn a_call_that_is_waited_for_has_a_mark_which_each_run_records() -> Result {
     let device = Rc::new(Device::default());
     let (mut a, mut b) = (device.queue(), device.queue());
     let (its, mut x) = (&device, [0; 1]);
-    graph_of(|g| -> Result {
+    graph(|g| -> Result {
         let (a, b) = (g.queue(&mut a), g.queue(&mut b));
         let mut x = g.memory(&mut x[..])?;
         for (place, digit) in [(a, 1), (b, 2), (a, 3), (b, 4)] {
             place.call(g, x.part_mut(..), move |x| its.work(NONE, x, move |_, x| append(x, digit)));
         }
         for _ in 0..20 {
-            x.host_mut(g)[0] = 0;
+            x.host_mut(g)?[0] = 0;
             g.run()?;
-            assert_eq!(x.host(g), [1234]);
+            assert_eq!(x.host(g)?, [1234]);
         }
         Ok(())
     })?;
@@ -274,7 +279,7 @@ fn a_timed_run_marks_the_end_of_each_call() -> Result {
     let (device, mut cpu0) = (Rc::new(Device::default()), cpu()?);
     let mut queue = device.queue();
     let (its, mut x) = (&device, [0; 2]);
-    graph_of(|g| -> Result {
+    graph(|g| -> Result {
         let (queue, cpu0) = (g.queue(&mut queue), g.cpu(&mut cpu0));
         let mut x = g.memory(&mut x[..])?;
         queue.call(g, x.part_mut(..1), move |x| its.work(NONE, x, |_, x| append(x, 1)));
@@ -285,9 +290,9 @@ fn a_timed_run_marks_the_end_of_each_call() -> Result {
         g.run()?;
         assert_eq!(its.marks.get(), 1, "the calls that are waited for");
         for _ in 0..20 {
-            x.host_mut(g).fill(0);
+            x.host_mut(g)?.fill(0);
             let timings = g.run_timed()?;
-            assert_eq!(x.host(g), [12, 34]);
+            assert_eq!(x.host(g)?, [12, 34]);
             let (queued, waits): (Vec<Timing>, Vec<Timing>) = timings.iter().partition(|timing| timing.place == 0);
             let ([first, _, _], [waits]) = (&queued[..], &waits[..]) else {
                 return Err(format!("not three calls at the queue and one at the CPU: {timings:?}").into());
@@ -311,7 +316,7 @@ fn calls_at_two_queues_and_a_cpu_that_share_no_memory_run_at_once() -> Result {
     let (mut a, mut b) = (device.queue(), device.queue());
     let ((to_cpu, from_queue), (to_queue, from_cpu)) = (mpsc::channel(), mpsc::channel());
     let (device, mut x) = (&device, [0; 3]);
-    graph_of(|g| {
+    graph(|g| {
         let (cpu0, a, b) = (g.cpu(&mut cpu0), g.queue(&mut a), g.queue(&mut b));
         let mut x = g.memory(&mut x[..])?;
         // The CPU's call ends once the last of the queues' is made, which ends once the CPU's has begun.
@@ -341,7 +346,7 @@ fn a_run_leaves_no_work_whether_or_not_a_call_fails() -> Result {
     let (mut a, mut b) = (device.queue(), device.queue());
     let (mut x, runs, last) = ([0; 1], Cell::new(0), Cell::new(0));
     let (device, runs, last) = (&device, &runs, &last);
-    graph_of(|g| -> Result {
+    graph(|g| -> Result {
         let (a, b) = (g.queue(&mut a), g.queue(&mut b));
         let mut x = g.memory(&mut x[..])?;
         for (place, digit) in [(a, 1), (b, 2), (a, 3)] {
@@ -361,10 +366,10 @@ fn a_run_leaves_no_work_whether_or_not_a_call_fails() -> Result {
         assert_eq!(panicked.downcast_ref(), Some(&"the second run"));
         assert_eq!(device.queued(), [0, 0], "after a panic");
         assert_eq!(last.get(), 0, "a call was made after the one that failed");
-        x.host_mut(g)[0] = 0;
+        x.host_mut(g)?[0] = 0;
         g.run()?;
         assert_eq!((device.queued(), last.get()), (vec![0, 0], 1), "after a run");
-        assert_eq!(x.host(g), [123]);
+        assert_eq!(x.host(g)?, [123]);
         Ok(())
     })
 }
@@ -376,7 +381,7 @@ fn what_fails_of_a_queue_is_an_error_of_the_call_that_it_was_for() -> Result {
     let (device, mut cpu0) = (Rc::new(Device::default()), cpu()?);
     let (mut a, mut b) = (device.queue(), device.queue());
     let mut x = [0; 1];
-    graph_of(|g| -> Result {
+    graph(|g| -> Result {
         let (cpu0, a, b) = (g.cpu(&mut cpu0), g.queue(&mut a), g.queue(&mut b));
         let mut x = g.memory(&mut x[..])?;
         let line = line!() + 1;
@@ -406,7 +411,7 @@ fn the_thread_that_runs_the_graph_is_woken_by_the_call_that_it_waits_for() -> Re
     let device = Rc::new(Device::default());
     let (mut cpu0, mut queue) = (cpu()?.spin(Duration::ZERO), device.queue());
     let mut x = [0; 1];
-    graph_of(|g| -> Result {
+    graph(|g| -> Result {
         let (cpu0, queue) = (g.cpu(&mut cpu0), g.queue(&mut queue));
         let mut x = g.memory(&mut x[..])?;
         for digit in [1, 3, 5, 7] {
@@ -414,9 +419,9 @@ fn the_thread_that_runs_the_graph_is_woken_by_the_call_that_it_waits_for() -> Re
             queue.call(g, x.part_mut(..), move |x| append(x, digit + 1));
         }
         for _ in 0..100 {
-            x.host_mut(g)[0] = 0;
+            x.host_mut(g)?[0] = 0;
             g.run()?;
-            assert_eq!(x.host(g), [12345678]);
+            assert_eq!(x.host(g)?, [12345678]);
         }
         Ok(())
     })
@@ -454,7 +459,7 @@ fn graphs_drawn_at_random_leave_what_their_calls_leave_made_one_after_another() 
         let (mut cpus, mut queues) = ([cpu()?, cpu()?], [here.queue(), here.queue(), there.queue()]);
         let mut memories = [[1; LEN], [2; LEN], [3; LEN]];
         let mut want = memories;
-        graph_of(|g| -> Result {
+        graph(|g| -> Result {
             let cpus = cpus.each_mut().map(|cpu| g.cpu(cpu));
             let queues = queues.each_mut().map(|queue| g.queue(queue));
             let mut memory = vec![];
@@ -489,7 +494,7 @@ fn graphs_drawn_at_random_leave_what_their_calls_leave_made_one_after_another() 
                     mix(call, [&a[part_a], &b[part_b]], &mut c[part_c]);
                 }
                 for (memory, want) in memory.iter().zip(&want) {
-                    assert_eq!(memory.host(g), want, "seed {seed}, run {run}");
+                    assert_eq!(memory.host(g)?, want, "seed {seed}, run {run}");
                 }
             }
             Ok(())

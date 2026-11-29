@@ -1038,7 +1038,7 @@ mod pascal {
 use std::sync::{Mutex, PoisonError};
 
 use kernite_cuda::{Cuda, Grid, f16};
-use kernite_graph::{Cpu, Gpu, graph};
+use kernite_graph::{Cpu, Gpu, Graph};
 use kernite_macros::calls;
 
 /// What a function below gives, or why it did not run its kernel: what it was given did not fit, or the cpu or the
@@ -1263,26 +1263,26 @@ fn gcds_at_once(cpus: &mut [Cpu; 2], cuda: &Cuda, gpu: &gpu::Kernels, a: &[u32],
     let alloc = || cuda.alloc::<u32>(a2.len());
     let (mut xs, mut ys, mut zs) = (alloc()?, alloc()?, alloc()?);
     let grid = Grid::new(n.div_ceil(256), 256);
-    let ([cpu0, cpu1], mut gpu0) = (cpus, Gpu::new(cuda));
-    graph(|graph| {
-        let (cpu0, cpu1, gpu0) = (graph.cpu(cpu0), graph.cpu(cpu1), graph.queue(&mut gpu0));
-        let (mut x, mut y, mut z) = (graph.memory(&mut x)?, graph.memory(&mut y)?, graph.memory(&mut z)?);
-        let (mut xs, mut ys, mut zs) = (graph.memory(&mut xs)?, graph.memory(&mut ys)?, graph.memory(&mut zs)?);
-        let mut g = graph.memory(&mut g[..])?;
-        // SAFETY: `n` integers behind each pointer, in buffers that the graph has until each call has ended.
-        calls! { graph =>
-            cpu0: <[u32]>::copy_from_slice(&mut x, a2);
-            cpu1: <[u32]>::copy_from_slice(&mut y, b2);
-            gpu0: cuda.copy(&mut xs, &x);
-            gpu0: cuda.copy(&mut ys, &y);
-            cpu0: kernels::gcds(a0, b0, &mut g[..third]);
-            cpu1: kernels::gcds(a1, b1, &mut g[third..2 * third]);
-            gpu0: unsafe { gpu.gcds(grid, &raw const xs, &raw const ys, &raw mut zs, n) };
-            gpu0: cuda.copy(&mut z, &zs);
-            cpu0: <[u32]>::copy_from_slice(&mut g[2 * third..], &z);
-        }
-        graph.run()
-    })?;
+    let [cpu0, cpu1] = cpus;
+    let mut graph = Graph::new();
+    let (cpu0, cpu1, gpu0) = (graph.cpu(cpu0), graph.cpu(cpu1), graph.queue(Gpu::new(cuda)));
+    let (mut x, mut y, mut z) = (graph.memory(&mut x)?, graph.memory(&mut y)?, graph.memory(&mut z)?);
+    let (mut xs, mut ys, mut zs) = (graph.memory(&mut xs)?, graph.memory(&mut ys)?, graph.memory(&mut zs)?);
+    let mut to = graph.memory(&mut g[..])?;
+    // SAFETY: `n` integers behind each pointer, in buffers that the graph has until each call has ended.
+    calls! { &mut graph =>
+        cpu0: <[u32]>::copy_from_slice(&mut x, a2);
+        cpu1: <[u32]>::copy_from_slice(&mut y, b2);
+        gpu0: cuda.copy(&mut xs, &x);
+        gpu0: cuda.copy(&mut ys, &y);
+        cpu0: kernels::gcds(a0, b0, &mut to[..third]);
+        cpu1: kernels::gcds(a1, b1, &mut to[third..2 * third]);
+        gpu0: unsafe { gpu.gcds(grid, &raw const xs, &raw const ys, &raw mut zs, n) };
+        gpu0: cuda.copy(&mut z, &zs);
+        cpu0: <[u32]>::copy_from_slice(&mut to[2 * third..], &z);
+    }
+    graph.run()?;
+    drop(graph);
     Ok(g)
 }
 

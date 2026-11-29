@@ -1,7 +1,6 @@
 //! The memory of a graph: what its calls read and write, the parts of it they say they do, and what a call is given of
 //! one.
 
-use std::marker::PhantomData;
 use std::ops::{Bound, RangeBounds};
 use std::slice;
 
@@ -20,12 +19,12 @@ pub(crate) mod sealed {
     pub struct Seal;
 }
 
-/// Memory that the calls of a graph read and write, which [`Graph::memory`](crate::Graph::memory) takes: a slice of the
-/// host's, a [`Buffer`](kernite_cuda::Buffer) of a GPU's, and [`Unified`](kernite_cuda::Unified) memory of `'static`,
-/// which a GPU and the host both reach.
+/// Memory that the calls of a graph read and write, which [`Graph::memory`](crate::Graph::memory) is given what
+/// dereferences to: a slice of the host's, a [`Buffer`](kernite_cuda::Buffer) of a GPU's, and
+/// [`Unified`](kernite_cuda::Unified) memory of `'static`, which a GPU and the host both reach.
 #[diagnostic::on_unimplemented(
     message = "`{Self}` is no memory of a graph's",
-    note = "a graph has slices, `&mut x[..]` of a `Vec` or an array, buffers, and unified memory of `'static`"
+    note = "a graph has slices, a `Vec`'s or `&mut x[..]` of an array, buffers, and unified memory of `'static`"
 )]
 pub trait Memory: Sealed {
     /// Where it is.
@@ -42,13 +41,12 @@ pub trait Memory: Sealed {
 /// [`Mem::host`](crate::Mem::host). A buffer is none:
 ///
 /// ```compile_fail,E0277
-/// # use kernite_graph::{Cpu, Error, graph};
-/// # fn f(mut cpu0: Cpu, mut a: kernite_cuda::Buffer<f32>) -> Result<(), Error> {
-/// graph(|g| {
-///     let (cpu0, a) = (g.cpu(&mut cpu0), g.memory(&mut a)?);
-///     cpu0.call(g, a.part(..), |_| ());
-///     g.run()
-/// })
+/// # use kernite_graph::{Cpu, Error, Graph};
+/// # fn f(cpu0: Cpu, a: Box<kernite_cuda::Buffer<f32>>) -> Result<(), Error> {
+/// let mut g = Graph::new();
+/// let (cpu0, a) = (g.cpu(cpu0), g.memory(a)?);
+/// cpu0.call(&mut g, a.part(..), |_| ());
+/// g.run()
 /// # }
 /// ```
 #[diagnostic::on_unimplemented(
@@ -77,8 +75,12 @@ pub trait Reach<P: ?Sized>: Memory {
     type Lend: Lend;
 
     /// Where the memory is, as `place` reaches it.
+    ///
+    /// # Safety
+    ///
+    /// The memory is there, and nothing reaches it.
     #[doc(hidden)]
-    fn lend(base: Self::Base, place: &P, _: Seal) -> Self::Lend;
+    unsafe fn lend(base: Self::Base, place: &P, _: Seal) -> Self::Lend;
 }
 
 /// Where memory is, as a place reaches it, and what a call there is given of a part of it.
@@ -200,7 +202,7 @@ impl<T: 'static> Hosted for [T] {
 impl<M: Hosted<Element: Send + Sync> + ?Sized> Reach<Cpu> for M {
     type Lend = Slice<M::Element>;
 
-    fn lend(base: M::Base, _: &Cpu, _: Seal) -> Slice<M::Element> {
+    unsafe fn lend(base: M::Base, _: &Cpu, _: Seal) -> Slice<M::Element> {
         M::slice(base)
     }
 }
@@ -209,25 +211,23 @@ impl<M: Hosted<Element: Send + Sync> + ?Sized> Reach<Cpu> for M {
 impl<T: 'static, Q: Queue> Reach<Q> for [T] {
     type Lend = Slice<T>;
 
-    fn lend(base: Slice<T>, _: &Q, _: Seal) -> Slice<T> {
+    unsafe fn lend(base: Slice<T>, _: &Q, _: Seal) -> Slice<T> {
         base
     }
 }
 
-/// What is of the graph `'g` and of no other, as no lifetime stands for another here.
-pub(crate) type Of<'g> = PhantomData<fn(&'g ()) -> &'g ()>;
-
 /// Memory of a graph, which its calls reach by the parts they say: [`part`](Mem::part) is one to read, and
-/// [`part_mut`](Mem::part_mut) one to write. It is of the graph `'g` alone.
-pub struct Mem<'g, M: Memory + ?Sized> {
-    /// Its number in the graph.
+/// [`part_mut`](Mem::part_mut) one to write.
+pub struct Mem<M: Memory + ?Sized> {
+    /// The number of its graph.
+    pub(crate) graph: u64,
+    /// Its own number in the graph.
     pub(crate) number: usize,
     pub(crate) base: M::Base,
     pub(crate) len: usize,
-    pub(crate) of: Of<'g>,
 }
 
-impl<'g, M: Memory + ?Sized> Mem<'g, M> {
+impl<M: Memory + ?Sized> Mem<M> {
     /// How many elements it has.
     pub fn len(&self) -> usize {
         self.len
@@ -241,7 +241,7 @@ impl<'g, M: Memory + ?Sized> Mem<'g, M> {
     /// Its elements in `range`, for a call to read: `x.part(3..10)` is elements 3 to 9, and `x.part(..)` is all of it.
     /// It borrows the memory, as `&x[3..10]` borrows a slice, until the call is written. A part that ends past the end,
     /// or before it starts, is an error of the call's, when it is made.
-    pub fn part(&self, range: impl RangeBounds<usize>) -> Read<'_, 'g, M> {
+    pub fn part(&self, range: impl RangeBounds<usize>) -> Read<'_, M> {
         let (from, to) = bounds(range, self.len);
         Read { of: self, from, to }
     }
@@ -252,16 +252,15 @@ impl<'g, M: Memory + ?Sized> Mem<'g, M> {
     /// function that is given a slice so:
     ///
     /// ```compile_fail,E0502
-    /// # use kernite_graph::{Cpu, Error, graph};
-    /// # fn f(mut cpu0: Cpu, mut x: Vec<f32>) -> Result<(), Error> {
-    /// graph(|g| {
-    ///     let (cpu0, mut x) = (g.cpu(&mut cpu0), g.memory(&mut x[..])?);
-    ///     cpu0.call(g, (x.part(..10), x.part_mut(10..)), |(from, to)| to.copy_from_slice(from));
-    ///     g.run()
-    /// })
+    /// # use kernite_graph::{Cpu, Error, Graph};
+    /// # fn f(cpu0: Cpu, x: Vec<f32>) -> Result<(), Error> {
+    /// let mut g = Graph::new();
+    /// let (cpu0, mut x) = (g.cpu(cpu0), g.memory(x)?);
+    /// cpu0.call(&mut g, (x.part(..10), x.part_mut(10..)), |(from, to)| to.copy_from_slice(from));
+    /// g.run()
     /// # }
     /// ```
-    pub fn part_mut(&mut self, range: impl RangeBounds<usize>) -> Write<'_, 'g, M> {
+    pub fn part_mut(&mut self, range: impl RangeBounds<usize>) -> Write<'_, M> {
         let (from, to) = bounds(range, self.len);
         Write { of: self, from, to }
     }
@@ -284,23 +283,23 @@ fn bounds(range: impl RangeBounds<usize>, len: usize) -> (usize, usize) {
 }
 
 /// A part of memory for a call to read, which [`Mem::part`] gives.
-pub struct Read<'x, 'g, M: Memory + ?Sized> {
-    of: &'x Mem<'g, M>,
+pub struct Read<'x, M: Memory + ?Sized> {
+    of: &'x Mem<M>,
     from: usize,
     to: usize,
 }
 
 /// A part of memory for a call to read and write, which [`Mem::part_mut`] gives.
-pub struct Write<'x, 'g, M: Memory + ?Sized> {
-    of: &'x mut Mem<'g, M>,
+pub struct Write<'x, M: Memory + ?Sized> {
+    of: &'x mut Mem<M>,
     from: usize,
     to: usize,
 }
 
-/// What a call at a place `P` of the graph `'g` reads and writes: a part of memory, or a tuple of parts, of 12 at most,
-/// or a tuple of tuples of them. The call's closure is given each part as the place reaches it, a tuple of them for a
-/// tuple: `&[T]` and `&mut [T]` at a [`Cpu`], and a [`Part`](kernite_cuda::Part) of a buffer at a [`Gpu`](crate::Gpu).
-pub trait Access<'g, P: ?Sized>: Sealed {
+/// What a call at a place `P` reads and writes: a part of memory, or a tuple of parts, of 12 at most, or a tuple of
+/// tuples of them. The call's closure is given each part as the place reaches it, a tuple of them for a tuple: `&[T]`
+/// and `&mut [T]` at a [`Cpu`], and a [`Part`](kernite_cuda::Part) of a buffer at a [`Gpu`](crate::Gpu).
+pub trait Access<P: ?Sized>: Sealed {
     /// What the call's closure is given.
     type Given<'a>;
 
@@ -308,9 +307,10 @@ pub trait Access<'g, P: ?Sized>: Sealed {
     #[doc(hidden)]
     type Kept: 'static;
 
-    /// What the graph keeps of it for a call at `place`, and, at the end of `uses`, what it reads and writes.
+    /// What the graph numbered `graph` keeps of it for a call at `place`, and, at the end of `uses`, what it reads and
+    /// writes; none if it is of another graph's memory.
     #[doc(hidden)]
-    fn keep(self, place: &P, uses: &mut Vec<Use>) -> Self::Kept;
+    fn keep(self, graph: u64, place: &P, uses: &mut Vec<Use>) -> Option<Self::Kept>;
 
     /// What the call's closure is given, or why it is not.
     ///
@@ -330,16 +330,21 @@ pub struct Kept<L> {
     to: usize,
 }
 
-impl<M: Memory + ?Sized> Sealed for Read<'_, '_, M> {}
+impl<M: Memory + ?Sized> Sealed for Read<'_, M> {}
 
-impl<'g, P: ?Sized, M: Reach<P> + ?Sized> Access<'g, P> for Read<'_, 'g, M> {
+impl<P: ?Sized, M: Reach<P> + ?Sized> Access<P> for Read<'_, M> {
     type Given<'a> = <M::Lend as Lend>::Read<'a>;
     type Kept = Kept<M::Lend>;
 
-    fn keep(self, place: &P, uses: &mut Vec<Use>) -> Kept<M::Lend> {
+    fn keep(self, graph: u64, place: &P, uses: &mut Vec<Use>) -> Option<Kept<M::Lend>> {
         let Read { of, from, to } = self;
+        if of.graph != graph {
+            return None;
+        }
         uses.push(Use { memory: of.number, from, to, writes: false });
-        Kept { of: M::lend(of.base, place, Seal), from, to }
+        // SAFETY: the memory is of the graph that the call is being written to, which no run of reaches it meanwhile,
+        // and nor has the host a slice of it.
+        Some(Kept { of: unsafe { M::lend(of.base, place, Seal) }, from, to })
     }
 
     unsafe fn give<'a>(kept: &Kept<M::Lend>) -> Result<Self::Given<'a>, AnyError> {
@@ -348,16 +353,21 @@ impl<'g, P: ?Sized, M: Reach<P> + ?Sized> Access<'g, P> for Read<'_, 'g, M> {
     }
 }
 
-impl<M: Memory + ?Sized> Sealed for Write<'_, '_, M> {}
+impl<M: Memory + ?Sized> Sealed for Write<'_, M> {}
 
-impl<'g, P: ?Sized, M: Reach<P> + ?Sized> Access<'g, P> for Write<'_, 'g, M> {
+impl<P: ?Sized, M: Reach<P> + ?Sized> Access<P> for Write<'_, M> {
     type Given<'a> = <M::Lend as Lend>::Write<'a>;
     type Kept = Kept<M::Lend>;
 
-    fn keep(self, place: &P, uses: &mut Vec<Use>) -> Kept<M::Lend> {
+    fn keep(self, graph: u64, place: &P, uses: &mut Vec<Use>) -> Option<Kept<M::Lend>> {
         let Write { of, from, to } = self;
+        if of.graph != graph {
+            return None;
+        }
         uses.push(Use { memory: of.number, from, to, writes: true });
-        Kept { of: M::lend(of.base, place, Seal), from, to }
+        // SAFETY: the memory is of the graph that the call is being written to, which no run of reaches it meanwhile,
+        // and nor has the host a slice of it.
+        Some(Kept { of: unsafe { M::lend(of.base, place, Seal) }, from, to })
     }
 
     unsafe fn give<'a>(kept: &Kept<M::Lend>) -> Result<Self::Given<'a>, AnyError> {
@@ -370,13 +380,12 @@ macro_rules! tuples {
     ($(($($a:ident $n:tt),*))*) => { $(
         impl<$($a: Sealed),*> Sealed for ($($a,)*) {}
 
-        impl<'g, P: ?Sized, $($a: Access<'g, P>),*> Access<'g, P> for ($($a,)*) {
+        impl<P: ?Sized, $($a: Access<P>),*> Access<P> for ($($a,)*) {
             type Given<'a> = ($($a::Given<'a>,)*);
             type Kept = ($($a::Kept,)*);
 
-            #[allow(clippy::unused_unit, reason = "of no part, the tuple is `()`")]
-            fn keep(self, _place: &P, _uses: &mut Vec<Use>) -> Self::Kept {
-                ($(self.$n.keep(_place, _uses),)*)
+            fn keep(self, _graph: u64, _place: &P, _uses: &mut Vec<Use>) -> Option<Self::Kept> {
+                Some(($(self.$n.keep(_graph, _place, _uses)?,)*))
             }
 
             unsafe fn give<'a>(_kept: &Self::Kept) -> Result<Self::Given<'a>, AnyError> {

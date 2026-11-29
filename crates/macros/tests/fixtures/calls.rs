@@ -8,10 +8,15 @@ mod tests {
     use std::cell::Cell;
     use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
 
+    use kernite_graph::{Cpu, CpuPlace, Error, Gpu, Graph, Mem};
     use kernite_macros::calls;
-    use kernite_graph::{Cpu, CpuPlace, Error, Gpu, Graph, Mem, graph};
 
     type Result<T = (), E = Box<dyn std::error::Error + Send + Sync>> = std::result::Result<T, E>;
+
+    /// Gives `write` a graph, which is dropped when it returns, so that what was lent to it is free again.
+    fn graph<'env, R>(write: impl FnOnce(&mut Graph<'env>) -> R) -> R {
+        write(&mut Graph::new())
+    }
 
     #[kernite_macros::kernels]
     mod kernels {
@@ -235,20 +240,20 @@ mod tests {
     }
 
     /// The memory of one layer of something.
-    struct Layer<'g> {
-        x: Mem<'g, [u32]>,
-        sums: [Mem<'g, [u32]>; 2],
+    struct Layer {
+        x: Mem<[u32]>,
+        sums: [Mem<[u32]>; 2],
     }
 
     /// The first of two places.
-    fn first<'g, 'env>(cpus: &[CpuPlace<'g, 'env>; 2]) -> CpuPlace<'g, 'env> {
+    fn first(cpus: &[CpuPlace; 2]) -> CpuPlace {
         cpus[0]
     }
 
     /// The places, the memory and the graph are any expressions, and a graph is written by functions.
     #[test]
     fn places_memory_and_the_graph_are_any_expressions() -> Result {
-        fn layer<'g, 'env>(graphs: &mut [&mut Graph<'g, 'env>], cpus: &[CpuPlace<'g, 'env>; 2], layer: &mut Layer<'g>) {
+        fn layer(graphs: &mut [&mut Graph], cpus: &[CpuPlace; 2], layer: &mut Layer) {
             calls! { graphs[0] =>
                 cpus[0]: all::<u32, { 1 + 2 }>(&mut layer.x[..3], 4);
                 cpus[1]: layer.sums[1][0] = total(&layer.x[..]);
@@ -433,7 +438,7 @@ mod tests {
                 cpu1: sums[1] = total(&y[32..]);
             }
             g.run()?;
-            assert_eq!(sums.host(g), [(2 * 10 + 3) * 3 * 32, (10 + 3) * 2 * 32]);
+            assert_eq!(sums.host(g)?, [(2 * 10 + 3) * 3 * 32, (10 + 3) * 2 * 32]);
             Ok(g.run()?)
         })?;
         assert_eq!(sums, [(2 * 10 + 3) * 3 * 32, (10 + 3) * 2 * 32]);
@@ -445,8 +450,8 @@ mod tests {
 pub mod safe {
     #![forbid(unsafe_code)]
 
+    use kernite_graph::{Cpu, Error, Graph};
     use kernite_macros::calls;
-    use kernite_graph::{Cpu, Error, graph};
 
     fn twice(x: &mut [f32]) {
         x.iter_mut().for_each(|x| *x *= 2.0);
@@ -454,10 +459,9 @@ pub mod safe {
 
     /// `x`, twice, at `cpu0`.
     pub fn twice_at(cpu0: &mut Cpu, x: &mut [f32]) -> Result<(), Error> {
-        graph(|g| {
-            let (cpu0, mut x) = (g.cpu(cpu0), g.memory(x)?);
-            calls! { g => cpu0: twice(&mut x); }
-            g.run()
-        })
+        let mut g = Graph::new();
+        let (cpu0, mut x) = (g.cpu(cpu0), g.memory(x)?);
+        calls! { &mut g => cpu0: twice(&mut x); }
+        g.run()
     }
 }

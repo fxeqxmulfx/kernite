@@ -7315,118 +7315,139 @@ fn what_calls_refuses_and_what_rust_does_of_its_calls_is_said_where_it_is() -> R
     let call = "a call of a graph is a place, a colon and the call, as `cpu0: kernel(&x, n)`";
     let result = "what a call returns goes to an element of memory, as in `cpu0: sums[0] = kernel(&x, n)`";
     let refused = [
-        ("20:9", graph),
-        ("21:18", graph),
-        ("22:18", graph),
-        ("24:13", call),
-        ("25:19", call),
-        ("26:19", call),
-        ("27:13", call),
-        ("28:19", call),
-        ("29:19", call),
-        ("30:19", call),
-        ("31:19", call),
-        ("32:13", call),
-        ("33:19", result),
-        ("34:19", result),
+        ("20:5", graph),
+        ("21:14", graph),
+        ("22:14", graph),
+        ("24:9", call),
+        ("25:15", call),
+        ("26:15", call),
+        ("27:9", call),
+        ("28:15", call),
+        ("29:15", call),
+        ("30:15", call),
+        ("31:15", call),
+        ("32:9", call),
+        ("33:15", result),
+        ("34:15", result),
     ];
     let no_memory = "`Vec<f32>` is no memory of a graph's: the trait `kernite_graph::Memory` is not implemented for \
                      `Vec<f32>`";
+    let no_owner = |of: &str| {
+        format!(
+            "the trait bound `Buffer<f32>: {of}` is not satisfied: the trait `{of}` is not implemented for `Buffer<f32>`"
+        )
+    };
+    let (no_deref_mut, no_deref) = (no_owner("DerefMut"), no_owner("Deref"));
     let rusts = [
-        ("43:40", "E0277", no_memory),
-        ("43:31", "E0277", no_memory),
-        ("64:19", "E0425", "cannot find function `none` in this scope: not found in this scope"),
-        ("66:19", "E0061", "this function takes 1 argument but 2 arguments were supplied"),
+        ("42:22", "E0277", no_memory),
+        ("42:13", "E0277", no_memory),
+        ("43:22", "E0277", &no_deref_mut),
+        ("43:15", "E0277", &no_deref),
+        ("63:15", "E0425", "cannot find function `none` in this scope: not found in this scope"),
+        ("65:15", "E0061", "this function takes 1 argument but 2 arguments were supplied"),
         (
-            "69:24",
+            "68:20",
             "E0599",
             "no method named `part` found for struct `String` in the current scope: method not found in `String`",
         ),
-        ("70:23", "E0308", "mismatched types: expected `&[f32]`, found `Mem<'_, [f32]>`"),
-        ("71:23", "E0308", "mismatched types: expected `&[f32]`, found `&[u64]`"),
+        ("69:19", "E0308", "mismatched types: expected `&[f32]`, found `Mem<[f32]>`"),
+        ("70:19", "E0308", "mismatched types: expected `&[f32]`, found `&[u64]`"),
         (
-            "72:26",
+            "71:22",
             "E0277",
             "the trait bound `{integer}: RangeBounds<usize>` is not satisfied: the trait `RangeBounds<usize>` is not \
              implemented for `{integer}`",
         ),
         (
-            "73:13",
+            "72:9",
             "E0277",
             "a call of a graph returns `()` or a `Result<(), E>`, and not `u64`: the trait `Outcome` is not \
              implemented for `u64`",
         ),
-        ("74:26", "E0308", "mismatched types: expected `u64`, found `()`"),
-        ("75:21", "E0308", "mismatched types: expected `usize`, found `bool`"),
-        ("76:24", "E0599", "no method named `none` found for reference `&String` in the current scope"),
+        ("73:22", "E0308", "mismatched types: expected `u64`, found `()`"),
+        ("74:17", "E0308", "mismatched types: expected `usize`, found `bool`"),
+        ("75:20", "E0599", "no method named `none` found for reference `&String` in the current scope"),
         (
-            "77:13",
+            "76:9",
             "E0277",
             "the host does not reach `Buffer<f32>`: the trait `Hosted` is not implemented for `Buffer<f32>`",
         ),
         (
-            "78:13",
+            "77:9",
             "E0277",
             "a call at `Cpu` does not reach `[Rc<f32>]`: the trait `Reach<Cpu>` is not implemented for `[Rc<f32>]`",
         ),
-        ("79:23", "E0308", "mismatched types: expected `&[f32]`, found `&Part<&Buffer<f32>>`"),
+        ("78:19", "E0308", "mismatched types: expected `&[f32]`, found `&Part<&Buffer<f32>>`"),
         (
-            "80:20",
+            "79:16",
             "E0529",
             "expected an array or slice, found `Part<&mut Buffer<f32>>`: pattern cannot match with input type \
              `Part<&mut Buffer<f32>>`",
         ),
+        ("81:14", "E0308", "mismatched types: expected `&mut Graph<'_, _>`, found `Graph<'_>`"),
     ];
     let mut lines: Vec<String> = refused.map(|(at, said)| format!("src/lib.rs:{at}: error: {said}")).into();
-    lines.extend([no_value("63:13", "cpu9"), no_value("65:24", "z"), no_value("68:17", "three")]);
+    lines.extend([no_value("62:9", "cpu9"), no_value("64:20", "z"), no_value("67:13", "three")]);
     lines.extend(rusts.map(|(at, code, said)| format!("src/lib.rs:{at}: error[{code}]: {said}")));
-    lines.push("error: could not compile `calls_refused` (lib) due to 34 previous errors".into());
+    lines.push("error: could not compile `calls_refused` (lib) due to 37 previous errors".into());
     refuses("calls_refused", &lines.iter().map(String::as_str).collect::<Vec<_>>())
 }
 
 /// What a call borrows and moves is as a function's is, and Rust refuses in its own words, where it is: one memory lent
-/// twice and written, a value that is gone after a run, what a method is called on that is gone before the graph, the
-/// host's slice of memory held while the graph is written, a graph's place out of it, a graph's memory and its place in
-/// another, though both graphs have what they have for good, what one thread alone reaches in a call at a CPU, and a
+/// twice and written, a value that is gone after a run, what a method is called on that is gone before the graph, or
+/// that a graph of `'static` does not outlast, the host's slice of memory held while the graph is written and run,
+/// memory that is lent to a graph reached while that is there, what one thread alone reaches in a call at a CPU, and a
 /// CPU of a graph twice.
 #[test]
 fn rust_refuses_what_calls_may_not_borrow_where_it_is() -> Result {
     let immutable = "as immutable because it is also borrowed as mutable: immutable borrow occurs here";
     let mutable = "as mutable because it is also borrowed as immutable: mutable borrow occurs here";
     let twice = "as mutable more than once at a time: second mutable borrow occurs here";
-    let escapes =
-        |graph: &str| format!("borrowed data escapes outside of closure: `{graph}` escapes the closure body here");
+    let error = |code: &str, said: &str| format!("error[{code}]: {said}");
     let rusts = [
         (
-            "118:29",
-            "E0277",
-            "`Rc<i32>` cannot be sent between threads safely: `Rc<i32>` cannot be sent between threads safely".into(),
+            "97:30",
+            error(
+                "E0277",
+                "`Rc<i32>` cannot be sent between threads safely: `Rc<i32>` cannot be sent between threads safely",
+            ),
         ),
-        ("33:37", "E0502", format!("cannot borrow `x` {mutable}")),
-        ("34:42", "E0499", format!("cannot borrow `x` {twice}")),
-        ("35:31", "E0502", format!("cannot borrow `x` {immutable}")),
+        ("33:33", error("E0502", &format!("cannot borrow `x` {mutable}"))),
+        ("34:38", error("E0499", &format!("cannot borrow `x` {twice}"))),
+        ("35:27", error("E0502", &format!("cannot borrow `x` {immutable}"))),
         (
-            "45:29",
-            "E0596",
-            "cannot borrow `x` as mutable, as it is not declared as mutable: cannot borrow as mutable".into(),
+            "44:30",
+            error("E0596", "cannot borrow `x` as mutable, as it is not declared as mutable: cannot borrow as mutable"),
         ),
-        ("45:41", "E0502", format!("cannot borrow `x` {immutable}")),
+        ("44:42", error("E0502", &format!("cannot borrow `x` {immutable}"))),
         (
-            "54:39",
-            "E0507",
-            "cannot move out of `__kernite_1`, a captured variable in an `FnMut` closure: captured outer variable, \
-             `__kernite_1` is moved here"
+            "52:40",
+            error(
+                "E0507",
+                "cannot move out of `__kernite_1`, a captured variable in an `FnMut` closure: captured outer variable, \
+                 `__kernite_1` is moved here",
+            ),
+        ),
+        ("61:30", error("E0597", "`adds` does not live long enough: borrowed value does not live long enough")),
+        (
+            "70:5",
+            "error: lifetime may not live long enough: returning this value requires that `'1` must outlive `'static`"
                 .into(),
         ),
-        ("64:29", "E0597", "`adds` does not live long enough: borrowed value does not live long enough".into()),
-        ("74:23", "E0502", format!("cannot borrow `*g` {mutable}")),
-        ("82:15", "E0521", escapes("g")),
-        ("92:38", "E0521", escapes("h")),
-        ("106:13", "E0521", escapes("h")),
-        ("126:42", "E0499", format!("cannot borrow `*cpu0` {twice}")),
+        ("78:14", error("E0502", &format!("cannot borrow `g` {mutable}"))),
+        ("79:5", error("E0502", &format!("cannot borrow `g` {mutable}"))),
+        ("87:5", error("E0503", "cannot use `*x` because it was mutably borrowed: use of borrowed `*x`")),
+        (
+            "87:5",
+            error(
+                "E0506",
+                "cannot assign to `x[_]` because it is borrowed: `x[_]` is assigned to here but it was already borrowed",
+            ),
+        ),
+        ("104:44", error("E0499", &format!("cannot borrow `*cpu0` {twice}"))),
     ];
-    let mut lines: Vec<String> = rusts.map(|(at, code, said)| format!("src/lib.rs:{at}: error[{code}]: {said}")).into();
-    lines.push("error: could not compile `calls_borrowed` (lib) due to 13 previous errors".into());
+    let mut lines: Vec<String> = rusts.map(|(at, said)| format!("src/lib.rs:{at}: {said}")).into();
+    lines.push("error: could not compile `calls_borrowed` (lib) due to 14 previous errors".into());
     refuses("calls_borrowed", &lines.iter().map(String::as_str).collect::<Vec<_>>())
 }
 

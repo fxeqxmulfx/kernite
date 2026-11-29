@@ -12,8 +12,8 @@ cargo add kernite-macros kernite-cuda kernite-cpu kernite-graph
 
 ```rust,no_run
 use kernite_cuda::{Cuda, Grid};
+use kernite_graph::{Cpu, Gpu, Graph};
 use kernite_macros::calls;
-use kernite_graph::{Cpu, Gpu, graph};
 
 #[kernite_macros::kernels]
 mod cpu {
@@ -72,36 +72,37 @@ mod gpu {
 fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let cuda = Cuda::new()?;
     let kernels = gpu::Kernels::load(&cuda)?;
+    let mut g = Graph::new();
     // The CPUs of one socket, those of the other, and the GPU.
-    let (mut cpu0, mut cpu1, mut gpu0) = (Cpu::on(&[0, 1, 2, 3])?, Cpu::on(&[4, 5, 6, 7])?, Gpu::new(&cuda));
+    let cpu0 = g.cpu(Cpu::on(&[0, 1, 2, 3])?);
+    let cpu1 = g.cpu(Cpu::on(&[4, 5, 6, 7])?);
+    let gpu0 = g.queue(Gpu::new(&cuda));
     // The host and the GPU both reach `x` and `y`, the GPU alone `a`, and the host alone `sums`.
-    let (mut x, mut y, mut a) = (cuda.pinned::<u32>(1000)?, cuda.pinned::<u32>(1000)?, cuda.alloc::<u32>(1000)?);
-    let mut sums = [0; 2];
-    graph(|g| {
-        let (cpu0, cpu1, gpu0) = (g.cpu(&mut cpu0), g.cpu(&mut cpu1), g.queue(&mut gpu0));
-        let (mut x, mut y, mut a) = (g.memory(&mut x)?, g.memory(&mut y)?, g.memory(&mut a)?);
-        let mut sums = g.memory(&mut sums[..])?;
-        calls! { g =>
-            cpu0: cpu::fill(&mut x[..500], 1);
-            cpu1: cpu::fill(&mut x[500..], 2);
-            gpu0: cuda.copy(&mut a, &x);
-            gpu0: kernels.times(Grid::new(4, 256), 3, &mut a, 1000);
-            gpu0: cuda.copy(&mut y, &a);
-            cpu0: sums[0] = cpu::sum(&y[..500]);
-            cpu1: sums[1] = cpu::sum(&y[500..]);
-        }
-        g.run()
-    })?;
-    assert_eq!(sums, [1500, 3000]);
+    let mut x = g.memory(Box::new(cuda.pinned::<u32>(1000)?))?;
+    let mut y = g.memory(Box::new(cuda.pinned::<u32>(1000)?))?;
+    let mut a = g.memory(Box::new(cuda.alloc::<u32>(1000)?))?;
+    let mut sums = g.memory(vec![0; 2])?;
+    calls! { &mut g =>
+        cpu0: cpu::fill(&mut x[..500], 1);
+        cpu1: cpu::fill(&mut x[500..], 2);
+        gpu0: cuda.copy(&mut a, &x);
+        gpu0: kernels.times(Grid::new(4, 256), 3, &mut a, 1000);
+        gpu0: cuda.copy(&mut y, &a);
+        cpu0: sums[0] = cpu::sum(&y[..500]);
+        cpu1: sums[1] = cpu::sum(&y[500..]);
+    }
+    g.run()?;
+    assert_eq!(sums.host(&g)?, [1500, 3000]);
     Ok(())
 }
 ```
 
 The two fills run at once. The first copy waits for both; the kernel waits for that copy, and the second copy for the
-kernel, on the GPU, with no thread waiting; and the two sums wait for the second copy, and run at once. A graph is run
-as often as it is asked, for no more than what its calls cost and a hand-over between its threads where a call waits for
-one of another place. rustc checks how a call borrows its memory, as it checks a function's call, and the graph needs no
-`unsafe` but that of the kernels that are `unsafe` themselves and of a second stream of one GPU.
+kernel, on the GPU, with no thread waiting; and the two sums wait for the second copy, and run at once. A graph is a
+value, which a struct has beside its memory, and is run as often as it is asked, for no more than what its calls cost
+and a hand-over between its threads where a call waits for one of another place. rustc checks how a call borrows its
+memory, as it checks a function's call, and the graph needs no `unsafe` but that of the kernels that are `unsafe`
+themselves and of a second stream of one GPU.
 
 The language, the targets and the guarantees are in
 [GUIDE.md](https://github.com/fxeqxmulfx/kernite/blob/master/GUIDE.md), and the API is in

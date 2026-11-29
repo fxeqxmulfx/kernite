@@ -125,11 +125,11 @@ macro_rules! device {
 device!(Buffer<T>);
 device!(Unified<'static, T>);
 
-/// The address of memory of a GPU's, and the GPU that a call which reaches it is at.
+/// The address of memory of a GPU's, and whether it is the GPU that a call which reaches it is at.
 #[doc(hidden)]
 pub struct OnGpu<M> {
     memory: *mut M,
-    cuda: *const Cuda,
+    is_here: bool,
 }
 
 impl<M> Clone for OnGpu<M> {
@@ -141,17 +141,21 @@ impl<M> Clone for OnGpu<M> {
 impl<M> Copy for OnGpu<M> {}
 
 impl<M: Device> OnGpu<M> {
-    /// `Ok` if the memory is of the GPU that the call is at: the work that a launch gives another is not of the call's
-    /// stream.
+    /// The address of `memory`, for a call at `gpu`.
     ///
     /// # Safety
     ///
-    /// The memory and the GPU are there, and nothing writes what the host has of the memory, its address and its
-    /// length.
-    unsafe fn check(self) -> Result<(), AnyError> {
+    /// The memory is there, and nothing reaches it.
+    unsafe fn at(memory: *mut M, gpu: &Gpu) -> OnGpu<M> {
         // SAFETY: the caller's.
-        match unsafe { (*self.memory).is_on(&*self.cuda) } {
-            true => Ok(()),
+        OnGpu { memory, is_here: unsafe { (*memory).is_on(&gpu.cuda) } }
+    }
+
+    /// The address of memory of the GPU that the call is at: the work that a launch gives another is not of the call's
+    /// stream.
+    fn here(self) -> Result<*mut M, AnyError> {
+        match self.is_here {
+            true => Ok(self.memory),
             false => Err("the memory is on another GPU than the call is at".into()),
         }
     }
@@ -162,21 +166,15 @@ impl<M: Device> Lend for OnGpu<M> {
     type Write<'a> = Part<&'a mut M>;
 
     unsafe fn read<'a>(self, from: usize, to: usize) -> Result<Part<&'a M>, AnyError> {
-        // SAFETY: the memory and its GPU are there: the caller's. What the host has of the memory is reached by the
-        // calls at GPUs alone, which are made one at a time, on the thread that runs the graph, and this one reads it.
-        let memory = unsafe {
-            self.check()?;
-            &*self.memory
-        };
+        // SAFETY: the memory is there: the caller's. What the host has of it is reached by the calls at GPUs alone,
+        // which are made one at a time, on the thread that runs the graph, and this one reads it.
+        let memory = unsafe { &*self.here()? };
         memory.elements_in(from..to).ok_or_else(|| past(from, to, memory.elements()))
     }
 
     unsafe fn write<'a>(self, from: usize, to: usize) -> Result<Part<&'a mut M>, AnyError> {
         // SAFETY: as in `read`, and this call reaches it here alone.
-        let memory = unsafe {
-            self.check()?;
-            &mut *self.memory
-        };
+        let memory = unsafe { &mut *self.here()? };
         let elements = memory.elements();
         memory.elements_mut_in(from..to).ok_or_else(|| past(from, to, elements))
     }
@@ -225,8 +223,9 @@ impl<T: Plain + 'static> Memory for Buffer<T> {
 impl<T: Plain + 'static> Reach<Gpu> for Buffer<T> {
     type Lend = OnGpu<Buffer<T>>;
 
-    fn lend(memory: *mut Buffer<T>, gpu: &Gpu, _: Seal) -> OnGpu<Buffer<T>> {
-        OnGpu { memory, cuda: &gpu.cuda }
+    unsafe fn lend(memory: *mut Buffer<T>, gpu: &Gpu, _: Seal) -> OnGpu<Buffer<T>> {
+        // SAFETY: the caller's.
+        unsafe { OnGpu::at(memory, gpu) }
     }
 }
 
@@ -252,7 +251,8 @@ impl<T: Plain + 'static> Hosted for Unified<'static, T> {
 impl<T: Plain + 'static> Reach<Gpu> for Unified<'static, T> {
     type Lend = OnGpu<Unified<'static, T>>;
 
-    fn lend((memory, _): Self::Base, gpu: &Gpu, _: Seal) -> OnGpu<Unified<'static, T>> {
-        OnGpu { memory, cuda: &gpu.cuda }
+    unsafe fn lend((memory, _): Self::Base, gpu: &Gpu, _: Seal) -> OnGpu<Unified<'static, T>> {
+        // SAFETY: the caller's.
+        unsafe { OnGpu::at(memory, gpu) }
     }
 }

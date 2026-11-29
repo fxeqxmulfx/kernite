@@ -2,8 +2,8 @@
 
 use std::rc::Rc;
 
+use kernite_graph::{Cpu, Error, Graph};
 use kernite_macros::calls;
-use kernite_graph::{Cpu, CpuPlace, Error, graph};
 
 fn one(_: &[f32]) {}
 
@@ -26,105 +26,82 @@ impl Adds {
 }
 
 /// A call that is lent one memory twice, and writes it.
-pub fn lent_twice(cpu0: &mut Cpu, x: &mut [f32]) -> Result<(), Error> {
-    graph(|g| {
-        let (cpu0, mut x) = (g.cpu(cpu0), g.memory(x)?);
-        calls! { g =>
-            cpu0: two(&x[..3], &mut x[3..]);
-            cpu0: both(&mut x[..3], &mut x[3..]);
-            cpu0: x[0] = sum(&x[1..]);
-        }
-        g.run()
-    })
+pub fn lent_twice(cpu0: Cpu, x: Vec<f32>) -> Result<(), Error> {
+    let mut g = Graph::new();
+    let (cpu0, mut x) = (g.cpu(cpu0), g.memory(x)?);
+    calls! { &mut g =>
+        cpu0: two(&x[..3], &mut x[3..]);
+        cpu0: both(&mut x[..3], &mut x[3..]);
+        cpu0: x[0] = sum(&x[1..]);
+    }
+    g.run()
 }
 
 /// A memory written to that is read.
-pub fn not_mutable(cpu0: &mut Cpu, x: &mut [f32]) -> Result<(), Error> {
-    graph(|g| {
-        let (cpu0, x) = (g.cpu(cpu0), g.memory(x)?);
-        calls! { g => cpu0: x[0] = sum(&x[1..1]); }
-        g.run()
-    })
+pub fn not_mutable(cpu0: Cpu, x: Vec<f32>) -> Result<(), Error> {
+    let mut g = Graph::new();
+    let (cpu0, x) = (g.cpu(cpu0), g.memory(x)?);
+    calls! { &mut g => cpu0: x[0] = sum(&x[1..1]); }
+    g.run()
 }
 
 /// A value that is gone after the first run.
-pub fn moved(cpu0: &mut Cpu, x: &mut [f32]) -> Result<(), Error> {
-    graph(|g| {
-        let (cpu0, x) = (g.cpu(cpu0), g.memory(x)?);
-        calls! { g => cpu0: named(&x, String::new()); }
-        g.run()
-    })
+pub fn moved(cpu0: Cpu, x: Vec<f32>) -> Result<(), Error> {
+    let mut g = Graph::new();
+    let (cpu0, x) = (g.cpu(cpu0), g.memory(x)?);
+    calls! { &mut g => cpu0: named(&x, String::new()); }
+    g.run()
 }
 
 /// What a method is called on that is gone before the graph is.
-pub fn gone(cpu0: &mut Cpu, x: &mut [f32]) -> Result<(), Error> {
-    graph(|g| {
-        let (cpu0, mut x) = (g.cpu(cpu0), g.memory(x)?);
-        let adds = Adds(1.0);
-        calls! { g => cpu0: adds.to(&mut x); }
-        g.run()
-    })
+pub fn gone(cpu0: Cpu, x: Vec<f32>) -> Result<(), Error> {
+    let mut g = Graph::new();
+    let (cpu0, mut x) = (g.cpu(cpu0), g.memory(x)?);
+    let adds = Adds(1.0);
+    calls! { &mut g => cpu0: adds.to(&mut x); }
+    g.run()
 }
 
-/// The host's slice of a memory, held while its graph is written.
-pub fn held(cpu0: &mut Cpu, x: &mut [f32]) -> Result<f32, Error> {
-    graph(|g| {
-        let (cpu0, x) = (g.cpu(cpu0), g.memory(x)?);
-        let host = x.host(g);
-        calls! { g => cpu0: one(&x); }
-        Ok(host[0])
-    })
+/// What a method is called on that a graph of `'static` does not outlast.
+pub fn lent_for_good(cpu0: Cpu, x: Vec<f32>, adds: &Adds) -> Result<Graph<'static>, Error> {
+    let mut g = Graph::new();
+    let (cpu0, mut x) = (g.cpu(cpu0), g.memory(x)?);
+    calls! { &mut g => cpu0: adds.to(&mut x); }
+    Ok(g)
 }
 
-/// A graph's place, out of the graph.
-pub fn kept(cpu0: &mut Cpu) -> Option<CpuPlace<'_, '_>> {
-    let mut place = None;
-    graph(|g| place = Some(g.cpu(cpu0)));
-    place
+/// The host's slice of a memory, held while its graph is written, and while it is run.
+pub fn held(cpu0: Cpu, x: Vec<f32>) -> Result<f32, Error> {
+    let mut g = Graph::new();
+    let (cpu0, x) = (g.cpu(cpu0), g.memory(x)?);
+    let host = x.host(&g)?;
+    calls! { &mut g => cpu0: one(&x); }
+    g.run()?;
+    Ok(host[0])
 }
 
-/// A graph's memory, in another graph's call.
-pub fn of_another(cpu0: &'static mut Cpu, cpu1: &'static mut Cpu, x: &'static mut [f32]) -> Result<(), Error> {
-    graph(|g| {
-        let (cpu0, x) = (g.cpu(cpu0), g.memory(x)?);
-        graph(|h| {
-            let cpu1 = h.cpu(cpu1);
-            calls! { h => cpu1: one(&x); }
-            h.run()
-        })?;
-        calls! { g => cpu0: one(&x); }
-        g.run()
-    })
-}
-
-/// A graph's place, in another graph.
-pub fn at_another(cpu0: &'static mut Cpu, cpu1: &'static mut Cpu) -> Result<(), Error> {
-    graph(|g| {
-        let cpu0 = g.cpu(cpu0);
-        graph(|h| {
-            h.cpu(cpu1);
-            cpu0.call(h, (), |()| ());
-            h.run()
-        })?;
-        g.run()
-    })
+/// Memory that is lent to a graph, reached by the host while the graph is there.
+pub fn reached(x: &mut [f32]) -> Result<(), Error> {
+    let mut g = Graph::new();
+    let of_x = g.memory(&mut *x)?;
+    x[0] = 1.0;
+    println!("{}", of_x.len());
+    g.run()
 }
 
 /// What no thread but this one may reach, in a call at a CPU.
-pub fn not_send(cpu0: &mut Cpu, x: &mut [f32]) -> Result<(), Error> {
+pub fn not_send(cpu0: Cpu, x: Vec<f32>) -> Result<(), Error> {
     let shared = Rc::new(0);
-    graph(|g| {
-        let (cpu0, x) = (g.cpu(cpu0), g.memory(x)?);
-        calls! { g => cpu0: (|_: &[f32]| drop(Rc::clone(&shared)))(&x); }
-        g.run()
-    })
+    let mut g = Graph::new();
+    let (cpu0, x) = (g.cpu(cpu0), g.memory(x)?);
+    calls! { &mut g => cpu0: (|_: &[f32]| drop(Rc::clone(&shared)))(&x); }
+    g.run()
 }
 
 /// A graph's CPU, at once another's.
 pub fn at_two(cpu0: &mut Cpu) {
-    graph(|g| {
-        let (a, b) = (g.cpu(cpu0), g.cpu(cpu0));
-        a.call(g, (), |()| ());
-        b.call(g, (), |()| ());
-    });
+    let mut g = Graph::new();
+    let (a, b) = (g.cpu(&mut *cpu0), g.cpu(&mut *cpu0));
+    a.call(&mut g, (), |()| ());
+    b.call(&mut g, (), |()| ());
 }

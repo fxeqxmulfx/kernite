@@ -1826,28 +1826,27 @@ What reaches shared, local or constant memory has no line either.
 ## A graph of calls
 
 A program of kernels on two sockets and a GPU has each wait for what it needs of the others, and for nothing else.
-`kernite-graph` has it say so as a graph of calls. Each call is made at a place, the threads of some CPUs or a
-stream of a GPU, and says what memory it reads and writes; which call waits for which follows. One graph has any
-kernels, and the copies between them. For `fill` and `sum`, which are x86 kernels, and `times`, a GPU's, of [its
+`kernite-graph` has it say so as a graph of calls. Each call is made at a place, the threads of some CPUs or a stream of
+a GPU, and says what memory it reads and writes; which call waits for which follows. One graph has any kernels, and the
+copies between them. For `fill` and `sum`, which are x86 kernels, and `times`, a GPU's, of [its
 README](crates/graph/README.md):
 
 ```rust
-let (mut cpu0, mut cpu1, mut gpu0) = (Cpu::on(&[0, 1, 2, 3])?, Cpu::on(&[4, 5, 6, 7])?, Gpu::new(&cuda));
-graph(|g| {
-    let (cpu0, cpu1, gpu0) = (g.cpu(&mut cpu0), g.cpu(&mut cpu1), g.queue(&mut gpu0));
-    let (mut x, mut y, mut a) = (g.memory(&mut x)?, g.memory(&mut y)?, g.memory(&mut a)?);
-    let mut sums = g.memory(&mut sums[..])?;
-    calls! { g =>
-        cpu0: cpu::fill(&mut x[..500], 1);
-        cpu1: cpu::fill(&mut x[500..], 2);
-        gpu0: cuda.copy(&mut a, &x);
-        gpu0: kernels.times(Grid::new(4, 256), 3, &mut a, 1000);
-        gpu0: cuda.copy(&mut y, &a);
-        cpu0: sums[0] = cpu::sum(&y[..500]);
-        cpu1: sums[1] = cpu::sum(&y[500..]);
-    }
-    g.run()
-})?;
+let mut g = Graph::new();
+let (cpu0, cpu1) = (g.cpu(Cpu::on(&[0, 1, 2, 3])?), g.cpu(Cpu::on(&[4, 5, 6, 7])?));
+let gpu0 = g.queue(Gpu::new(&cuda));
+let (mut x, mut y, mut a) = (g.memory(&mut x)?, g.memory(&mut y)?, g.memory(&mut a)?);
+let mut sums = g.memory(vec![0; 2])?;
+calls! { &mut g =>
+    cpu0: cpu::fill(&mut x[..500], 1);
+    cpu1: cpu::fill(&mut x[500..], 2);
+    gpu0: cuda.copy(&mut a, &x);
+    gpu0: kernels.times(Grid::new(4, 256), 3, &mut a, 1000);
+    gpu0: cuda.copy(&mut y, &a);
+    cpu0: sums[0] = cpu::sum(&y[..500]);
+    cpu1: sums[1] = cpu::sum(&y[500..]);
+}
+g.run()?;
 ```
 
 The two fills run at once. The first copy waits for both. The kernel waits for that copy, and the second copy for the
@@ -1857,6 +1856,14 @@ A call waits for each call before it that writes what it reads or writes, or rea
 before it at its own place. It waits for no other. So the calls leave what they leave made one after another, in the
 order they are written, and calls at two places run at once where they only read what they share, or reach parts of it
 that do not overlap. The tests draw graphs at random, and hold each to its calls made one after another.
+
+A graph is a value: `Graph::new()` has no calls, and places and memory join it. It has them to itself until it is
+dropped, those that it is given, `g.cpu(cpu0)`, and those that it is lent, `g.cpu(&mut cpu0)`, which are free again
+then. A graph that is lent nothing, and whose calls have borrowed nothing, is a `Graph<'static>`, which a struct has
+beside its places and its memory. A place and memory are of their graph alone. Where a call is written at another
+graph's place, or of another's memory, each run of the graph it was written to is an error that says so, and makes no
+call: `the call at src/main.rs:20:9: the memory is another graph's`. A graph stays on its thread, and a place's grid is
+one of `'static`, which a call has beside its memory.
 
 `Cpu::on(&[0, 1, 2, 3])` is a place on these CPUs. The calls there are made one at a time, on a thread of the place's
 own on the first of them, which ends when the place is dropped. `cpu0.grid()` is a grid with a thread on each of them,
@@ -1874,16 +1881,17 @@ does the waiting. A call at a CPU that waits for one at a GPU begins once the th
 it ended. A GPU wakes no thread, so that thread asks it again and again, and needs a CPU that no place has, the other
 hyperthread of a place's core say. A launch of nothing on a grid of that CPU moves it there. `Gpu::stream` is `unsafe`,
 as the graph does not see what a call reaches besides the graph's memory, a buffer in a `RefCell` that calls at two
-streams borrow, say. `Queue` is what the queue of another device implements to be a place, of a graph that `graph_of`
-gives.
+streams borrow, say. `Queue` is what the queue of another device implements to be a place, of a graph that
+`Graph::default()` gives.
 
-Memory joins a graph, which has it to itself until it ends: a slice, `&mut x[..]` of a `Vec`, a `Buffer`, and `Unified`
-memory of `'static`, which a GPU and the host both reach. A call at a CPU is lent slices and unified memory, as slices,
-whose elements are `Send` and `Sync`. A call at a GPU is lent buffers and unified memory, as the `Part`s of them that
-launchers and copies take, and slices, as they are when the call is made. Memory of another GPU than the call is at is
-an error of the call: `the memory is on another GPU than the call is at`. Between two runs, `x.host(g)` is the host's
-slice of memory that it reaches, and `x.host_mut(g)` one to write. What no call writes need not be the graph's: a call
-has a reference to it.
+`g.memory(x)` makes memory of what `x` dereferences to: a slice, of a `Vec` or lent as `&mut x[..]`, a `Buffer`, and
+`Unified` memory of `'static`, which a GPU and the host both reach, each in a `Box` or lent. A call at a CPU is lent
+slices and unified memory, as slices, whose elements are `Send` and `Sync`. A call at a GPU is lent buffers and unified
+memory, as the `Part`s of them that launchers and copies take, and slices, as they are when the call is made. Memory of
+another GPU than the call is at is an error of the call: `the memory is on another GPU than the call is at`. Between two
+runs, `x.host(&g)?` is the host's slice of memory that it reaches, and `x.host_mut(&g)?` one to write. Another graph's
+memory is an error: `the memory is another graph's`. What no call writes need not be the graph's: a call has a reference
+to it.
 
 `calls!` takes a call as a function's is written, after its place. `&x` lends it memory to read, and `&mut x` memory to
 write: all of it, or the part that the brackets at its end say, `&x[..500]`, so `&mut layers[0][..]` is all of the
@@ -1896,8 +1904,8 @@ graph, the places and the memory are any expressions. Rust checks a call as it c
 is lent one memory twice and writes it, `cpu0: copy(&x[..10], &mut x[10..])`, and says what is wrong at the tokens that
 are. A part that ends past the end of its memory, or before it starts, is an error of the call when it is made: `a part
 from element 500 up to 1001 of memory of 1000 elements`. A call that does more than call one function is written by
-hand, as `calls!` writes it: `cpu0.call(g, (x.part(..), y.part_mut(..)), |(x, y)| ..)`, with a tuple of tuples where it
-has more than 12 parts. A crate that uses `calls!` needs a dependency named `kernite-graph`, not renamed in
+hand, as `calls!` writes it: `cpu0.call(&mut g, (x.part(..), y.part_mut(..)), |(x, y)| ..)`, with a tuple of tuples
+where it has more than 12 parts. A crate that uses `calls!` needs a dependency named `kernite-graph`, not renamed in
 `Cargo.toml`. kernite says so at each `calls!` when it has none.
 
 `g.run()` makes the calls written so far, and returns once the last has ended. A graph is run as often as it is asked:

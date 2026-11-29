@@ -3,6 +3,7 @@
 use std::panic::{self, AssertUnwindSafe};
 use std::slice;
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
+use std::sync::{Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -28,7 +29,7 @@ pub type Call<'g> = Box<dyn FnMut() -> Result<(), AnyError> + Send + 'g>;
 ///
 /// Dropping it ends its threads.
 pub struct Cpu {
-    pub(crate) cpus: Vec<usize>,
+    pub(crate) cpus: &'static [usize],
     pub(crate) spin: Duration,
     lanes: Sender<Lane>,
 }
@@ -41,10 +42,10 @@ impl Cpu {
     pub fn on(cpus: &[usize]) -> Result<Cpu, Error> {
         let (lanes, inbox) = mpsc::channel();
         let (outbox, placed) = mpsc::channel();
-        let on = cpus.to_vec();
+        let cpus = kept(cpus);
         let start = move || {
             // A launch of nothing puts this thread on the first of the CPUs, and starts the others there.
-            let launched = kernite_cpu::launch(Grid::on(&on), |_| ());
+            let launched = kernite_cpu::launch(Grid::on(cpus), |_| ());
             let is_placed = launched.is_ok();
             // `Cpu::on` waits for it.
             let _ = outbox.send(launched);
@@ -55,7 +56,7 @@ impl Cpu {
         let name = format!("calls on CPU {}", cpus.first().copied().unwrap_or_default());
         thread::Builder::new().name(name).spawn(start).map_err(Error::of)?;
         placed.recv().map_err(Error::of)?.map_err(Error::of)?;
-        Ok(Cpu { cpus: cpus.to_vec(), spin: SPIN, lanes })
+        Ok(Cpu { cpus, spin: SPIN, lanes })
     }
 
     /// The place with its threads waiting spinning for `spin` before they sleep, not for [`kernite_cpu::SPIN`]: its
@@ -70,6 +71,21 @@ impl Cpu {
     pub(crate) fn give(&self, lane: Lane) {
         // The thread ends when the place is dropped, and not before: no call's panic gets past `Lane::run`.
         let _ = self.lanes.send(lane);
+    }
+}
+
+/// `cpus`, kept until the process ends, for the grids on them to borrow nothing. A list is kept once, however many
+/// places are made of it.
+fn kept(cpus: &[usize]) -> &'static [usize] {
+    static LISTS: Mutex<Vec<&[usize]>> = Mutex::new(vec![]);
+    let mut lists = LISTS.lock().unwrap_or_else(PoisonError::into_inner);
+    match lists.iter().find(|list| **list == cpus) {
+        Some(list) => list,
+        None => {
+            let list: &'static [usize] = Box::leak(cpus.into());
+            lists.push(list);
+            list
+        }
     }
 }
 
@@ -169,5 +185,18 @@ fn make(
         if step.awaited {
             progress.end(First { calls: before + 1, place });
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::kept;
+
+    /// A list of CPUs is kept once, and another list apart from it.
+    #[test]
+    fn a_list_of_cpus_is_kept_once() {
+        let (first, again, other) = (kept(&[1, 2, 3]), kept(&[1, 2, 3]), kept(&[1, 2]));
+        assert_eq!((first, other), (&[1, 2, 3][..], &[1, 2][..]));
+        assert!(std::ptr::eq(first, again));
     }
 }

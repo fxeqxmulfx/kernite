@@ -13,9 +13,14 @@ use std::sync::atomic::Ordering;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use kernite_cuda::{Buffer, Cuda, Grid, Memory, MemoryMut, Module, Ptr, arg};
-use kernite_graph::{Cpu, Error, Gpu, graph};
+use kernite_graph::{Cpu, Error, Gpu, Graph};
 
 type Result<T = (), E = Box<dyn std::error::Error + Send + Sync>> = std::result::Result<T, E>;
+
+/// Gives `write` a graph, which is dropped when it returns, so that what was lent to it is free again.
+fn graph<'env, R>(write: impl FnOnce(&mut Graph<'env>) -> R) -> R {
+    write(&mut Graph::new())
+}
 
 /// `append(words, n, digit)`: `words[i] = words[i] * 10 + digit` for each `i < n`, a thread each. `waits(flag, out,
 /// looks)` looks at `*flag` until it is not 0, `looks` times at most; then it writes 1 to `*out` if it saw it, and 2 if
@@ -182,11 +187,11 @@ fn copies_kernels_and_calls_at_a_cpu_leave_what_they_leave_made_one_after_anothe
             gpu0.call(g, y.part_mut(..), |mut y| append(module, &mut y, 4));
             cpu0.call(g, (y.part(..), x.part_mut(..)), |(y, x)| x.copy_from_slice(y));
             for run in 0..20 {
-                x.host_mut(g).iter_mut().zip(0..).for_each(|(x, i)| *x = run + i);
+                x.host_mut(g)?.iter_mut().zip(0..).for_each(|(x, i)| *x = run + i);
                 g.run()?;
                 let want = (0..1000).map(|i| (run + i) * 10_000 + 1234).collect::<Vec<u32>>();
-                assert_eq!(x.host(g), want, "run {run}");
-                assert_eq!(y.host(g), want, "run {run}");
+                assert_eq!(x.host(g)?, want, "run {run}");
+                assert_eq!(y.host(g)?, want, "run {run}");
             }
             Ok(())
         })?;
@@ -243,7 +248,7 @@ fn a_stream_waits_for_another_on_the_gpu_and_the_thread_that_runs_the_graph_does
         for run in 0..5 {
             flag.store(0, Ordering::Release);
             g.run()?;
-            assert_eq!(seen.host(g), [SEEN], "run {run}");
+            assert_eq!(seen.host(g)?, [SEEN], "run {run}");
         }
         Ok(())
     })?;
@@ -333,9 +338,9 @@ fn a_run_returns_once_the_gpu_has_done_its_work() -> Result {
             let (gpu0, mut out) = (g.queue(&mut gpu0), g.memory(&mut out)?);
             gpu0.call(g, out.part_mut(..), |mut out| waits(module, flag.ptr(), &mut out, LOOKS));
             for run in 0..5 {
-                out.host_mut(g)[0] = 0;
+                out.host_mut(g)?[0] = 0;
                 g.run()?;
-                assert_eq!(out.host(g), [NOT_SEEN], "run {run}");
+                assert_eq!(out.host(g)?, [NOT_SEEN], "run {run}");
             }
             Ok(())
         })?;
@@ -360,7 +365,7 @@ fn a_launch_that_is_refused_is_an_error_of_its_call() -> Result {
         });
         let e = g.run().err().ok_or("run gave Ok")?.to_string();
         assert!(e.starts_with(&format!("the call at {}:{line}:14: cuLaunchKernel: ", file!())), "{e}");
-        blocks.host_mut(g)[0] = 1;
+        blocks.host_mut(g)?[0] = 1;
         g.run()?;
         Ok(())
     })?;

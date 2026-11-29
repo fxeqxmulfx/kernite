@@ -321,7 +321,7 @@
 //! the place that it is made at:
 //!
 //! ```ignore
-//! calls! { g =>
+//! calls! { &mut g =>
 //!     cpu0: cpu::fill(&mut x[..half], 1);
 //!     cpu1: unsafe { cpu::bump(cpu1.grid(), &raw mut x[half..], n) };
 //!     gpu0: cuda.copy(&mut a, &x);
