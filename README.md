@@ -55,15 +55,17 @@ a part of its own: [kernite-cuda's README](crates/cuda) has one.
 
 ## Crates
 
-A crate of kernels adds `kernite-macros`, `kernite-cuda` or `kernite-cpu` where its kernels need them, and
-`kernite-graph` where it calls them as a graph. The rest are the layers behind `kernite-macros`, each depending only
-on those below it.
+A crate of kernels adds `kernite-macros`, `kernite-cuda` or `kernite-cpu` where its kernels need them, `kernite-graph`
+where it calls them as a graph, and `kernite-graph-engine` where it has a machine to itself. The rest are the layers
+behind `kernite-macros`, each depending only on those below it.
 
 - [`kernite-macros`](crates/macros): `#[kernite_macros::kernels]` on a module compiles each function that names an ABI.
 - [`kernite-cuda`](crates/cuda): the CUDA driver, opened when a GPU is asked for: memory on it, modules, launches.
 - [`kernite-cpu`](crates/cpu): the threads of a cooperative kernel's grid, and the memory of a module of x86 kernels.
 - [`kernite-graph`](crates/graph): a graph of calls of kernels, on CPUs and GPUs, each beside those it need not
   wait for.
+- [`kernite-graph-engine`](crates/graph-engine): a graph, with a place on each NUMA node of a machine, memory near it,
+  and a profile of its runs.
 - [`kernite`](crates/kernite): kernels compiled from text, `x86_str` and `ptx_str`, for tools and tests.
 - [`kernite-x86`](crates/x86): x86-64-v3: its instructions, the System V calling convention, Intel syntax.
 - [`kernite-ptx`](crates/ptx): PTX for NVIDIA GPUs: each instruction checked against the types its name gives.

@@ -1961,6 +1961,55 @@ take 5.1 by hand, and one of 100 takes 196, where they take 191. In a chain of l
 and calls at a CPU by turns, a call takes 1.8 microseconds, and in one of launches on two streams 2.3. To write a call
 takes 0.6.
 
+## A graph's engine
+
+A program that has a machine to itself, a model's engine say, has a place of its graph on each socket, with a thread on
+each core, and memory near each, as a core reads that of its own socket twice as fast as the other's.
+`kernite-graph-engine` finds the sockets, makes the places, takes the memory, and adds up what the calls take:
+
+```rust
+let mut e = Engine::on(nodes::<2>()?, SPIN)?;
+let mut x = e.near(|node| node.zeros::<f32>(1 << 20))?;
+let [cpu0, cpu1] = e.cpus;
+calls! { &mut e.graph =>
+    cpu0: scale(cpu0, &mut x[0][..]);
+    cpu1: scale(cpu1, &mut x[1][..]);
+}
+e.run()?;
+```
+
+`nodes::<2>()` is the machine as two nodes: its first two NUMA nodes, of those that have a CPU which the thread may run
+on, or, where it has one, that in two parts, with as many cores as each other or one more. It is an error where a part
+would have no core. A node has its number, its cores, each the CPUs of one, its hyperthreads, and the memory near them.
+Where the system does not say which CPUs are of which node, they are of node 0, and where it does not say which are of
+one core, each is a core. A program that wants fewer threads cuts the list of cores, `node.cores.truncate(8)`. One that
+has a GPU takes a CPU of a node's for the thread that runs the graph, which is busy asking the GPU whether work of it
+has ended: `node.spare()` is the other hyperthread of the last core, or that core, which the node then has no more.
+
+`Engine::on(nodes, spin)` has a graph, `e.graph`, and a place of it on each node, `e.cpus`, with a thread on the first
+CPU of each core, which waits spinning for `spin`. What else the graph has joins it as it joins any: memory, and a GPU,
+`e.graph.queue(Gpu::new(&cuda))`.
+
+`node.zeros::<f32>(n)`, `node.filled(n, value)` and `node.copied(&from)` take memory on a node, of elements of any type
+that is `Copy`, and of numbers where they are zero. Each page of it is on the node, whichever thread writes it first,
+and is one of 2 MiB, where the system has nodes and such pages. What is taken is a `Near`, a slice as a `Vec` is, and
+memory of a graph's, by `g.memory(near)`: `e.near(|node| ..)` is memory of the engine's graph that is taken so on each
+node. Two of them are a page apart or more, so that a CPU which reads one to its end fetches none of the next, and begin
+at offsets in a page that differ, so that a CPU takes no read of one for a read of what it has just written of another,
+which it tells first by the low 12 bits of their addresses.
+
+A program asks the system for 256 MiB of a node at a time, or for more where one needs more, and has it as it writes it,
+a page at a time. Memory of a node is of that node alone: where the node has no page left, the system ends the program.
+So asking for more than the node has left is an error, where the system says: `3221250048 bytes on node 1, which has
+1073741824 left`. A program that takes much, and writes it later, adds it up first, and holds it to what
+`node.available()` says that the node can still give. The memory is the system's again once each `Near` of it is
+dropped, and the node is, or was given other memory since.
+
+`e.run()` runs the graph, and adds what its calls took to `e.profile`, if there is one: for each name of a call's, at
+each place, how many calls there were, how long the place waited to begin each, from the end of the one before, and how
+long they ran. Of calls at a GPU, which begin before those before them have ended, each runs from then on. Displayed, a
+profile is a table of milliseconds a run, the names first whose calls took a place the longest.
+
 ## Examples
 
 [`examples/my-app`](examples/my-app/src/main.rs) uses kernite as a crate outside it would: for the CPU `sum8`, a safe
@@ -2031,6 +2080,7 @@ Each crate depends only on the layers inside it. `crates/kernite/tests/architect
 | runtime | `kernite-cuda` | the CUDA driver: the GPUs, memory on each and how much of it is free, memory the host reaches too, even while kernels run, modules, launches and what a safe kernel's launch must hold, streams that launches, copies and zeroings go to, events that order and time them, graphs that record the work of a stream to launch it again, copies between GPUs; `f16` and `bf16`; depends on no other crate |
 | runtime | `kernite-cpu` | the threads of a cooperative x86 kernel's grid, the CPUs they run on and the parts of slices they have, and the memory of a module of x86 kernels; depends on no other crate |
 | runtime | `kernite-graph` | a graph of calls: which waits for which, by the memory each reads and writes; the places they are made at, CPUs and a GPU's streams, and the `Queue` port of another device's; depends on `kernite-cuda` and `kernite-cpu` |
+| runtime | `kernite-graph-engine` | a machine's NUMA nodes: their cores, a graph's places on them, memory near each; and what the graph's runs take; depends on `kernite-graph`, `kernite-cuda` and `kernite-cpu` |
 
 ## Guarantees
 

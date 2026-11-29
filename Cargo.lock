@@ -49,6 +49,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "kernite-graph-engine"
+version = "0.8.0"
+dependencies = [
+ "kernite-cpu",
+ "kernite-cuda",
+ "kernite-graph",
+]
+
+[[package]]
 name = "kernite-lang"
 version = "0.8.0"
 
@@ -117,6 +126,7 @@ dependencies = [
  "kernite-cpu",
  "kernite-cuda",
  "kernite-graph",
+ "kernite-graph-engine",
  "kernite-lang",
  "kernite-macros",
  "kernite-ptx",

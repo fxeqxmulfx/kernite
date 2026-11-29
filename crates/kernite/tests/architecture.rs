@@ -26,6 +26,7 @@ const RULE: &[(&str, &[&str])] = &[
     ("kernite-cuda", &[]),
     ("kernite-cpu", &[]),
     ("kernite-graph", &["kernite-cuda", "kernite-cpu"]),
+    ("kernite-graph-engine", &["kernite-cuda", "kernite-cpu", "kernite-graph"]),
 ];
 
 /// The name of the package of the manifest at `path`.
