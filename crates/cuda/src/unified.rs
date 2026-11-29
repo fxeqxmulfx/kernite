@@ -702,6 +702,14 @@ impl<T: Plain> Unified<'static, T> {
 impl<T: Plain> sealed::Sealed for Unified<'static, T> {}
 
 impl<T: Plain> Memory<T> for Unified<'static, T> {
+    fn ptr(&self) -> Ptr<T> {
+        Unified::ptr(self)
+    }
+
+    fn is_on(&self, cuda: &Cuda) -> bool {
+        self.driver.is(&cuda.driver)
+    }
+
     fn lend(&self, module: &super::Module) -> Result<(Ptr<T>, usize), Error> {
         module.reaches(&self.driver)?;
         Ok((self.ptr(), self.len))

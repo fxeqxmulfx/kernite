@@ -3,7 +3,7 @@
 use std::ffi::{c_char, c_int, c_void};
 use std::mem::transmute;
 
-use kernite_cuda::{Buffer, Cuda, Grid, Module, arg, bf16, f16};
+use kernite_cuda::{Buffer, Cuda, Grid, Memory, Module, arg, bf16, f16};
 
 type Result<T = (), E = Box<dyn std::error::Error + Send + Sync>> = std::result::Result<T, E>;
 
@@ -1345,6 +1345,37 @@ fn a_cuda_of_each_gpu_on_one_thread_sends_each_call_to_its_own_gpu() -> Result {
     assert_eq!(xs_b.read()?, vec![42.0; 1000]);
     drop(a);
     b.sync()?;
+    Ok(())
+}
+
+/// A clone of a `Cuda` is the same GPU, which it keeps after the first is dropped. Two are equal where they are of one
+/// GPU, and memory, a part of it too, says of each whether it is on its GPU, and where it is.
+#[test]
+fn a_clone_is_the_same_gpu_two_of_one_gpu_are_equal_and_memory_says_whether_it_is_on_it() -> Result {
+    /// Of which of `cudas` the memory says that it is on their GPU.
+    fn on(memory: &impl Memory<f32>, cudas: &[&Cuda]) -> Vec<bool> {
+        cudas.iter().map(|cuda| memory.is_on(cuda)).collect()
+    }
+    /// Where the memory says it is.
+    fn at(memory: &impl Memory<f32>) -> u64 {
+        memory.ptr().addr()
+    }
+    let Some(gpus) = two_gpus()? else { return Ok(()) };
+    let (a, again, b) = (Cuda::on(gpus[0])?, Cuda::on(gpus[0])?, Cuda::on(gpus[1])?);
+    let clone = a.clone();
+    let one = gpus[0] == gpus[1];
+    assert!(a == clone && a == again && (a == b) == one && (b == clone) == one, "GPUs {gpus:?}");
+    let (xs, ys) = (a.upload(&[1.0f32; 1000])?, a.pinned::<f32>(1000)?);
+    let (part, other) = (xs.part(3..).ok_or("part gave None")?, ys.part(5..).ok_or("part gave None")?);
+    let cudas = [&a, &clone, &again, &b];
+    let want = [true, true, true, one];
+    assert_eq!([on(&xs, &cudas), on(&ys, &cudas), on(&part, &cudas), on(&other, &cudas)], [want; 4], "GPUs {gpus:?}");
+    let want = [xs.ptr().addr(), ys.ptr().addr(), xs.ptr().addr() + 3 * 4, ys.ptr().addr() + 5 * 4];
+    assert_eq!([at(&xs), at(&ys), at(&part), at(&other)], want);
+    drop((a, again));
+    let module = Module::load(&clone, PTX, &["add_one"], &[])?;
+    add_one(&module, &xs)?;
+    assert_eq!(xs.read()?, [2.0; 1000], "the first dropped");
     Ok(())
 }
 

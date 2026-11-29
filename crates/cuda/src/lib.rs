@@ -447,10 +447,15 @@ impl Driver {
         Ok(&self.api)
     }
 
+    /// Whether `other` is this GPU.
+    fn is(&self, other: &Driver) -> bool {
+        self.context == other.context
+    }
+
     /// `Ok` if `other` is this GPU. A launch, a copy and the time between two events are each of one GPU, so what is of
     /// another is refused: the error is of `call`, and `message` says what is of another GPU than the call is made on.
     fn require_same_gpu(&self, other: &Driver, call: &'static str, message: &str) -> Result<(), Error> {
-        if self.context != other.context {
+        if !self.is(other) {
             return Err(Error::new(call, message.to_string()));
         }
         Ok(())
@@ -643,7 +648,8 @@ impl Drop for Driver {
 }
 
 /// One GPU, through its primary context, which a call makes current on its thread if the call
-/// before it went to another GPU.
+/// before it went to another GPU. A clone is the same GPU, and two that are of one GPU are equal.
+#[derive(Clone)]
 pub struct Cuda {
     driver: Rc<Driver>,
     name: String,
@@ -652,6 +658,14 @@ pub struct Cuda {
     multiprocessors: u32,
     cooperative: bool,
 }
+
+impl PartialEq for Cuda {
+    fn eq(&self, other: &Cuda) -> bool {
+        self.driver.is(&other.driver)
+    }
+}
+
+impl Eq for Cuda {}
 
 impl Cuda {
     /// How many GPUs the driver shows the program, through the driver opened now: all of the

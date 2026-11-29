@@ -77,6 +77,8 @@ fn load(cuda: &Cuda) -> Result<Module> {
 fn twice(module: &Module, from: &impl Memory<u32>, to: &mut impl MemoryMut<u32>) -> Result {
     let ((at_from, len), (at_to, room)) = (from.lend(module)?, to.lend(module)?);
     assert_eq!(len, room, "the two memories differ in length");
+    let addrs = [from.ptr(), to.ptr(), at_from, at_to].map(|at| at.addr());
+    assert_eq!(addrs[..2], addrs[2..], "the addresses that a kernel is given by hand, and that a launcher is lent");
     let n = u32::try_from(len)?;
     // SAFETY: `twice` is given the addresses of two memories of this GPU's, that the test holds, of `n` elements each,
     // and writes the first `n` words of the second alone.
