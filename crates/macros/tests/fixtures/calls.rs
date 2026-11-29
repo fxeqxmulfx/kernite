@@ -139,6 +139,14 @@ mod tests {
         x.iter_mut().for_each(|x| *x += by);
     }
 
+    type One<'x> = &'x [u32];
+
+    /// The number of these digits, each the first of its slice's.
+    #[allow(clippy::too_many_arguments, reason = "they are more parts than a tuple of them has")]
+    fn digits(a: One, b: One, c: One, d: One, e: One, f: One, g: One, h: One, i: One, j: One, k: One, l: One) -> u64 {
+        [a, b, c, d, e, f, g, h, i, j, k, l].iter().fold(0, |n, digit| n * 10 + u64::from(digit[0]))
+    }
+
     /// What tells a call from another: an error, once.
     fn fails_once(x: &mut [u32], calls: &AtomicUsize) -> Result<(), &'static str> {
         x[0] += 1;
@@ -166,6 +174,27 @@ mod tests {
             Ok(g.run()?)
         })?;
         assert_eq!((y, sums), ([[3; 5], [7; 5]].concat(), [15, 35, 40]));
+        Ok(())
+    }
+
+    /// A call has any number of parts, of memory that it reads and writes: 13, where its result goes to one, and 12,
+    /// the most that a tuple has.
+    #[test]
+    fn a_call_has_any_number_of_parts() -> Result {
+        const THREE: One = &[3];
+        let [mut cpu0, _] = places()?;
+        let (mut x, mut n) = ([9u32, 8, 7, 6, 5, 4, 3, 2, 1, 2, 3, 4], [0; 2]);
+        graph(|g| {
+            let (cpu0, x, mut n) = (g.cpu(&mut cpu0), g.memory(&mut x[..])?, g.memory(&mut n[..])?);
+            calls! { g =>
+                cpu0: n[0] = digits(&x, &x[1..], &x[2..], &x[3..], &x[4..], &x[5..], &x[6..], &x[7..], &x[8..], &x[9..],
+                    &x[10..], &x[11..]);
+                cpu0: n[1] = digits(&x, &x[1..], &x[2..], &x[3..], &x[4..], &x[5..], &x[6..], &x[7..], &x[8..], &x[9..],
+                    &x[10..], THREE);
+            }
+            g.run()
+        })?;
+        assert_eq!(n, [987_654_321_234, 987_654_321_233]);
         Ok(())
     }
 

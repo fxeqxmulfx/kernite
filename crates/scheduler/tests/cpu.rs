@@ -382,6 +382,21 @@ fn a_part_that_the_memory_does_not_have_is_an_error_of_the_call() -> Result {
     Ok(())
 }
 
+/// Of more than 12 parts, a call is given a tuple of tuples.
+#[test]
+fn a_call_is_given_the_parts_of_a_tuple_of_tuples() -> Result {
+    let [mut cpu0, _] = places()?;
+    let (mut x, mut y) = ([1, 2, 3, 4], [0; 2]);
+    graph(|g| {
+        let cpu0 = g.cpu(&mut cpu0);
+        let (x, mut y) = (g.memory(&mut x[..])?, g.memory(&mut y[..])?);
+        cpu0.call(g, ((x.part(..1), x.part(1..)), y.part_mut(1..)), |((a, b), y)| y[0] = a.len() + b.len() * 10);
+        g.run()
+    })?;
+    assert_eq!(y, [0, 31]);
+    Ok(())
+}
+
 #[test]
 fn a_call_reads_several_parts_of_one_memory_and_writes_another() -> Result {
     let [mut cpu0, _] = places()?;

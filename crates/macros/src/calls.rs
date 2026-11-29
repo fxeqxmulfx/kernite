@@ -8,6 +8,9 @@ use crate::rust::{depends_on, error, is_ident, is_punct, needs_dependency, place
 /// The crate that the graphs are of, and what each part that a call is given is of.
 const SCHEDULER: &str = "kernite-scheduler";
 
+/// How many parts a tuple has, at most, that a call is given: of more, it is given a tuple of tuples.
+const PARTS: usize = 12;
+
 const CALLS: &str = "`calls!` is given a graph and calls of it, as `g => cpu0: kernel(&x, n);`";
 const CALL: &str = "a call of a graph is a place, a colon and the call, as `cpu0: kernel(&x, n)`";
 const RESULT: &str = "what a call returns goes to an element of memory, as in `cpu0: sums[0] = kernel(&x, n)`";
@@ -75,14 +78,13 @@ fn written<'t>(
 
     // What is worked out when the call is written; the parts that it reads and writes, and the names that the closure
     // gives them; and what the call is given.
-    let (mut values, mut parts, mut names, mut given) =
-        <(TokenStream, TokenStream, TokenStream, TokenStream)>::default();
+    let (mut values, mut parts, mut names, mut given) = (TokenStream::new(), vec![], vec![], TokenStream::new());
     if let Some((memory, at)) = result {
         values.extend(placed("let __kernite_at: ::core::primitive::usize =", at.span()));
         values.extend(at.stream());
         values.extend(placed(";", at.span()));
-        parts.extend(part(memory, "part_mut", placed("__kernite_at..=__kernite_at", at.span()), at.span()));
-        names.extend(placed("__kernite_to,", at.span()));
+        parts.push(part(memory, "part_mut", placed("__kernite_at..=__kernite_at", at.span()), at.span()));
+        names.push(placed("__kernite_to,", at.span()));
     }
     let list: Vec<TokenTree> = args.stream().into_iter().collect();
     for (i, arg) in split(&list).enumerate() {
@@ -95,8 +97,8 @@ fn written<'t>(
                     }
                     _ => (memory, placed("..", at), span_of(memory.last())),
                 };
-                parts.extend(part(memory, method, range, end));
-                names.extend(placed(&format!("mut {name},"), at));
+                parts.push(part(memory, method, range, end));
+                names.push(placed(&format!("mut {name},"), at));
                 given.extend(placed(&format!("::kernite_scheduler::Arg::{lend}(&mut {name}),"), at));
             }
             None => {
@@ -134,13 +136,8 @@ fn written<'t>(
     }
     let at = span_of(callee.first());
     let mut call: TokenStream = graph.iter().cloned().collect();
-    call.extend([punct(',', at), group(Delimiter::Parenthesis, parts, end), punct(',', at)]);
-    call.extend([
-        Ident::new("move", at).into(),
-        punct('|', at),
-        group(Delimiter::Parenthesis, names, end),
-        punct('|', at),
-    ]);
+    call.extend([punct(',', at), tuple(parts, end), punct(',', at)]);
+    call.extend([Ident::new("move", at).into(), punct('|', at), tuple(names, end), punct('|', at)]);
     call.extend(made);
     let mut out = values;
     out.extend(place.iter().cloned());
@@ -157,6 +154,16 @@ fn method(callee: &[TokenTree]) -> Option<(&[TokenTree], &[TokenTree])> {
         [_, TokenTree::Ident(_), colon, ..] if is_punct(colon, ':') => Some((receiver, method)),
         _ => None,
     }
+}
+
+/// The tuple of `items`, each with a comma after it; a tuple of tuples of them, where they are more than [`PARTS`].
+fn tuple(items: Vec<TokenStream>, end: Span) -> TokenTree {
+    let some = |items: &[TokenStream]| group(Delimiter::Parenthesis, items.iter().cloned().collect(), end);
+    if items.len() <= PARTS {
+        return some(&items);
+    }
+    let tuples = items.chunks(PARTS).flat_map(|items| [some(items), punct(',', end)]).collect();
+    group(Delimiter::Parenthesis, tuples, end)
 }
 
 /// The part of `memory` that its `method` gives for `range`, which ends at `end`.

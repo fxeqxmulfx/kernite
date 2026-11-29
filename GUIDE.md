@@ -1895,8 +1895,9 @@ graph, the places and the memory are any expressions. Rust checks a call as it c
 is lent one memory twice and writes it, `cpu0: copy(&x[..10], &mut x[10..])`, and says what is wrong at the tokens that
 are. A part that ends past the end of its memory, or before it starts, is an error of the call when it is made: `a part
 from element 500 up to 1001 of memory of 1000 elements`. A call that does more than call one function is written by
-hand, as `calls!` writes it: `cpu0.call(g, (x.part(..), y.part_mut(..)), |(x, y)| ..)`. A crate that uses `calls!` needs
-a dependency named `kernite-scheduler`, not renamed in `Cargo.toml`. kernite says so at each `calls!` when it has none.
+hand, as `calls!` writes it: `cpu0.call(g, (x.part(..), y.part_mut(..)), |(x, y)| ..)`, with a tuple of tuples where it
+has more than 12 parts. A crate that uses `calls!` needs a dependency named `kernite-scheduler`, not renamed in
+`Cargo.toml`. kernite says so at each `calls!` when it has none.
 
 `g.run()` makes the calls written so far, and returns once the last has ended. A graph is run as often as it is asked:
 each run begins with the first call, and finds what the run before it left, and what the host wrote between the two. A

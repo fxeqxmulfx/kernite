@@ -297,9 +297,9 @@ pub struct Write<'x, 'g, M: Memory + ?Sized> {
     to: usize,
 }
 
-/// What a call at a place `P` of the graph `'g` reads and writes: a part of memory, or a tuple of parts. The call's
-/// closure is given each part as the place reaches it, a tuple of them for a tuple: `&[T]` and `&mut [T]` at a [`Cpu`],
-/// and a [`Part`](kernite_cuda::Part) of a buffer at a [`Gpu`](crate::Gpu).
+/// What a call at a place `P` of the graph `'g` reads and writes: a part of memory, or a tuple of parts, of 12 at most,
+/// or a tuple of tuples of them. The call's closure is given each part as the place reaches it, a tuple of them for a
+/// tuple: `&[T]` and `&mut [T]` at a [`Cpu`], and a [`Part`](kernite_cuda::Part) of a buffer at a [`Gpu`](crate::Gpu).
 pub trait Access<'g, P: ?Sized>: Sealed {
     /// What the call's closure is given.
     type Given<'a>;
