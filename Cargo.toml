@@ -29,7 +29,7 @@ kernite = { path = "crates/kernite", version = "0.8.0" }
 kernite-macros = { path = "crates/macros", version = "0.8.0" }
 kernite-cuda = { path = "crates/cuda", version = "0.8.0" }
 kernite-cpu = { path = "crates/cpu", version = "0.8.0" }
-kernite-scheduler = { path = "crates/scheduler", version = "0.8.0" }
+kernite-graph = { path = "crates/graph", version = "0.8.0" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

@@ -13,7 +13,7 @@ use std::sync::atomic::Ordering;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use kernite_cuda::{Buffer, Cuda, Grid, Memory, MemoryMut, Module, Ptr, arg};
-use kernite_scheduler::{Cpu, Error, Gpu, graph};
+use kernite_graph::{Cpu, Error, Gpu, graph};
 
 type Result<T = (), E = Box<dyn std::error::Error + Send + Sync>> = std::result::Result<T, E>;
 

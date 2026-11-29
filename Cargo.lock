@@ -41,6 +41,14 @@ name = "kernite-cuda"
 version = "0.8.0"
 
 [[package]]
+name = "kernite-graph"
+version = "0.8.0"
+dependencies = [
+ "kernite-cpu",
+ "kernite-cuda",
+]
+
+[[package]]
 name = "kernite-lang"
 version = "0.8.0"
 
@@ -59,14 +67,6 @@ dependencies = [
  "kernite-compile",
  "kernite-core",
  "kernite-lang",
-]
-
-[[package]]
-name = "kernite-scheduler"
-version = "0.8.0"
-dependencies = [
- "kernite-cpu",
- "kernite-cuda",
 ]
 
 [[package]]
@@ -102,8 +102,8 @@ version = "0.8.0"
 dependencies = [
  "kernite-cpu",
  "kernite-cuda",
+ "kernite-graph",
  "kernite-macros",
- "kernite-scheduler",
 ]
 
 [[package]]
@@ -116,9 +116,9 @@ dependencies = [
  "kernite-core",
  "kernite-cpu",
  "kernite-cuda",
+ "kernite-graph",
  "kernite-lang",
  "kernite-macros",
  "kernite-ptx",
- "kernite-scheduler",
  "kernite-x86",
 ]

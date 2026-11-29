@@ -1,5 +1,5 @@
 [package]
-name = "kernite-scheduler"
+name = "kernite-graph"
 description = "Calls of kernels as a graph: each at a place, a CPU's threads or a GPU's queue, waiting for the calls before it that it shares memory with, and for no other"
 version.workspace = true
 edition.workspace = true

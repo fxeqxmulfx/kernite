@@ -7330,7 +7330,7 @@ fn what_calls_refuses_and_what_rust_does_of_its_calls_is_said_where_it_is() -> R
         ("33:19", result),
         ("34:19", result),
     ];
-    let no_memory = "`Vec<f32>` is no memory of a graph's: the trait `kernite_scheduler::Memory` is not implemented for \
+    let no_memory = "`Vec<f32>` is no memory of a graph's: the trait `kernite_graph::Memory` is not implemented for \
                      `Vec<f32>`";
     let rusts = [
         ("43:40", "E0277", no_memory),
@@ -7430,19 +7430,19 @@ fn rust_refuses_what_calls_may_not_borrow_where_it_is() -> Result {
     refuses("calls_borrowed", &lines.iter().map(String::as_str).collect::<Vec<_>>())
 }
 
-/// A crate that does not depend on `kernite-scheduler`, or that renames it, is told at each `calls!`, by kernite and
-/// not by Rust, which would say that `kernite_scheduler` is not found, at the macro.
+/// A crate that does not depend on `kernite-graph`, or that renames it, is told at each `calls!`, by kernite and
+/// not by Rust, which would say that `kernite_graph` is not found, at the macro.
 #[test]
-fn a_crate_without_kernite_scheduler_is_told_at_each_calls() -> Result {
-    let renamed = ("kernite-scheduler = {", "scheduler = { package = \"kernite-scheduler\",");
-    for edit in [("kernite-scheduler =", "# kernite-scheduler ="), renamed] {
-        let (built, said) = cargo_in(&["build"], &edited("no_scheduler", &[edit])?)?;
-        assert!(!built, "fixtures/no_scheduler.rs built");
-        let needs = "`calls!` needs a dependency named `kernite-scheduler`, which this crate does not have";
+fn a_crate_without_kernite_graph_is_told_at_each_calls() -> Result {
+    let renamed = ("kernite-graph = {", "graph = { package = \"kernite-graph\",");
+    for edit in [("kernite-graph =", "# kernite-graph ="), renamed] {
+        let (built, said) = cargo_in(&["build"], &edited("no_graph", &[edit])?)?;
+        assert!(!built, "fixtures/no_graph.rs built");
+        let needs = "`calls!` needs a dependency named `kernite-graph`, which this crate does not have";
         let lines = [
             format!("src/lib.rs:7:5: error: {needs}"),
             format!("src/lib.rs:8:5: error: {needs}"),
-            "error: could not compile `no_scheduler` (lib) due to 2 previous errors".to_string(),
+            "error: could not compile `no_graph` (lib) due to 2 previous errors".to_string(),
         ];
         assert_eq!(said, lines);
     }

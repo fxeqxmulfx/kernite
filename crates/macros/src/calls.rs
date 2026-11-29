@@ -6,7 +6,7 @@ use proc_macro::{Delimiter, Group, Ident, Punct, Spacing, Span, TokenStream, Tok
 use crate::rust::{depends_on, error, is_ident, is_punct, needs_dependency, placed, span_of};
 
 /// The crate that the graphs are of, and what each part that a call is given is of.
-const SCHEDULER: &str = "kernite-scheduler";
+const GRAPH: &str = "kernite-graph";
 
 /// How many parts a tuple has, at most, that a call is given: of more, it is given a tuple of tuples.
 const PARTS: usize = 12;
@@ -18,8 +18,8 @@ const RESULT: &str = "what a call returns goes to an element of memory, as in `c
 /// What `calls!` writes of `input`, `g => cpu0: fill(&mut x, 1.0); ..`: a block that writes each call to the graph. One
 /// that is not written as a call is an error where it is, and the others are written.
 pub(crate) fn calls(input: TokenStream) -> TokenStream {
-    if !depends_on(SCHEDULER) {
-        return error(Span::call_site(), &needs_dependency("`calls!`", SCHEDULER));
+    if !depends_on(GRAPH) {
+        return error(Span::call_site(), &needs_dependency("`calls!`", GRAPH));
     }
     let tokens: Vec<TokenTree> = input.into_iter().collect();
     let calls = match around(&tokens, |t| is_punct(t, '=')) {
@@ -99,7 +99,7 @@ fn written<'t>(
                 };
                 parts.push(part(memory, method, range, end));
                 names.push(placed(&format!("mut {name},"), at));
-                given.extend(placed(&format!("::kernite_scheduler::Arg::{lend}(&mut {name}),"), at));
+                given.extend(placed(&format!("::kernite_graph::Arg::{lend}(&mut {name}),"), at));
             }
             None => {
                 values.extend(placed(&format!("let {name} ="), at));
@@ -114,7 +114,7 @@ fn written<'t>(
         None => callee.iter().cloned().collect(),
         Some((receiver, method)) => {
             let at = span_of(receiver.last());
-            let mut borrowed = placed("use ::kernite_scheduler::Receiver as _;", at);
+            let mut borrowed = placed("use ::kernite_graph::Receiver as _;", at);
             borrowed.extend(receiver.iter().cloned());
             borrowed.extend(placed(".__kernite_borrowed()", at));
             values.extend(placed("let __kernite_of =", at));

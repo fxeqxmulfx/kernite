@@ -36,7 +36,7 @@
 //! [`CpuPlace::call`] or [`QueuePlace::call`], which is given the parts and a closure:
 //!
 //! ```
-//! use kernite_scheduler::{Cpu, graph};
+//! use kernite_graph::{Cpu, graph};
 //!
 //! let cpus = kernite_cpu::cpus()?;
 //! let (mut cpu0, mut cpu1) = (Cpu::on(&cpus[..1])?, Cpu::on(&cpus[cpus.len() - 1..])?);

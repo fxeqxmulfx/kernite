@@ -42,7 +42,7 @@ pub trait Memory: Sealed {
 /// [`Mem::host`](crate::Mem::host). A buffer is none:
 ///
 /// ```compile_fail,E0277
-/// # use kernite_scheduler::{Cpu, Error, graph};
+/// # use kernite_graph::{Cpu, Error, graph};
 /// # fn f(mut cpu0: Cpu, mut a: kernite_cuda::Buffer<f32>) -> Result<(), Error> {
 /// graph(|g| {
 ///     let (cpu0, a) = (g.cpu(&mut cpu0), g.memory(&mut a)?);
@@ -252,7 +252,7 @@ impl<'g, M: Memory + ?Sized> Mem<'g, M> {
     /// function that is given a slice so:
     ///
     /// ```compile_fail,E0502
-    /// # use kernite_scheduler::{Cpu, Error, graph};
+    /// # use kernite_graph::{Cpu, Error, graph};
     /// # fn f(mut cpu0: Cpu, mut x: Vec<f32>) -> Result<(), Error> {
     /// graph(|g| {
     ///     let (cpu0, mut x) = (g.cpu(&mut cpu0), g.memory(&mut x[..])?);

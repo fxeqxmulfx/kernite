@@ -9,7 +9,7 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
 
     use kernite_macros::calls;
-    use kernite_scheduler::{Cpu, CpuPlace, Error, Gpu, Graph, Mem, graph};
+    use kernite_graph::{Cpu, CpuPlace, Error, Gpu, Graph, Mem, graph};
 
     type Result<T = (), E = Box<dyn std::error::Error + Send + Sync>> = std::result::Result<T, E>;
 
@@ -446,7 +446,7 @@ pub mod safe {
     #![forbid(unsafe_code)]
 
     use kernite_macros::calls;
-    use kernite_scheduler::{Cpu, Error, graph};
+    use kernite_graph::{Cpu, Error, graph};
 
     fn twice(x: &mut [f32]) {
         x.iter_mut().for_each(|x| *x *= 2.0);

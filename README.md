@@ -56,13 +56,13 @@ a part of its own: [kernite-cuda's README](crates/cuda) has one.
 ## Crates
 
 A crate of kernels adds `kernite-macros`, `kernite-cuda` or `kernite-cpu` where its kernels need them, and
-`kernite-scheduler` where it calls them as a graph. The rest are the layers behind `kernite-macros`, each depending only
+`kernite-graph` where it calls them as a graph. The rest are the layers behind `kernite-macros`, each depending only
 on those below it.
 
 - [`kernite-macros`](crates/macros): `#[kernite_macros::kernels]` on a module compiles each function that names an ABI.
 - [`kernite-cuda`](crates/cuda): the CUDA driver, opened when a GPU is asked for: memory on it, modules, launches.
 - [`kernite-cpu`](crates/cpu): the threads of a cooperative kernel's grid, and the memory of a module of x86 kernels.
-- [`kernite-scheduler`](crates/scheduler): a graph of calls of kernels, on CPUs and GPUs, each beside those it need not
+- [`kernite-graph`](crates/graph): a graph of calls of kernels, on CPUs and GPUs, each beside those it need not
   wait for.
 - [`kernite`](crates/kernite): kernels compiled from text, `x86_str` and `ptx_str`, for tools and tests.
 - [`kernite-x86`](crates/x86): x86-64-v3: its instructions, the System V calling convention, Intel syntax.

@@ -3,7 +3,7 @@
 use std::rc::Rc;
 
 use kernite_macros::calls;
-use kernite_scheduler::{Cpu, CpuPlace, Error, graph};
+use kernite_graph::{Cpu, CpuPlace, Error, graph};
 
 fn one(_: &[f32]) {}
 

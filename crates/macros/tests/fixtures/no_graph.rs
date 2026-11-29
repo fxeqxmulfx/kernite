@@ -1,4 +1,4 @@
-//! A crate that does not depend on `kernite-scheduler`, or that renames it: each `calls!` is said, and nothing else.
+//! A crate that does not depend on `kernite-graph`, or that renames it: each `calls!` is said, and nothing else.
 
 use kernite_macros::calls;
 

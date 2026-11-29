@@ -37,7 +37,7 @@ pub struct Graph<'g, 'env: 'g, Q: Queue = Gpu> {
 /// its calls are written, and it is run, as often as `write` likes.
 ///
 /// ```
-/// use kernite_scheduler::{Cpu, graph};
+/// use kernite_graph::{Cpu, graph};
 ///
 /// let mut cpu0 = Cpu::on(&kernite_cpu::cpus()?[..1])?;
 /// let mut x = vec![1; 100];
@@ -48,7 +48,7 @@ pub struct Graph<'g, 'env: 'g, Q: Queue = Gpu> {
 ///     for _ in 0..3 {
 ///         g.run()?;
 ///     }
-///     Ok::<i32, kernite_scheduler::Error>(x.host(g).iter().sum())
+///     Ok::<i32, kernite_graph::Error>(x.host(g).iter().sum())
 /// })?;
 /// assert_eq!(sum, 800);
 /// # Ok::<(), Box<dyn std::error::Error>>(())
@@ -57,7 +57,7 @@ pub struct Graph<'g, 'env: 'g, Q: Queue = Gpu> {
 /// A place and memory are of their graph alone. rustc refuses one out of `write`, and one of another graph:
 ///
 /// ```compile_fail,E0521
-/// # use kernite_scheduler::{Cpu, graph};
+/// # use kernite_graph::{Cpu, graph};
 /// # fn f(mut cpu0: Cpu) {
 /// let mut kept = None;
 /// graph(|g| kept = Some(g.cpu(&mut cpu0)));
@@ -65,7 +65,7 @@ pub struct Graph<'g, 'env: 'g, Q: Queue = Gpu> {
 /// ```
 ///
 /// ```compile_fail,E0521
-/// # use kernite_scheduler::{Cpu, Error, graph};
+/// # use kernite_graph::{Cpu, Error, graph};
 /// # fn f(mut cpu0: Cpu, mut x: Vec<f32>) -> Result<(), Error> {
 /// graph(|g| {
 ///     let x = g.memory(&mut x[..])?;
@@ -111,7 +111,7 @@ impl<'g, 'env, Q: Queue> Graph<'g, 'env, Q> {
     /// rustc keeps the host from it until the graph ends:
     ///
     /// ```compile_fail,E0506
-    /// # use kernite_scheduler::{Error, graph};
+    /// # use kernite_graph::{Error, graph};
     /// let mut x = [0.0; 4];
     /// graph(|g| {
     ///     let a = g.memory(&mut x[..])?;
@@ -151,7 +151,7 @@ impl<'g, 'env, Q: Queue> Graph<'g, 'env, Q> {
     /// So a program sees what takes its time, and which calls the others wait for:
     ///
     /// ```
-    /// use kernite_scheduler::{Cpu, graph};
+    /// use kernite_graph::{Cpu, graph};
     ///
     /// let mut cpu0 = Cpu::on(&kernite_cpu::cpus()?[..1])?;
     /// let mut x = vec![1; 100];
@@ -163,7 +163,7 @@ impl<'g, 'env, Q: Queue> Graph<'g, 'env, Q> {
     ///     for timing in g.run_timed()? {
     ///         println!("{}: {:?} after {:?}", timing.at, timing.ended - timing.began, timing.began);
     ///     }
-    ///     Ok::<(), kernite_scheduler::Error>(())
+    ///     Ok::<(), kernite_graph::Error>(())
     /// })?;
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
@@ -264,7 +264,7 @@ impl<'g, 'env> CpuPlace<'g, 'env> {
     /// ```
     /// use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
     ///
-    /// use kernite_scheduler::{Cpu, graph};
+    /// use kernite_graph::{Cpu, graph};
     ///
     /// /// How many threads have run the kernel.
     /// static RAN: AtomicUsize = AtomicUsize::new(0);
@@ -287,7 +287,7 @@ impl<'g, 'env> CpuPlace<'g, 'env> {
     /// calls have ended that it waits for, and gives `call` the parts of memory that `access` says.
     ///
     /// ```
-    /// use kernite_scheduler::{Cpu, graph};
+    /// use kernite_graph::{Cpu, graph};
     ///
     /// let mut cpu0 = Cpu::on(&kernite_cpu::cpus()?[..1])?;
     /// let (mut x, mut sum) = ([1.5; 8], [0.0]);
@@ -305,7 +305,7 @@ impl<'g, 'env> CpuPlace<'g, 'env> {
     /// The place's thread makes the call, so rustc refuses one that has what one thread alone may:
     ///
     /// ```compile_fail,E0277
-    /// # use kernite_scheduler::{Cpu, Error, graph};
+    /// # use kernite_graph::{Cpu, Error, graph};
     /// # fn f(mut cpu0: Cpu) -> Result<(), Error> {
     /// let count = std::cell::Cell::new(0);
     /// graph(|g| {

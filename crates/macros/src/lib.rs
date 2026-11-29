@@ -317,7 +317,7 @@
 //! a dependency named `kernite-cpu` for it, not renamed in `Cargo.toml`, and the error is at the
 //! kernel when it has none.
 //!
-//! `calls!` writes calls of kernels to a graph of `kernite-scheduler`'s, each as a call of a function is written, after
+//! `calls!` writes calls of kernels to a graph of `kernite-graph`'s, each as a call of a function is written, after
 //! the place that it is made at:
 //!
 //! ```ignore
@@ -335,7 +335,7 @@
 //! kernel that is an `unsafe fn`. Any other argument is a value, worked out when the call is written and copied for
 //! each run, so its type is `Copy`; and what a method is called on is borrowed when the call is written. A call returns
 //! nothing, or a `Result<(), E>`, or a value that goes to an element of memory, `sums[0] = ..`. The graph, the places
-//! and the memory are any expressions. A crate that uses `calls!` needs a dependency named `kernite-scheduler`, not
+//! and the memory are any expressions. A crate that uses `calls!` needs a dependency named `kernite-graph`, not
 //! renamed in `Cargo.toml`, and the error is at each `calls!` when it has none.
 //!
 //! A GPU kernel is named in PTX as C++ names a function in namespaces, those of the

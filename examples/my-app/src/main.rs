@@ -1038,8 +1038,8 @@ mod pascal {
 use std::sync::{Mutex, PoisonError};
 
 use kernite_cuda::{Cuda, Grid, f16};
+use kernite_graph::{Cpu, Gpu, graph};
 use kernite_macros::calls;
-use kernite_scheduler::{Cpu, Gpu, graph};
 
 /// What a function below gives, or why it did not run its kernel: what it was given did not fit, or the cpu or the
 /// GPU said so.

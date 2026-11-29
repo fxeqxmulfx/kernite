@@ -1,19 +1,19 @@
-# kernite-scheduler
+# kernite-graph
 
-kernite-scheduler calls kernels as a graph. Each call is made at a place, the threads of some CPUs or a stream of a GPU,
+kernite-graph calls kernels as a graph. Each call is made at a place, the threads of some CPUs or a stream of a GPU,
 and says what memory it reads and writes. It waits for the calls before it that write what it reaches, or reach what it
 writes, and for no other, so the rest run at once: kernels on two sockets and a GPU, and the copies between them. A
 crate of kernels adds it, beside `kernite-macros`, whose `calls!` writes a call of a graph as the call of a function is
 written.
 
 ```sh
-cargo add kernite-macros kernite-cuda kernite-cpu kernite-scheduler
+cargo add kernite-macros kernite-cuda kernite-cpu kernite-graph
 ```
 
 ```rust,no_run
 use kernite_cuda::{Cuda, Grid};
 use kernite_macros::calls;
-use kernite_scheduler::{Cpu, Gpu, graph};
+use kernite_graph::{Cpu, Gpu, graph};
 
 #[kernite_macros::kernels]
 mod cpu {
@@ -105,4 +105,4 @@ one of another place. rustc checks how a call borrows its memory, as it checks a
 
 The language, the targets and the guarantees are in
 [GUIDE.md](https://github.com/fxeqxmulfx/kernite/blob/master/GUIDE.md), and the API is in
-[the docs](https://docs.rs/kernite-scheduler).
+[the docs](https://docs.rs/kernite-graph).

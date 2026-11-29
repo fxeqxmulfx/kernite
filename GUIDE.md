@@ -1826,10 +1826,10 @@ What reaches shared, local or constant memory has no line either.
 ## A graph of calls
 
 A program of kernels on two sockets and a GPU has each wait for what it needs of the others, and for nothing else.
-`kernite-scheduler` has it say so as a graph of calls. Each call is made at a place, the threads of some CPUs or a
+`kernite-graph` has it say so as a graph of calls. Each call is made at a place, the threads of some CPUs or a
 stream of a GPU, and says what memory it reads and writes; which call waits for which follows. One graph has any
 kernels, and the copies between them. For `fill` and `sum`, which are x86 kernels, and `times`, a GPU's, of [its
-README](crates/scheduler/README.md):
+README](crates/graph/README.md):
 
 ```rust
 let (mut cpu0, mut cpu1, mut gpu0) = (Cpu::on(&[0, 1, 2, 3])?, Cpu::on(&[4, 5, 6, 7])?, Gpu::new(&cuda));
@@ -1897,7 +1897,7 @@ is lent one memory twice and writes it, `cpu0: copy(&x[..10], &mut x[10..])`, an
 are. A part that ends past the end of its memory, or before it starts, is an error of the call when it is made: `a part
 from element 500 up to 1001 of memory of 1000 elements`. A call that does more than call one function is written by
 hand, as `calls!` writes it: `cpu0.call(g, (x.part(..), y.part_mut(..)), |(x, y)| ..)`, with a tuple of tuples where it
-has more than 12 parts. A crate that uses `calls!` needs a dependency named `kernite-scheduler`, not renamed in
+has more than 12 parts. A crate that uses `calls!` needs a dependency named `kernite-graph`, not renamed in
 `Cargo.toml`. kernite says so at each `calls!` when it has none.
 
 `g.run()` makes the calls written so far, and returns once the last has ended. A graph is run as often as it is asked:
@@ -1988,7 +1988,7 @@ Each crate depends only on the layers inside it. `crates/kernite/tests/architect
 | delivery | `kernite-macros` | kernels as functions: `#[unsafe(naked)]`, and the safe functions that call them; launchers of a grid's threads, or launchers of PTX; the calls of a graph, as `calls!` writes them |
 | runtime | `kernite-cuda` | the CUDA driver: the GPUs, memory on each and how much of it is free, memory the host reaches too, even while kernels run, modules, launches and what a safe kernel's launch must hold, streams that launches, copies and zeroings go to, events that order and time them, graphs that record the work of a stream to launch it again, copies between GPUs; `f16` and `bf16`; depends on no other crate |
 | runtime | `kernite-cpu` | the threads of a cooperative x86 kernel's grid and the CPUs they run on, and the memory of a module of x86 kernels; depends on no other crate |
-| runtime | `kernite-scheduler` | a graph of calls: which waits for which, by the memory each reads and writes; the places they are made at, CPUs and a GPU's streams, and the `Queue` port of another device's; depends on `kernite-cuda` and `kernite-cpu` |
+| runtime | `kernite-graph` | a graph of calls: which waits for which, by the memory each reads and writes; the places they are made at, CPUs and a GPU's streams, and the `Queue` port of another device's; depends on `kernite-cuda` and `kernite-cpu` |
 
 ## Guarantees
 

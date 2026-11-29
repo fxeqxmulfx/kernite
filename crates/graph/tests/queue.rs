@@ -12,7 +12,7 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
-use kernite_scheduler::{AnyError, Cpu, Queue, Timing, graph_of};
+use kernite_graph::{AnyError, Cpu, Queue, Timing, graph_of};
 
 type Result<T = (), E = Box<dyn std::error::Error + Send + Sync>> = std::result::Result<T, E>;
 

@@ -10,7 +10,7 @@ use std::sync::{Mutex, PoisonError};
 use std::thread;
 use std::time::Duration;
 
-use kernite_scheduler::{Cpu, Error, Timing, graph};
+use kernite_graph::{Cpu, Error, Timing, graph};
 
 type Result<T = (), E = Box<dyn std::error::Error + Send + Sync>> = std::result::Result<T, E>;
 
