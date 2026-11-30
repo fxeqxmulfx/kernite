@@ -7,7 +7,7 @@ release gives it its version.
 
 ## Unreleased
 
-## 0.8.1 (2026-11-29)
+## 0.8.1 (2026-11-30)
 
 - kernite-graph, a new crate, calls kernels as a graph: in one graph the calls of kernels at CPUs and GPUs, and the
   copies between them, each of which waits for those that write what it reaches, or reach what it writes, and for
