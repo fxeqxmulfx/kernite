@@ -7,7 +7,7 @@ guarantees: read it before changing what kernite does.
 
 ## Goals
 
-Every change serves these eight.
+Every change serves these nine.
 
 1. **Zero cost.** A kernel runs as fast as the best code written by hand for it. kernite adds no
    check, copy or call at run time that the kernel does not ask for.
@@ -33,6 +33,12 @@ Every change serves these eight.
    thing takes or how much CPU it uses, and it never sleeps for something to happen. A test whose
    result depends on timing is a bad test: it is rewritten, not given more room. What a thing
    costs is measured by a probe run alone, not by a test.
+9. **Less public API, and more general.** The fewest public items that do the job, each as general
+   as it can be: types, functions, macros, attributes, and the words the language adds to a
+   target's. What a kernel or a program can write for itself, as fast and as safe, is an example
+   in GUIDE.md, and no item. An item that a more general one covers, as fast and as safe, goes,
+   and so does a second word for one thing. What a target's spec has is no API of kernite's: goal
+   3 takes all of it.
 
 ## Commands
 
