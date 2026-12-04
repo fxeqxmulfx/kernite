@@ -681,6 +681,21 @@ call or the frame needs the stack pointer at a multiple of 16, and `add rsp` tak
 keeps the caller's stack pointer in `rbp`: the kernel aligns the stack pointer with `and rsp`, and takes the frame down
 by `mov rsp, rbp`.
 
+A label that a jump after it goes back to is the top of a loop, and kernite writes `.p2align 5` before it, so that it is
+at a multiple of 32 bytes: the loop that kernite writes to touch a frame of many pages too. No other label has one. A
+kernel with a loop has `.p2align 6` as its first line, and so starts at a multiple of 64. rustc puts a naked function at
+a multiple of 4 alone, and this raises the alignment of its section: wherever the linker puts the kernel, each of its
+instructions is at the same place in a line of 64 bytes, and it runs as fast. A kernel that a call of its own makes jump
+to itself, as one that `ret` follows does, has its top at its start, and `.p2align 6` there. A loop's top is padded with
+no-ops that a kernel runs as it comes to the loop, and, for a loop inside another, once each turn of the outer one.
+
+A small loop that crosses a line of 64 bytes is read twice a turn: on a Ryzen 5 5600H a loop of 20 bytes takes twice as
+long there, which a top at a multiple of 32 holds off. A longer loop crosses lines wherever its top is, and its speed
+can still turn on where, by how the CPU deals its instructions out to its schedulers. On the same Ryzen, the loop of
+my-app's `count_bytes::<16>` that counts 16 bytes a turn takes 466 million cycles with its top at a multiple of 32, and
+365 million with it 59 bytes past a line, where `diffuse`'s loops, with theirs 60 bytes past, take 16 percent more than
+at a multiple of 32. No place is best for every loop, so kernite writes each top at a multiple of 32.
+
 When the variables alive together do not fit in the registers, kernite spills one to a slot of the frame. It stores it
 after an instruction that writes it only where a load of it follows before it is stored again, and loads it before an
 instruction that reads it only where no register holds it. It spills, of the variable left without a register and those

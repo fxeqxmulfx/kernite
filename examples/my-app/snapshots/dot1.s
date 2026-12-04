@@ -3,9 +3,11 @@
 # frame: 0 bytes aligned to 0, saves []
 # x=rdi y=rsi n=rdx acc0=ymm0 xs=ymm1 sum=ymm0
 # high=ymm1 pair=ymm1 zero=ymm0
+    .p2align 6
     test rdx, rdx
     jz 3f
     vxorps xmm0, xmm0, xmm0
+    .p2align 5
 2:
     vmovups ymm1, ymmword ptr [rdi]
     vfmadd231ps ymm0, ymm1, ymmword ptr [rsi]

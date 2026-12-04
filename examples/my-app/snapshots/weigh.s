@@ -2,9 +2,11 @@
 # needs: avx
 # frame: 0 bytes aligned to 0, saves []
 # x=rdi n=rsi w=ymm0 v=ymm1 weights=rax i=rcx
+    .p2align 6
     vbroadcastf128 ymm0, xmmword ptr [rip + {WEIGHTS}]
     cmp rsi, 8
     jb 3f
+    .p2align 5
 2:
     vmulps ymm1, ymm0, ymmword ptr [rdi]
     vmovups ymmword ptr [rdi], ymm1
@@ -25,6 +27,7 @@
     # the weights' address, for an index
     lea rax, [rip + {WEIGHTS}]
     xor ecx, ecx
+    .p2align 5
 5:
     vmovss xmm1, dword ptr [rdi + rcx*4]
     vmulss xmm1, xmm1, dword ptr [rax + rcx*4]

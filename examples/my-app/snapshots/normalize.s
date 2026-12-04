@@ -8,6 +8,7 @@
 # v0=ymm0,ymm1,ymm2,ymm3,ymm4,ymm5,ymm6,ymm7 v1=ymm1,ymm2,ymm3,ymm4,ymm5,ymm6,ymm7,ymm8 v2=ymm2,ymm3,ymm4,ymm5,ymm6,ymm7,ymm8,ymm9 v3=ymm3,ymm4,ymm5,ymm6,ymm7,ymm8,ymm9,ymm10 s=ymm1 high=ymm1
 # pair=ymm0 barrier=r9 generation=r10 arrived=r11 all=rdx d=ymm0
 # v=ymm2
+    .p2align 6
     push rbp
     mov rbp, rsp
     # the frame a page at a time, each touched, so that an overflow faults
@@ -20,6 +21,7 @@
     and r8, 1023
     # each of the thread's chunks summed
     mov r9, qword ptr [rcx]
+    .p2align 5
 2:
     mov r10, r9
     shl r10, 12
@@ -32,6 +34,7 @@
     # the last chunk, partial, copied to the stack, zeros after it
     vxorps xmm0, xmm0, xmm0
     xor r11d, r11d
+    .p2align 5
 3:
     vmovaps ymmword ptr [rsp + r11*1], ymm0
     vmovaps ymmword ptr [rsp + r11*1 + 32], ymm0
@@ -41,6 +44,7 @@
     cmp r11, 4096
     jnz 3b
     xor r11d, r11d
+    .p2align 5
 4:
     vmovss xmm0, dword ptr [r10 + r11*4]
     vmovss dword ptr [rsp + r11*4], xmm0
@@ -234,6 +238,7 @@
     inc r10
     mov qword ptr [r9 + 8], r10
     jmp 8f
+    .p2align 5
 7:
     # the others wait for it
     pause
@@ -245,6 +250,7 @@
     shr rdx, 10
     vxorps xmm1, xmm1, xmm1
     xor r9d, r9d
+    .p2align 5
 9:
     cmp r9, rdx
     jz 12f
@@ -255,6 +261,7 @@
     # the thread's floats over the sum
     vbroadcastss ymm0, xmm1
     mov r9, qword ptr [rcx]
+    .p2align 5
 13:
     mov r10, r9
     shl r10, 12
@@ -262,6 +269,7 @@
     cmp r9, rax
     jae 15f
     xor r11d, r11d
+    .p2align 5
 14:
     vmovups ymm2, ymmword ptr [r10 + r11*1]
     vdivps ymm2, ymm2, ymm0
@@ -285,6 +293,7 @@
     test r8, r8
     jz 17f
     xor r11d, r11d
+    .p2align 5
 16:
     vmovss xmm0, dword ptr [r10 + r11*4]
     vdivss xmm0, xmm0, xmm1

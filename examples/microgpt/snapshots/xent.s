@@ -3,9 +3,11 @@
 # frame: 0 bytes aligned to 0, saves []
 # d=rdi probs=rsi targets=rdx inv_n=ymm0 n=rcx g=ymm1
 # j=rax
+    .p2align 6
     test rcx, rcx
     jz 3f
     vbroadcastss ymm0, xmm0
+    .p2align 5
 2:
     vmulps ymm1, ymm0, ymmword ptr [rsi]
     vmovups ymmword ptr [rdi], ymm1

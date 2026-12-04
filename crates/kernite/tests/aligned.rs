@@ -92,9 +92,11 @@ fn takes(params: &str, before: &[&str], address: &str, after: &[&str]) -> String
 fn a_safe_kernel_takes_a_pair_of_a_type_aligned_to_16_by_cmpxchg16b() -> Result {
     let array = takes("xs: &mut [Q; 1]", &[], "[xs]", &[]);
     let want = [
+        ".p2align 6",
         "push rbx",
         "mov rax, qword ptr [rdi]",
         "mov rdx, qword ptr [rdi + 8]",
+        ".p2align 5",
         "2:",
         "lea rbx, [rax + 1]",
         "lea rcx, [rdx + 1]",
@@ -111,12 +113,14 @@ fn a_safe_kernel_takes_a_pair_of_a_type_aligned_to_16_by_cmpxchg16b() -> Result 
         &["label(done);"],
     );
     let want = [
+        ".p2align 6",
         "push rbx",
         "cmp rdx, rsi",
         "jae 3f",
         "lea rsi, [rdx*2]",
         "mov rax, qword ptr [rdi + rsi*8]",
         "mov rdx, qword ptr [rdi + rsi*8 + 8]",
+        ".p2align 5",
         "2:",
         "lea rbx, [rax + 1]",
         "lea rcx, [rdx + 1]",

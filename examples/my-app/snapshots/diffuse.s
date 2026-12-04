@@ -4,13 +4,16 @@
 # x=rdi y=rsi n=rdx steps=rcx from=rax to=rsi
 # c=r9 i=r10 end=r11 j=rbx quarter=ymm0 grid=r8
 # v=ymm1 l=ymm2 r=ymm3 barrier=r9 generation=r10 arrived=r11
+    .p2align 6
     push rbx
     mov rax, rdi
     vbroadcastss ymm0, dword ptr [rip + {c0}]
     test rcx, rcx
     jz 16f
+    .p2align 5
 2:
     mov r9, qword ptr [r8]
+    .p2align 5
 3:
     mov r10, r9
     shl r10, 10
@@ -20,6 +23,7 @@
     cmp r11, rdx
     jbe 4f
     mov r11, rdx
+    .p2align 5
 4:
     cmp r10, r11
     jz 8f
@@ -84,6 +88,7 @@
     inc r10
     mov qword ptr [r9 + 8], r10
     jmp 13f
+    .p2align 5
 12:
     # the others wait for it
     pause
@@ -99,6 +104,7 @@
     cmp rax, rdi
     jz 16f
     mov r9, qword ptr [r8]
+    .p2align 5
 14:
     mov r10, r9
     shl r10, 10
@@ -108,6 +114,7 @@
     cmp r11, rdx
     jbe 15f
     mov r11, rdx
+    .p2align 5
 15:
     vmovss xmm1, dword ptr [rax + r10*4]
     vmovss dword ptr [rdi + r10*4], xmm1

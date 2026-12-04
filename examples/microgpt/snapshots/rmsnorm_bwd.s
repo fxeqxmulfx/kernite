@@ -3,8 +3,10 @@
 # frame: 0 bytes aligned to 0, saves []
 # dx=rdi dy=rsi x=rdx r=rcx n=r8 dot=ymm0
 # v=ymm1 s=ymm1 c=ymm2 g=ymm0
+    .p2align 6
     test r8, r8
     jz 3f
+    .p2align 5
 2:
     vxorps xmm0, xmm0, xmm0
     vmovss xmm1, dword ptr [rsi]

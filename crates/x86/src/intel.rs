@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use kernite_compile::{Allocated, Frame};
-use kernite_core::{Base, Class, Const, Item, Label, Mem, Operand, PReg, Signature, Width};
+use kernite_core::{Arg, Base, Class, Const, Item, Label, Mem, Operand, PReg, Signature, Width};
 
 use crate::forms::Feature;
 use crate::frame;
@@ -191,6 +191,11 @@ pub fn taken(name: &str) -> bool {
 /// that the same code can be emitted twice. Numbers made of ones and zeros alone are skipped:
 /// Intel syntax reads `10b` as binary ten, not as label 10 behind.
 ///
+/// The top of a loop, a label that a jump after it goes back to, is at a multiple of 32 bytes, by a `.p2align 5` before
+/// it, so that a small loop does not cross a line of 64 bytes. A kernel with a loop, or one that jumps to itself, has
+/// `.p2align 6` first and so starts at a multiple of 64: each instruction of it is at the same place in a line wherever
+/// the linker puts the kernel.
+///
 /// `reach` is what a call at an address may reach, which `c` does not name: the listing keeps it.
 pub fn print(c: &Allocated<Op>, reach: Vec<String>) -> Result<Listing, String> {
     let lowered = frame::lower(c)?;
@@ -208,8 +213,34 @@ pub fn print(c: &Allocated<Op>, reach: Vec<String>) -> Result<Listing, String> {
             next += 1;
         }
     }
+    let tops: BTreeSet<Label> = lowered
+        .body
+        .iter()
+        .enumerate()
+        .filter_map(|(i, item)| match item {
+            Item::Inst(inst) => Some((i, inst)),
+            _ => None,
+        })
+        .flat_map(|(i, inst)| inst.args.iter().map(move |a| (i, a.operand)))
+        .filter_map(|(i, operand)| match operand {
+            Operand::Label(l) if places.get(&l).is_some_and(|&at| at < i) => Some(l),
+            _ => None,
+        })
+        .collect();
     let mut lines = Vec::with_capacity(lowered.body.len());
+    // A call of itself that is a jump goes back to the kernel's start, which is then a top too.
+    let own = |a: &Arg<PReg>| matches!(a.operand, Operand::Func(f) if c.funcs.get(f.0 as usize) == Some(&c.name));
+    let again =
+        lowered.body.iter().any(|i| matches!(i, Item::Inst(jump) if jump.op == Op::Jmp && jump.args.iter().any(own)));
+    if again || !tops.is_empty() {
+        lines.push(Line::Code(".p2align 6".into()));
+    }
     for (i, item) in lowered.body.iter().enumerate() {
+        if let Item::Label(l) = item
+            && tops.contains(l)
+        {
+            lines.push(Line::Code(".p2align 5".into()));
+        }
         lines.push(match item {
             Item::Label(l) => Line::Code(format!("{}:", number(&numbers, *l)?)),
             Item::Note(note) => Line::Note(note.clone()),

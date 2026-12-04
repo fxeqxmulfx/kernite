@@ -1,6 +1,7 @@
 # gcd(gpr, gpr) -> gpr
 # frame: 0 bytes aligned to 0, saves [], and 8 more so that it calls at a multiple of 16
 # a=rdi,rax b=rsi t=rax g=rax
+    .p2align 6
     sub rsp, 8
     # `a` the larger
     cmp rdi, rsi

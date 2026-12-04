@@ -7,6 +7,7 @@
 # acc3=ymm3 acc4=ymm4 acc5=ymm5 acc6=ymm6 acc7=ymm7 acc8=ymm8
 # acc9=ymm9 acc10=ymm10 acc11=ymm11 acc12=ymm12 acc13=ymm13 xs=ymm14
 # sum=ymm0 high=ymm1 pair=ymm1 zero=ymm0 acc15=ymm14,ymm15 acc14=ymm14,ymm15,ymm1
+    .p2align 6
     push rbp
     mov rbp, rsp
     sub rsp, 64
@@ -33,6 +34,7 @@
     vxorps xmm14, xmm14, xmm14
     # acc15 spilled
     vmovups ymmword ptr [rsp], ymm14
+    .p2align 5
 2:
     vmovups ymm14, ymmword ptr [rdi]
     vfmadd231ps ymm0, ymm14, ymmword ptr [rsi]

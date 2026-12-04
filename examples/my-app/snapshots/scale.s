@@ -3,8 +3,10 @@
 # frame: 0 bytes aligned to 0, saves []
 # xs=rdi xs.len=rsi s=ymm0 i=rax o=rcx v=ymm1
 # k=ymm0
+    .p2align 6
     vbroadcastss ymm0, xmm0
     xor eax, eax
+    .p2align 5
 2:
     cmp rax, rsi
     jae 3f

@@ -467,8 +467,8 @@ mod tests {
             _ => None,
         });
         assert_eq!(jne, Some(&Flow::Branch(Label(2))));
-        let want = "lea r11, [rsp - 16384]\n2:\nsub rsp, 4096\nor qword ptr [rsp], 0\ncmp rsp, r11\njne 2b\n\
-                    sub rsp, 3968\n3:\n4:\n5:\nadd rsp, 20352\nret";
+        let want = ".p2align 6\nlea r11, [rsp - 16384]\n.p2align 5\n2:\nsub rsp, 4096\nor qword ptr [rsp], 0\n\
+                    cmp rsp, r11\njne 2b\nsub rsp, 3968\n3:\n4:\n5:\nadd rsp, 20352\nret";
         assert_eq!(code(&c)?, want);
         Ok(())
     }
