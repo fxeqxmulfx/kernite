@@ -4789,6 +4789,37 @@ fn each_form_of_cmpxchg_compares_in_the_accumulator_of_its_width() -> Result<(),
     Ok(())
 }
 
+/// A move into a register that nothing reads after is left out: the move of what a call gives back, or `lock.cmpxchg`
+/// leaves in `rax`, into the variable's register, where the kernel reads it only where it was given, as the return does
+/// and a store does.
+#[test]
+fn a_move_that_nothing_reads_after_is_left_out() -> Result<(), String> {
+    let cases = [
+        (
+            "x: u64, y: u64",
+            " -> u64",
+            "call(x, gcd, (x, y)); pause(); ret(x);",
+            "sub rsp, 8\ncall {f0}\npause\nadd rsp, 8\nret",
+        ),
+        (
+            "x: *mut u64, n: u64, m: u64",
+            " -> u64",
+            "lock.cmpxchg([x], m, n); ret(n);",
+            "mov rax, rsi\nlock cmpxchg qword ptr [rdi], rdx\nret",
+        ),
+        (
+            "x: *mut u64, n: u64, m: u64",
+            "",
+            "lock.cmpxchg([x], m, n); mov([x + 8], n);",
+            "mov rax, rsi\nlock cmpxchg qword ptr [rdi], rdx\nmov qword ptr [rdi + 8], rax\nret",
+        ),
+    ];
+    for (params, ret, body, want) in cases {
+        assert_eq!(calling(params, ret, body)?, want, "{body}");
+    }
+    Ok(())
+}
+
 /// The accumulator is a gpr of the width of the other operands, and the instruction takes no other, and the first
 /// operand and the accumulator are two variables, as a variable holds one value: what `cmpxchg` writes of the register
 /// the first operand names, it would write twice.

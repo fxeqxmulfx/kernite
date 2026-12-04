@@ -21,7 +21,7 @@ mod spill;
 pub use allocated::{Allocated, Frame};
 pub use cfg::{forward, on_every_path};
 pub use error::Error;
-use kernite_core::{Inst, Item, PReg, Program};
+use kernite_core::{Arg, Inst, Item, PReg, Program};
 pub use port::{Machine, Spill};
 
 /// What [`compile`] checks before it allocates, for a machine that allocates its own
@@ -39,7 +39,7 @@ pub fn compile<Op: Clone + PartialEq>(p: &Program<Op>, m: &(impl Machine + Spill
         let at = regs.get(v.id as usize).copied().flatten();
         at.ok_or_else(|| Error::NoRegister { var: p.var_name(v).to_string(), vreg: v })
     };
-    let body = p
+    let body: Vec<Item<Op, PReg>> = p
         .body
         .iter()
         .map(|item| match item {
@@ -54,7 +54,14 @@ pub fn compile<Op: Clone + PartialEq>(p: &Program<Op>, m: &(impl Machine + Spill
             })),
         })
         .collect::<Result<_, Error>>()?;
-    let mut used: Vec<PReg> = regs.iter().flatten().copied().collect();
+    // The registers the code names, which the frame saves those of that it must: a move left out names none.
+    let mut used: Vec<PReg> = body
+        .iter()
+        .flat_map(|item| match item {
+            Item::Inst(inst) => inst.operands().flat_map(Arg::regs).collect(),
+            Item::Label(_) | Item::Note(_) => vec![],
+        })
+        .collect();
     used.sort();
     used.dedup();
     Ok(Allocated {

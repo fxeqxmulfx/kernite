@@ -608,18 +608,18 @@ impl Driver {
             }
         }
         if let Some(Block { directive, sizes }) = &k.block {
-            let written: Vec<String> = sizes.iter().map(u128::to_string).collect();
+            let written: Vec<String> = sizes.iter().map(u32::to_string).collect();
             let who = format!("the kernel's `.{directive} {}`", written.join(", "));
             if *directive == "maxntid" {
-                // The driver weighs the threads of a block in all, not along each axis. A product past `u128` is more
-                // than any size is: sizes are read from the PTX's text, comments too, which the driver does not.
-                let all = sizes.iter().fold(1, |all: u128, &n| all.saturating_mul(n));
+                // The driver weighs the threads of a block in all, not along each axis. Three sizes of 32 bits at most
+                // make 96 bits.
+                let all = sizes.iter().map(|&n| u128::from(n)).product();
                 rows.push((tx * ty * tz, "each block has", "threads", who, 1, all));
             } else if grid.threads != [1, 1, 1] {
                 // The driver launches a block of one thread, whatever `.reqntid` says.
                 let along = [(tx, "threads along x"), (ty, "threads along y"), (tz, "threads along z")];
                 for (i, (size, what)) in along.into_iter().enumerate() {
-                    let exactly = sizes.get(i).copied().unwrap_or(1);
+                    let exactly = sizes.get(i).map_or(1, |&n| u128::from(n));
                     rows.push((size, "each block has", what, who.clone(), exactly, exactly));
                 }
             }
@@ -1063,21 +1063,76 @@ impl Grid {
 struct Block {
     /// `maxntid` or `reqntid`.
     directive: &'static str,
-    sizes: Vec<u128>,
+    /// One to three sizes, each of 32 bits at most: the driver refuses a module with a size of 2^32 or more, or with a
+    /// fourth, so that the product of the sizes fits 128 bits.
+    sizes: Vec<u32>,
 }
 
 impl Block {
-    /// The directive of the `.entry` called `name` in `ptx`, which goes between its parameters
-    /// and its body, if it has one: nothing in the driver's API gives it.
+    /// The directive of the `.entry` called `name` in `ptx`, which goes between its name and its body, if it has one:
+    /// nothing in the driver's API gives it. Where the kernel has it twice, it is the last that the driver takes.
     fn of(ptx: &str, name: &str) -> Option<Block> {
-        let (_, rest) = ptx.split_once(&format!(".entry {name}("))?;
-        let between = rest.split_once(')')?.1.split_once('{')?.0;
-        ["maxntid", "reqntid"].into_iter().find_map(|directive| {
-            // Its sizes go up to the next directive.
-            let sizes = between.split_once(&format!(".{directive}"))?.1.split('.').next()?;
-            Some(Block { directive, sizes: sizes.split(',').map(|n| n.trim().parse().ok()).collect::<Option<_>>()? })
-        })
+        let mut words = words(ptx);
+        while words.next()? != ".entry" || words.next()? != name {}
+        let mut head = words.take_while(|&word| word != "{").peekable();
+        let mut block = None;
+        while let Some(word) = head.next() {
+            let directive = match word {
+                ".maxntid" => "maxntid",
+                ".reqntid" => "reqntid",
+                _ => continue,
+            };
+            let mut sizes = vec![constant(head.next()?)?];
+            while head.next_if_eq(&",").is_some() {
+                sizes.push(constant(head.next()?)?);
+            }
+            block = Some(Block { directive, sizes });
+        }
+        block
     }
+}
+
+/// The words of `ptx` as the driver reads it: a comment is as a space, a string is one word, quotes and all, and each
+/// of `"(){},;/` is a word of its own, where the text goes on without a space.
+fn words(mut ptx: &str) -> impl Iterator<Item = &str> {
+    const MARKS: &str = "\"(){},;/";
+    std::iter::from_fn(move || {
+        // A comment goes to the end of its line, or to its `*/`; one that is not ended, to the end of the text.
+        loop {
+            ptx = ptx.trim_start();
+            if let Some(comment) = ptx.strip_prefix("//") {
+                ptx = comment.split_once('\n').map_or("", |(_, next)| next);
+            } else if let Some(comment) = ptx.strip_prefix("/*") {
+                ptx = comment.split_once("*/").map_or("", |(_, next)| next);
+            } else {
+                break;
+            }
+        }
+        let first = ptx.chars().next()?;
+        let len = if first == '"' {
+            ptx.get(1..)?.find('"').map_or(ptx.len(), |at| at + 2)
+        } else if MARKS.contains(first) {
+            first.len_utf8()
+        } else {
+            ptx.find(|c: char| c.is_whitespace() || MARKS.contains(c)).unwrap_or(ptx.len())
+        };
+        let (word, rest) = ptx.split_at_checked(len)?;
+        ptx = rest;
+        Some(word)
+    })
+}
+
+/// The integer that `word` writes, as PTX writes one: `123`, `0x7B`, `0173` or `0b1111011`, and a `U` after it if it
+/// likes, which the driver takes. The driver takes a size of 32 bits at most.
+fn constant(word: &str) -> Option<u32> {
+    let digits = word.strip_suffix('U').unwrap_or(word);
+    let (radix, digits) = match digits.get(..2) {
+        Some("0x" | "0X") => (16, digits.get(2..)?),
+        Some("0b" | "0B") => (2, digits.get(2..)?),
+        Some(_) if digits.starts_with('0') => (8, digits.get(1..)?),
+        _ => (10, digits),
+    };
+    u32::from_str_radix(digits, radix).ok()
 }
 
 /// A kernel of a module, its shared memory and its blocks: the shared memory it declares, and

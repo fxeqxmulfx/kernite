@@ -24,6 +24,11 @@ release gives it its version.
   safe kernel's reaches a slice or an array of a type aligned to 16.
 - The refusal of an instruction that needs an aligned address says, of a slice or an array, that elements of a
   `#[repr(C, align(..))]` type mend it.
+- kernite-cuda reads a kernel's `.maxntid` and `.reqntid` as the driver does, not in a comment and with a comment
+  after them, so a refused launch names the directive the kernel has.
+- An x86 kernel reads a value that a call or a `cmpxchg` gave back in the register it was given in, and a move into a
+  register that nothing reads after is left out, the kernel's own too: `call(x, gcd, (x, y)); ret(x);` has no move
+  after the call.
 
 ## 0.8.1 (2026-11-30)
 

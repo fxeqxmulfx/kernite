@@ -2056,11 +2056,15 @@ fn a_register_holds_at_a_label_as_much_of_a_value_as_the_least_of_the_ways_bring
     let mut b = Builder::new();
     let (n, m, x) = (b.param("n", 0), b.param("m", 1), b.param("x", 2));
     let (a, half, w, u) = (b.var("a"), b.var("b"), b.var("w"), b.var("u"));
+    // What reads `a` and `b`, so that neither is a copy into a register that nothing reads.
+    let t = b.var("t");
     b.inst("dec", &[(n, Access::ReadWrite)], Flow::Branch(Label(1)));
     b.copy(a, x, Width::W64);
+    b.def(t, &[a]);
     b.inst("dec", &[(m, Access::ReadWrite)], Flow::Branch(Label(2)));
     b.label(1);
     b.copy(half, x, Width::W32);
+    b.def_low(t, &[half]);
     b.label(2);
     b.copy(w, x, Width::W64);
     b.def(u, &[w, x]);
@@ -2083,11 +2087,15 @@ fn a_register_holds_at_a_label_only_the_value_that_every_way_to_it_brings() -> R
     let mut b = Builder::new();
     let (n, m, x, z) = (b.param("n", 0), b.param("m", 1), b.param("x", 2), b.param("z", 3));
     let (y, w, u) = (b.var("y"), b.var("w"), b.var("u"));
+    // What reads `y`, so that no copy to it is one into a register that nothing reads.
+    let t = b.var("t");
     b.inst("dec", &[(n, Access::ReadWrite)], Flow::Branch(Label(1)));
     b.copy(y, x, Width::W64);
+    b.def(t, &[y]);
     b.inst("dec", &[(m, Access::ReadWrite)], Flow::Branch(Label(2)));
     b.label(1);
     b.copy(y, z, Width::W64);
+    b.def(t, &[y]);
     b.label(2);
     b.copy(w, x, Width::W64);
     b.def(u, &[w, x, z]);
@@ -2337,6 +2345,44 @@ fn a_result_live_across_a_call_moves_into_its_register_before_the_return() -> Re
     let c = same(&b.0, &toy(3, &[2]), &[])?;
     assert_eq!(regs_of(&c, "x"), [r(2), r(0)]);
     assert_eq!(ops(&c), ["op", "call", "copy", "ret"]);
+    Ok(())
+}
+
+/// A move of one variable to another into a register that nothing reads after goes. A call's result `x`, in the
+/// register the parameter `x` arrived in, is read by a store and returned: the store reads it where the call gave it,
+/// as the return does, so no move to `x`'s register is left. Where an `add` writes `x` after the store, the move stays,
+/// for the `add` reads `x`'s register, and the result moves back to the register it leaves in.
+#[test]
+fn a_move_into_a_register_that_nothing_reads_after_goes() -> Result {
+    for (adds, want) in
+        [(false, vec!["call", "store", "ret"]), (true, vec!["call", "copy", "store", "add", "copy", "ret"])]
+    {
+        let mut b = Builder::new();
+        let x = b.param("x", 1);
+        let s = b.slot("s", false);
+        b.call(Some((x, 0)), &[(x, 1)], &[0, 1]);
+        b.store(s, x);
+        if adds {
+            b.inst("add", &[(x, Access::ReadWrite), (x, Access::Read)], Flow::Next);
+        }
+        b.ret(x, 0);
+        let c = same(&b.0, &toy(3, &[2]), &[7])?;
+        assert_eq!(ops(&c), want);
+    }
+    Ok(())
+}
+
+/// What the kernel returns is read where it returns it: a call gives `x` back in one register, and the kernel returns
+/// it in another, so the move there stays, though the `ret` reads the value, which the first register holds too.
+#[test]
+fn a_result_moves_to_the_register_it_leaves_in_though_the_call_gave_it_in_another() -> Result {
+    let mut b = Builder::new();
+    let x = b.var("x");
+    b.call(Some((x, 1)), &[], &[0, 1]);
+    b.ret(x, 0);
+    let c = same(&b.0, &toy(3, &[]), &[])?;
+    assert_eq!(ops(&c), ["call", "copy", "ret"]);
+    assert_eq!(copies(&c), [(r(0), r(1))]);
     Ok(())
 }
 
