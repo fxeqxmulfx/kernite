@@ -36,6 +36,10 @@ release gives it its version.
 - An x86 kernel writes ADX's `adcx` and `adox`, of 32 and 64 bits, of a gpr or of memory: `adcx` adds with the carry
   flag and writes it alone, and `adox` the overflow flag, so that a kernel runs two carry chains at once. They are past
   x86-64-v3, and a kernel that has them needs the CPU feature `adx`, which its listing and its `# Safety` name.
+- An x86 kernel writes `mulx`, `mul`, `imul` of one operand, `div`, `idiv`, `cbw` to `cqo`, and the shifts and
+  rotates by `cl`. It gives a variable for each register they name, after their other operands, the high half of a
+  pair first, `mulx(hi, lo, b, a)`, `div(b, hi, lo)`, `shl(x, n.r8)`, and kernite places each in its register. A
+  division faults with SIGFPE where x86 says, so a safe kernel may divide.
 
 ## 0.8.1 (2026-11-30)
 

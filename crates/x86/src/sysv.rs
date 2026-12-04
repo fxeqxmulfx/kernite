@@ -13,6 +13,8 @@ const fn vec(hw: u8) -> PReg {
 
 /// `rax`, the accumulator, which `cmpxchg` compares with.
 pub(crate) const RAX: PReg = gpr(0);
+/// `rcx`, whose low byte, `cl`, counts a shift.
+pub(crate) const RCX: PReg = gpr(1);
 pub(crate) const RSP: PReg = gpr(4);
 pub(crate) const RBP: PReg = gpr(5);
 
