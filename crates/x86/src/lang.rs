@@ -120,6 +120,7 @@
 //! which faults, or in a call of one that never returns.
 
 use std::borrow::Cow;
+use std::collections::BTreeSet;
 
 use kernite_build::taken;
 use kernite_compile::Spill;
@@ -683,6 +684,12 @@ pub struct Kernel {
     cooperative: bool,
     /// Whether it is no `unsafe fn`, so that it does only what kernite can prove safe.
     safe: bool,
+    /// The pointers it takes, each by the register it arrives in.
+    pointers: Vec<VReg>,
+    /// What the memory it reaches at an address kernite does not check must be a multiple of, where an instruction
+    /// faults otherwise: each the pointer the address is built on, if one of [`pointers`](Kernel::pointers), the bytes,
+    /// and the instruction.
+    pub(crate) aligned: BTreeSet<(Option<String>, u32, String)>,
     /// The arrays it is given by reference, each by the register its address arrives in.
     arrays: Vec<(VReg, Array)>,
     /// The slices it is given by reference, each by the register its address arrives in, and the one its length does.
@@ -736,6 +743,8 @@ impl Kernel {
             statics: vec![],
             cooperative: false,
             safe: false,
+            pointers: vec![],
+            aligned: BTreeSet::new(),
             arrays: vec![],
             slices: vec![],
             inside: vec![],
@@ -1896,6 +1905,11 @@ impl Kernel {
                  is an `unsafe fn`"
             ));
         }
+        if let Kind::Aligned(width) = kind {
+            let mut held = base.into_iter().chain(index.map(|(i, _)| i));
+            let pointer = held.find(|r| self.pointers.contains(r)).map(|r| self.p.var_name(r).to_string());
+            self.aligned.insert((pointer, width.bytes(), name.into()));
+        }
         let disp = i32::try_from(m.disp).map_err(|_| far())?;
         Ok(Mem { base: base.map_or(Base::None, Base::Reg), index, disp, width })
     }
@@ -2312,7 +2326,12 @@ impl Target for Kernel {
                 self.slices.push((reg, len, slice));
                 Ok(Var(Place::Slice(reg)))
             }
-            _ => Ok(Var(Place::Reg(reg, View::R64))),
+            _ => {
+                if pointer(ty)? {
+                    self.pointers.push(reg);
+                }
+                Ok(Var(Place::Reg(reg, View::R64)))
+            }
         }
     }
 

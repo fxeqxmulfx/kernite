@@ -1,8 +1,8 @@
 //! Kernels that need CPU features past x86-64's own, three, two, one and none, whose `# Safety` says which, after the
-//! memory of the module's that a kernel names, and, of `cmpxchg16b`, that its memory is at a multiple of 16. A
-//! generic kernel's says those of every instance, each once, in the order of their names; a grid's kernel's
-//! launcher's, those of the kernel; and the `# Safety` that a kernel's docs have is followed by them, with no second
-//! heading.
+//! memory of the module's that a kernel names, and then, where an instruction faults but at a multiple of its bytes,
+//! what the memory it reaches at an address kernite does not check must be a multiple of. A generic kernel's says
+//! those of every instance, each once, in the order of their names; a grid's kernel's launcher's, those of the kernel;
+//! and the `# Safety` that a kernel's docs have is followed by them, with no second heading.
 
 #[kernite_macros::kernels]
 pub mod kernels {
@@ -94,10 +94,74 @@ pub mod kernels {
         ret(low);
     }
 
+    /// Eight floats of `p`, 32 bytes at once, to `out`.
+    pub unsafe extern "sysv64" fn loaded(p: *const f32, out: *mut f32) {
+        let v: ymm;
+        vmovaps(v, [p]);
+        vmovups([out], v);
+    }
+
+    /// The pair at `q` set to `p`'s two words where it holds the two after them, and, at `i`, two words of `p` more.
+    pub unsafe extern "sysv64" fn swaps(p: *const u64, q: *mut u64, i: usize) {
+        let (v, w): (xmm, xmm);
+        vmovdqa(v, [p]);
+        vmovaps(w, [i * 8 + p]);
+        vmovdqa(v, [p + 32]);
+        vpaddq(v, v, w);
+        let (a, b, c, d): (gpr, gpr, gpr, gpr);
+        mov(a, [p + 16]);
+        mov(b, [p + 24]);
+        mov(c, a);
+        mov(d, b);
+        lock.cmpxchg16b([q], b, a, d, c);
+        vmovntdq([q + 32], v);
+    }
+
+    /// What `p` holds, 16 bytes and then 32, as `N` says, through a copy of it.
+    #[instances(16, 32)]
+    pub unsafe extern "sysv64" fn widths<const N: u64>(p: *const f32, out: *mut f32) {
+        let q: gpr;
+        mov(q, p);
+        if N == 16 {
+            let v: xmm;
+            vmovaps(v, [p]);
+            vmovaps(v, [q]);
+            vmovups([out], v);
+        } else {
+            let v: ymm;
+            vmovaps(v, [p]);
+            vmovups([out], v);
+        }
+    }
+
+    /// Calls `loaded`.
+    pub unsafe extern "sysv64" fn calling(p: *const f32, out: *mut f32) {
+        call(loaded, (p, out));
+    }
+
+    /// Four floats of memory kernite checks, aligned: a slice, a static and the stack.
+    pub unsafe extern "sysv64" fn kept(xs: &[Four]) {
+        let v: xmm;
+        let slot: local<[f32; 4], 16>;
+        vmovaps(v, [xs]);
+        vmovaps([slot], v);
+        vmovaps(v, [slot]);
+        vmovaps([FOUR], v);
+    }
+
+    /// Four floats.
+    #[repr(C, align(16))]
+    pub struct Four(pub [f32; 4]);
+
+    /// Four floats of the module's memory that a kernel names.
+    pub static FOUR: global<[f32; 4], 16>;
+
     /// How many bits are set of the word at `x`, once every thread of the grid is there.
     #[cooperative]
     pub unsafe extern "sysv64" fn together(x: *mut u64) {
         grid.sync();
+        let v: xmm;
+        vmovdqa(v, [x]);
         let g: gpr;
         mov(g, [x]);
         popcnt(g, g);

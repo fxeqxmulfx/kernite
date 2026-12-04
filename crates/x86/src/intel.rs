@@ -1,6 +1,6 @@
 //! Intel syntax, as `naked_asm!` reads it.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use kernite_compile::{Allocated, Frame};
@@ -45,6 +45,10 @@ pub struct Listing {
     /// The memory of the module's it names, its statics, each by what the source calls it.
     /// Static `COUNTS`'s address reads `{COUNTS}`, for the operand of `naked_asm!` that names it.
     pub statics: Vec<String>,
+    /// What the memory it reaches at an address kernite does not check must be a multiple of, where an instruction
+    /// faults otherwise, and that of each function it may call, as [`Naked::aligned`](kernite_build::Naked::aligned)
+    /// says.
+    pub(crate) aligned: BTreeSet<(Option<String>, u32, String)>,
     /// Each variable's name and its register's.
     pub regs: Vec<(String, String)>,
     /// The frame.
@@ -253,6 +257,7 @@ pub fn print(c: &Allocated<Op>, reach: Vec<String>) -> Result<Listing, String> {
         funcs: c.funcs.clone(),
         reach,
         statics: c.statics.clone(),
+        aligned: BTreeSet::new(),
         regs,
         frame: c.frame.clone(),
         padding: lowered.padding,

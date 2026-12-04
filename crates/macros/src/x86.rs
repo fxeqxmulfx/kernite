@@ -1,6 +1,8 @@
 //! What x86 kernels become in Rust: naked functions and their safety contracts, the launchers
 //! of cooperative ones, stubs for those that do not compile, and the module's statics.
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use proc_macro::{Delimiter, Group, Span, TokenStream, TokenTree};
 
 use kernite::lang::{self, Fn, Value};
@@ -80,7 +82,7 @@ pub(crate) fn naked(
         && !slices
     {
         let listing = &one.naked;
-        out.extend(contract(attrs(f, top), named, &features(instances), safe, end));
+        out.extend(contract(attrs(f, top), named, &needs(instances, safe), safe, end));
         out.extend(parse("#[unsafe(naked)]"));
         out.extend(signature(f, top));
         let code = asm(
@@ -132,11 +134,11 @@ pub(crate) fn naked(
             statics.push((format!("I{k}C"), listing));
             arms.push((instance.args.clone(), name));
         }
-        let features = features(instances);
+        let (features, needs) = (features(instances), needs(instances, safe));
         if cooperative {
-            out.extend(grid_launcher(f, Some((&k.params, &arms)), &features, named, cfg, top, places));
+            out.extend(grid_launcher(f, Some((&k.params, &arms)), &needs, named, cfg, top, places));
         } else {
-            out.extend(contract(attrs(f, top), named, &features, safe, end));
+            out.extend(contract(attrs(f, top), named, &needs, safe, end));
             out.extend(match (safe, features.is_empty()) {
                 (true, false) => parse(&format!("#[target_feature(enable = {:?})]\n#[inline]", features.join(","))),
                 _ => parse("#[inline(always)]"),
@@ -288,14 +290,13 @@ fn reached(
 }
 
 /// `docs`, a kernel's attributes, with its safety contract: what it says of `named`, the memory of the module's that
-/// the kernel names, that nothing else touches it while the kernel runs, and, after it, of the CPU `features` its code
-/// needs, as [`needs`] says. A kernel that names no memory and needs no feature has none. Where the docs have no
-/// `# Safety`, the contract is one of its own, at the end of the docs, which says first, of a kernel that is an
-/// `unsafe fn`, that it trusts the pointers it is given; else its paragraphs are the last of the `# Safety` that the
-/// docs have, as [`section_ends`] says. It is located at `at`, a token of the user's: Clippy leaves out the attributes
-/// of a macro, and would ask the kernel for the `# Safety` that it has.
-fn contract(docs: TokenStream, named: &[String], features: &[String], safe: bool, at: Span) -> TokenStream {
-    let needs = needs(features, safe);
+/// the kernel names, that nothing else touches it while the kernel runs, and, after it, what its code `needs`, as
+/// [`needs`] says. A kernel that names no memory and needs nothing has none. Where the docs have no `# Safety`, the
+/// contract is one of its own, at the end of the docs, which says first, of a kernel that is an `unsafe fn`, that it
+/// trusts the pointers it is given; else its paragraphs are the last of the `# Safety` that the docs have, as
+/// [`section_ends`] says. It is located at `at`, a token of the user's: Clippy leaves out the attributes of a macro,
+/// and would ask the kernel for the `# Safety` that it has.
+fn contract(docs: TokenStream, named: &[String], needs: &str, safe: bool, at: Span) -> TokenStream {
     if named.is_empty() && needs.is_empty() {
         return docs;
     }
@@ -316,7 +317,7 @@ fn contract(docs: TokenStream, named: &[String], features: &[String], safe: bool
         written += &format!("#[doc = \"\"]\n#[doc = \"{space}# Safety\"]\n");
     }
     // A blank line after each paragraph, as before it, so that the docs' next line is no line of it.
-    for paragraph in [first, needs] {
+    for paragraph in [first.as_str(), needs] {
         let paragraph = paragraph.trim();
         if !paragraph.is_empty() {
             written += &format!("#[doc = \"\"]\n#[doc = {:?}]\n#[doc = \"\"]\n", format!("{space}{paragraph}"));
@@ -532,25 +533,23 @@ fn chosen(f: &Fn, arms: &Arms, top: &[TokenTree]) -> String {
     }
 }
 
-/// The function that runs `f`, a cooperative x86 kernel, on the threads of a grid, of `f`'s
-/// name and generics: it takes the grid, then `f`'s parameters, and each thread calls the
-/// instance `kernels` has for `f`'s compile-time arguments, given its place in the grid. A
-/// pointer reaches the threads as the address it is, which each makes a pointer again, as
-/// Rust's pointers do not cross threads. `kernels` are the types of `f`'s parameters and its
-/// instances; without them it never runs, for a kernel that did not compile. Its safety contract says that nothing
-/// else touches `named`, the module's memory, while the threads run, and, after it, which CPU
-/// `features` the kernels need, as [`needs`] says: the last paragraphs of the `# Safety` that
-/// `f`'s docs have, or in one of its own, at the end of the docs, as [`section_ends`] says. Its paragraph on the
-/// threads of the grid comes before the docs' first heading, so that no heading of the user's has it. It binds
-/// `__kernite_grid` for itself, which a parameter of `f` may be named as well; a compile-time argument may not, which
-/// is an error at its name, after the function, under `cfg`, `f`'s own; and the function never runs, as one of a kernel
-/// that did not compile. In a crate without `kernite-cpu`, it takes any grid, gives [`missing`]'s type, with the error
-/// that says so after it, and never runs. Its result is [`launcher_result`]'s. Its body has the `places` of `f`'s code
-/// that Rust is told of by a statement, as [`naked`] says.
+/// The function that runs `f`, a cooperative x86 kernel, on the threads of a grid, of `f`'s name and generics: it takes
+/// the grid, then `f`'s parameters, and each thread calls the instance `kernels` has for `f`'s compile-time arguments,
+/// given its place in the grid. A pointer reaches the threads as the address it is, which each makes a pointer again,
+/// as Rust's pointers do not cross threads. `kernels` are the types of `f`'s parameters and its instances; without them
+/// it never runs, for a kernel that did not compile. Its safety contract says that nothing else touches `named`, the
+/// module's memory, while the threads run, and, after it, what the kernels' code `needs`, as [`needs`] says: the last
+/// paragraphs of the `# Safety` that `f`'s docs have, or in one of its own, at the end of the docs, as [`section_ends`]
+/// says. Its paragraph on the threads of the grid comes before the docs' first heading, so that no heading of the
+/// user's has it. It binds `__kernite_grid` for itself, which a parameter of `f` may be named as well; a compile-time
+/// argument may not, which is an error at its name, after the function, under `cfg`, `f`'s own; and the function never
+/// runs, as one of a kernel that did not compile. In a crate without `kernite-cpu`, it takes any grid, gives
+/// [`missing`]'s type, with the error that says so after it, and never runs. Its result is [`launcher_result`]'s. Its
+/// body has the `places` of `f`'s code that Rust is told of by a statement, as [`naked`] says.
 fn grid_launcher(
     f: &Fn,
     kernels: Option<(&[String], &Arms)>,
-    features: &[String],
+    needs: &str,
     named: &[String],
     cfg: &TokenStream,
     top: &[TokenTree],
@@ -579,8 +578,6 @@ fn grid_launcher(
         let memory = format!("{space}{}", memory.trim_start());
         added += &format!("#[doc = \"\"]\n#[doc = {memory:?}]\n#[doc = \"\"]\n");
     }
-    // The launcher is an `unsafe fn`, as a cooperative kernel is.
-    let needs = needs(features, false);
     if !needs.is_empty() {
         added += &format!("#[doc = \"\"]\n#[doc = {:?}]\n#[doc = \"\"]\n", format!("{space}{needs}"));
     }
@@ -666,15 +663,33 @@ fn features(instances: &[NativeInstance]) -> Vec<String> {
     features
 }
 
-/// The paragraph that names the CPU `features`, past x86-64's own, which the code of a kernel needs; none if it needs
-/// none. For a kernel that is an `unsafe fn` it says that nothing checks for them when it runs; for one that is not,
-/// that Rust checks where it is called, for only a function that has them calls it without `unsafe`, and any other
-/// calls it in an `unsafe` block, which says why the CPU has them. A kernel that is an `unsafe fn` and may run
-/// `cmpxchg16b` says too that its memory must be at a multiple of 16 bytes, which a safe kernel is proved to give it.
-fn needs(features: &[String], safe: bool) -> String {
-    if features.is_empty() {
-        return String::new();
+/// The paragraph that names what the code of `instances` needs: the CPU features past x86-64's own, as [`featured`]
+/// says, and, where an instruction faults but at a multiple of its bytes, what the memory it reaches at an address
+/// kernite does not check must be a multiple of. A safe kernel reaches no such address.
+fn needs(instances: &[NativeInstance], safe: bool) -> String {
+    let features = features(instances);
+    let mut by: BTreeMap<(&Option<String>, u32), BTreeSet<&String>> = BTreeMap::new();
+    for (pointer, bytes, name) in instances.iter().flat_map(|k| &k.naked.aligned) {
+        by.entry((pointer, *bytes)).or_default().insert(name);
     }
+    let mut needs = if features.is_empty() { String::new() } else { featured(&features, safe) };
+    for ((pointer, bytes), names) in by {
+        let of = pointer.as_ref().map_or(String::new(), |p| format!(" of `{p}` that"));
+        let verb = if names.len() == 1 { "reaches" } else { "reach" };
+        let names: Vec<String> = names.into_iter().cloned().collect();
+        needs += &format!(
+            " The memory{of} {} {verb} must be at a multiple of {bytes} bytes, as x86 faults otherwise.",
+            list(&names)
+        );
+    }
+    needs
+}
+
+/// The sentence that names the CPU `features`, past x86-64's own, which the code of a kernel needs. For a kernel that
+/// is an `unsafe fn` it says that nothing checks for them when it runs; for one that is not, that Rust checks where it
+/// is called, for only a function that has them calls it without `unsafe`, and any other calls it in an `unsafe` block,
+/// which says why the CPU has them.
+fn featured(features: &[String], safe: bool) -> String {
     let (noun, them) = if let [_] = features { ("feature", "it") } else { ("features", "them") };
     let checked = match safe {
         true => format!(
@@ -685,11 +700,7 @@ fn needs(features: &[String], safe: bool) -> String {
         ),
         false => "which nothing checks for when it runs".to_string(),
     };
-    let aligned = match !safe && features.iter().any(|f| f == "cmpxchg16b") {
-        true => " The memory `cmpxchg16b` reaches must be at a multiple of 16 bytes, as x86 faults otherwise.",
-        false => "",
-    };
-    format!("Needs the CPU {noun} {}, past x86-64's own, {checked}.{aligned}", list(features))
+    format!("Needs the CPU {noun} {}, past x86-64's own, {checked}.", list(features))
 }
 
 /// `f`, an x86 kernel that does not compile, or that gives back a type with a `_` in it, or a
@@ -709,7 +720,7 @@ pub(crate) fn x86_stub(
     places: TokenStream,
 ) -> TokenStream {
     if f.cooperative.is_some() {
-        return grid_launcher(f, None, &[], named, cfg, top, places);
+        return grid_launcher(f, None, "", named, cfg, top, places);
     }
     let mut out = stub(f, top, places);
     if !f.generics.is_empty() {

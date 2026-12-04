@@ -1656,11 +1656,12 @@ fn a_gpu_kernel_that_is_no_unsafe_fn_has_a_safe_launcher_and_a_crate_that_forbid
 }
 
 /// The function's `# Safety` names the CPU features its kernel needs past x86-64's own, which nothing checks for when
-/// it runs, as the listing's header does: three, two or one; of `cmpxchg16b`, that its memory is at a multiple of 16
-/// bytes too; a kernel that needs none and names no memory has no `# Safety`. The macros' own says first that the
-/// kernel trusts the pointers it is given, and the memory of the module's that it names, if any, and then the features;
-/// the one a kernel's docs have is followed by them, with no second heading. A generic kernel's names those of every
-/// instance, each once, in the order of their names, and a grid's kernel's launcher's those of the kernel.
+/// it runs, as the listing's header does: three, two or one; and, where an instruction faults but at a multiple of its
+/// bytes, what the memory it reaches at an address kernite does not check must be a multiple of; a kernel that needs
+/// none and names no memory has no `# Safety`. The macros' own says first that the kernel trusts the pointers it is
+/// given, and the memory of the module's that it names, if any, and then the features; the one a kernel's docs have is
+/// followed by them, with no second heading. A generic kernel's names those of every instance, each once, in the order
+/// of their names, and a grid's kernel's launcher's those of the kernel.
 #[test]
 fn the_functions_safety_contract_names_the_cpu_features_a_kernel_needs() -> Result {
     // What the function's docs say before its `# Safety`, and the paragraphs of the `# Safety`, as rustdoc writes them.
@@ -1682,10 +1683,47 @@ fn the_functions_safety_contract_names_the_cpu_features_a_kernel_needs() -> Resu
     assert_eq!(safety("axpy")?, [trusts.to_string(), needs("features <code>avx</code> and <code>fma</code>")]);
     assert_eq!(docs("ones")?, ["<p>How many bits of <code>x</code> are set.</p>"]);
     assert_eq!(safety("ones")?, [trusts.to_string(), needs("feature <code>popcnt</code>")]);
-    let aligned = " The memory <code>cmpxchg16b</code> reaches must be at a multiple of 16 bytes, as x86 faults \
-                   otherwise.</p>";
-    let pair = needs("feature <code>cmpxchg16b</code>").replace("</p>", aligned);
+    // After the features, what the memory an instruction that faults elsewhere reaches must be a multiple of: of a
+    // pointer, where the address is built on one the kernel takes, with the instructions that reach it so.
+    let aligned = |list: &str, said: &[(&str, u32, &str)]| {
+        let said: String = said
+            .iter()
+            .map(|&(pointer, bytes, by)| {
+                let of = if pointer.is_empty() { String::new() } else { format!(" of <code>{pointer}</code> that") };
+                format!(" The memory{of} {by} must be at a multiple of {bytes} bytes, as x86 faults otherwise.")
+            })
+            .collect();
+        needs(list).replace("</p>", &format!("{said}</p>"))
+    };
+    let (vmovaps, avx) = ("<code>vmovaps</code> reaches", "feature <code>avx</code>");
+    let pair = aligned("feature <code>cmpxchg16b</code>", &[("p", 16, "<code>lock.cmpxchg16b</code> reaches")]);
     assert_eq!(safety("pair")?, [trusts.to_string(), pair]);
+    assert_eq!(safety("loaded")?, [trusts.to_string(), aligned(avx, &[("p", 32, vmovaps)])]);
+    // Each pointer's multiple once, whatever instructions need it; the index is no pointer.
+    let swaps = aligned(
+        "features <code>avx</code> and <code>cmpxchg16b</code>",
+        &[
+            ("p", 16, "<code>vmovaps</code> and <code>vmovdqa</code> reach"),
+            ("q", 16, "<code>lock.cmpxchg16b</code> and <code>vmovntdq</code> reach"),
+        ],
+    );
+    assert_eq!(safety("swaps")?, [trusts.to_string(), swaps]);
+    // Those of every instance; of an address built on no pointer the kernel takes, a copy of one say, the
+    // instruction's.
+    let widths = aligned(avx, &[("", 16, vmovaps), ("p", 16, vmovaps), ("p", 32, vmovaps)]);
+    assert_eq!(safety("widths")?, [trusts.to_string(), widths]);
+    // Those of a function it calls, of no pointer of its own.
+    assert_eq!(safety("calling")?, [trusts.to_string(), aligned(avx, &[("", 32, vmovaps)])]);
+    // None of memory kernite checks, a slice, a static or the stack.
+    assert_eq!(
+        safety("kept")?,
+        [
+            "<p>The kernel trusts the pointers it is given: each must be to memory as long as the kernel reads and \
+             writes through it. Nothing else touches the module’s memory, <code>FOUR</code>, while it runs.</p>"
+                .to_string(),
+            needs(avx),
+        ]
+    );
     // A kernel whose docs have a `# Safety` has the features after it, and no second heading.
     assert_eq!(
         safety("counted")?,
@@ -1722,7 +1760,7 @@ fn the_functions_safety_contract_names_the_cpu_features_a_kernel_needs() -> Resu
             "<p>The kernel trusts the pointers it is given: each must be to memory as long as the kernel’s threads \
              read and write through it, which nothing else touches while they run.</p>"
                 .to_string(),
-            needs("feature <code>popcnt</code>"),
+            aligned("features <code>avx</code> and <code>popcnt</code>", &[("x", 16, "<code>vmovdqa</code> reaches")]),
         ]
     );
     Ok(())

@@ -10,7 +10,6 @@ use kernite_lang::{Fn, Memory, Value};
 
 use crate::SysV;
 use crate::docs;
-use crate::forms::Feature;
 use crate::intel::{self, Listing};
 use crate::lang::{Callee, Kernel, Prototype, Static};
 use crate::sysv::{CALL_CLOBBERS, VECS};
@@ -89,6 +88,7 @@ impl Backend for X86 {
     fn finish(&self, mut kernel: Kernel, done: &[Done<Listing>]) -> Result<Listing, Unfinished> {
         let decls = std::mem::take(&mut kernel.decls);
         let reach = std::mem::take(&mut kernel.reach);
+        let aligned = std::mem::take(&mut kernel.aligned);
         let any = kernel.reaches_any();
         if let Some((at, message)) = kernel.unowned().or_else(|| kernel.unordered()).or_else(|| kernel.unproven()) {
             return Err(Unfinished { at, message });
@@ -100,16 +100,17 @@ impl Backend for X86 {
         if any {
             listing.changes = CALL_CLOBBERS.to_vec();
         }
-        listing.features = needed_by(&listing, done);
+        listing.aligned = aligned;
+        needed_by(&mut listing, done);
         Ok(listing)
     }
 }
 
-/// The CPU features past x86-64's own that `listing` needs: those of its instructions, and of each function it may call
-/// in turn, as the listings of `done` say, for a kernel runs only where each function it calls does. A function with no
-/// listing adds none.
-fn needed_by(listing: &Listing, done: &[Done<Listing>]) -> Vec<Feature> {
-    let (mut seen, mut features) = (vec![], listing.features.clone());
+/// Adds to `listing` what each function it may call in turn needs, as the listings of `done` say, for a kernel runs
+/// only where each function it calls does: the CPU features past x86-64's own, and what the memory it reaches must be a
+/// multiple of, of no pointer of the kernel's. A function with no listing adds none.
+fn needed_by(listing: &mut Listing, done: &[Done<Listing>]) {
+    let (mut seen, mut features, mut aligned) = (vec![], listing.features.clone(), listing.aligned.clone());
     let mut todo = listing.funcs.iter().chain(&listing.reach).collect::<Vec<_>>();
     while let Some(name) = todo.pop() {
         if seen.contains(&name) {
@@ -118,12 +119,13 @@ fn needed_by(listing: &Listing, done: &[Done<Listing>]) -> Vec<Feature> {
         seen.push(name);
         if let Some(callee) = done.iter().find(|(done, _)| done == name).and_then(|(_, l)| l.as_ref().ok()) {
             features.extend(&callee.code.features);
+            aligned.extend(callee.code.aligned.iter().map(|(_, bytes, name)| (None, *bytes, name.clone())));
             todo.extend(callee.code.funcs.iter().chain(&callee.code.reach));
         }
     }
     features.sort_by_key(|f| f.name());
     features.dedup();
-    features
+    (listing.features, listing.aligned) = (features, aligned);
 }
 
 /// What a call of the functions `called`, each by what the source calls it, does to registers, as the listings of
@@ -164,6 +166,7 @@ impl Native for X86 {
             funcs: code.funcs.clone(),
             reach: code.reach.clone(),
             statics: code.statics.clone(),
+            aligned: code.aligned.iter().cloned().collect(),
         }
     }
 
