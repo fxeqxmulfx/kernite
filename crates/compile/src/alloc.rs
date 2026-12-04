@@ -1,9 +1,11 @@
-use kernite_core::{Clobber, Flow, Inst, Item, PReg, Program, VReg, Width};
+use kernite_core::{Arg, Clobber, Flow, Inst, Item, Operand, PReg, Program, VReg, Width};
 
 use crate::Error;
 use crate::bits::Bits;
-use crate::cfg::forward;
-use crate::live::{analyse, before, copied, first_mentions, interference, touched, upper_live, upper_touched};
+use crate::cfg::{blocks, forward};
+use crate::live::{
+    Touches, analyse, before, copied, first_mentions, interference, liveness, touched, upper_live, upper_touched,
+};
 use crate::spill;
 use crate::{Machine, Spill};
 
@@ -22,7 +24,9 @@ use crate::{Machine, Spill};
 /// is left out where it changes nothing: where the two take one register, or the register it goes to holds the value
 /// already on every way to the copy, and where it copies all of the register, or no instruction after it reads all of
 /// the register before one writes the variable it goes to, for a copy of part clears the rest. A copy that stays reads
-/// the register that held the value first, where an instruction after it reads the variable it copies.
+/// the register that held the value first, where an instruction after it reads the variable it copies. Another
+/// instruction reads a value that the convention gave back where it did, and a copy into a register that nothing reads
+/// after is left out.
 ///
 /// A parameter or a result that cannot keep its register throughout, since another placed
 /// variable needs it while both are live, or an instruction it is live across changes it,
@@ -68,6 +72,7 @@ pub(crate) fn allocate<Op: Clone + PartialEq>(
             Ok(mut regs) => {
                 spill::tidy(&mut p, &mut regs, s)?;
                 leave_out(&mut p, &regs, s)?;
+                drop_unread(&mut p, &regs, s)?;
                 return Ok((p, regs));
             }
             Err(left) => left,
@@ -275,8 +280,9 @@ enum Fate<Op> {
     Becomes(Inst<Op, VReg>),
 }
 
-/// `p` without the copies of one variable to another that change nothing, and with each copy that stays reading the
-/// register that held the value first, where an instruction after it reads the variable it copies. A copy is what
+/// `p` without the copies of one variable to another that change nothing, with each copy that stays reading the
+/// register that held the value first, where an instruction after it reads the variable it copies, and each other
+/// instruction reading a value the convention gave back where it did, as [`from_given`] says. A copy is what
 /// [`Spill::copies`] says, whichever of a machine's moves it is, and stays the move it is. One of a variable to itself
 /// is left out where it moves all of the register, with no flow to follow, and stays where it moves less, which may
 /// change the rest.
@@ -324,6 +330,7 @@ fn leave_out<Op: Clone>(p: &mut Program<Op>, regs: &[Option<PReg>], s: &dyn Spil
             if s.copies(inst).is_some_and(|(to, from, width)| to == from && width == s.width(to.class)) {
                 return Fate::Out;
             }
+            let fate = from_given(p, inst, held, regs, s);
             for &(Clobber::All(r) | Clobber::Upper(r)) in &inst.clobbers {
                 held.retain(|(at, _)| *at != r);
             }
@@ -332,7 +339,7 @@ fn leave_out<Op: Clone>(p: &mut Program<Op>, regs: &[Option<PReg>], s: &dyn Spil
                     put(held, at, Held { value: Value::Write(i, k), bits: s.width(v.class), by: v });
                 }
             }
-            return Fate::Stays;
+            return fate;
         };
         let (Some(at), Some(source)) = (reg(to), reg(from)) else { return Fate::Stays };
         let value = held.iter().find(|(r, _)| *r == source).map(|&(_, h)| h).unwrap_or_else(|| {
@@ -366,6 +373,93 @@ fn leave_out<Op: Clone>(p: &mut Program<Op>, regs: &[Option<PReg>], s: &dyn Spil
         })
         .collect();
     Ok(())
+}
+
+/// What becomes of `inst`, which copies no variable to another, where the registers hold what `held` says: it reads
+/// each variable that it reads and does not write from the register that held its value first, where that is one the
+/// convention places, as a call's result and `lock.cmpxchg`'s accumulator are, and holds as much of the value as `inst`
+/// reads, and no other operand of `inst` is in it, so that the move of the value to the variable's register goes where
+/// nothing else reads it, as [`drop_unread`] says. A call's argument or result and the kernel's result, which must be
+/// where they are placed, stay, and so does an operand `inst` uses without writing it out.
+fn from_given<Op: Clone>(
+    p: &Program<Op>,
+    inst: &Inst<Op, VReg>,
+    held: &Holds,
+    regs: &[Option<PReg>],
+    s: &dyn Spill<Op>,
+) -> Fate<Op> {
+    let reg = |v: VReg| regs.get(v.id as usize).copied().flatten();
+    let pinned = |v: VReg| p.pinned.iter().any(|&(u, _)| u == v);
+    // A `ret` takes the result in the register the kernel returns it in, so it stays there as a call's argument does.
+    let placed = |v: VReg| pinned(v) || p.results.iter().any(|&(u, _)| u == v);
+    // How much of `v` the instruction reads: all of it, where it is the base or the index of an address.
+    let read = |v: VReg| {
+        let widths = inst.args.iter().filter_map(|arg| match arg.operand {
+            Operand::Reg(u, width) if u == v => Some(width),
+            _ => arg.reads().any(|u| u == v).then(|| s.width(v.class)),
+        });
+        widths.max()
+    };
+    let given = |v: VReg| -> Option<VReg> {
+        let out = |a: &Arg<VReg>| a.writes() == Some(v);
+        let only = !placed(v) && !inst.args.iter().any(out) && !inst.implicit.iter().any(|a| a.regs().any(|u| u == v));
+        let (at, width) = (reg(v).filter(|_| only)?, read(v)?);
+        let value = held.iter().find(|(r, h)| *r == at && h.bits >= width)?.1.value;
+        let &(first, h) = held.iter().find(|(_, h)| h.value == value && h.bits >= width)?;
+        let used = inst.operands().flat_map(Arg::regs).any(|u| u != v && reg(u) == Some(first))
+            || inst.clobbers.iter().any(|&(Clobber::All(c) | Clobber::Upper(c))| c == first);
+        (pinned(h.by) && first != at && !used).then_some(h.by)
+    };
+    let to = |v: VReg| given(v).unwrap_or(v);
+    let renamed = spill::renamed(inst.clone(), to);
+    if renamed.args == inst.args { Fate::Stays } else { Fate::Becomes(renamed) }
+}
+
+/// `p` without the copies of one variable to another into a register that nothing reads after: [`leave_out`] has the
+/// instructions read a value where it was given back, so the move of it to another register may have no reader, as the
+/// move of a call's result to the variable's register has none where `ret` takes the result from the register the
+/// callee gave it in. Which registers are read after an instruction is liveness over the registers: of those its
+/// operands name, and of those a call's callee changes. A move of a variable to itself, which may change its register's
+/// upper part, stays. Taking one out may leave another with no reader, so it goes round until none is left.
+fn drop_unread<Op: Clone>(p: &mut Program<Op>, regs: &[Option<PReg>], s: &dyn Spill<Op>) -> Result<(), Error> {
+    // The registers the variables got, numbered for the sets.
+    let mut all: Vec<PReg> = regs.iter().flatten().copied().collect();
+    all.sort();
+    all.dedup();
+    let number = |r: PReg| all.binary_search(&r).ok();
+    let of = |v: VReg| regs.get(v.id as usize).copied().flatten().and_then(number);
+    let touches = |inst: &Inst<Op, VReg>| -> Touches {
+        let changed = inst.clobbers.iter().filter_map(|clobber| match *clobber {
+            Clobber::All(r) => number(r),
+            Clobber::Upper(_) => None,
+        });
+        (inst.reads().filter_map(of).collect(), inst.writes().filter_map(of).chain(changed).collect())
+    };
+    loop {
+        let blocks = blocks(&p.body)?;
+        let live = liveness(&p.body, &blocks, all.len(), &touches);
+        let mut unread = vec![false; p.body.len()];
+        for (block, out) in blocks.iter().zip(&live.outs) {
+            let mut now = out.clone();
+            for i in block.items.clone().rev() {
+                let Some(Item::Inst(inst)) = p.body.get(i) else { continue };
+                let copy = s.copies(inst).filter(|(to, from, _)| to != from).and_then(|(to, ..)| of(to));
+                if copy.is_some_and(|to| !now.contains(to))
+                    && let Some(at) = unread.get_mut(i)
+                {
+                    *at = true;
+                    continue;
+                }
+                let (reads, writes) = touches(inst);
+                before(&mut now, &reads, &writes);
+            }
+        }
+        if !unread.contains(&true) {
+            return Ok(());
+        }
+        let mut unread = unread.into_iter();
+        p.body.retain(|_| unread.next() != Some(true));
+    }
 }
 
 /// A variable colouring left without a register, and the variables beside it that hold one,
