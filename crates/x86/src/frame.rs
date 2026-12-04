@@ -410,7 +410,7 @@ mod tests {
 
     /// The code of `c`'s listing, a line each.
     fn code(c: &Allocated<Op>) -> Result<String> {
-        Ok(intel::print(c, vec![])?.code().collect::<Vec<_>>().join("\n"))
+        Ok(intel::print(c, vec![], false)?.code().collect::<Vec<_>>().join("\n"))
     }
 
     /// The prologue and the epilogue are instructions of the body before the printer sees it,

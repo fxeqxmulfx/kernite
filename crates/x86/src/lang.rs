@@ -683,7 +683,7 @@ pub struct Kernel {
     /// Whether it runs on the threads of a grid, `#[cooperative]`.
     cooperative: bool,
     /// Whether it is no `unsafe fn`, so that it does only what kernite can prove safe.
-    safe: bool,
+    pub(crate) safe: bool,
     /// The pointers it takes, each by the register it arrives in.
     pointers: Vec<VReg>,
     /// What the memory it reaches at an address kernite does not check must be a multiple of, where an instruction

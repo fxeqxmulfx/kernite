@@ -79,7 +79,7 @@ unused_dependencies = "allow"
 
 /// What the environment would change of a build, which a test takes out of the environment of Cargo and of a program
 /// that runs it.
-pub const BUILD_ENV: [&str; 10] = [
+pub const BUILD_ENV: [&str; 11] = [
     "RUSTFLAGS",
     "CARGO_ENCODED_RUSTFLAGS",
     "CARGO_BUILD_RUSTFLAGS",
@@ -90,4 +90,5 @@ pub const BUILD_ENV: [&str; 10] = [
     "RUSTC_WORKSPACE_WRAPPER",
     "CARGO_TARGET_DIR",
     "CARGO_BUILD_TARGET_DIR",
+    "KERNITE_SANITIZE",
 ];

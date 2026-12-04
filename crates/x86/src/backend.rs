@@ -16,7 +16,14 @@ use crate::sysv::{CALL_CLOBBERS, VECS};
 
 /// x86-64 under SysV: kernels in Intel syntax, as naked functions Rust calls, and the module's
 /// memory, which Rust lays out in the process.
-pub struct X86;
+#[derive(Clone, Copy, Debug, Default)]
+pub struct X86 {
+    /// Whether each `unsafe fn` kernel's access through a pointer is checked by AddressSanitizer's runtime first,
+    /// LLVM's compiler-rt, which the program then links: a call of `__asan_loadN` or `__asan_storeN` before it, with
+    /// the flags and every register the call may change kept. A safe kernel's accesses, which kernite proves, and those
+    /// kernite writes on the stack or at a static of the module's are not checked.
+    pub asan: bool,
+}
 
 impl Backend for X86 {
     type Kernel = Kernel;
@@ -90,13 +97,14 @@ impl Backend for X86 {
         let reach = std::mem::take(&mut kernel.reach);
         let aligned = std::mem::take(&mut kernel.aligned);
         let any = kernel.reaches_any();
+        let check = self.asan && !kernel.safe;
         if let Some((at, message)) = kernel.unowned().or_else(|| kernel.unordered()).or_else(|| kernel.unproven()) {
             return Err(Unfinished { at, message });
         }
         let program = kernel.finish(|called| changed_by(called, done), |name| may_run_sse(name, done));
         let allocated = kernite_compile::compile(&program, &SysV)
             .map_err(|e| Unfinished::blaming(e.var(), &decls, e.to_string()))?;
-        let mut listing = intel::print(&allocated, reach).map_err(|message| Unfinished { at: None, message })?;
+        let mut listing = intel::print(&allocated, reach, check).map_err(|message| Unfinished { at: None, message })?;
         if any {
             listing.changes = CALL_CLOBBERS.to_vec();
         }

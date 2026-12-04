@@ -30,11 +30,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let module = parse(src)?;
 
     // `one` finds an instance by its name and has the machine compile it.
-    let listing = one(&module, &X86, "scale::<4>")?.map_err(|_| "`scale` has no instance `scale::<4>`")?.code;
+    let listing = one(&module, &X86::default(), "scale::<4>")?;
+    let listing = listing.map_err(|_| "`scale` has no instance `scale::<4>`")?.code;
     assert_eq!(listing.code().collect::<Vec<_>>(), ["imul rax, rdi, 4", "ret"]);
 
     // The GPU runs `store`, so x86 has no kernel of that name.
-    assert_eq!(one(&module, &X86, "store")?.err(), Some(Absent::Gpu("store")));
+    assert_eq!(one(&module, &X86::default(), "store")?.err(), Some(Absent::Gpu("store")));
     Ok(())
 }
 ```
