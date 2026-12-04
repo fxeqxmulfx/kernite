@@ -40,6 +40,10 @@ bswap : Reverses the order of the bytes of its operand.
 jmp : Jumps to the label.
 add : Adds the second operand to the first, and sets the flags.
 adc : Adds the second operand and the carry flag to the first, and sets the flags.
+adcx : Adds the second operand and the carry flag to the first, and writes the carry out to the carry flag, keeping
+    the other flags as they were.
+adox : Adds the second operand and the overflow flag to the first, and writes the carry out to the overflow flag,
+    keeping the other flags as they were.
 sub : Subtracts the second operand from the first, and sets the flags.
 sbb : Subtracts the second operand and the carry flag from the first, and sets the flags.
 and : Writes the bits that both operands have set to the first, and sets the flags.

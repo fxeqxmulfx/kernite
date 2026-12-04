@@ -5202,12 +5202,12 @@ fn every_form_kernite_knows_assembles_on_a_machine_of_its_feature() -> Result {
 }
 
 /// Every instruction of x86-64-v3 that `llvm-mc` takes without AVX-512, kernite knows, or names
-/// as one it does not yet write, and why; and kernite knows no other. They are x86-64's own on
-/// integers, SSE's to SSE4.2's as AVX writes them, and those of AVX, AVX2, FMA, F16C, BMI1,
-/// BMI2, LZCNT, POPCNT and MOVBE; not the stack's, the strings', `loop`, x87's, MMX's or the
-/// system's.
+/// as one it does not yet write, and why; and it knows ADX's `adcx` and `adox` besides, and no
+/// other. The first are x86-64's own on integers, SSE's to SSE4.2's as AVX writes them, and those
+/// of AVX, AVX2, FMA, F16C, BMI1, BMI2, LZCNT, POPCNT and MOVBE; not the stack's, the strings',
+/// `loop`, x87's, MMX's or the system's.
 #[test]
-fn kernite_knows_every_instruction_of_x86_64_v3() {
+fn kernite_knows_every_instruction_of_x86_64_v3_and_adx() {
     const V3: &str = "
         adc add and andn bextr blsi blsmsk blsr bsf bsr bswap bt btc btr bts bzhi cbw cdq cdqe clc clflush cmc cmp
         cmpxchg cmpxchg16b cmpxchg8b cpuid cqo crc32 cwd cwde dec div idiv imul inc int3 jmp lahf lea lfence lock.adc
@@ -5262,8 +5262,37 @@ fn kernite_knows_every_instruction_of_x86_64_v3() {
         assert!(forms::of(name).is_some() != later, "`{name}` is known or later, and not both");
     }
     for name in forms::names() {
-        assert!(v3.iter().any(|n| n == name), "`{name}` is not of x86-64-v3");
+        let adx = ["adcx", "adox"].contains(&name);
+        assert!(v3.iter().any(|n| n == name) != adx, "`{name}` is of x86-64-v3 or of ADX, and not both");
     }
+}
+
+/// `adcx` and `adox` of 32 and of 64 bits, of a gpr and of memory, are written as they are, and the listing says that
+/// the kernel needs `adx`, as its header and its features have it.
+#[test]
+fn adcx_and_adox_need_adx() -> Result {
+    let src = "unsafe extern \"sysv64\" fn k(x: *const u64, a: u64, b: u64) -> u64 {
+        clc();
+        adcx(a, b);
+        adox(a, [x]);
+        adcx(a.r32, b.r32);
+        adox(a.r32, [x + 8]);
+        ret(a);
+    }";
+    let listing = kernite::x86_str(src, "k")?;
+    assert_eq!(listing.features, [Feature::Adx]);
+    assert!(listing.to_string().contains("# needs: adx\n"), "{listing}");
+    let want = [
+        "clc",
+        "adcx rsi, rdx",
+        "adox rsi, qword ptr [rdi]",
+        "adcx esi, edx",
+        "adox esi, dword ptr [rdi + 8]",
+        "mov rax, rsi",
+        "ret",
+    ];
+    assert_eq!(listing.code().collect::<Vec<_>>(), want);
+    Ok(())
 }
 
 /// A kernel clears the upper halves of the vector registers with `vzeroupper` only where it may have set one: where an

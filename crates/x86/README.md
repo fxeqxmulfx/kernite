@@ -1,8 +1,8 @@
 # kernite-x86
 
-x86-64-v3 for kernite: its instructions, the System V calling convention, and the printer that writes an allocated
-kernel in Intel syntax. `Asm` builds a program from Rust, one method per instruction, with variables in the place of
-registers. A crate of kernels does not add it: it adds `kernite-macros`.
+x86-64-v3 and ADX for kernite: its instructions, the System V calling convention, and the printer that writes an
+allocated kernel in Intel syntax. `Asm` builds a program from Rust, one method per instruction, with variables in the
+place of registers. A crate of kernels does not add it: it adds `kernite-macros`.
 
 ```sh
 cargo add kernite-x86 kernite-compile

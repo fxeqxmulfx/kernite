@@ -9,8 +9,8 @@
 /// memory but the arrays and slices they are given and their own frames, each element of a slice
 /// below its length by a compare of the kernel's own. Each other kernel reads what its pointers
 /// point at, or names the module's memory, or runs on a grid, so it is `unsafe`; all but
-/// `histogram`, which takes integers, need AVX, `dot` FMA as well, and `count_bytes`, `normalize`,
-/// `scale` and `scale_counted` AVX2.
+/// `histogram` and `add_pairs`, which take integers, need AVX, `dot` FMA as well, and `count_bytes`, `normalize`,
+/// `scale` and `scale_counted` AVX2. `add_pairs` needs ADX, which x86-64-v3 has not.
 #[kernite_macros::kernels]
 mod kernels {
     /// The sum of the eight floats at `xs`.
@@ -575,6 +575,36 @@ mod kernels {
         cmp(i, n);
         jnz(one);
         label(done);
+    }
+
+    /// `a + b` and `c + d`, each of two numbers of 256 bits, four words each, the least first: two carry chains at
+    /// once, one by `adcx`, which reads and writes the carry flag alone, and the other by `adox`, which reads and
+    /// writes the overflow flag alone. `sums` takes `a + b` in its first five words, the carry out in the fifth, and
+    /// `c + d` in the five after. It is `unsafe`, for it takes pointers, and it needs the CPU feature `adx`.
+    pub unsafe extern "sysv64" fn add_pairs(
+        a: *const u64,
+        b: *const u64,
+        c: *const u64,
+        d: *const u64,
+        sums: *mut u64,
+    ) {
+        let (x, y, carry, overflow): (gpr, gpr, gpr, gpr);
+        note("each carry out 0, and neither flag set, as `xor` leaves them");
+        zero(carry);
+        zero(overflow);
+        for i in 0..4 {
+            mov(x, [a + 8 * i]);
+            adcx(x, [b + 8 * i]);
+            mov([sums + 8 * i], x);
+            mov(y, [c + 8 * i]);
+            adox(y, [d + 8 * i]);
+            mov([sums + 8 * i + 40], y);
+        }
+        note("0 and 0 and the flag are the carry out");
+        adcx(carry, carry);
+        adox(overflow, overflow);
+        mov([sums + 32], carry);
+        mov([sums + 72], overflow);
     }
 
     /// Returns the sum of `v`'s lanes, as `add_lanes` adds them.
@@ -1149,6 +1179,20 @@ fn scales() {
     println!("and half of those, by a pointer and a count: {:?}", xs.each_ref().map(|x| x.0));
 }
 
+/// `a + b` and `c + d`, each a sum of two numbers of 256 bits, four words each, the least first, with the carry out in
+/// a fifth word: two carry chains at once, as ADX has them. An error on a cpu that has no ADX.
+fn add_pairs(a: &[u64; 4], b: &[u64; 4], c: &[u64; 4], d: &[u64; 4]) -> Run<[[u64; 5]; 2]> {
+    if !is_x86_feature_detected!("adx") {
+        return Err("this cpu lacks ADX, which `add_pairs` is written in".into());
+    }
+    let mut sums = [[0; 5]; 2];
+    let out = sums.as_flattened_mut().as_mut_ptr();
+    // SAFETY: four words behind each of the first four pointers, and the ten of `sums` behind the last, which
+    // overlaps none of them; and the cpu has ADX.
+    unsafe { kernels::add_pairs(a.as_ptr(), b.as_ptr(), c.as_ptr(), d.as_ptr(), out) };
+    Ok(sums)
+}
+
 /// The dot product of `x` and `y`, which must be as long as each other and a multiple of
 /// eight floats, or it is an error: by four accumulators when it is a multiple of 32, else by one.
 fn dot(x: &[f32], y: &[f32]) -> Run<f32> {
@@ -1494,6 +1538,10 @@ fn main() -> Run {
         let y: Vec<f32> = Vec::from_fn(n, |i| (i % 5) as f32 / 2.0);
         let naive: f32 = x.iter().zip(&y).map(|(a, b)| a * b).sum();
         println!("dot of {n} floats = {}; a loop in Rust says {naive}", dot(&x, &y)?);
+    }
+    match add_pairs(&[u64::MAX; 4], &[1, 0, 0, 0], &[1, 2, 3, 4], &[5, 6, 7, 8]) {
+        Ok([wide, small]) => println!("(2^256 - 1) + 1 is {wide:?}, and (1, 2, 3, 4) + (5, 6, 7, 8) is {small:?}"),
+        Err(e) => println!("add_pairs failed: {e}"),
     }
     let mut counts = [0; 256];
     count_bytes(b"hello, world", &mut counts)?;
@@ -3381,5 +3429,217 @@ mod tests {
     /// The bits of `floats`.
     fn bits(floats: &[f32]) -> Vec<u32> {
         floats.iter().map(|x| x.to_bits()).collect()
+    }
+
+    /// `a + b`, numbers of 256 bits, four words each, the least first: the four words of the sum, and the carry out.
+    fn add256(a: &[u64], b: &[u64]) -> Vec<u64> {
+        let (mut sum, mut carry) = (vec![], false);
+        for (a, b) in a.iter().zip(b) {
+            let (word, out) = a.carrying_add(*b, carry);
+            sum.push(word);
+            carry = out;
+        }
+        sum.push(u64::from(carry));
+        sum
+    }
+
+    /// `n` words, a quarter of them 0 and a quarter 2^64 - 1, so that a carry runs through many, and the rest any.
+    fn carried(n: usize, seed: u32) -> Vec<u64> {
+        words(2 * n, seed)
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|&[a, b]| match a % 4 {
+                0 => 0,
+                1 => u64::MAX,
+                _ => u64::from(a) << 32 | u64::from(b),
+            })
+            .collect()
+    }
+
+    /// `add_pairs` adds each pair of numbers of 256 bits as `carrying_add` does, word by word, carries out and all: of
+    /// 100 000 cases of four numbers, a quarter of their words 0 and a quarter 2^64 - 1.
+    #[test]
+    fn add_pairs_is_its_reference_bit_for_bit() -> Result {
+        if !is_x86_feature_detected!("adx") {
+            eprintln!("this cpu lacks ADX: skipped");
+            return Ok(());
+        }
+        let all = carried(16 * 100_000, 11);
+        assert!(all.contains(&0) && all.contains(&u64::MAX));
+        for case in all.as_chunks::<16>().0 {
+            let [a, b, c, d] = <[[u64; 4]; 4]>::try_from(case.as_chunks::<4>().0)?;
+            let got = super::add_pairs(&a, &b, &c, &d)?;
+            assert_eq!(got.map(Vec::from), [add256(&a, &b), add256(&c, &d)], "{a:?} + {b:?} and {c:?} + {d:?}");
+        }
+        Ok(())
+    }
+
+    /// Kernels for the tests alone: what `adcx` and `adox` read and write of the flags, and chains of them that hold
+    /// more words than there are registers.
+    #[kernite_macros::kernels]
+    mod carries {
+        /// Sets the flags as `add` of the lowest bytes of `s` and `t` does; adds `b` to `a` by `adcx`; and writes the
+        /// sum to `sum`, and to `flags` the carry, overflow, zero, sign and parity flags it leaves, a byte each.
+        pub unsafe extern "sysv64" fn by_adcx(s: u64, t: u64, a: u64, b: u64, sum: *mut u64, flags: *mut [u8; 5]) {
+            add(s.r8, t.r8);
+            adcx(a, b);
+            mov([sum], a);
+            setc([flags]);
+            seto([flags + 1]);
+            setz([flags + 2]);
+            sets([flags + 3]);
+            setp([flags + 4]);
+        }
+
+        /// `by_adcx` by `adox`.
+        pub unsafe extern "sysv64" fn by_adox(s: u64, t: u64, a: u64, b: u64, sum: *mut u64, flags: *mut [u8; 5]) {
+            add(s.r8, t.r8);
+            adox(a, b);
+            mov([sum], a);
+            setc([flags]);
+            seto([flags + 1]);
+            setz([flags + 2]);
+            sets([flags + 3]);
+            setp([flags + 4]);
+        }
+
+        /// 1 if `a + b` carries out, by `adcx` and then `jc`, plus 2 if `c + d` does, by `adox` and then `jo`, each
+        /// from a flag clear.
+        pub unsafe extern "sysv64" fn both(a: u64, b: u64, c: u64, d: u64) -> u64 {
+            let carries: gpr;
+            zero(carries);
+            adcx(a, b);
+            adox(c, d);
+            jnc(second);
+            lea(carries, [carries + 1]);
+            label(second);
+            jno(done);
+            lea(carries, [carries + 2]);
+            label(done);
+            ret(carries);
+        }
+
+        /// `x + 1`, wrapping.
+        pub unsafe extern "sysv64" fn next(x: u64) -> u64 {
+            lea(x, [x + 1]);
+            ret(x);
+        }
+
+        /// The sixteen words at `x` as four numbers of 256 bits, `a`, `b`, `c` and `d`, with `next` of the first word
+        /// in its place: `a + b` by `adcx` and `c + d` by `adox`, a link of each at a time, and their carries out, five
+        /// words each at `sums`. It holds every word at once, more than there are registers, and calls `next` before
+        /// the chains and with the first carry out after them.
+        pub unsafe extern "sysv64" fn held(x: *const u64, sums: *mut u64) {
+            let w: [gpr; 16];
+            for i in 0..16 {
+                mov(w[i], [x + 8 * i]);
+            }
+            call(w[0], next, w[0]);
+            let (carry, overflow): (gpr, gpr);
+            zero(carry);
+            zero(overflow);
+            for i in 0..4 {
+                adcx(w[i], w[4 + i]);
+                adox(w[8 + i], w[12 + i]);
+            }
+            adcx(carry, carry);
+            adox(overflow, overflow);
+            for i in 0..4 {
+                mov([sums + 8 * i], w[i]);
+                mov([sums + 40 + 8 * i], w[8 + i]);
+            }
+            mov([sums + 72], overflow);
+            call(carry, next, carry);
+            mov([sums + 32], carry);
+        }
+    }
+
+    /// `adcx` adds with the carry flag and writes it, and `adox` the overflow flag, and each keeps every other flag as
+    /// it was: of the four states of those two, each with its zero, sign and parity flags, on words that carry and that
+    /// do not.
+    #[test]
+    fn adcx_and_adox_each_read_and_write_one_flag() {
+        if !is_x86_feature_detected!("adx") {
+            eprintln!("this cpu lacks ADX: skipped");
+            return;
+        }
+        let mut values = carried(40, 5);
+        values.extend([0, 1, u64::MAX, 1 << 63]);
+        // The flags `add` of two bytes leaves: with neither, the carry, the overflow and both.
+        for (s, t) in [(0u8, 0u8), (255, 1), (127, 1), (128, 128), (1, 2), (200, 100)] {
+            let (low, carry) = s.overflowing_add(t);
+            let overflow = (s as i8).overflowing_add(t as i8).1;
+            let flags = [carry, overflow, low == 0, low >= 128, low.count_ones().is_multiple_of(2)].map(u8::from);
+            for (&a, &b) in values.iter().zip(values.iter().rev()).chain(values.iter().zip(&values)) {
+                type By = unsafe extern "sysv64" fn(u64, u64, u64, u64, *mut u64, *mut [u8; 5]);
+                for (kernel, flag, name) in [(carries::by_adcx as By, 0, "adcx"), (carries::by_adox as By, 1, "adox")] {
+                    let mut want = flags;
+                    let (sum, out) = a.carrying_add(b, flags.get(flag) == Some(&1));
+                    if let Some(f) = want.get_mut(flag) {
+                        *f = u8::from(out);
+                    }
+                    let (mut got, mut after) = (0, [9; 5]);
+                    // SAFETY: the cpu has ADX, and each pointer is to what the kernel writes.
+                    unsafe { kernel(s.into(), t.into(), a, b, &mut got, &mut after) };
+                    assert_eq!((got, after), (sum, want), "{name} of {a} and {b} after add of {s} and {t}");
+                }
+            }
+        }
+        // `stc` and `adcx` of -1 and -1 leave -1 and the carry; `adox` of them with no flag, -2 and the overflow.
+        let (mut got, mut after) = (0, [9; 5]);
+        // SAFETY: as above.
+        unsafe { carries::by_adcx(255, 1, u64::MAX, u64::MAX, &mut got, &mut after) };
+        assert_eq!((got, after.first(), after.get(1)), (u64::MAX, Some(&1), Some(&0)));
+        // SAFETY: as above.
+        unsafe { carries::by_adox(0, 0, u64::MAX, u64::MAX, &mut got, &mut after) };
+        assert_eq!((got, after.first(), after.get(1)), (u64::MAX - 1, Some(&0), Some(&1)));
+        for a in [0, u64::MAX] {
+            for c in [0, u64::MAX] {
+                // SAFETY: the cpu has ADX.
+                let carried = unsafe { carries::both(a, 1, c, 1) };
+                assert_eq!(carried, u64::from(a == u64::MAX) + 2 * u64::from(c == u64::MAX), "{a} and {c}");
+            }
+        }
+    }
+
+    /// A chain of each runs through the spills and reloads of the words it adds, which kernite writes between its links
+    /// with `mov`s, which change no flag; and the calls, which would, stand before the chains and after their carries.
+    #[test]
+    fn chains_of_adcx_and_adox_run_through_spills_and_reloads() -> Result {
+        let (_, listing) = carries::LISTINGS.iter().find(|(name, _)| *name == "held").ok_or("no listing of `held`")?;
+        let lines: Vec<&str> = listing.lines().map(str::trim).filter(|l| !l.starts_with('#')).collect();
+        let first = lines.iter().position(|l| l.starts_with("adcx ")).ok_or("no adcx")?;
+        let last = lines.iter().rposition(|l| l.starts_with("adox ")).ok_or("no adox")?;
+        let chains = lines.get(first..=last).ok_or("the chains")?;
+        assert!(chains.iter().any(|l| l.starts_with("mov qword ptr [rsp")), "no spill in the chains:\n{listing}");
+        assert!(
+            chains.iter().any(|l| l.starts_with("mov ") && l.contains(", qword ptr [rsp")),
+            "no reload in the chains:\n{listing}"
+        );
+        let other: Vec<_> =
+            chains.iter().filter(|l| !["mov ", "adcx ", "adox "].iter().any(|op| l.starts_with(op))).collect();
+        assert!(other.is_empty(), "in the chains: {other:?}\n{listing}");
+        if !is_x86_feature_detected!("adx") {
+            eprintln!("this cpu lacks ADX: not run");
+            return Ok(());
+        }
+        for case in carried(16 * 10_000, 23).as_chunks::<16>().0 {
+            let mut x = *case;
+            let mut got = [9; 10];
+            // SAFETY: the cpu has ADX, `x` has sixteen words and `got` the ten the kernel writes.
+            unsafe { carries::held(x.as_ptr(), got.as_mut_ptr()) };
+            if let Some(first) = x.first_mut() {
+                *first = first.wrapping_add(1);
+            }
+            let [a, b, c, d] = <[[u64; 4]; 4]>::try_from(x.as_chunks::<4>().0)?;
+            let (mut want, second) = (add256(&a, &b), add256(&c, &d));
+            if let Some(carry) = want.last_mut() {
+                *carry += 1;
+            }
+            want.extend(second);
+            assert_eq!(got.to_vec(), want, "{case:?}");
+        }
+        Ok(())
     }
 }

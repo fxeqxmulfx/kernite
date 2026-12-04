@@ -1,13 +1,14 @@
-//! The instructions of x86-64-v3 that kernite knows, each in every form `llvm-mc` takes for
-//! it, which assembles Rust's `naked_asm!`, but those only AVX-512 encodes: one [`Form`] each,
-//! with the CPU feature it needs. They are x86-64's own on integers, SSE's to SSE4.2's as AVX
-//! writes them, `vaddps` and not `addps`, and those of AVX, AVX2, FMA, F16C, BMI1, BMI2,
-//! LZCNT, POPCNT and MOVBE; not the stack's, which is the frame's, nor the strings', `loop`,
-//! x87's, MMX's or the system's. Most of those with registers of their own are not yet among
-//! them, as `mul` writes `rdx:rax`, `shl` shifts by `cl`, and `vzeroupper` clears every
-//! vector: [`LATER`] has each such instruction. `cmpxchg`, `cmpxchg8b` and `cmpxchg16b` are
-//! among them: a kernel names the variables they compare with and store as the last operands,
-//! and kernite places each in the register the instruction names, [`Kind::Fixed`].
+//! The instructions of x86-64-v3 and ADX that kernite knows, each in every form `llvm-mc`
+//! takes for it, which assembles Rust's `naked_asm!`, but those only AVX-512 encodes: one
+//! [`Form`] each, with the CPU feature it needs. They are x86-64's own on integers, SSE's to
+//! SSE4.2's as AVX writes them, `vaddps` and not `addps`, and those of AVX, AVX2, FMA, F16C,
+//! BMI1, BMI2, LZCNT, POPCNT, MOVBE and ADX, which is past x86-64-v3; not the stack's, which
+//! is the frame's, nor the strings', `loop`, x87's, MMX's or the system's. Most of those with
+//! registers of their own are not yet among them, as `mul` writes `rdx:rax`, `shl` shifts by
+//! `cl`, and `vzeroupper` clears every vector: [`LATER`] has each such instruction. `cmpxchg`,
+//! `cmpxchg8b` and `cmpxchg16b` are among them: a kernel names the variables they compare with
+//! and store as the last operands, and kernite places each in the register the instruction
+//! names, [`Kind::Fixed`].
 //!
 //! A form is a line of [`TABLE`]. [`of`] gives an instruction's forms, by the name the language
 //! calls it, and [`choose`] the one that operands fit, or why none does.
@@ -106,6 +107,7 @@ pdep pext [32 64] @bmi2 : =rN, rN, rN/mN
 rorx [32] @bmi2 : =rN, rN/mN, #0-31
 rorx [64] @bmi2 : =rN, rN/mN, #0-63
 sarx shlx shrx [32 64] @bmi2 : =rN, rN/mN, rN
+adcx adox [32 64] @adx : +rN, rN/mN
 
 # The rest of the general instructions.
 nop : () ; ~r16/r32/r64 ; ~m16/m32/m64
@@ -341,11 +343,13 @@ pub enum Feature {
     Fma,
     /// AVX2: the integers in vectors of 256 bits, the gathers, and the rest it adds.
     Avx2,
+    /// ADX, past x86-64-v3: `adcx` and `adox`.
+    Adx,
 }
 
 impl Feature {
     /// Every feature, each after those it builds on.
-    pub const ALL: [Feature; 11] = [
+    pub const ALL: [Feature; 12] = [
         Feature::Cmpxchg16b,
         Feature::Popcnt,
         Feature::Lzcnt,
@@ -357,6 +361,7 @@ impl Feature {
         Feature::F16c,
         Feature::Fma,
         Feature::Avx2,
+        Feature::Adx,
     ];
 
     /// Its name, as Rust's `target_feature` and `is_x86_feature_detected!` write it.
@@ -373,6 +378,7 @@ impl Feature {
             Feature::F16c => "f16c",
             Feature::Fma => "fma",
             Feature::Avx2 => "avx2",
+            Feature::Adx => "adx",
         }
     }
 }
