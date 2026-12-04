@@ -1,6 +1,6 @@
 //! x86-64-v3 and ADX, as `kernite` sees it: the adapter between the entities of `kernite-core`
-//! and this instruction set, x86-64 with AVX2, FMA, F16C, BMI1, BMI2, LZCNT, POPCNT, MOVBE and
-//! ADX.
+//! and this instruction set, x86-64 with AVX2, FMA, F16C, BMI1, BMI2, LZCNT, POPCNT, MOVBE,
+//! XSAVE and ADX.
 //!
 //! - [`forms`] is every form of every instruction kernite writes, as the assembler takes them,
 //!   and the CPU feature each needs.

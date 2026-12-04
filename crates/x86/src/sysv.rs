@@ -17,6 +17,8 @@ pub(crate) const RAX: PReg = gpr(0);
 pub(crate) const RCX: PReg = gpr(1);
 pub(crate) const RSP: PReg = gpr(4);
 pub(crate) const RBP: PReg = gpr(5);
+/// `rdi`, where `vmaskmovdqu` stores.
+pub(crate) const RDI: PReg = gpr(7);
 
 /// `r11`, which the prologue may use before the body runs: no parameter arrives in it, and the
 /// caller keeps nothing there.

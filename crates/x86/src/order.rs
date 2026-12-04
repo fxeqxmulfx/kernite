@@ -1,7 +1,8 @@
-//! Whether a kernel returns with a store that x86 has not ordered yet. A non-temporal store, `movnti` or `vmovntps`
-//! say, goes around the caches, and x86 lets a later store pass it, so it may land after the kernel returns: after what
-//! its caller does next, a flag it sets for another thread say. An `sfence` or an `mfence` orders every store before
-//! it. [`check`] follows that over the body's flow, and gives the first store that a way to a `ret` leaves unordered.
+//! Whether a kernel returns with a store that x86 has not ordered yet. A non-temporal store, `movnti`, `vmovntps` or
+//! `vmaskmovdqu` say, goes around the caches, and x86 lets a later store pass it, so it may land after the kernel
+//! returns: after what its caller does next, a flag it sets for another thread say. An `sfence` or an `mfence` orders
+//! every store before it. [`check`] follows that over the body's flow, and gives the first store that a way to a `ret`
+//! leaves unordered.
 
 use kernite_compile::forward;
 use kernite_core::{Inst, Item, Program, VReg};
@@ -15,7 +16,7 @@ type Unordered = Option<usize>;
 /// `mfence` leaves none. It says the store that is, at a `ret`.
 fn step(at: usize, inst: &Inst<Op, VReg>, now: &mut Unordered) -> Unordered {
     match inst.op.name() {
-        "movnti" | "vmovntps" | "vmovntpd" | "vmovntdq" => {
+        "movnti" | "vmovntps" | "vmovntpd" | "vmovntdq" | "vmaskmovdqu" => {
             now.get_or_insert(at);
         }
         "sfence" | "mfence" => *now = None,

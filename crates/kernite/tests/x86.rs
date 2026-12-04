@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::sync::{Mutex, PoisonError};
 
-use kernite_core::Access;
+use kernite_core::{Access, Class};
 use kernite_x86::forms::{self, Form, Kind};
 use kernite_x86::{Asm, Feature, SysV, intel};
 
@@ -1111,13 +1111,19 @@ fn a_wrong_operand_is_named_by_what_the_instruction_wants() -> Result {
         ("let g: gpr; add(g, top); label(top);", "2:20: a label is for a jump"),
         ("rdtscp();", "2:1: x86 has no instruction `rdtscp` that kernite knows"),
         ("let v: ymm; addps(v.xmm, v.xmm);", "2:13: kernite writes `addps` as AVX does: `vaddps`"),
-        ("vzeroupper();", "2:1: kernite does not yet write `vzeroupper`, which clears the upper half of every vector"),
-        ("pcmpestri(x, x, 0);", "2:1: kernite writes `pcmpestri` as AVX does: `vpcmpestri`"),
         (
-            "cpuid();",
-            "2:1: kernite does not yet write `cpuid`, which reads `eax` and `ecx`, and writes them, `ebx` and \
-                     `edx`",
+            "vzeroupper();",
+            "2:1: `vzeroupper` clears registers whatever variables are in them, and no variable that is spilled: a \
+             kernel clears a variable with `zero`, and kernite writes `vzeroupper` where a kernel needs it",
         ),
+        (
+            "vzeroall();",
+            "2:1: `vzeroall` clears registers whatever variables are in them, and no variable that is spilled: a \
+             kernel clears a variable with `zero`, and kernite writes `vzeroupper` where a kernel needs it",
+        ),
+        ("zeroupper();", "2:1: x86 has no instruction `zeroupper` that kernite knows"),
+        ("pcmpestri(x, x, 0);", "2:1: kernite writes `pcmpestri` as AVX does: `vpcmpestri`"),
+        ("cpuid();", "2:1: `cpuid` takes 4 operands, not 0"),
     ];
     for (body, want) in cases {
         assert_eq!(compile("x: *const f32", body).err().ok_or("compile gave Ok")?, want, "{body}");
@@ -5021,6 +5027,7 @@ fn call(name: &str, form: &Form, most: bool, float: Option<usize>) -> Result<Str
                 after += &format!("\n{test}(g{i}, g{i});");
                 format!("g{i}.r8")
             }
+            Kind::Fixed(r, w) if r.class == Class::Vec => vector(w.bytes()),
             Kind::Gpr(w) | Kind::Fixed(_, w) => {
                 body += &format!("let g{i}: gpr; zero(g{i});\n");
                 after += &format!("\n{test}(g{i}, g{i});");
@@ -5028,7 +5035,7 @@ fn call(name: &str, form: &Form, most: bool, float: Option<usize>) -> Result<Str
             }
             Kind::Vec(w) => vector(w.bytes()),
             Kind::Mem(w) | Kind::Aligned(w) => format!("{}[x]", forms::word(w)),
-            Kind::Addr => "[x]".into(),
+            Kind::Addr | Kind::AtRdi => "[x]".into(),
             Kind::Vsib(elem, index) => format!("{}[x + {} * 4]", forms::word(elem), vector(index.bytes())),
             Kind::Label => "end".into(),
             kind => {
@@ -5088,6 +5095,7 @@ fn gas(f: Feature) -> &'static str {
     match f {
         Feature::Bmi1 => "bmi",
         Feature::Cmpxchg16b => "cx16",
+        Feature::Lahfsahf => "lahf_sahf",
         f => f.name(),
     }
 }
@@ -5203,11 +5211,11 @@ fn every_form_kernite_knows_assembles_on_a_machine_of_its_feature() -> Result {
     Ok(())
 }
 
-/// Every instruction of x86-64-v3 that `llvm-mc` takes without AVX-512, kernite knows, or names
-/// as one it does not yet write, and why; and it knows ADX's `adcx` and `adox` besides, and no
-/// other. The first are x86-64's own on integers, SSE's to SSE4.2's as AVX writes them, and those
-/// of AVX, AVX2, FMA, F16C, BMI1, BMI2, LZCNT, POPCNT and MOVBE; not the stack's, the strings',
-/// `loop`, x87's, MMX's or the system's.
+/// Every instruction of x86-64-v3 that `llvm-mc` takes without AVX-512, kernite knows, but `vzeroupper` and
+/// `vzeroall`, which clear registers whatever variables are in them; and it knows ADX's `adcx` and `adox` besides, and
+/// no other. The first are x86-64's own on integers, SSE's to SSE4.2's as AVX writes them, and those of AVX, AVX2,
+/// FMA, F16C, BMI1, BMI2, LZCNT, POPCNT, MOVBE and XSAVE; not the stack's, the strings', `loop`, x87's, MMX's or the
+/// system's.
 #[test]
 fn kernite_knows_every_instruction_of_x86_64_v3_and_adx() {
     const V3: &str = "
@@ -5260,8 +5268,8 @@ fn kernite_knows_every_instruction_of_x86_64_v3_and_adx() {
         v3.extend(["ps", "pd", "ss", "sd"].map(|t| format!("vcmp{p}{t}")));
     }
     for name in &v3 {
-        let later = forms::LATER.iter().any(|(n, _)| n == name);
-        assert!(forms::of(name).is_some() != later, "`{name}` is known or later, and not both");
+        let clears = ["vzeroupper", "vzeroall"].contains(&name.as_str());
+        assert!(forms::of(name).is_some() != clears, "kernite knows `{name}`, or it clears registers, and not both");
     }
     for name in forms::names() {
         let adx = ["adcx", "adox"].contains(&name);
@@ -5934,5 +5942,158 @@ fn instructions_with_registers_of_their_own_refuse_what_no_form_takes() -> Resul
     // A safe kernel may divide, which faults where x86 says.
     let safe = "pub extern \"sysv64\" fn k(a: u64, b: u64) -> u64 { let h: gpr; zero(h); div(b, h, a); ret(a); }";
     kernite::x86_str(safe, "k")?;
+    Ok(())
+}
+
+/// `cpuid`, `rdtsc`, `xgetbv`, `lahf`, `sahf`, the string compares and `vmaskmovdqu` take a variable for each register
+/// they name after their other operands, and an address for `rdi`, none of which the listing names.
+#[test]
+fn the_last_of_x86_64_v3_takes_a_variable_for_each_register_it_names() -> Result<(), String> {
+    let cases = [
+        ("cpuid(a.r32, b.r32, c.r32, d.r32)", "cpuid"),
+        ("rdtsc(a.r32, b.r32)", "rdtsc"),
+        ("xgetbv(a.r32, b.r32, c.r32)", "xgetbv"),
+        ("lahf(a.r16)", "lahf"),
+        ("sahf(a.r16)", "sahf"),
+        ("vpcmpistri(v.xmm, w.xmm, 0x0c, a.r32)", "vpcmpistri xmm0, xmm1, 0x0c"),
+        ("vpcmpistrm(v.xmm, xmmword[x], 0x40, w.xmm)", "vpcmpistrm xmm1, xmmword ptr [rdi], 0x40"),
+        ("vpcmpestri(v.xmm, w.xmm, 0x7f, a.r32, b.r32, c.r32)", "vpcmpestri xmm0, xmm1, 0x7f"),
+        ("vpcmpestrm(v.xmm, [x + 32], 0, w.xmm, a.r32, b.r32)", "vpcmpestrm xmm1, xmmword ptr [rdi + 32], 0x00"),
+        ("vmaskmovdqu(v.xmm, w.xmm, [x + 32])", "vmaskmovdqu xmm0, xmm1"),
+    ];
+    for (call, want) in cases {
+        let body = format!(
+            "let (a, b, c, d): (gpr, gpr, gpr, gpr); mov(a, [x]); mov(b, [x + 8]); mov(c, [x + 16]); \
+             mov(d, [x + 24]); let (v, w): (ymm, ymm); vmovdqu(v.xmm, [x]); vmovdqu(w.xmm, [x + 16]); {call}; \
+             mov([x], a); mov([x + 8], b); mov([x + 16], c); mov([x + 24], d); vmovdqu([x], v.xmm); \
+             vmovdqu([x + 16], w.xmm);"
+        );
+        let code = calling("x: *mut u64", "", &body)?;
+        let name = call.split('(').next().unwrap_or_default();
+        let line = code.lines().find(|l| l.split(' ').next() == Some(name)).ok_or_else(|| code.clone())?;
+        assert_eq!(line, want, "{call}\n{code}");
+    }
+    // `cpuid` writes `ebx`, so a kernel that has it saves `rbx`, which is its caller's.
+    let body = "let (a, b, c, d): (gpr, gpr, gpr, gpr); mov(a, [x]); mov(c, [x + 8]); \
+                cpuid(a.r32, b.r32, c.r32, d.r32); mov([x], b);";
+    let code = calling("x: *mut u64", "", body)?;
+    assert!(code.starts_with("push rbx\n") && code.ends_with("\npop rbx\nret"), "{code}");
+    Ok(())
+}
+
+/// What is in `xmm0` where a string compare writes its mask there moves out first, and a pointer that is not in `rdi`
+/// where `vmaskmovdqu` stores moves there, an address there by `lea`; none is moved that is there already.
+#[test]
+fn a_string_compare_s_mask_and_vmaskmovdqu_s_address_take_their_registers() -> Result<(), String> {
+    let strings = "let (x, m): (ymm, ymm); vmovdqu(x.xmm, [a]); vpcmpistrm(x.xmm, [b], 0x0c, m.xmm); \
+                   vmovdqu([out], m.xmm); vmovss([out + 16], s);";
+    let want = "vmovaps xmm1, xmm0\nvmovdqu xmm0, xmmword ptr [rdi]\nvpcmpistrm xmm0, xmmword ptr [rsi], 0x0c\n\
+                vmovdqu xmmword ptr [rdx], xmm0\nvmovss dword ptr [rdx + 16], xmm1\nret";
+    assert_eq!(calling("s: f32, a: *const u8, b: *const u8, out: *mut u8", "", strings)?, want);
+    let masked = "let (x, y): (ymm, ymm); vmovdqu(x.xmm, [v]); vmovdqu(y.xmm, [m]); vmaskmovdqu(x.xmm, y.xmm, [out]);";
+    let want = "vmovdqu xmm0, xmmword ptr [rsi]\nvmovdqu xmm1, xmmword ptr [rdx]\nvmaskmovdqu xmm0, xmm1\nret";
+    assert_eq!(calling("out: *mut u8, v: *const u8, m: *const u8", "", masked)?, want);
+    let masked = "let (x, y): (ymm, ymm); vmovdqu(x.xmm, [v]); vmovdqu(y.xmm, [m]); vmaskmovdqu(x.xmm, y.xmm, [out]); \
+                  vmaskmovdqu(x.xmm, y.xmm, [out + n * 1 + 16]);";
+    let want = "mov rax, rdi\nvmovdqu xmm0, xmmword ptr [rsi]\nvmovdqu xmm1, xmmword ptr [rdx]\nmov rdi, rcx\n\
+                vmaskmovdqu xmm0, xmm1\nlea rdi, [rcx + rax*1 + 16]\nvmaskmovdqu xmm0, xmm1\nret";
+    assert_eq!(calling("n: u64, v: *const u8, m: *const u8, out: *mut u8", "", masked)?, want);
+    Ok(())
+}
+
+/// A safe kernel keeps all 16 bytes that `vmaskmovdqu` may store inside its memory, whatever the mask, and orders the
+/// store, which is non-temporal, before it returns.
+#[test]
+fn a_safe_kernel_keeps_vmaskmovdqu_inside_its_memory_and_orders_it() -> Result {
+    let safe = |out: &str, body: &str| {
+        let src = format!(
+            "pub extern \"sysv64\" fn k(v: &[u8; 16], m: &[u8; 16], out: {out}, i: usize) {{\n\
+             let (x, y): (ymm, ymm); vmovdqu(x.xmm, [v]); vmovdqu(y.xmm, [m]); let end: gpr;\n\
+             {body}\n\
+             }}"
+        );
+        kernite::x86_str(&src, "k").map(|_| ())
+    };
+    safe("&mut [u8; 16]", "vmaskmovdqu(x.xmm, y.xmm, [out]); sfence();")?;
+    let inside = "cmp(i, out.len); jae(done); lea(end, [i + 16]); cmp(end, out.len); ja(done);\n\
+                  vmaskmovdqu(x.xmm, y.xmm, [out + i]); sfence(); label(done);";
+    safe("&mut [u8]", inside)?;
+    let cases = [
+        (
+            "&mut [u8]",
+            "cmp(i, out.len); jae(done); vmaskmovdqu(x.xmm, y.xmm, [out + i]); sfence(); label(done);",
+            "3:55: `vmaskmovdqu` reaches `[out + i]`, which kernite cannot keep inside `out`: no compare on every way \
+             to it keeps `i + 16` at or below `out.len`, so a kernel that does is an `unsafe fn`",
+        ),
+        (
+            "&mut [u8; 15]",
+            "vmaskmovdqu(x.xmm, y.xmm, [out]); sfence();",
+            "3:27: `vmaskmovdqu` writes 16 bytes at `[out]`, past the end of `out`, 15 bytes",
+        ),
+        (
+            "&[u8; 16]",
+            "vmaskmovdqu(x.xmm, y.xmm, [out]); sfence();",
+            "3:27: `vmaskmovdqu` writes `out`, which is `&[u8; 16]`: a kernel only reads what it is given by `&`, and \
+             writes what it is given by `&mut`",
+        ),
+        (
+            "&mut [u8; 16]",
+            "vmaskmovdqu(x.xmm, y.xmm, [out]);",
+            "3:1: `vmaskmovdqu` is a non-temporal store, and the kernel may return before an `sfence` orders it, so a \
+             kernel that does is an `unsafe fn`",
+        ),
+    ];
+    for (out, body, want) in cases {
+        assert_eq!(safe(out, body).err().as_deref(), Some(want), "{out}: {body}");
+    }
+    Ok(())
+}
+
+/// `lahf` and `sahf` need the CPU feature `lahfsahf`, which the listing says, and which stable Rust cannot check, so a
+/// safe kernel has neither; `xgetbv` needs `xsave`.
+#[test]
+fn lahf_and_sahf_are_an_unsafe_fn_s_and_name_their_feature() -> Result {
+    let body = "let f: gpr; zero(f); cmp(a, a); lahf(f.r16); sahf(f.r16); ret(f);";
+    let listing = kernite::x86_str(&format!("unsafe extern \"sysv64\" fn k(a: u64) -> u64 {{ {body} }}"), "k")?;
+    assert_eq!(listing.features, [Feature::Lahfsahf]);
+    assert!(listing.to_string().contains("# needs: lahfsahf\n"), "{listing}");
+    for (name, body) in [("lahf", "lahf(a.r16);"), ("sahf", "sahf(a.r16);")] {
+        let src = format!("pub extern \"sysv64\" fn k(a: u64) {{\n{body}\n}}");
+        let want = format!(
+            "2:1: `{name}` needs the CPU feature `lahfsahf`, which stable Rust cannot check where a kernel is called, \
+             so a kernel that does is an `unsafe fn`"
+        );
+        assert_eq!(kernite::x86_str(&src, "k").err(), Some(want), "{name}");
+    }
+    let xcr = "pub extern \"sysv64\" fn k(n: u64) -> u64 { let h: gpr; xgetbv(h.r32, n.r32, n.r32); ret(h); }";
+    assert_eq!(kernite::x86_str(xcr, "k")?.features, [Feature::Xsave]);
+    Ok(())
+}
+
+/// The last of x86-64-v3 take the operands their forms say: gprs of 32 bits and `ax`, a control byte whose bit 7 is
+/// reserved, and an address for `rdi`.
+#[test]
+fn the_last_of_x86_64_v3_refuse_what_no_form_takes() -> Result {
+    let cases = [
+        ("cpuid(g, h.r32, j.r32, h.r32);", "2:66: `cpuid` wants a gpr's r32; this is a gpr"),
+        ("cpuid(g.r32, h.r32, j.r32, g.r32);", "2:89: `cpuid` writes the accumulator and `edx`: `g` is both"),
+        ("lahf(g);", "2:65: `lahf` wants a gpr's r16; this is a gpr"),
+        (
+            "let v: ymm; zero(v); vpcmpistri(v.xmm, v.xmm, 0x80, g.r32);",
+            "2:106: `vpcmpistri` wants a control byte, 0 to 127; this is the integer 128",
+        ),
+        ("let v: ymm; zero(v); vpcmpistrm(v.xmm, v.xmm, 0, v);", "2:109: `vpcmpistrm` wants an xmm; this is a ymm"),
+        (
+            "let v: ymm; zero(v); vmaskmovdqu(v.xmm, v.xmm, g);",
+            "2:107: `vmaskmovdqu` wants 16 bytes of memory; this is a gpr",
+        ),
+        // The lengths are of 32 bits: those of 64 are not written.
+        ("vpcmpestriq(g, g, 0, g, g, g);", "2:60: x86 has no instruction `vpcmpestriq` that kernite knows"),
+    ];
+    for (call, want) in cases {
+        let body = format!("let (g, h, j): (gpr, gpr, gpr); zero(g); zero(h); zero(j); {call}");
+        let got = compile("x: *mut u64", &body).err().ok_or("compile gave Ok")?;
+        assert_eq!(got, want, "{call}");
+    }
     Ok(())
 }

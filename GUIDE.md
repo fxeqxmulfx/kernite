@@ -522,11 +522,12 @@ out: a name that two items share, though each is under a `cfg` the other is not.
 
 The x86 target knows every instruction of x86-64-v3 and ADX, in each form `llvm-mc` takes, all listed in one table,
 [`forms`](crates/x86/src/forms.rs): x86-64's own on integers of 8 to 64 bits, SSE's to SSE4.2's as AVX writes them,
-`vaddps` and not `addps`, and AVX's, AVX2's, FMA's, F16C's, BMI1's, BMI2's, LZCNT's, POPCNT's and MOVBE's; and ADX's
-`adcx` and `adox`, which are past x86-64-v3 and need the CPU feature `adx`: `adcx` adds with the carry flag and writes
-it alone, and `adox` the overflow flag, so that a kernel runs two carry chains at once. It leaves out the stack's, which
-is the frame's, the strings', `loop`, x87's, MMX's and the system's; and it does not yet write some of those with
-registers of their own, as `cpuid` writes `eax`, `ebx`, `ecx` and `edx`, nor `vzeroupper`, which clears every vector.
+`vaddps` and not `addps`, and AVX's, AVX2's, FMA's, F16C's, BMI1's, BMI2's, LZCNT's, POPCNT's, MOVBE's and XSAVE's; and
+ADX's `adcx` and `adox`, which are past x86-64-v3 and need the CPU feature `adx`: `adcx` adds with the carry flag and
+writes it alone, and `adox` the overflow flag, so that a kernel runs two carry chains at once. It leaves out the
+stack's, which is the frame's, the strings', `loop`, x87's, MMX's and the system's; and `vzeroupper` and `vzeroall`,
+which clear registers whatever variables are in them, and clear no variable that is spilled: kernite writes `vzeroupper`
+where a kernel needs it, and a kernel clears a variable with `zero`.
 
 Some instructions name registers of their own, which a kernel does not: it gives a variable for each, after the
 instruction's other operands, the high half of a pair first, as Intel writes it, and kernite places each variable in its
@@ -545,13 +546,29 @@ register:
   too, compare memory of 8 or 16 bytes with `edx:eax` or `rdx:rax` and, where they are equal, store `ecx:ebx` or
   `rcx:rbx` there, each a gpr of the width of the others: `lock.cmpxchg([p], new, old)`,
   `lock.cmpxchg16b([p], new_hi, new_lo, old_hi, old_lo)`.
+- `cpuid(a, b, c, d)` writes what the CPU says of the leaf in `a` and the subleaf in `c` to all four, in `eax`, `ebx`,
+  `ecx` and `edx`, each a gpr's r32.
+- `rdtsc(hi.r32, lo.r32)` reads the time stamp into `hi:lo`, and `xgetbv(hi.r32, lo.r32, n.r32)`, which needs the CPU
+  feature `xsave`, the extended control register that `n` names, XCR0 for 0; one the CPU has not stops the process with
+  SIGSEGV.
+- `lahf(x.r16)` writes the flags SF, ZF, AF, PF and CF to the high byte of `x`, in `ah`, and `sahf(x.r16)` writes them
+  back from there. They need the CPU feature `lahfsahf`, which stable Rust cannot check where a kernel is called, so a
+  kernel that has them is an `unsafe fn`, and its `# Safety` names the feature.
+- `vpcmpistri(a, b, 0x0c, i.r32)` and `vpcmpistrm(a, b, 0x0c, m)` compare the strings in the xmms `a` and `b`, or at
+  memory `b`, as the control byte says, into an index in `ecx` or a mask in `xmm0`. `vpcmpestri` and `vpcmpestrm` take
+  the strings' lengths besides, of 32 bits, in `eax` and `edx`: `vpcmpestri(a, b, 0x0c, i.r32, la.r32, lb.r32)`. Bit 7
+  of the control byte is reserved, and refused.
+- `vmaskmovdqu(v, mask, [p])` stores each byte of `v` whose byte of `mask` has its high bit set, at the address, which
+  kernite puts in `rdi`. A safe kernel keeps all 16 bytes inside a slice or an array, whatever the mask. It is a
+  non-temporal store.
 
 A gpr is `g`, or `g.r32`, `g.r16` or `g.r8`, and a write to `r16` or `r8` keeps the rest of it, as x86 does. kernite
 places each of those variables as it places a call's argument, with a move to the register before the instruction where
-it reads it, and one back after it where it writes it, each left out where the variable is in the register already; no
-move changes the flags, so a `jne` may follow. What an instruction leaves undefined, the flags after `mul` and `div`
-say, its doc says, which an editor shows. `div` and `idiv` stop the process with SIGFPE where the divisor is 0 or the
-quotient does not fit, as `ud2` stops it with SIGILL, so a safe kernel may have them.
+it reads it, and one back after it where it writes it, each left out where the variable is in the register already; an
+address goes to `rdi` by a move where it is one gpr, and else by `lea`. Neither changes the flags, so a `jne` may
+follow. What an instruction leaves undefined, the flags after `mul` and `div` say, its doc says, which an editor shows.
+`div` and `idiv` stop the process with SIGFPE where the divisor is 0 or the quotient does not fit, as `ud2` stops it
+with SIGILL, so a safe kernel may have them.
 
 Where the compare of a `cmpxchg` finds the operands unequal, the instruction writes what the memory held to the
 registers it compared with, so `old` holds it after: a `cmpxchg8b` that finds them unequal clears the upper halves of
@@ -1107,8 +1124,9 @@ an `unsafe fn` when it:
   indices, or at an address it has taken, `lea(p, [xs])`, or writes the length of a slice, `dec(xs.len)`, which the
   compares rest on;
 - reaches a bit of an array or a slice at an offset in a register, `bts([xs], i)`, which may lie anywhere in memory;
-- makes a non-temporal store, `movnti([xs], g)`, which goes around the caches, and may return before an `sfence` or
-  `mfence` orders it: Rust holds the store unfinished until one does, and what the caller does next races with it;
+- makes a non-temporal store, `movnti([xs], g)` or `vmaskmovdqu(v, mask, [xs])`, which goes around the caches, and may
+  return before an `sfence` or `mfence` orders it: Rust holds the store unfinished until one does, and what the caller
+  does next races with it;
 - names a static of the module's, which every kernel and the host reach;
 - calls a kernel that is an `unsafe fn`, or calls at an address, which reaches a function kernite cannot name;
 - gives a `bool` back, which must be 0 or 1, and kernite cannot prove that it is;

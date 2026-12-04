@@ -134,10 +134,10 @@ use kernite_lang::{Fault, Guard, Operand as Given, Span, Target, Value, pointer,
 
 use crate::bounds::{self, Inside, Length};
 use crate::bytes;
-use crate::forms::{self, Form, Kind, Miss, Shape};
+use crate::forms::{self, Feature, Form, Kind, Miss, Shape};
 use crate::op::Op;
 use crate::operand::{constant_align, ymm};
-use crate::sysv::{CALL_CLOBBERS, FLOAT_PARAMS, FLOAT_RESULT, INT_PARAMS, INT_RESULT, PAGE, RAX, RCX, SysV};
+use crate::sysv::{CALL_CLOBBERS, FLOAT_PARAMS, FLOAT_RESULT, INT_PARAMS, INT_RESULT, PAGE, RAX, RCX, RDI, SysV};
 use crate::{order, widths};
 
 /// The operands of an instruction.
@@ -1595,6 +1595,11 @@ impl Kernel {
         let (mut indices, mut writes) = (None, vec![]);
         for (i, (spec, a)) in form.operands.iter().zip(args).enumerate() {
             let mut access = spec.access;
+            if spec.kind == Kind::AtRdi {
+                let m = self.memory(a, spec.kind, access, name, i).map_err(|m| Fault::at(i, m))?;
+                implicit.push(self.at_rdi(m));
+                continue;
+            }
             let operand = match a {
                 Given::Var(v) if let Some((reg, view)) = v.reg() => {
                     if access != Read {
@@ -1703,13 +1708,37 @@ impl Kernel {
     /// more: a write of `r16` or `r8` keeps the rest of it, which it so reads.
     fn place(&mut self, reg: VReg, to: PReg, w: Width, access: Access) -> (Arg<VReg>, Option<Inst<Op, VReg>>) {
         let held = self.p.var_name(reg).to_string();
-        let pinned = self.new_var(Class::Gpr, &held);
+        let pinned = self.new_var(to.class, &held);
         self.p.pinned.push((pinned, to));
         let access = if access == Write && w < W32 { ReadWrite } else { access };
+        // The whole of a gpr moves, and of a vector the xmm it is.
+        let all = w.max(W64);
         if access != Write {
-            self.p.body.push(Item::Inst(SysV.copy(pinned, reg, W64)));
+            self.p.body.push(Item::Inst(SysV.copy(pinned, reg, all)));
         }
-        (Arg { operand: Operand::Reg(pinned, w), access }, (access != Read).then(|| SysV.copy(reg, pinned, W64)))
+        (Arg { operand: Operand::Reg(pinned, w), access }, (access != Read).then(|| SysV.copy(reg, pinned, all)))
+    }
+
+    /// Puts the address of `m`, which an instruction reaches at `rdi`, there: in a variable pinned to `rdi`, which the
+    /// instruction reads and the listing does not name. A pointer alone is copied, as [`place`](Self::place) does, and
+    /// any other address taken with `lea`.
+    fn at_rdi(&mut self, m: Mem<VReg>) -> Arg<VReg> {
+        let pointer = match m {
+            Mem { base: Base::Reg(p), index: None, disp: 0, .. } => Some(p),
+            _ => None,
+        };
+        let name = pointer.map_or("rdi", |p| self.p.var_name(p)).to_string();
+        let pinned = self.new_var(Class::Gpr, &name);
+        self.p.pinned.push((pinned, RDI));
+        match pointer {
+            Some(p) => self.p.body.push(Item::Inst(SysV.copy(pinned, p, W64))),
+            None => {
+                let to = Arg { operand: Operand::Reg(pinned, W64), access: Write };
+                let from = Arg { operand: Operand::Mem(Mem { width: W64, ..m }), access: Read };
+                self.push(Op::Lea, vec![to, from], vec![], Flow::Next);
+            }
+        }
+        Arg { operand: Operand::Reg(pinned, W64), access: Read }
     }
 
     /// The memory `a`, the operand `arg` of the instruction `name`, which reaches what `kind` says with `access`.
@@ -2543,14 +2572,14 @@ impl Target for Kernel {
             _ => {}
         }
         let Some(forms) = forms else {
-            let later = |name: &str| forms::LATER.iter().find(|(n, _)| *n == name);
             let vex = format!("v{name}");
-            return Err(Fault::new(match later(name) {
-                Some((_, why)) => format!("kernite does not yet write `{name}`, which {why}"),
-                None if forms::of(&vex).is_some() || later(&vex).is_some() => {
-                    format!("kernite writes `{name}` as AVX does: `{vex}`")
-                }
-                None => format!("x86 has no instruction `{name}` that kernite knows"),
+            return Err(Fault::new(match name {
+                "vzeroupper" | "vzeroall" => format!(
+                    "`{name}` clears registers whatever variables are in them, and no variable that is spilled: a \
+                     kernel clears a variable with `zero`, and kernite writes `vzeroupper` where a kernel needs it"
+                ),
+                _ if forms::of(&vex).is_some() => format!("kernite writes `{name}` as AVX does: `{vex}`"),
+                _ => format!("x86 has no instruction `{name}` that kernite knows"),
             }));
         };
         if name == "lea" {
@@ -2569,6 +2598,12 @@ impl Target for Kernel {
             shapes.push(operand_shape(name, a).map_err(|m| Fault::at(i, m))?);
         }
         let form = forms::choose(forms, &shapes).map_err(|miss| missed(name, args, &grid, miss))?;
+        if self.safe && form.feature == Some(Feature::Lahfsahf) {
+            return Err(Fault::new(format!(
+                "`{name}` needs the CPU feature `lahfsahf`, which stable Rust cannot check where a kernel is called, \
+                 so a kernel that does is an `unsafe fn`"
+            )));
+        }
         let (mut built, implicit, back) = self.build(form, args, name)?;
         idiom(form.op, &mut built);
         // The address of a static past `rip`'s reach: the register loads it from the static, which holds it, and goes
