@@ -2,8 +2,8 @@
 //! GPU has done it. The kernels of `gpu` show it. A call that only queues its work is made after a kernel that waits
 //! for a flag, which the host writes once the call has returned: the kernel cannot be done when the call returns,
 //! however slow the host is. Where the call must run after that kernel, a pause follows it, in which a call that did
-//! not wait would run. A call that waits for the GPU is made while the kernel is held, and the flag is written while
-//! the host is in the call.
+//! not wait would run. A call that waits for the GPU is made while the kernel is held, and the host writes the flag as
+//! it makes the call, for the kernel to go on late.
 
 use kernite_cuda::{Buffer, Cuda, Error, Module, Ptr, Stream, Unified, arg};
 
@@ -372,7 +372,7 @@ fn the_host_waits_for_a_copy_and_a_zeroing_as_it_waits_for_a_kernel() -> Result 
     let Some((cuda, _alone)) = cuda() else { return Ok(()) };
     let module = load(&cuda)?;
     let stream = cuda.stream()?;
-    // The host writes the flag while it is in the call.
+    // The host writes the flag as it makes the call.
     for (name, call, read, left) in HOST_CALLS {
         let Queued { mut flag, mut out, mut buffer, mut staged } = queue_behind_a_kernel(&cuda, &module, &stream)?;
         let got = release_while(&mut flag, || call(&mut buffer, &mut staged, &cuda))??;

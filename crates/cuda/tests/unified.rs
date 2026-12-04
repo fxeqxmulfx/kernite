@@ -5,8 +5,8 @@
 //! `managed` makes none on a machine where a GPU cannot reach managed memory while the host
 //! does, and the tests of managed memory skip there, with the words of GUIDE.md.
 //!
-//! A kernel that the host is to wait for is held back by a flag, which the host writes while it
-//! is in the call that is to wait: a call that does not wait returns before the flag is written.
+//! A kernel that the host is to wait for is held back by a flag, which the host writes as it makes
+//! the call that is to wait, for the kernel to go on late: a call that does not wait returns first.
 //! The tests go one at a time, as `gpu::cuda` sees to: a kernel held back keeps back the work of
 //! every test on the null stream, and the calls that wait for it.
 
@@ -69,6 +69,7 @@ look:
 	ld.volatile.global.u32 %v, [%flag];
 	setp.eq.u32 %clear, %v, 0;
 	@%clear bra look;
+	call let_go, (%flag, %v);
 add:
 	ld.global.u32 %v, [%x];
 	add.u32 %v, %v, 100;
@@ -158,7 +159,7 @@ fn host_waits(cuda: &Cuda, module: &Module, m: &mut Unified<u32>) -> Result {
 
 /// Dropping `m` waits for a kernel launched on it, and for the work given to the GPU before the drop: `add_one` adds 1
 /// to a page-locked word of its own, after `later` is done, and the word is 1 when the drop returns. The host lets
-/// `later` go while it is in the drop.
+/// `later` go late as it drops.
 fn drop_waits(cuda: &Cuda, module: &Module, m: Unified<u32>) -> Result {
     // The words are made before the kernels are launched: a call that makes memory may wait of itself.
     let (mut flag, mut done) = (cuda.pinned::<u32>(1)?, cuda.pinned::<u32>(1)?);

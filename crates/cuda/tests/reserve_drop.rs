@@ -33,6 +33,7 @@ LOOK:
 	ld.volatile.global.u32 %word, [%go];
 	setp.eq.u32 %clear, %word, 0;
 	@%clear bra LOOK;
+	call let_go, (%go, %word);
 WRITE:
 	mov.u32 %seven, 7;
 	st.volatile.global.u32 [%x], %seven;
@@ -56,9 +57,9 @@ fn dropping_a_buffer_waits_for_the_kernel_that_writes_it_and_then_unmaps_it() ->
     // alone writes, and the page-locked word `go`, which it reads while the host writes it by an atomic. The buffer and
     // the words are held by this test until after the kernel is waited for.
     unsafe { module.launch(0, Grid::new(1, 1), &[arg(&x_at), arg(&go_at), arg(&flag_at), arg(&HANG)]) }?;
-    // The kernel is queued, and waits for `go`, which the host writes while it is in the drop: the drop returns when
-    // the kernel has written the flag, or the kernel has failed on the memory that the drop unmapped under it, and the
-    // flag is 0.
+    // The kernel is queued, and waits for `go`, which the host writes as it drops, for the kernel to go on late: the
+    // drop returns when the kernel has written the flag, or the kernel has failed on the memory that the drop unmapped
+    // under it, and the flag is 0.
     release_while(&mut go, || drop(cache))?;
     assert_eq!(peek(&mut flag), 1, "the drop returned before the kernel wrote to the buffer");
     // A kernel that fails leaves every call after it an error, `CUDA_ERROR_ILLEGAL_ADDRESS (700)`.

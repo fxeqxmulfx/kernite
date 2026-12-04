@@ -2,16 +2,20 @@
 //! `gpu` share a flag: `waits` looks for the flag, and `sets` writes it. A `waits` that sees the flag ran beside the
 //! `sets` that wrote it, and one that does not was kept from it: it looks from when the host has launched `sets`, so
 //! a slow host does not end its looks early. A call that waits for the GPU is made while a kernel that a flag holds
-//! is queued, and the flag is written while the host is in the call. A test of its own, as a program of its own, and
-//! one test at a time.
+//! is queued, and the host writes the flag as it makes the call, for the kernel to go on late. A test of its own, as a
+//! program of its own, and one test at a time.
 
 use std::panic::{self, AssertUnwindSafe};
+use std::sync::atomic::Ordering;
+use std::sync::mpsc;
+use std::thread;
 
 use kernite_cuda::{Buffer, Cuda, Error, Module, Ptr, Stream, Unified, arg};
 
 mod gpu;
 use gpu::{
-    AT_ONCE, HANG, LOOKS, NOT_SEEN, SEEN, SETS, cuda, hold, launch, load, pause, peek, poke, release_while, run, watch,
+    AT_ONCE, HANG, LOOKS, NOT_SEEN, SEEN, SETS, cuda, hold, launch, load, pause, peek, poke, release_while, run, until,
+    watch,
 };
 
 type Result<T = (), E = Box<dyn std::error::Error + Send + Sync>> = std::result::Result<T, E>;
@@ -196,7 +200,7 @@ fn the_host_waits_for_the_work_of_a_stream_where_it_waits_for_the_null_streams()
     let module = load(&cuda)?;
     let a = cuda.stream()?;
     // What the calls are made on, made before each kernel is queued: a call that makes memory may wait of itself. The
-    // flag is written while the host is in the call, which returns only if it waits for the kernel that the flag holds.
+    // flag is written as the call is made, and the kernel goes on late: the call returns after it only if it waits.
     // `sets` writes a word of the memory that a call reaches, or a page-locked word `done` where the call frees memory
     // or reaches none, which the host reads where it is, with `peek`, as `host` waits for the GPU first: that `sets`
     // has written the word when the call returns says that the call waited for it too. Memory the host reaches is in
@@ -328,5 +332,34 @@ fn the_work_of_a_stream_runs_on_when_the_stream_is_dropped() -> Result {
     poke(&mut flag, 1);
     cuda.sync()?;
     assert_eq!(peek(&mut set), 1, "the kernel queued on the stream dropped did not run");
+    Ok(())
+}
+
+/// `release_while` takes a call that waits for the kernel it holds asleep, with no CPU spent, as the driver's wait may:
+/// on a channel that another thread sends on once the kernel has written. And a call that does not wait is said to: its
+/// kernel is queued behind one held by a word of its own, so that it has not gone on when the call returns, however
+/// slow the host is.
+#[test]
+fn a_call_that_sleeps_while_it_waits_is_let_go_and_one_that_does_not_wait_is_found() -> Result {
+    let Some((cuda, _alone)) = cuda() else { return Ok(()) };
+    let module = load(&cuda)?;
+    let (mut flag, mut out) = (cuda.pinned::<u32>(1)?, cuda.pinned::<u32>(1)?);
+    let (mut ahead, ahead_out) = (cuda.pinned::<u32>(1)?, cuda.pinned::<u32>(1)?);
+    hold(&module, flag.ptr(), out.ptr())?;
+    let written = out.atomics().first().ok_or("the word is not there")?;
+    let (wrote, written_rx) = mpsc::channel();
+    thread::scope(|scope| -> Result {
+        scope.spawn(|| wrote.send(until("the kernel's word written", || Ok(written.load(Ordering::Acquire) != 0))));
+        release_while(&mut flag, || written_rx.recv())???;
+        Ok(())
+    })?;
+    assert_eq!(peek(&mut out), SEEN, "the kernel did not see the flag");
+    hold(&module, ahead.ptr(), ahead_out.ptr())?;
+    hold(&module, flag.ptr(), out.ptr())?;
+    let found = release_while(&mut flag, || ()).err();
+    poke(&mut ahead, 1);
+    cuda.sync()?;
+    let found = found.ok_or("a call that waits for nothing passed for one that does")?;
+    assert!(found.to_string().contains("did not wait"), "{found}");
     Ok(())
 }

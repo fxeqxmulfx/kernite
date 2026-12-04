@@ -52,7 +52,7 @@ fn an_event_is_not_done_while_the_work_before_it_runs_and_sync_waits_for_all_of_
     assert!(event.done()?, "an event never recorded is not done");
     event.sync()?;
     // The kernel waits for the flag, and `sets` writes the sink after it: the event is recorded after both. The host
-    // writes the flag while it is in `sync`.
+    // writes the flag as it calls `sync`, for the kernel to go on late.
     hold(&module, flag.ptr(), out.ptr())?;
     spins(&module, &sink, AT_ONCE)?;
     event.record()?;
