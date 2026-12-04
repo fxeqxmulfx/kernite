@@ -1,6 +1,7 @@
 //! What a GPU kernel's memory moves, which the listing says in comments before the kernel: for each load, store,
-//! atomic and copy of global memory, the sectors of 32 bytes a warp moves and how many of their bytes it uses, and for
-//! each pointer, how many times at most the launch reads a byte of it. The kernels here are `unsafe fn`s, but for
+//! atomic and copy of global memory, the sectors of 32 bytes a warp moves and how many of their bytes it uses, for
+//! each pointer, how many times at most the launch reads a byte of it, and for each load and store of shared memory,
+//! how many times a warp's access passes through the banks. The kernels here are `unsafe fn`s, but for
 //! `saxpy`: the report is the same for each kernel, as what it counts needs no length.
 
 type Result<T = (), E = Box<dyn std::error::Error + Send + Sync>> = std::result::Result<T, E>;
@@ -412,8 +413,8 @@ fn an_access_that_kernite_cannot_follow_says_why() -> Result {
         &[
             "let i: u32;",
             "global_index(i);",
-            // Shared memory, a barrier, and a barrier that a copy arrives at: no access of global memory, and so no
-            // line.
+            // Shared memory, whose line is after those of global memory; a barrier, and a barrier that a copy arrives
+            // at, which access none and so have no line.
             "let tile: shared<[f32; 32]>;",
             "let s: u32;",
             "mov.u32(s, tile);",
@@ -447,6 +448,8 @@ fn an_access_that_kernite_cannot_follow_says_why() -> Result {
              follow",
             "  x: not told how many times a byte is read, as a load of it is not counted",
             "  table: each byte is read at most once by every thread",
+            BANKED,
+            "  st.shared.f32 [%s], 0f3F800000: once through the banks",
         ]
     );
     Ok(())
@@ -477,9 +480,10 @@ fn what_has_no_line_leaves_a_kernel_with_no_report() -> Result {
                 "suld.b._2d.v2.b32.trap((a, b), [t, (n, n)]);",
                 "sust.b._2d.v2.b32.trap([t, (n, n)], (a, b));",
                 "sured.b.add._2d.u32.trap([t, (n, n)], a);",
-                // Shared memory, by an atomic; local memory; constant memory.
+                // Shared memory, by an atomic and a reduction; local memory; constant memory.
                 "let (tile, own, old): (shared<[u32; 32]>, local<[f32; 4]>, u32);",
                 "atom.shared.add.u32(old, [tile], 1);",
+                "red.shared.add.u32([tile], 1);",
                 "st.local.f32([own], 1.0);",
                 "ld.const.f32(f, [TABLE + 4]);",
             ],
@@ -782,22 +786,12 @@ fn the_report_is_comments_before_its_kernel() -> Result {
     Ok(())
 }
 
-/// A kernel with no access of global memory has no report, and nor has a function a kernel calls.
+/// A kernel with no access of global or of shared memory has no report, and nor has a function a kernel calls.
 #[test]
-fn a_kernel_that_moves_no_global_memory_has_no_report() -> Result {
+fn a_kernel_that_moves_no_memory_has_no_report() -> Result {
     let src = format!(
         "{}{}",
-        kernel(
-            "n: u32",
-            &[
-                "let i: u32;",
-                "global_index(i);",
-                "let tile: shared<[u32; 32]>;",
-                "let s: u32;",
-                "mov.u32(s, tile);",
-                "st.shared.u32([s], i);"
-            ]
-        ),
+        kernel("n: u32", &["let i: u32;", "global_index(i);"]),
         "extern \"ptx-func\" fn peek(x: u64) -> f32 {\n    let v: f32;\n    ld.global.f32(v, [x]);\n    ret(v);\n}\n"
     );
     let listing = kernite::ptx_str(&src)?;
@@ -1004,6 +998,135 @@ fn an_address_that_kernite_does_not_follow_is_told_as_what_it_is() -> Result {
              does not follow yet",
             "y: st.global.u32 [%y], %v: 1 sector for 4 bytes, an eighth used",
         ]
+    );
+    Ok(())
+}
+
+/// The first line of what a report says of shared memory.
+const BANKED: &str = "A warp of 32 threads reaches shared memory, in 32 banks of 4 bytes:";
+
+/// Kernel `k` of shared memory `tile`, whose thread of `tid.x` t has `a`, `step` bytes times t into it, and then
+/// `access`.
+fn of_a_tile(step: u32, access: &[&str]) -> String {
+    let mad = format!("mad.lo.u32(a, t, {step}, a);");
+    let mut body = vec![
+        "let tile: shared<[f32; 2048], 16>;",
+        "let (t, a): (u32, u32);",
+        "mov.u32(t, tid.x);",
+        "mov.u32(a, tile);",
+        mad.as_str(),
+        "let (v, w, x, y): (f32, f32, f32, f32);",
+        "let (d, e): (f64, f64);",
+        "let (b, c): (u32, u32);",
+        "mov.f32(v, 0.0); mov.f32(w, 0.0); mov.f32(x, 0.0); mov.f32(y, 0.0);",
+        "mov.f64(d, 0f64); mov.f64(e, 0f64); mov.u32(b, 0); mov.u32(c, 0);",
+    ];
+    body.extend(access);
+    kernel("p: *const u32", &body)
+}
+
+/// How many times a warp's access passes through the banks of shared memory, as the listing says of each load and
+/// store, in each case: the bytes from one thread's address to the next's, the access, and the line.
+#[test]
+fn a_warp_passes_through_the_banks_as_many_times_as_the_banks_of_its_threads_addresses_need() -> Result {
+    #[rustfmt::skip]
+    let cases: &[(u32, &str, &str)] = &[
+        // A tile of 32 by 32 floats read down a column, `tile[tid.x * 32 + j]`, is in one bank.
+        (128, "ld.shared.f32(v, [a + 12]);",
+         "ld.shared.f32 %v, [%a+12]: 32 times through the banks, 31 bank conflicts"),
+        (128, "st.shared.f32([a], v);", "st.shared.f32 [%a], %v: 32 times through the banks, 31 bank conflicts"),
+        // Padded to 33, each thread's float is in a bank of its own; and along a row.
+        (132, "ld.shared.f32(v, [a]);", "ld.shared.f32 %v, [%a]: once through the banks"),
+        (4, "ld.shared.f32(v, [a]);", "ld.shared.f32 %v, [%a]: once through the banks"),
+        (64, "ld.shared.f32(v, [a]);", "ld.shared.f32 %v, [%a]: 16 times through the banks, 15 bank conflicts"),
+        // 16 and 8 bytes a thread pass 4 times and twice, as no conflict.
+        (16, "ld.shared.v4.f32((v, w, x, y), [a]);",
+         "ld.shared.v4.f32 {%v, %w, %x, %y}, [%a]: 4 times through the banks"),
+        (16, "st.shared.v4.f32([a], (v, w, x, y));",
+         "st.shared.v4.f32 [%a], {%v, %w, %x, %y}: 4 times through the banks"),
+        (8, "ld.shared.f64(d, [a]);", "ld.shared.f64 %d, [%a]: twice through the banks"),
+        (8, "st.shared.v2.f32([a], (v, w));", "st.shared.v2.f32 [%a], {%v, %w}: twice through the banks"),
+        // Wide accesses down a column conflict as the words they reach do.
+        (128, "ld.shared.f64(d, [a]);", "ld.shared.f64 %d, [%a]: 32 times through the banks, 30 bank conflicts"),
+        (128, "st.shared.v4.f32([a], (v, w, x, y));",
+         "st.shared.v4.f32 [%a], {%v, %w, %x, %y}: 32 times through the banks, 28 bank conflicts"),
+        (32, "ld.shared.v4.f32((v, w, x, y), [a]);",
+         "ld.shared.v4.f32 {%v, %w, %x, %y}, [%a]: 8 times through the banks, 4 bank conflicts"),
+        // The two halves of a warp that loads 8 bytes a thread are served as one where each passes twice at most, and
+        // a store's are not: every thread's own 8 bytes of `[tile]`.
+        (0, "ld.shared.f64(d, [a]);", "ld.shared.f64 %d, [%a]: once through the banks"),
+        (0, "st.shared.f64([a], d);", "st.shared.f64 [%a], %d: twice through the banks"),
+        (0, "st.shared.v4.f32([a], (v, w, x, y));",
+         "st.shared.v4.f32 [%a], {%v, %w, %x, %y}: 4 times through the banks"),
+        (32, "ld.shared.f64(d, [a]);", "ld.shared.f64 %d, [%a]: 8 times through the banks, 6 bank conflicts"),
+        // Every thread's the same word, and memory by its name or at an address that no thread's index moves.
+        (0, "ld.shared.u32(b, [a]);", "ld.shared.u32 %b, [%a]: once through the banks"),
+        (128, "ld.shared.u32(b, [tile + 16]);", "ld.shared.u32 %b, [tile+16]: once through the banks"),
+        (4, "mov.u32(c, 64); ld.shared.u32(b, [c]);", "ld.shared.u32 %b, [%c]: once through the banks"),
+        // Bytes: 32 threads 1 byte apart are in 8 or 9 words, a bank each, and 128 apart in one bank.
+        (1, "ld.shared.u8(b, [a]);", "ld.shared.u8 %b, [%a]: once through the banks"),
+        (128, "ld.shared.u8(b, [a]);", "ld.shared.u8 %b, [%a]: 32 times through the banks, 31 bank conflicts"),
+        // A step down, and a number the kernel works out.
+        (4, "sub.u32(c, a, t); sub.u32(c, c, t); ld.shared.f32(v, [c]);",
+         "ld.shared.f32 %v, [%c]: once through the banks"),
+        (4, "mul.lo.u32(c, t, 128); ld.shared.f32(v, [c]);",
+         "ld.shared.f32 %v, [%c]: 32 times through the banks, 31 bank conflicts"),
+        // `ldmatrix`: each matrix is 8 threads' rows of 16 bytes, served by itself.
+        (16, "ldmatrix.sync.aligned.m8n8.x4.shared.b16((b, c, d_, e_), [a]);",
+         "ldmatrix.sync.aligned.m8n8.x4.shared.b16 {%b, %c, %d_, %e_}, [%a]: 4 times through the banks"),
+        (128, "ldmatrix.sync.aligned.m8n8.x1.shared.b16(b, [a]);",
+         "ldmatrix.sync.aligned.m8n8.x1.shared.b16 {%b}, [%a]: 8 times through the banks, 7 bank conflicts"),
+        // What kernite does not count says why.
+        (4, "xor.b32(a, a, t); ld.shared.f32(v, [a]);",
+         "ld.shared.f32 %v, [%a]: not counted, as its address comes from what `xor.b32` works out, which \
+          kernite does not follow"),
+        (4, "mov.u32(c, ntid.x); mad.lo.u32(a, t, c, a); ld.shared.f32(v, [a]);",
+         "ld.shared.f32 %v, [%a]: not counted, as its step from one thread to the next is a number the launch gives"),
+        (31, "ld.shared.u8(b, [a]);",
+         "ld.shared.u8 %b, [%a]: not counted, as how many times depends on where in a word a warp starts"),
+        (4, "mul.lo.u32(c, t, t); ld.shared.u32(b, [c]);",
+         "ld.shared.u32 %b, [%c]: not counted, as its address is not a sum of steps of its thread's index and its \
+          block's"),
+        (4, "ld.shared.u32(b, [p]);",
+         "ld.shared.u32 %b, [%p]: not counted, as its address is not one of shared memory that kernite follows"),
+        (4, "mul.lo.u32(c, t, 65536); mul.lo.u32(c, c, 65536); ld.shared.u32(b, [c]);",
+         "ld.shared.u32 %b, [%c]: not counted, as its step from one thread to the next is past all shared memory"),
+    ];
+    for &(step, access, line) in cases {
+        let access: &[&str] = if access.contains("d_") { &["let (d_, e_): (u32, u32);", access] } else { &[access] };
+        let report = report(&of_a_tile(step, access))?;
+        assert_eq!(report.first().map(String::as_str), Some(BANKED), "{access:?}");
+        assert!(lines(&report).contains(&line), "{step} {access:?}: {report:#?}");
+    }
+    Ok(())
+}
+
+/// What is not counted of shared memory says why, a thread that a guard may stop is counted as if it ran its access, a
+/// load at a generic address has its line with global memory, and a kernel that jumps says that and no more.
+#[test]
+fn what_of_shared_memory_is_counted_as_if_run_or_not_counted_says_so() -> Result {
+    let report_with = |access: &[&str]| report(&of_a_tile(4, access));
+    // Under a guard, all 32 threads' addresses are counted.
+    assert_eq!(
+        report_with(&["let p: pred;", "setp.lt.u32(p, t, 8);", "if p {", "ld.shared.f32(v, [a]);", "}"])?,
+        [BANKED, "  @%p_1 ld.shared.f32 %v, [%a]: once through the banks"]
+    );
+    // An `ldmatrix` at a generic address.
+    let report_of_generic =
+        report_with(&["let g: u64;", "cvta.shared.u64(g, tile);", "ldmatrix.sync.aligned.m8n8.x1.b16(b, [g]);"])?;
+    assert_eq!(
+        lines(&report_of_generic),
+        ["ldmatrix.sync.aligned.m8n8.x1.b16 {%b}, [%g]: not counted, as it reaches shared memory by a generic \
+             address, which kernite does not follow"]
+    );
+    // A load at a generic address has its line with global memory's, and no line of the banks'.
+    let report_of_load = report_with(&["let g: u64;", "cvta.shared.u64(g, tile);", "ld.f32(v, [g]);"])?;
+    assert_eq!(report_of_load.first().map(String::as_str), Some(HEAD));
+    assert!(!report_of_load.iter().any(|l| l == BANKED), "{report_of_load:#?}");
+    // A kernel that jumps, of shared memory alone.
+    assert_eq!(
+        report_with(&["label(top);", "ld.shared.f32(v, [a]);", "bra.uni(top);"])?,
+        ["kernite does not follow a kernel that jumps yet: what its memory moves is not counted"]
     );
     Ok(())
 }

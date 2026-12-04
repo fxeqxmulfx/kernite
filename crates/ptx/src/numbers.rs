@@ -173,6 +173,8 @@ pub(crate) enum Val {
     Num(Poly),
     /// An address `offset` bytes from where the pointer parameter `pointer` points.
     Addr { pointer: usize, offset: Poly },
+    /// An address `offset` bytes into memory that the kernel declares, from a start that is the same for each thread.
+    Declared(Poly),
     /// What `setp` compared: `left` and `right` are whole numbers.
     Cmp { left: Poly, cmp: Cmp, right: Poly },
     /// Nothing: where it comes from is none that kernite follows, as the words say, which end what the variable is
@@ -391,10 +393,27 @@ impl Numbers {
         }
     }
 
+    /// The bytes from a start that is the same for each thread to the address of shared memory that the variable of `m`
+    /// holds, or why it is not followed. The offset written in `m` is the same for each thread, and no part of a step.
+    pub(crate) fn shared(&self, m: &Mem<Var>) -> Result<Poly, String> {
+        let held = match m.base {
+            Some(Var::Reg { reg, .. }) => self.vals.get(&reg.id),
+            // Memory by its name.
+            _ => return Ok(Poly::default()),
+        };
+        // A number is an address of shared memory too: the bytes from its start.
+        match held {
+            Some(Val::Num(offset) | Val::Declared(offset)) => Ok(offset.clone()),
+            Some(Val::Lost { why, .. }) => Err(format!("its address comes from {why}")),
+            _ => Err("its address is not one of shared memory that kernite follows".into()),
+        }
+    }
+
     /// What the variable `a` holds, if it is followed.
     fn val(&self, a: &Given<Var>) -> Option<Val> {
         match a {
             Given::Var(Var::Reg { reg, .. }) => self.vals.get(&reg.id).cloned(),
+            Given::Var(Var::Mem(_)) => Some(Val::Declared(Poly::default())),
             Given::Int(x) if *x >= 0 => Some(Val::Num(Poly::int(*x))),
             Given::Special(s) => {
                 let atom = match s.as_str() {
@@ -428,11 +447,14 @@ impl Numbers {
             _ => None,
         };
         let v = match (words.as_slice(), src.as_slice()) {
-            (["mov", _], [Some(v @ (Val::Num(_) | Val::Addr { .. }))]) if bits > 0 => v.clone(),
+            (["mov", _], [Some(v @ (Val::Num(_) | Val::Addr { .. } | Val::Declared(_)))]) if bits > 0 => v.clone(),
             (["add", _], [Some(a), Some(b)]) if bits > 0 => self.sum(a, b, bits, false)?,
             (["sub", _], [Some(a), Some(b)]) if bits > 0 => self.sum(a, b, bits, true)?,
             (["mul", "lo", _], [a, b]) if bits > 0 => self.whole(num(a)?.mul(&num(b)?)?, bits)?,
             (["mul", "wide", "u32"], [a, b]) => self.whole(num(a)?.mul(&num(b)?)?, 64)?,
+            (["mad", "lo", _], [a, b, Some(c @ Val::Declared(_))]) if bits > 0 => {
+                self.sum(&Val::Num(num(a)?.mul(&num(b)?)?), c, bits, false)?
+            }
             (["mad", "lo", _], [a, b, c]) if bits > 0 => self.whole(num(a)?.mul(&num(b)?)?.add(&num(c)?)?, bits)?,
             (["mad", "wide", "u32"], [a, b, Some(c)]) => self.sum(&Val::Num(num(a)?.mul(&num(b)?)?), c, 64, false)?,
             (["shl", _], [a, Some(Val::Num(k))]) if bits > 0 => {
@@ -468,6 +490,8 @@ impl Numbers {
             (Val::Num(n), Val::Addr { pointer, offset }) if bits == 64 && !minus => {
                 Some(Val::Addr { pointer: *pointer, offset: offset.add(n)? })
             }
+            (Val::Declared(offset), Val::Num(n)) => Some(Val::Declared(with(offset, n)?)),
+            (Val::Num(n), Val::Declared(offset)) if !minus => Some(Val::Declared(offset.add(n)?)),
             _ => None,
         }
     }

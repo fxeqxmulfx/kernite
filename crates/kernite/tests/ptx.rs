@@ -5443,6 +5443,25 @@ fn memory_is_declared_where_ptx_has_it() -> Result {
 //   x: ld.global.f32 %v, [%at]: 4 sectors for 128 bytes, all used
 //   y: @%p st.global.f32 [%at], %v: not counted, as its address comes from an instruction under a guard
 //   x: not told how many times a byte is read, as its blocks may read the same bytes
+// A warp of 32 threads reaches shared memory, in 32 banks of 4 bytes:
+//   st.shared.f32 [%mine], %v: once through the banks
+//   @%p ld.shared.f32 %w, [%mine+512]: once through the banks
+//   @%p st.shared.f32 [%mine], %v: once through the banks
+//   @%p ld.shared.f32 %w, [%mine+256]: once through the banks
+//   @%p st.shared.f32 [%mine], %v: once through the banks
+//   @%p ld.shared.f32 %w, [%mine+128]: once through the banks
+//   @%p st.shared.f32 [%mine], %v: once through the banks
+//   @%p ld.shared.f32 %w, [%mine+64]: once through the banks
+//   @%p st.shared.f32 [%mine], %v: once through the banks
+//   @%p ld.shared.f32 %w, [%mine+32]: once through the banks
+//   @%p st.shared.f32 [%mine], %v: once through the banks
+//   @%p ld.shared.f32 %w, [%mine+16]: once through the banks
+//   @%p st.shared.f32 [%mine], %v: once through the banks
+//   @%p ld.shared.f32 %w, [%mine+8]: once through the banks
+//   @%p st.shared.f32 [%mine], %v: once through the banks
+//   @%p ld.shared.f32 %w, [%mine+4]: once through the banks
+//   @%p st.shared.f32 [%mine], %v: once through the banks
+//   @%p ld.shared.f32 %v, [tile]: once through the banks
 ";
     assert_eq!(head, want);
     let block_sum = entries.split(".visible .entry ").next().ok_or("next gave None")?;

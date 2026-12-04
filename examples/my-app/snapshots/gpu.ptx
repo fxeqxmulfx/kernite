@@ -119,6 +119,24 @@
 //   x: ld.global.f32 %v, [%at]: 4 sectors for 128 bytes, all used
 //   sums: @%lower st.global.f32 [%at], %v: not counted, as its address comes from an instruction under a guard
 //   x: not told how many times a byte is read, as its blocks may read the same bytes
+// A warp of 32 threads reaches shared memory, in 32 banks of 4 bytes:
+//   st.shared.f32 [%mine], %v: once through the banks
+//   @%lower ld.shared.f32 %w, [%mine+512]: once through the banks
+//   @%lower st.shared.f32 [%mine], %v: once through the banks
+//   @%lower ld.shared.f32 %w, [%mine+256]: once through the banks
+//   @%lower st.shared.f32 [%mine], %v: once through the banks
+//   @%lower ld.shared.f32 %w, [%mine+128]: once through the banks
+//   @%lower st.shared.f32 [%mine], %v: once through the banks
+//   @%lower ld.shared.f32 %w, [%mine+64]: once through the banks
+//   @%lower st.shared.f32 [%mine], %v: once through the banks
+//   @%lower ld.shared.f32 %w, [%mine+32]: once through the banks
+//   @%lower st.shared.f32 [%mine], %v: once through the banks
+//   @%lower ld.shared.f32 %w, [%mine+16]: once through the banks
+//   @%lower st.shared.f32 [%mine], %v: once through the banks
+//   @%lower ld.shared.f32 %w, [%mine+8]: once through the banks
+//   @%lower st.shared.f32 [%mine], %v: once through the banks
+//   @%lower ld.shared.f32 %w, [%mine+4]: once through the banks
+//   @%lower st.shared.f32 [%mine], %v: once through the banks
 .visible .entry _ZN7kernite6my_app3gpu10block_sumsILj256EEE(
 	.param .u64 _ZN7kernite6my_app3gpu10block_sumsILj256EEE_param_0,
 	.param .u64 _ZN7kernite6my_app3gpu10block_sumsILj256EEE_param_1
@@ -245,6 +263,28 @@
 //   x: ld.global.f32 %v, [%at]: 4 sectors for 128 bytes, all used
 //   sums: @%lower st.global.f32 [%at], %v: not counted, as its address comes from an instruction under a guard
 //   x: not told how many times a byte is read, as its blocks may read the same bytes
+// A warp of 32 threads reaches shared memory, in 32 banks of 4 bytes:
+//   st.shared.f32 [%mine], %v: once through the banks
+//   @%lower ld.shared.f32 %w, [%mine+2048]: once through the banks
+//   @%lower st.shared.f32 [%mine], %v: once through the banks
+//   @%lower ld.shared.f32 %w, [%mine+1024]: once through the banks
+//   @%lower st.shared.f32 [%mine], %v: once through the banks
+//   @%lower ld.shared.f32 %w, [%mine+512]: once through the banks
+//   @%lower st.shared.f32 [%mine], %v: once through the banks
+//   @%lower ld.shared.f32 %w, [%mine+256]: once through the banks
+//   @%lower st.shared.f32 [%mine], %v: once through the banks
+//   @%lower ld.shared.f32 %w, [%mine+128]: once through the banks
+//   @%lower st.shared.f32 [%mine], %v: once through the banks
+//   @%lower ld.shared.f32 %w, [%mine+64]: once through the banks
+//   @%lower st.shared.f32 [%mine], %v: once through the banks
+//   @%lower ld.shared.f32 %w, [%mine+32]: once through the banks
+//   @%lower st.shared.f32 [%mine], %v: once through the banks
+//   @%lower ld.shared.f32 %w, [%mine+16]: once through the banks
+//   @%lower st.shared.f32 [%mine], %v: once through the banks
+//   @%lower ld.shared.f32 %w, [%mine+8]: once through the banks
+//   @%lower st.shared.f32 [%mine], %v: once through the banks
+//   @%lower ld.shared.f32 %w, [%mine+4]: once through the banks
+//   @%lower st.shared.f32 [%mine], %v: once through the banks
 .visible .entry _ZN7kernite6my_app3gpu10block_sumsILj1024EEE(
 	.param .u64 _ZN7kernite6my_app3gpu10block_sumsILj1024EEE_param_0,
 	.param .u64 _ZN7kernite6my_app3gpu10block_sumsILj1024EEE_param_1
@@ -391,6 +431,9 @@
 //   x: ld.global.f32 %v, [%at]: 4 sectors for 128 bytes, all used
 //   x: st.global.f32 [%at], %v: 4 sectors for 128 bytes, all used
 //   x: each byte is read at most once
+// A warp of 32 threads reaches shared memory, in 32 banks of 4 bytes:
+//   st.shared.f32 [%j], %v: once through the banks
+//   ld.shared.f32 %v, [%j]: once through the banks
 .visible .entry _ZN7kernite6my_app3gpu12reverse_runsE(
 	.param .u64 _ZN7kernite6my_app3gpu12reverse_runsE_param_0
 )

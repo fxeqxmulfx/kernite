@@ -1,23 +1,22 @@
 //! What a kernel's memory moves, which the listing says before the kernel: for each load, store, atomic and copy of
 //! global memory, the sectors of 32 bytes that a warp moves against the bytes its threads use, in a line that begins
-//! with the pointer it is of, and for each pointer, how many times at most the launch reads a byte of it. [`Numbers`]
-//! says where each access is, whether the kernel has `unsafe` or not, and this counts. GUIDE.md says what it takes as
-//! given.
+//! with the pointer it is of, for each pointer, how many times at most the launch reads a byte of it, and for each load
+//! and store of shared memory, the times a warp's passes through the banks. [`Numbers`] says where each access is,
+//! whether the kernel has `unsafe` or not, and this counts, with [`banks`] for shared memory. GUIDE.md says what it
+//! takes as given.
 
 use std::collections::BTreeSet;
 
 use kernite_build::Quantity;
 use kernite_lang::{Mem, Operand as Given};
 
+use crate::banks::{self, Passes, WARP};
 use crate::forms::Space;
 use crate::numbers::{Numbers, Poly, Step, gcd};
 use crate::var::Var;
 
 /// The bytes of a sector, which memory serves a warp's access in.
 const SECTOR: i128 = 32;
-
-/// The threads of a warp, which are consecutive in `tid.x` and run an access together.
-const WARP: i128 = 32;
 
 /// An access of global memory that kernite followed to a pointer: where it reaches, as [`Poly::parts`] splits the bytes
 /// from where the pointer points.
@@ -51,10 +50,15 @@ struct Access {
     at: Result<At, Missed>,
 }
 
-/// The accesses of global memory of a kernel so far.
+/// A load or a store of shared memory, as it is listed with no `;`, and what the banks do for a warp's, or why kernite
+/// does not count it.
+type Shared = (String, Result<Passes, String>);
+
+/// The accesses of global and of shared memory of a kernel so far.
 #[derive(Debug, Default)]
 pub(crate) struct Traffic {
     accesses: Vec<Access>,
+    shared: Vec<Shared>,
     /// Whether the kernel has a jump.
     jumps: bool,
 }
@@ -65,6 +69,9 @@ impl Traffic {
         self.jumps |= matches!(i.bound.form.op, "bra" | "brx");
         if let Some((read, m, space)) = global(i) {
             self.accesses.push(Access { text: listed(line), read, at: locate(n, i, m, space) });
+        }
+        if let Some((m, space)) = shared(i) {
+            self.shared.push((listed(line), through(n, i, m, space)));
         }
     }
 
@@ -78,9 +85,9 @@ impl Traffic {
         }
     }
 
-    /// The lines the listing says before the kernel: none if it moves no global memory.
+    /// The lines the listing says before the kernel: none if it moves no global memory and reaches no shared memory.
     pub(crate) fn report(&self, n: &Numbers) -> Vec<String> {
-        if self.accesses.is_empty() {
+        if self.accesses.is_empty() && self.shared.is_empty() {
             return vec![];
         }
         if self.jumps {
@@ -88,7 +95,10 @@ impl Traffic {
                 "kernite does not follow a kernel that jumps yet: what its memory moves is not counted".into(),
             ];
         }
-        let mut lines = vec![format!("A warp of {WARP} threads moves, in sectors of {SECTOR} bytes:")];
+        let mut lines = vec![];
+        if !self.accesses.is_empty() {
+            lines.push(format!("A warp of {WARP} threads moves, in sectors of {SECTOR} bytes:"));
+        }
         for a in &self.accesses {
             let (of, says) = match &a.at {
                 Ok(at) => (std::slice::from_ref(&at.pointer), moves(at)),
@@ -116,6 +126,14 @@ impl Traffic {
                 Err(why) => format!("  {}: not told how many times a byte is read, as {why}", p.name),
             });
         }
+        if !self.shared.is_empty() {
+            let (banks, word) = (banks::BANKS, banks::WORD);
+            lines.push(format!("A warp of {WARP} threads reaches shared memory, in {banks} banks of {word} bytes:"));
+        }
+        lines.extend(self.shared.iter().map(|(text, passes)| match passes {
+            Ok(passes) => format!("  {text}: {}", through_banks(*passes)),
+            Err(why) => format!("  {text}: not counted, as {why}"),
+        }));
         lines
     }
 }
@@ -143,6 +161,41 @@ fn global<'a>(i: &Step<'a>) -> Option<(bool, &'a Mem<Var>, Space)> {
     Some((read, m, space))
 }
 
+/// The address of `i`, and the space it is in, if `i` loads from shared memory or stores to it, as `ld`, `st` and
+/// `ldmatrix` do. A generic address of `ld` and `st` is not told apart: the report of global memory has their lines.
+fn shared<'a>(i: &Step<'a>) -> Option<(&'a Mem<Var>, Space)> {
+    let ((_, m), space) = (i.memory()?, *i.bound.spaces().first()?);
+    match i.bound.form.op {
+        "ld" | "st" if space == Space::Shared => Some((m, space)),
+        "ldmatrix" => Some((m, space)),
+        _ => None,
+    }
+}
+
+/// What the banks do for a warp's `i`, at the address `m` in `space`, or why kernite does not count it.
+fn through(n: &Numbers, i: &Step, m: &Mem<Var>, space: Space) -> Result<Passes, String> {
+    if space == Space::Generic {
+        return Err("it reaches shared memory by a generic address, which kernite does not follow".into());
+    }
+    let (_, _, step) = split(&n.shared(m)?)?;
+    let step = i32::try_from(step).map_err(|_| "its step from one thread to the next is past all shared memory")?;
+    // `ldmatrix` writes a register for each matrix it loads.
+    if i.bound.form.op == "ldmatrix" {
+        return Ok(banks::matrices(i.written.len(), step));
+    }
+    banks::access(i.bound.form.op == "ld", i.reach, step)
+        .ok_or_else(|| "how many times depends on where in a word a warp starts".into())
+}
+
+/// The shift of `offset`, its step from one block to the next, and its step from one thread to the next, which is a
+/// number; or why kernite does not count an access at it.
+fn split(offset: &Poly) -> Result<(Poly, Poly, i128), &'static str> {
+    let (shift, block, thread) =
+        offset.parts().ok_or("its address is not a sum of steps of its thread's index and its block's")?;
+    let step = thread.constant().ok_or("its step from one thread to the next is a number the launch gives")?;
+    Ok((shift, block, step))
+}
+
 /// Where the access `i`, at the address `m` in `space`, is, if kernite follows it to a pointer and a step of the
 /// thread's index; or why not.
 fn locate(n: &Numbers, i: &Step, m: &Mem<Var>, space: Space) -> Result<At, Missed> {
@@ -164,11 +217,7 @@ fn locate(n: &Numbers, i: &Step, m: &Mem<Var>, space: Space) -> Result<At, Misse
     }
     let (pointer, offset) = found.map_err(|(pointer, why)| (pointer.into_iter().collect(), why))?;
     let lost = |why: &str| (vec![pointer], why.to_string());
-    let (shift, block, thread) = offset
-        .parts()
-        .ok_or_else(|| lost("its address is not a sum of steps of its thread's index and its block's"))?;
-    let step =
-        thread.constant().ok_or_else(|| lost("its step from one thread to the next is a number the launch gives"))?;
+    let (shift, block, step) = split(&offset).map_err(lost)?;
     let (launch, shift) = shift.split();
     // Where a warp starts moves from one block to the next by what the block's step is: `ntid.x` times anything is a
     // multiple of a warp's threads, and where kernite knows no better, any other number of the launch's is one of a
@@ -183,7 +232,7 @@ fn locate(n: &Numbers, i: &Step, m: &Mem<Var>, space: Space) -> Result<At, Misse
 /// What one warp moves of `a`, as a line says.
 fn moves(a: &At) -> String {
     let start = a.shift.rem_euclid(SECTOR);
-    let lanes = (0..WARP).map(|lane| start + a.step * lane);
+    let lanes = (0..i128::from(WARP)).map(|lane| start + a.step * lane);
     let mut spans: Vec<(i128, i128)> = lanes.map(|from| (from, from + a.bytes)).collect();
     let touched = |&(from, to): &(i128, i128)| from.div_euclid(SECTOR)..=(to - 1).div_euclid(SECTOR);
     let sectors = i128::try_from(spans.iter().flat_map(touched).collect::<BTreeSet<_>>().len()).unwrap_or(i128::MAX);
@@ -277,10 +326,23 @@ fn reads(loads: &[&At]) -> Result<String, String> {
         (true, false) => " by every thread of a block",
         (true, true) => "",
     };
-    let times = match most {
+    Ok(format!("each byte is read at most {}{who}", times(most)))
+}
+
+/// `n` times, in words: `once`, `twice`, `3 times`.
+fn times(n: i128) -> String {
+    match n {
         1 => "once".to_string(),
         2 => "twice".to_string(),
         n => format!("{n} times"),
-    };
-    Ok(format!("each byte is read at most {times}{who}"))
+    }
+}
+
+/// What the banks do for a warp's access, as its line says.
+fn through_banks(p: Passes) -> String {
+    let line = format!("{} through the banks", times(p.times.into()));
+    match p.conflicts {
+        0 => line,
+        n => format!("{line}, {}", counted(n.into(), "bank conflict")),
+    }
 }
