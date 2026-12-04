@@ -185,10 +185,13 @@ impl Cuda {
 /// once where the GPU has room.
 ///
 /// A stream apart, which [`Cuda::stream_apart`] makes, is not blocking: its work and the null stream's do not wait for
-/// each other, and run at once where the GPU has room, as two streams' do. So the kernels launched before, which a
-/// call of the null stream waits for, are those of the null stream and of the blocking streams alone: `read`, `write`
-/// and `copy_from` do not wait for the work of a stream apart, nor do the zeros and the copies made outside a `run` of
-/// it. What waits for all of the GPU's work waits for its: [`Cuda::sync`], `host` and `host_mut`.
+/// each other, and run at once where the GPU has room, as two streams' do. So the kernels launched before, which a call
+/// of the null stream waits for, are those of the null stream and of the blocking streams alone: `read`, `write` and
+/// `copy_from` do not wait for the work of a stream apart, nor do the zeros and the copies made outside a `run` of it.
+/// What waits for all of the GPU's work waits for its: [`Cuda::sync`], `host` and `host_mut`. Nor does a stream apart
+/// wait for the words that a [`write`](super::Buffer::write) copies, which may still be on their way when it returns:
+/// [`Cuda::sync`] waits for them, as does an event recorded on the null stream after the `write`, which the stream
+/// apart can wait for.
 ///
 /// Dropping a stream destroys it. The work it has enqueued runs on, and the memory that work reaches lasts until it is
 /// done: the drop of memory waits for the work of a blocking stream, and comes after that of a stream apart, as
@@ -215,6 +218,8 @@ impl Stream {
     /// streams are for not doing. In `work`, each call is as safe as it is on the null stream.
     ///
     /// The null stream's work does not order the work of a stream apart: its `sync`, an event and [`Cuda::sync`] do.
+    /// What a [`write`](super::Buffer::write), an [`upload`](Cuda::upload) or [`Cuda::write_at`] copies is the null
+    /// stream's work, and may still be on its way when the call returns.
     /// The memory that its work reaches, and the module of its kernels, are dropped once the work is done.
     pub unsafe fn run<R>(&self, work: impl FnOnce() -> R) -> R {
         Run::of(self, None).during(work)

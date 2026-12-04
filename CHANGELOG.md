@@ -7,6 +7,9 @@ release gives it its version.
 
 ## Unreleased
 
+- kernite-cuda's `write` and `upload` say that they return once the driver has read the host's slice, when the words may
+  not be on the GPU yet; `shrink`, a split's move on a stream apart and `Stream::run` name them among the work still
+  running, which `cuda.sync()` waits for.
 - A GPU kernel's listing says, for each load and store of shared memory and each `ldmatrix`, how many times a warp's
   access passes through the 32 banks, and its bank conflicts, as Nsight Compute counts them on an `sm_86` GPU.
 - The top of each loop of an x86 kernel is at a multiple of 32 bytes, and a kernel with a loop starts at a multiple of

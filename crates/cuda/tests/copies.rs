@@ -185,6 +185,36 @@ fn a_copy_on_one_stream_runs_beside_a_kernel_on_another_that_waits_for_what_it_w
 }
 
 #[test]
+fn what_write_copied_is_there_for_the_null_stream_a_blocking_stream_and_a_stream_apart_that_waits() -> Result {
+    let Some((cuda, _alone)) = cuda() else { return Ok(()) };
+    let (blocking, apart) = (cuda.stream()?, cuda.stream_apart(false)?);
+    let (event, mut seen) = (cuda.event()?, cuda.pinned::<u32>(1)?);
+    let (words, mut buffer) = (vec![7u32; WORDS], cuda.alloc::<u32>(WORDS)?);
+    // Each copies the buffer's last word, 0 before the write, right after it. `write` may return before its words are
+    // on the GPU, and each of these waits for them, so each reads 7.
+    for way in 0..4 {
+        buffer.zero()?;
+        poke(&mut seen, 0);
+        buffer.write(&words)?;
+        let last = buffer.part(WORDS - 1..).ok_or("part gave None")?;
+        match way {
+            0 => cuda.copy(&mut seen, &last)?,
+            1 => run(&blocking, || cuda.copy(&mut seen, &last))?,
+            2 => {
+                cuda.sync()?;
+                run(&apart, || cuda.copy(&mut seen, &last))?;
+            }
+            _ => {
+                event.record()?;
+                run(&apart, || event.wait().and_then(|()| cuda.copy(&mut seen, &last)))?;
+            }
+        }
+        assert_eq!(seen.host()?, [7], "way {way} of 4 did not see what write copied");
+    }
+    Ok(())
+}
+
+#[test]
 fn memory_of_another_length_or_gpu_is_not_copied_and_the_error_says_which() -> Result {
     let Some((cuda, _alone)) = cuda() else { return Ok(()) };
     let (mut long, mut short) = (cuda.upload(&[1u32, 2, 3, 4])?, cuda.upload(&[9u32, 9])?);

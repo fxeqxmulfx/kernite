@@ -204,8 +204,9 @@ impl<T: Plain, R: Deref<Target = Buffer<T>>> Part<R> {
 }
 
 impl<T: Plain> Part<&mut Buffer<T>> {
-    /// Copies `data` to it, after the kernels launched before have run. It is an error if `data` has not as many
-    /// elements: `cuMemcpyHtoD: a part of a buffer of 4 elements written with 2`.
+    /// Copies `data` to it as [`Buffer::write`] copies to a buffer: after the kernels launched before have run, but
+    /// those of a stream apart, and the words may not be on the GPU when it returns. It is an error if `data` has not
+    /// as many elements: `cuMemcpyHtoD: a part of a buffer of 4 elements written with 2`.
     pub fn write(&mut self, data: &[T]) -> Result<(), Error> {
         same_len("cuMemcpyHtoD", "a part of a buffer", self.len, "written with", data.len())?;
         self.of.driver.write(self.addr, data, self.cut(self.of.ptr(), self.of.split()))

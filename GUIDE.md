@@ -1206,6 +1206,13 @@ ys.read_into(&mut y)?;
 element of `y`, as "A safe GPU kernel", below, says. Its launcher takes the memory, `&xs` to read and `&mut ys` to
 write, and Rust calls it with no `unsafe`.
 
+`write`, and `upload`, wait for the kernels launched before, but those of a stream apart, and return once the driver has
+read the host's slice, which may change then: the words may not be on the GPU yet, as the driver may still copy them
+there from memory of its own. That copy is the null stream's work, whichever stream is current: what the null stream and
+a blocking stream are given after the call sees the words, and so does a `read`. A stream apart does not wait for them,
+nor does `shrink`, below: `cuda.sync()` waits for them. `read` and `read_into` return once the words are in the host's
+slice.
+
 The driver here is NVIDIA's open kernel module 620.70.06 on Linux 7.0, as `/proc/driver/nvidia/version` says it.
 
 A machine may have several GPUs. The GPUs are those the driver shows the program: all of the machine's, unless
@@ -1255,10 +1262,10 @@ the buffer keeps its address. The elements it grows into again are zero, those o
 the elements it has is an error, `cuMemUnmap: a buffer of 10 elements shrunk to 1000`, and so is a buffer that `alloc`
 made. `shrink` does not wait, so it is `unsafe`: no work that is queued or running on the GPU, on any stream, may reach
 an element from `len` on, or it fails with `CUDA_ERROR_ILLEGAL_ADDRESS (700)`, as does each call after it, and a pointer
-to those elements is not used again. The zeros that `grow` writes to the elements it gains, and the work of `zero`,
-`cuda.copy` and `copy_from`, are such work until the GPU has done it: each returns before then, and `cuda.sync()` waits
-for them. Dropping the buffer waits for the kernels, as dropping any buffer does, then unmaps its memory and frees its
-addresses.
+to those elements is not used again. The zeros that `grow` writes to the elements it gains, and the work of `write`,
+`zero`, `cuda.copy`, `copy_from`, `copy_at`, `zero_at` and `write_at`, are such work until the GPU has done it: each may
+return before then, `write` once the driver has read what it copies, and `cuda.sync()` waits for them. Dropping the
+buffer waits for the kernels, as dropping any buffer does, then unmaps its memory and frees its addresses.
 
 `unsafe { cache.move_split(at) }` puts the granules of a reserved buffer from element `at` on in the host's memory, and
 those before them on the GPU: the split, which `cache.split()` says, is the first element of a granule at `at` or past
@@ -1275,7 +1282,8 @@ it reserves, so where the split first puts a granule there, `move_split` asks th
 cannot: `cuMemCreate: the GPU cannot map the host's memory at addresses it reserves: its
 CU_DEVICE_ATTRIBUTE_HOST_NUMA_VIRTUAL_MEMORY_MANAGEMENT_SUPPORTED is 0`. It is `unsafe` as `shrink` is: no work that is
 queued or running on the GPU may reach a granule that moves, but the work the current stream was given before, nor may
-the host.
+the host. What `write` and `write_at` copy is the null stream's work: where the current stream is a stream apart, the
+move does not wait for it, and `cuda.sync()` does.
 
 `cuda.stream()` is a stream of the GPU: a queue of work that the GPU runs in order, beside the work of other streams.
 The work of a GPU goes to its null stream unless the thread says another: a kernel is launched on the current stream of
@@ -1293,18 +1301,20 @@ a stream destroys it, and the work it holds runs on.
 `cuda.stream_apart(urgent)` is a stream apart: its work and the null stream's do not wait for each other, and run at
 once where the GPU has room, as two streams' do. So `read`, `write` and `copy_from` do not wait for its work, nor do the
 zeros and the copies made outside a `run` of it, and an event recorded on the null stream does not stand for its work.
+Nor does its work wait for what a `write` copies, which may still be on its way when `write` returns: `cuda.sync()`
+waits for it, and so does an event recorded on the null stream after the `write`, which the stream apart can wait for.
 `cuda.sync()`, `host()` and `host_mut()` wait for all of the GPU's work, and so for its. An urgent stream apart has the
 GPU's greatest priority: where the kernels of several streams wait for room, the GPU starts the urgent stream's first.
 It stops no kernel that runs, and its copies are not hastened.
 
 `run` is `unsafe`, as kernite cannot see what the work of two streams reaches. Until the work that the closure launches
 is done, work of another stream that may run beside it must write no memory that it reaches, and reach none that it
-writes; the null stream's work, and `sync`, order the two. The null stream's work does not order a stream apart's: its
-`sync`, an event and `cuda.sync()` do, and the memory its work reaches, and the module of its kernels, are dropped once
-that work is done. Each call in the closure is as safe as it is on the null stream. A launch asks the driver for
-`cuLaunchKernel` alone, whichever stream is current: kernite finds the current stream in a thread-local, which needs no
-call to the driver. That thread-local has no destructor, so a launch finds it as a thread ends too, in the destructor of
-another thread-local.
+writes; the null stream's work, and `sync`, order the two. The null stream's work, what a `write` copies among it, does
+not order a stream apart's: its `sync`, an event and `cuda.sync()` do, and the memory its work reaches, and the module
+of its kernels, are dropped once that work is done. Each call in the closure is as safe as it is on the null stream. A
+launch asks the driver for `cuLaunchKernel` alone, whichever stream is current: kernite finds the current stream in a
+thread-local, which needs no call to the driver. That thread-local has no destructor, so a launch finds it as a thread
+ends too, in the destructor of another thread-local.
 
 `cuda.event()` is an event of the GPU: a point in the work of a stream, which the GPU reaches when it has done the work
 before it. `event.record()` puts the event after the work that the current stream has been given so far, and does not
@@ -1500,11 +1510,11 @@ held. So, while they are held, rustc refuses every slice of the memory, `host()`
 
 `unsafe { memory.host_now() }` and `unsafe { memory.host_now_mut() }` lend the slices that `host()` and `host_mut()`
 lend, with no wait for the GPU, and with no `Result`, as no kernel's failure is asked. No work writes the memory while
-the first is held, and none reaches it while the second is. A launch, a copy, `zero()` and the zeros that `managed()`
-writes return before the GPU has done them, so the host knows that the work is done by a flag that `atomics()` shows, an
-event, or the `sync` of the one stream the work was given on, while the kernels of other streams run on. They are
-`unsafe`, as kernite cannot tell which work reaches which memory, and to follow it would cost an event for each memory
-at each launch: where safety would cost speed, the call stays `unsafe`.
+the first is held, and none reaches it while the second is. A launch, a copy, `write_at`'s among them, `zero()` and the
+zeros that `managed()` writes return before the GPU has done them, so the host knows that the work is done by a flag
+that `atomics()` shows, an event, or the `sync` of the one stream the work was given on, while the kernels of other
+streams run on. They are `unsafe`, as kernite cannot tell which work reaches which memory, and to follow it would cost
+an event for each memory at each launch: where safety would cost speed, the call stays `unsafe`.
 
 A part of memory is some of its elements, borrowed. `xs.part(3..10)` is elements 3 to 9 of a buffer, or of unified
 memory of `'static`: managed, page-locked, or a slice lent or registered for good, and `xs.part(3..)` is those from 3
@@ -1542,19 +1552,18 @@ stream, so its copy would not be queued in order. The error says so, and names `
 slice where it is, and whose copies are queued in order, as those of page-locked and of managed memory are:
 ``cuMemcpyAsync: a slice that `lend` lent is not copied from or to, as the driver reads it when the call is made, and
 writes it after the call waits for the stream: `register` page-locks the slice where it is, and its copies are queued in
-order``. `read` and `write` copy the host's own slice, and wait. A zeroing of a slice that `lend` lent is queued in
-order, as that of any other memory is.
+order``. `read` and `write` take the host's own slice, and are done with it when they return. A zeroing of a slice that
+`lend` lent is queued in order, as that of any other memory is.
 
 A program that works its addresses out itself copies and zeros at them, through the `Ptr` that `Ptr::new(at)` makes of
 an address. `cuda.copy_at(to, from, len)` copies `len` elements from `from` to `to`, and `cuda.zero_at(at, len)` sets
 `len` elements to zero: each goes to the current stream, as `copy` and `zero` do. `cuda.write_at(to, data)` and
-`cuda.read_at(from, out)` copy the host's slice, and wait, as `write` and `read` do. kernite checks none of the
-addresses, so each call is `unsafe`, and its contract is this: each address is of as many elements of the GPU's memory,
-or of the host's that is page-locked, which last until the work is done; and no other work writes the elements until
-then, nor reads those that the call writes. The zeros are of one buffer, and of a buffer that `reserve` made, of its
-GPU's memory or of one granule of the host's, as `grow` writes them. A length of more bytes than there are addresses is
-refused, and the driver is not asked: `cuMemcpyAsync: 18446744073709551615 elements of 4 bytes are more bytes than there
-are addresses`.
+`cuda.read_at(from, out)` copy the host's slice as `write` and `read` do. kernite checks none of the addresses, so each
+call is `unsafe`, and its contract is this: each address is of as many elements of the GPU's memory, or of the host's
+that is page-locked, which last until the work is done; and no other work writes the elements until then, nor reads
+those that the call writes. The zeros are of one buffer, and of a buffer that `reserve` made, of its GPU's memory or of
+one granule of the host's, as `grow` writes them. A length of more bytes than there are addresses is refused, and the
+driver is not asked: `cuMemcpyAsync: 18446744073709551615 elements of 4 bytes are more bytes than there are addresses`.
 
 A pointer taken before the slice is `Copy`, and the compiler cannot refuse a launch on it, so the launch of a kernel
 that is an `unsafe fn`, which takes pointers, is `unsafe`, and its contract is this: each pointer is to a buffer or to
