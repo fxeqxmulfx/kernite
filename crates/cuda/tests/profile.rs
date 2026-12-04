@@ -123,8 +123,8 @@ fn tool(variable: &str, name: &str) -> Option<PathBuf> {
 /// Runs the test `name` again as `program`, under `tool` with `flags` before it, and says what the tool printed: the
 /// test's output too, which holds the kernels the tool profiled. None where there is no GPU, or where the tool may not
 /// read its counters, after a line that says so.
-fn again(tool: &Path, flags: &[&str], name: &str, program: &str) -> Result<Option<String>> {
-    let run = Command::new(tool)
+fn again(tool: &mut Command, flags: &[&str], name: &str, program: &str) -> Result<Option<String>> {
+    let run = tool
         .args(flags)
         .arg(env::current_exe()?)
         .args(["--exact", name, "--test-threads=1", "--nocapture"])
@@ -136,10 +136,10 @@ fn again(tool: &Path, flags: &[&str], name: &str, program: &str) -> Result<Optio
         return Ok(None);
     }
     if said.contains("ERR_NVGPUCTRPERM") {
-        eprintln!("{} may not read the GPU's counters here: skipped. {said}", tool.display());
+        eprintln!("{} may not read the GPU's counters here: skipped. {said}", tool.get_program().display());
         return Ok(None);
     }
-    assert!(run.status.success(), "{} failed:\n{said}", tool.display());
+    assert!(run.status.success(), "{} failed:\n{said}", tool.get_program().display());
     Ok(Some(said))
 }
 
@@ -151,7 +151,9 @@ fn profiled(name: &str, program: &str, from_start: bool) -> Result<Option<Vec<St
     let metric = ["--metrics", "gpu__time_duration.sum"];
     let flags =
         if from_start { metric.to_vec() } else { ["--profile-from-start", "off"].into_iter().chain(metric).collect() };
-    let Some(said) = again(&ncu, &flags, name, program)? else { return Ok(None) };
+    // Two ncu take turns at a GPU's counters, by a lock each keeps under `TMPDIR`, `/tmp` where none is set: with two
+    // directories, as of two checks that each set their own, one of them fails instead.
+    let Some(said) = again(Command::new(ncu).env_remove("TMPDIR"), &flags, name, program)? else { return Ok(None) };
     let kernels =
         said.split("==PROF== Profiling \"").skip(1).filter_map(|rest| Some(rest.split('"').next()?.to_string()));
     Ok(Some(kernels.collect()))
@@ -180,7 +182,7 @@ fn launched(name: &str, program: &str, end: Option<&str>) -> Result<Option<Vec<R
     if let Some(end) = &end {
         flags.extend(["--capture-range=cudaProfilerApi", end]);
     }
-    if again(&nsys, &flags, name, program)?.is_none() {
+    if again(&mut Command::new(&nsys), &flags, name, program)?.is_none() {
         return Ok(None);
     }
     let mut names = Vec::new();
