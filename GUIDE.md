@@ -1927,28 +1927,31 @@ sector of their own moves 8 times the bytes it uses. The listing of a GPU kernel
 comments before the kernel, so that a change that makes a kernel move more shows in review, as a spill does. It says it
 for each load, store, atomic and copy of global memory, `ld`, `ldu`, `st`, `atom`, `red` and `cp.async`, of every kernel
 that does not jump, `unsafe` or not. A kernel with none has no report, and nor has a function it calls. A call that is
-passed an address of a pointer of the kernel's has a line, `call (%w), peek, (%at): not counted, as kernite does not
+passed an address of a pointer of the kernel's has a line, `x: call (%w), peek, (%at): not counted, as kernite does not
 follow a function a kernel calls`, and leaves that pointer not told how many times a byte of it is read, whether the
 function loads from it or gives it back for a load to use. For `saxpy` of
 [`examples/my-app`](examples/my-app/src/main.rs):
 
 ```
 // A warp of 32 threads moves, in sectors of 32 bytes:
-//   ld.global.f32 %xi, [%at_x]: 4 sectors for 128 bytes, all used
-//   ld.global.f32 %yi, [%at_y]: 4 sectors for 128 bytes, all used
-//   st.global.f32 [%at_y], %yi: 4 sectors for 128 bytes, all used
+//   x: ld.global.f32 %xi, [%at_x]: 4 sectors for 128 bytes, all used
+//   y: ld.global.f32 %yi, [%at_y]: 4 sectors for 128 bytes, all used
+//   y: st.global.f32 [%at_y], %yi: 4 sectors for 128 bytes, all used
 //   x: each byte is read at most once
 //   y: each byte is read at most once
 ```
 
-The line of an access says how many sectors the warp reaches, how many bytes its threads use of them, each once though
-two threads reach it, and how much of the sectors that is, in a word where one says it: `all`, `half`, `a quarter`,
-`an eighth`, `a sixteenth`, `a thirty-second`, or a number of one, `11 sixteenths`. A thread that loads the first float
-of 8, `[x + i * 32]`, makes it `32 sectors for 128 bytes, an eighth used`, and a warp that starts 4 bytes past a sector,
-`[x + i * 4 + 4]`, moves 5 sectors where 4 would do. The line of a pointer says how many times at most the launch reads
-a byte of it, `once`, `twice` or `3 times`, and by whom where each thread alone does not: `by every block`, where the
-blocks read the same bytes, `by every thread of a block`, `by every thread`. Not a byte of the code of the kernel
-changes: the report is comments.
+The line of an access begins with the pointer the access is of, as the kernel names it, `x: `, where kernite knows the
+one: an access it does not count too, and a call passed the addresses of one pointer. It begins with the instruction
+where kernite knows no pointer of the access, or a call is passed those of more than one. Then it says how many sectors
+the warp reaches, how many bytes its threads use of them, each once though two threads reach it, and how much of the
+sectors that is, in a word where one says it: `all`, `half`, `a quarter`, `an eighth`, `a sixteenth`, `a thirty-second`,
+or a number of one, `11 sixteenths`. A thread that loads the first float of 8, `[x + i * 32]`, makes it
+`32 sectors for 128 bytes, an eighth used`, and a warp that starts 4 bytes past a sector, `[x + i * 4 + 4]`, moves 5
+sectors where 4 would do. The line of a pointer says how many times at most the launch reads a byte of it, `once`,
+`twice` or `3 times`, and by whom where each thread alone does not: `by every block`, where the blocks read the same
+bytes, `by every thread of a block`, `by every thread`. Not a byte of the code of the kernel changes: the report is
+comments.
 
 A kernel that jumps says `kernite does not follow a kernel that jumps yet: what its memory moves is not counted`, and no
 more. A `ret` under an `if` is no jump.
@@ -1989,6 +1992,44 @@ whose loads step differently, whose loads start apart by a number the launch giv
 bytes. What reaches global memory and has no line: `prefetch`, `prefetchu`, `applypriority` and `discard`, which move
 no value, and `tex`, `tld4`, `suld`, `sust` and `sured`, which reach it by a handle that is no pointer of the kernel's.
 What reaches shared, local or constant memory has no line either.
+
+A program holds a kernel to what the report says of a pointer by a test of its own, which reads the module's `PTX`.
+kernite has no item for it, as this function is all it takes, for a kernel with no generic parameter:
+
+```rust
+/// Why the report of `kernel`, in the module's `ptx`, does not say that each access of `pointer` uses all it moves,
+/// and that no byte of it is read twice.
+fn once(ptx: &str, kernel: &str, pointer: &str) -> Result<(), String> {
+    // A kernel's `.entry` is named `_ZN`, then each part of its path as its length and its name, and then `E`: its own
+    // name is the last part.
+    fn named(line: &str) -> Option<&str> {
+        let mut rest = line.strip_prefix(".visible .entry _ZN")?;
+        let mut name = "";
+        while let Some(digits) = rest.find(|c: char| !c.is_ascii_digit()).filter(|&n| n > 0) {
+            let (length, after) = rest.split_at(digits);
+            (name, rest) = after.split_at_checked(length.parse().ok()?)?;
+        }
+        rest.starts_with("E(").then_some(name)
+    }
+    // The report is the comments before the `.entry`.
+    let lines: Vec<&str> = ptx.lines().collect();
+    let at = lines.iter().position(|line| named(line) == Some(kernel)).ok_or("there is no such kernel")?;
+    let report: Vec<&str> = lines.iter().take(at).rev().take_while(|line| line.starts_with("//")).copied().collect();
+    let of = format!("//   {pointer}: ");
+    let mut said = report.iter().rev().filter_map(|line| line.strip_prefix(&of)).peekable();
+    said.peek().ok_or_else(|| format!("the report says nothing of `{pointer}`"))?;
+    let more = said.find(|says| !says.ends_with(", all used") && *says != "each byte is read at most once");
+    more.map_or(Ok(()), |says| Err(says.to_string()))
+}
+```
+
+`once(held::PTX, "whole", "q")` is `Ok` where each access of `q` uses all it moves and no byte of `q` is read twice, and
+otherwise says what the report does: `ld.global.f32 %v, [%from]: 32 sectors for 128 bytes, an eighth used`, say, or
+`each byte is read at most twice`, or ``the report says nothing of `q` ``, of a kernel that jumps. It holds what the
+report counts, and takes as given what the report does: an access of no pointer kernite knows is not one of `q`'s. A
+test of `examples/my-app` holds kernels of one module with it: one that reads `q` once and whole; ones that use an
+eighth of what they move, read a byte twice, load at an index they loaded, and jump; one that reads `q` once and `s`
+twice; and `x5whole`, whose `.entry` ends as `whole`'s does.
 
 ## A graph of calls
 

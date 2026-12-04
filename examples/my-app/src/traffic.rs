@@ -316,11 +316,14 @@ fn said() -> Result<BTreeMap<String, Said>> {
         if let Some(entry) = line.strip_prefix(".visible .entry ") {
             let name = entry.split('(').next().ok_or("an entry has no name")?;
             let mut kernel = Said::new();
-            for access in report.iter().filter_map(|l| l.strip_prefix("//   ")) {
+            for line in report.iter().filter_map(|l| l.strip_prefix("//   ")) {
+                // A line begins with its pointer, `x: `, where kernite knows it.
+                let word = |text: &str| text.chars().all(|c| c.is_alphanumeric() || c == '_');
+                let access = line.split_once(": ").filter(|(start, _)| word(start)).map_or(line, |(_, rest)| rest);
                 let Some((instruction, count)) = access.split_once(": ") else { continue };
                 let op = instruction.split_whitespace().find(|word| !word.starts_with('@')).unwrap_or("");
                 let op = op.split('.').next().unwrap_or("");
-                // The lines of a pointer, `x: each byte is read at most once`, are no instruction's.
+                // The lines of a pointer, `x: each byte is read at most once`, have no instruction.
                 let Some((kind, _)) = KINDS.iter().find(|(_, ops)| ops.contains(&op)) else { continue };
                 let sectors: u64 = count
                     .split_whitespace()
@@ -423,6 +426,154 @@ fn ncu() -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Kernels that a program holds to their report, as GUIDE.md shows: `whole` reads each byte of `q` once and uses
+    /// all it moves, as `beside` does, which reads `s` twice. Each of the others does not.
+    #[kernite_macros::kernels]
+    mod held {
+        /// Each thread its own float of `q`, read twice, in a kernel whose `.entry` ends as `whole`'s does,
+        /// `5wholeE`, and comes before it.
+        pub unsafe extern "ptx-kernel" fn x5whole(q: *const u8, out: *mut u8) {
+            let i: u32;
+            global_index(i);
+            let (from, to): (u64, u64);
+            mad.wide.u32(from, i, 4, q);
+            mad.wide.u32(to, i, 4, out);
+            let (v, w): (f32, f32);
+            ld.global.f32(v, [from]);
+            ld.global.f32(w, [from]);
+            add.rn.f32(v, v, w);
+            st.global.f32([to], v);
+        }
+
+        /// Each thread its own float of `q`.
+        pub unsafe extern "ptx-kernel" fn whole(q: *const u8, out: *mut u8) {
+            let i: u32;
+            global_index(i);
+            let (from, to): (u64, u64);
+            mad.wide.u32(from, i, 4, q);
+            mad.wide.u32(to, i, 4, out);
+            let v: f32;
+            ld.global.f32(v, [from]);
+            st.global.f32([to], v);
+        }
+
+        /// The first float of each 8 of `q`.
+        pub unsafe extern "ptx-kernel" fn eighth(q: *const u8, out: *mut u8) {
+            let i: u32;
+            global_index(i);
+            let (from, to): (u64, u64);
+            mad.wide.u32(from, i, 32, q);
+            mad.wide.u32(to, i, 4, out);
+            let v: f32;
+            ld.global.f32(v, [from]);
+            st.global.f32([to], v);
+        }
+
+        /// Each thread its own float of `q`, read twice.
+        pub unsafe extern "ptx-kernel" fn twice(q: *const u8, out: *mut u8) {
+            let i: u32;
+            global_index(i);
+            let (from, to): (u64, u64);
+            mad.wide.u32(from, i, 4, q);
+            mad.wide.u32(to, i, 4, out);
+            let (v, w): (f32, f32);
+            ld.global.f32(v, [from]);
+            ld.global.f32(w, [from]);
+            add.rn.f32(v, v, w);
+            st.global.f32([to], v);
+        }
+
+        /// The float of `q` at the index that each thread loads from `s`.
+        pub unsafe extern "ptx-kernel" fn indexed(q: *const u8, s: *const u8, out: *mut u8) {
+            let i: u32;
+            global_index(i);
+            let (index, from, to): (u64, u64, u64);
+            mad.wide.u32(index, i, 4, s);
+            mad.wide.u32(to, i, 4, out);
+            let n: u32;
+            ld.global.u32(n, [index]);
+            mad.wide.u32(from, n, 4, q);
+            let v: f32;
+            ld.global.f32(v, [from]);
+            st.global.f32([to], v);
+        }
+
+        /// Each thread its own float of `q`, doubled 4 times in a loop.
+        pub unsafe extern "ptx-kernel" fn looped(q: *const u8, out: *mut u8) {
+            let i: u32;
+            global_index(i);
+            let (from, to): (u64, u64);
+            mad.wide.u32(from, i, 4, q);
+            mad.wide.u32(to, i, 4, out);
+            let v: f32;
+            ld.global.f32(v, [from]);
+            let (left, more): (u32, pred);
+            mov.u32(left, 4);
+            label(double);
+            add.rn.f32(v, v, v);
+            sub.u32(left, left, 1);
+            setp.ne.u32(more, left, 0);
+            if more {
+                bra(double);
+            }
+            st.global.f32([to], v);
+        }
+
+        /// Each thread its own float of `q` and of `s`, which it reads twice.
+        pub unsafe extern "ptx-kernel" fn beside(q: *const u8, s: *const u8, out: *mut u8) {
+            let i: u32;
+            global_index(i);
+            let (from, other, to): (u64, u64, u64);
+            mad.wide.u32(from, i, 4, q);
+            mad.wide.u32(other, i, 4, s);
+            mad.wide.u32(to, i, 4, out);
+            let (v, w, x): (f32, f32, f32);
+            ld.global.f32(v, [from]);
+            ld.global.f32(w, [other]);
+            ld.global.f32(x, [other]);
+            fma.rn.f32(v, v, w, x);
+            st.global.f32([to], v);
+        }
+
+        /// This thread's index among all the grid's.
+        fn global_index(i: u32) {
+            let (block, size, thread): (u32, u32, u32);
+            mov.u32(block, ctaid.x);
+            mov.u32(size, ntid.x);
+            mov.u32(thread, tid.x);
+            mad.lo.u32(i, block, size, thread);
+        }
+    }
+
+    // `once`, as GUIDE.md shows it.
+    include!("once.rs");
+
+    /// GUIDE.md shows `once` as it is tested, word for word.
+    #[test]
+    fn the_guide_shows_once_word_for_word() {
+        let shown = format!("```rust\n{}```\n", include_str!("once.rs"));
+        assert!(include_str!("../../../GUIDE.md").contains(&shown), "GUIDE.md shows another `once`");
+    }
+
+    /// A program holds the pointers it names to the report its listing has, with `once`, which reads the module's `PTX`
+    /// alone: a kernel that moves more is refused with the line that says so, each kernel of the module by itself.
+    #[test]
+    fn a_program_holds_a_pointer_to_use_all_it_moves_and_read_no_byte_twice() {
+        let once = |kernel, pointer| once(held::PTX, kernel, pointer);
+        let refused = |says: &str| Err(says.to_string());
+        assert_eq!(once("x5whole", "q"), refused("each byte is read at most twice"));
+        assert_eq!(once("whole", "q"), Ok(()));
+        assert_eq!(once("whole", "out"), Ok(()));
+        let eighth = "ld.global.f32 %v, [%from]: 32 sectors for 128 bytes, an eighth used";
+        assert_eq!(once("eighth", "q"), refused(eighth));
+        assert_eq!(once("twice", "q"), refused("each byte is read at most twice"));
+        let indexed = "ld.global.f32 %v, [%from]: not counted, as its address comes from a value loaded from memory";
+        assert_eq!(once("indexed", "q"), refused(indexed));
+        assert_eq!(once("looped", "q"), refused("the report says nothing of `q`"));
+        assert_eq!(once("beside", "q"), Ok(()));
+        assert_eq!(once("beside", "s"), refused("each byte is read at most twice"));
+    }
 
     /// What each kernel of `shapes` moves, as the listing says, is what `ncu` counts of the GPU, times the warps.
     /// Nsight Compute runs this test again, with `PROFILED` set, to run the kernels.
