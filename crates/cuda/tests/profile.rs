@@ -13,6 +13,7 @@ use std::{env, fs};
 
 use kernite_cuda::{Buffer, Cuda, Error, Grid, Module, Ptr, arg};
 
+mod common;
 mod gpu;
 use gpu::{ADDS_ONE, DOUBLES, cuda, load};
 

@@ -1290,7 +1290,8 @@ fn main() -> Run {
                 println!("the {} is older than Pascal, sm_60, for a kernel whose grid waits", cuda.name());
             }
         }
-        Err(e) => println!("no GPU to run saxpy on: {e}"),
+        Err(e) if matches!(Cuda::count(), Ok(0)) => println!("no GPU: {e}"),
+        Err(e) => println!("the GPU failed: {e}"),
     }
     Ok(())
 }
@@ -1305,11 +1306,28 @@ mod tests {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicU64, Ordering};
 
-    use kernite_cuda::{Cuda, Grid, f16};
+    use kernite_cuda::{Cuda, Error, Grid, f16};
 
     use super::{Cpu, ampere, gpu, kernels, pascal};
 
     type Result<T = (), E = Box<dyn std::error::Error + Send + Sync>> = std::result::Result<T, E>;
+
+    /// GPU 0; or `None` on a machine with no GPU, after a line that says the test is skipped. A GPU that fails, with a
+    /// context a kernel has faulted say, fails the test.
+    fn first_gpu() -> Result<Option<Cuda>> {
+        if Cuda::count()? == 0 {
+            eprintln!("no GPU: skipped");
+            return Ok(None);
+        }
+        Ok(Some(Cuda::new()?))
+    }
+
+    /// Says that `what` is skipped, where `e` refuses memory the GPU says it cannot make or reach: it ends with the
+    /// GPU's `CU_DEVICE_ATTRIBUTE` of it, `is 0`. Any other error fails the test.
+    fn cannot(e: &Error, what: &str) {
+        assert!(e.message.contains("its CU_DEVICE_ATTRIBUTE_") && e.message.ends_with(" is 0"), "{e}");
+        eprintln!("the GPU cannot: {what} is skipped. {e}");
+    }
 
     /// Each kernel's listing against the one in `snapshots/`, and the GPU kernels' PTX, so that a
     /// change to kernite or to a kernel that moves an instruction shows in review. With
@@ -2040,13 +2058,7 @@ mod tests {
 
     /// The GPU, and its kernels; on a machine with none, `None`, and the test is skipped.
     fn cuda() -> Result<Option<(Cuda, gpu::Kernels)>> {
-        let cuda = match Cuda::new() {
-            Ok(cuda) => cuda,
-            Err(e) => {
-                eprintln!("no GPU: skipped. {e}");
-                return Ok(None);
-            }
-        };
+        let Some(cuda) = first_gpu()? else { return Ok(None) };
         let kernels = gpu::Kernels::load(&cuda)?;
         Ok(Some((cuda, kernels)))
     }
@@ -2514,13 +2526,7 @@ mod tests {
     /// machine with no GPU, skipped.
     #[test]
     fn saxpy_is_mul_add_bit_for_bit() -> Result {
-        let cuda = match Cuda::new() {
-            Ok(cuda) => cuda,
-            Err(e) => {
-                eprintln!("no GPU: skipped. {e}");
-                return Ok(());
-            }
-        };
+        let Some(cuda) = first_gpu()? else { return Ok(()) };
         let kernels = gpu::Kernels::load(&cuda)?;
         for n in [0, 1, 255, 256, 257, 10_000] {
             let (x, mut y) = (floats(n, 3 * n as u32 + 1), floats(n, 3 * n as u32 + 2));
@@ -2602,13 +2608,7 @@ mod tests {
     /// 2^31 - 1 blocks of one thread; on a machine with no GPU, skipped.
     #[test]
     fn a_kernel_of_nothing_past_sm_20_starts_every_grid_the_gpu_takes() -> Result {
-        let cuda = match Cuda::new() {
-            Ok(cuda) => cuda,
-            Err(e) => {
-                eprintln!("no GPU: skipped. {e}");
-                return Ok(());
-            }
-        };
+        let Some(cuda) = first_gpu()? else { return Ok(()) };
         assert!(oldest::PTX.contains(".version 3.0\n.target sm_30\n"), "{}", oldest::PTX);
         let kernels = oldest::Kernels::load(&cuda)?;
         // 65536 blocks of 256 threads, the last with one float to its name.
@@ -2640,13 +2640,7 @@ mod tests {
     /// On a machine with no GPU, skipped.
     #[test]
     fn a_launch_the_proof_does_not_hold_for_is_refused_before_the_kernel_runs() -> Result {
-        let cuda = match Cuda::new() {
-            Ok(cuda) => cuda,
-            Err(e) => {
-                eprintln!("no GPU: skipped. {e}");
-                return Ok(());
-            }
-        };
+        let Some(cuda) = first_gpu()? else { return Ok(()) };
         let kernels = gpu::Kernels::load(&cuda)?;
         let (x, y) = (floats(1000, 1), floats(1000, 2));
         let (long, short) = (cuda.upload(&x)?, cuda.upload(&x[..999])?);
@@ -2696,13 +2690,7 @@ mod tests {
     /// with no GPU, skipped.
     #[test]
     fn a_part_of_memory_is_lent_to_a_safe_kernel_for_its_own_elements_alone() -> Result {
-        let cuda = match Cuda::new() {
-            Ok(cuda) => cuda,
-            Err(e) => {
-                eprintln!("no GPU: skipped. {e}");
-                return Ok(());
-            }
-        };
+        let Some(cuda) = first_gpu()? else { return Ok(()) };
         let kernels = gpu::Kernels::load(&cuda)?;
         let (x, y) = (floats(16, 1), floats(16, 2));
         let grid = Grid::new(1, 256);
@@ -2727,7 +2715,7 @@ mod tests {
         let mut unified = vec![("page-locked memory", cuda.pinned::<f32>(16)?, cuda.pinned::<f32>(16)?)];
         match (cuda.managed::<f32>(16), cuda.managed::<f32>(16)) {
             (Ok(xs), Ok(ys)) => unified.push(("managed memory", xs, ys)),
-            (Err(e), _) | (_, Err(e)) => eprintln!("no managed memory: its rows are skipped. {e}"),
+            (Err(e), _) | (_, Err(e)) => cannot(&e, "the rows of managed memory"),
         }
         for (what, mut xs, mut ys) in unified {
             xs.host_mut()?.copy_from_slice(&x);
@@ -2813,13 +2801,7 @@ mod tests {
         let host = &mut leaked[past..past + 1000];
         let at = host.as_ptr() as u64;
         let held = host.to_vec();
-        let lent = match cuda.lend(host) {
-            Ok(lent) => lent,
-            Err(e) => {
-                eprintln!("no pageable memory: the lent slice is skipped. {e}");
-                return Ok(());
-            }
-        };
+        let Ok(lent) = cuda.lend(host).inspect_err(|e| cannot(e, "the lent slice")) else { return Ok(()) };
         let mut zeros = cuda.upload(&[0.0f32; 1000])?;
         let got = kernels.scale4(grid, 3.0, &lent, &mut zeros, 250).err().map(|e| e.to_string());
         assert_eq!(got, Some(refused(at, 4)));
@@ -2882,13 +2864,7 @@ mod tests {
     /// skipped.
     #[test]
     fn a_kernel_with_shared_memory_of_its_own_is_given_the_launchs_beside_it() -> Result {
-        let cuda = match Cuda::new() {
-            Ok(cuda) => cuda,
-            Err(e) => {
-                eprintln!("no GPU: skipped. {e}");
-                return Ok(());
-            }
-        };
+        let Some(cuda) = first_gpu()? else { return Ok(()) };
         let most = cuda.max_shared();
         if cuda.sm() < 60 || most < 99 << 10 {
             eprintln!("the {}, sm_{}, gives a block {most} bytes: skipped", cuda.name(), cuda.sm());
@@ -3002,24 +2978,13 @@ mod tests {
     /// scalar reference does, in the kernel's order; on a machine with no GPU, skipped.
     #[test]
     fn a_cpu_kernel_fills_managed_memory_a_gpu_kernel_squares_it_and_a_cpu_kernel_adds_it_up() -> Result {
-        let cuda = match Cuda::new() {
-            Ok(cuda) => cuda,
-            Err(e) => {
-                eprintln!("no GPU: skipped. {e}");
-                return Ok(());
-            }
-        };
+        let Some(cuda) = first_gpu()? else { return Ok(()) };
         let kernels = device::Kernels::load(&cuda)?;
         // A multiple of 8, and not of 256, so that the last block has threads past the end.
         let n = 1_000_008;
         // SAFETY: the cpu kernel `fill` writes each of the `n` floats before anything reads one.
-        let mut memory = match unsafe { cuda.managed_uninit::<f32>(n) } {
-            Ok(memory) => memory,
-            Err(e) => {
-                eprintln!("the GPU cannot: skipped. {e}");
-                return Ok(());
-            }
-        };
+        let managed = unsafe { cuda.managed_uninit::<f32>(n) };
+        let Ok(mut memory) = managed.inspect_err(|e| cannot(e, "the test")) else { return Ok(()) };
         let address = memory.ptr().addr();
         let filled = memory.host_mut()?;
         assert_eq!(filled.as_ptr() as u64, address, "the cpu's address is the GPU's");

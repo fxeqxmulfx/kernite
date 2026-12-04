@@ -10,6 +10,7 @@
 
 use kernite_cuda::{Grid, Module, arg};
 
+mod common;
 mod gpu;
 use gpu::{cuda, ptx};
 

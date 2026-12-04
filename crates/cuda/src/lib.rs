@@ -17,12 +17,12 @@
 //!
 //! A machine may have several GPUs. The GPUs are those the driver shows the program: all of the
 //! machine's, unless `CUDA_VISIBLE_DEVICES` chooses which, and the driver numbers them from 0 in
-//! its order. [`Cuda::count`] says how many there are, 0 where the driver shows none, and
-//! [`Cuda::on`] takes one by its index; [`Cuda::new`] takes GPU 0. An index past the last is an
-//! error that says how many there are: `cuDeviceGet: CUDA_ERROR_INVALID_DEVICE (101): invalid
-//! device ordinal: the driver shows 1 GPU, and none is numbered 1`. Where the driver shows none,
-//! [`Cuda::new`] and [`Cuda::on`] are the error of `cuInit`: `cuInit: CUDA_ERROR_NO_DEVICE
-//! (100): no CUDA-capable device is detected`.
+//! its order. [`Cuda::count`] says how many there are, 0 where there is no driver or it shows
+//! none, and [`Cuda::on`] takes one by its index; [`Cuda::new`] takes GPU 0. An index past the
+//! last is an error that says how many there are: `cuDeviceGet: CUDA_ERROR_INVALID_DEVICE (101):
+//! invalid device ordinal: the driver shows 1 GPU, and none is numbered 1`. Where the count is 0,
+//! [`Cuda::new`] and [`Cuda::on`] say why: `dlopen: no CUDA driver: …`, or the error of
+//! `cuInit`: `cuInit: CUDA_ERROR_NO_DEVICE (100): no CUDA-capable device is detected`.
 //!
 //! A [`Cuda`] is for the thread that made it, and so are the buffers and modules it makes: they
 //! hold on to it, so none is `Send`. A thread takes the GPU it uses with [`Cuda::on`], and threads
@@ -675,12 +675,17 @@ impl Eq for Cuda {}
 
 impl Cuda {
     /// How many GPUs the driver shows the program, through the driver opened now: all of the
-    /// machine's, or those `CUDA_VISIBLE_DEVICES` chooses. It is 0 where `cuInit` says
-    /// `CUDA_ERROR_NO_DEVICE`, as it does where the machine has no GPU, or the variable chooses
-    /// none. It is an error where there is no driver, or `cuInit` fails any other way, as
-    /// [`Cuda::new`] says why it has none to take.
+    /// machine's, or those `CUDA_VISIBLE_DEVICES` chooses. It is 0 where there is no driver, and
+    /// where `cuInit` says `CUDA_ERROR_NO_DEVICE`, as it does where the machine has no GPU, or the
+    /// variable chooses none. It is an error where the driver fails any other way, as
+    /// [`Cuda::new`] says why it has none to take. A GPU that fails once taken, as one does after a
+    /// kernel of its faults, is counted still: the count tells it from a machine with no GPU.
     pub fn count() -> Result<usize, Error> {
-        let api = find()?;
+        let api = match find() {
+            // There is no driver, so it shows no GPU.
+            Err(e) if e.call == "dlopen" => return Ok(0),
+            found => found?,
+        };
         match api.start() {
             // CUDA_ERROR_NO_DEVICE.
             100 => Ok(0),

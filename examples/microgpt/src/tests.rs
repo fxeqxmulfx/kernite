@@ -39,15 +39,14 @@ fn python_start() -> Result<(Random, Names)> {
     Ok((rng, Names::new(lines(&fixture("docs.txt")?))?))
 }
 
-/// A model of `params` on the GPU; or, where there is no GPU to test, `None`, and why.
+/// A model of `params` on the GPU; or, where there is no GPU to test, `None`, after a line that says so. A GPU that
+/// fails fails the test.
 fn on_gpu(params: &[f32]) -> Result<Option<Gpu>> {
-    match kernite_cuda::Cuda::new() {
-        Ok(_) => Ok(Some(Gpu::new(params)?)),
-        Err(e) => {
-            eprintln!("no GPU: skipped. {e}");
-            Ok(None)
-        }
+    if kernite_cuda::Cuda::count()? == 0 {
+        eprintln!("no GPU: skipped");
+        return Ok(None);
     }
+    Ok(Some(Gpu::new(params)?))
 }
 
 /// A model of `params` in plain Rust: the reference.

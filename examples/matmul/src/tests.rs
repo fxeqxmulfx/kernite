@@ -20,9 +20,13 @@ fn same_bits(got: &[f32], want: &[f32], shape: Shape) {
     assert_eq!(bits(got), bits(want), "{shape:?}");
 }
 
-/// The GPU; on a machine with none, `None`, and the test is skipped.
-fn cuda() -> Option<Cuda> {
-    Cuda::new().map_err(|e| eprintln!("no GPU: skipped. {e}")).ok()
+/// The GPU; on a machine with none, `None`, and the test is skipped. A GPU that fails fails the test.
+fn cuda() -> Result<Option<Cuda>> {
+    if Cuda::count()? == 0 {
+        eprintln!("no GPU: skipped");
+        return Ok(None);
+    }
+    Ok(Some(Cuda::new()?))
 }
 
 /// The product of `a` and `b` of `shape` that `launch` computes on the GPU, given `c`, `a` and
@@ -126,7 +130,7 @@ fn gpu_shapes() -> Vec<Shape> {
 
 #[test]
 fn gpu_sgemm_is_the_reference_bit_for_bit() -> Result {
-    let Some(cuda) = cuda() else { return Ok(()) };
+    let Some(cuda) = cuda()? else { return Ok(()) };
     let kernels = gpu::kernels::Kernels::load(&cuda)?;
     for shape @ (m, n, k) in gpu_shapes() {
         let (a, b) = (floats(m * k, 1), floats(k * n, 2));
@@ -139,7 +143,7 @@ fn gpu_sgemm_is_the_reference_bit_for_bit() -> Result {
 
 #[test]
 fn gpu_sgemm_takes_a_row_of_more_than_65535_blocks() -> Result {
-    let Some(cuda) = cuda() else { return Ok(()) };
+    let Some(cuda) = cuda()? else { return Ok(()) };
     let kernels = gpu::kernels::Kernels::load(&cuda)?;
     // A row of 65536 blocks is one more than the 65535 that a module written for `sm_20` has
     // along x. There are that many tiles down, then across, in the kernel that loads 16 bytes,
@@ -157,7 +161,7 @@ fn gpu_sgemm_takes_a_row_of_more_than_65535_blocks() -> Result {
 
 #[test]
 fn gpu_sgemm_never_steps_past_k_with_zeros() -> Result {
-    let Some(cuda) = cuda() else { return Ok(()) };
+    let Some(cuda) = cuda()? else { return Ok(()) };
     let kernels = gpu::kernels::Kernels::load(&cuda)?;
     // Each product, -1e-30 by 1e-30, is less than the least float, so each chain is -0 at every
     // step: a step of a zero past `k` would make it +0.
@@ -199,13 +203,13 @@ fn tensor_shapes() -> Vec<Shape> {
 
 /// The GPU if it runs `tensor`'s kernels; on one older than Ampere, `None`, and the test is
 /// skipped.
-fn ampere() -> Option<Cuda> {
-    let cuda = cuda()?;
+fn ampere() -> Result<Option<Cuda>> {
+    let Some(cuda) = cuda()? else { return Ok(None) };
     if cuda.sm() < tensor::SM {
         eprintln!("the {} is older than Ampere, sm_80: skipped", cuda.name());
-        return None;
+        return Ok(None);
     }
-    Some(cuda)
+    Ok(Some(cuda))
 }
 
 /// For halves of integers of `shape`, the `c` that `hgemm` computes, and the reference's.
@@ -223,7 +227,7 @@ fn hgemm_and_reference(
 
 #[test]
 fn hgemm_is_exact_on_integers() -> Result {
-    let Some(cuda) = ampere() else { return Ok(()) };
+    let Some(cuda) = ampere()? else { return Ok(()) };
     let kernels = tensor::kernels::Kernels::load(&cuda)?;
     for shape in tensor_shapes() {
         let (c, want) = hgemm_and_reference(&cuda, &kernels, shape)?;
@@ -234,7 +238,7 @@ fn hgemm_is_exact_on_integers() -> Result {
 
 #[test]
 fn hgemm_is_exact_over_65536_tiles_down_and_across() -> Result {
-    let Some(cuda) = ampere() else { return Ok(()) };
+    let Some(cuda) = ampere()? else { return Ok(()) };
     let kernels = tensor::kernels::Kernels::load(&cuda)?;
     // 65536 tiles, one more than the 65535 that 16 bits hold, the last of them short: a count of
     // blocks, or of tiles down or across, held in 16 bits would be 0.
@@ -248,7 +252,7 @@ fn hgemm_is_exact_over_65536_tiles_down_and_across() -> Result {
 
 #[test]
 fn hgemm_refuses_n_and_k_that_are_not_multiples_of_8() -> Result {
-    let Some(cuda) = ampere() else { return Ok(()) };
+    let Some(cuda) = ampere()? else { return Ok(()) };
     let kernels = tensor::kernels::Kernels::load(&cuda)?;
     for shape @ (m, n, k) in [(1, 7, 8), (1, 8, 7), (1, 9, 16)] {
         let (c, a, b) = (cuda.alloc::<f32>(m * n)?, cuda.alloc::<f16>(m * k)?, cuda.alloc::<f16>(k * n)?);

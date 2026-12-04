@@ -792,7 +792,7 @@ mod tests {
             eprintln!("no ncu here: skipped; set NCU to run it");
             return Ok(());
         };
-        if !matches!(Cuda::count(), Ok(gpus) if gpus > 0) {
+        if Cuda::count()? == 0 {
             eprintln!("no GPU: skipped");
             return Ok(());
         }

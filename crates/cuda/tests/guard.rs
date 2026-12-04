@@ -4,7 +4,10 @@
 //! element fails this test, and then the sentence in GUIDE.md and the one in the docs of `Cuda::lend` go; and a driver
 //! that faults on a registered one fails it, and then the sentence of GUIDE.md about `Cuda::register` goes.
 
-use kernite_cuda::{Cuda, Grid, Module, Ptr, arg};
+use kernite_cuda::{Grid, Module, Ptr, arg};
+
+mod common;
+use common::{NO_PAGEABLE, gpu, or_skip, register_or_skip};
 
 type Result<T = (), E = Box<dyn std::error::Error + Send + Sync>> = std::result::Result<T, E>;
 
@@ -57,7 +60,7 @@ fn bump(module: &Module, x: Ptr<u32>) -> Result {
 #[test]
 fn the_driver_faults_a_kernel_on_a_lent_element_with_a_guard_page_in_its_64_kib_and_not_on_a_registered_one() -> Result
 {
-    let Ok(cuda) = Cuda::new().inspect_err(|e| eprintln!("no GPU: skipped. {e}")) else { return Ok(()) };
+    let Some(cuda) = gpu() else { return Ok(()) };
     let module = Module::load(&cuda, BUMP, &["bump"], &[])?;
     // SAFETY: a mapping of our own, 1 MiB, read and write (3), private and anonymous (0x22).
     let mapping = unsafe { mmap(std::ptr::null_mut(), 1 << 20, 3, 0x22, -1, 0) };
@@ -66,25 +69,16 @@ fn the_driver_faults_a_kernel_on_a_lent_element_with_a_guard_page_in_its_64_kib_
         eprintln!("no guard pages: skipped");
         return Ok(());
     };
-    let ran = match cuda.register(std::slice::from_mut(registered)) {
-        Ok(memory) => {
+    let ran = match register_or_skip(&cuda, std::slice::from_mut(registered))? {
+        Some(memory) => {
             bump(&module, memory.ptr())?;
             true
         }
-        Err(e) => {
-            eprintln!("the GPU cannot register: skipped. {e}");
-            false
-        }
+        None => false,
     };
     // Dropping it waited for the kernel.
     assert!(!ran || *registered == 8, "the kernel did not add 1 to the registered element");
-    let memory = match cuda.lend(std::slice::from_mut(lent)) {
-        Ok(memory) => memory,
-        Err(e) => {
-            eprintln!("the GPU cannot: skipped. {e}");
-            return Ok(());
-        }
-    };
+    let Some(memory) = or_skip(cuda.lend(std::slice::from_mut(lent)), NO_PAGEABLE) else { return Ok(()) };
     bump(&module, memory.ptr())?;
     let failed = cuda.sync().err().ok_or("sync gave Ok")?;
     assert_eq!(failed.message, "CUDA_ERROR_ILLEGAL_ADDRESS (700): an illegal memory access was encountered");

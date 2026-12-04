@@ -21,7 +21,9 @@ fn the_driver_is_opened_when_a_gpu_is_asked_for() -> Result {
         // The driver is open if `dlopen` found it, whatever failed after.
         Err(e) => {
             assert_eq!(open()?, e.call != "dlopen", "{e}");
-            eprintln!("no GPU: {e}");
+            // No GPU, and not one that fails.
+            assert_eq!(Cuda::count(), Ok(0), "{e}");
+            eprintln!("no GPU: skipped. {e}");
         }
     }
     Ok(())

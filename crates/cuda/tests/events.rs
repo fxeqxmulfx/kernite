@@ -10,6 +10,7 @@ use std::time::Duration;
 
 use kernite_cuda::{Cuda, Module, Unified, arg};
 
+mod common;
 mod gpu;
 use gpu::{
     AT_ONCE, COPIES, LOOKS, NOT_SEEN, SEEN, SETS, WAITS, cuda, hold, launch, load, peek, poke, release_while, run,

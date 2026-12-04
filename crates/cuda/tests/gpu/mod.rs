@@ -20,6 +20,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use crate::common::gpu;
 use kernite_cuda::{Cuda, Grid, Module, Ptr, Stream, Unified, arg};
 
 type Result<T = (), E = Box<dyn std::error::Error + Send + Sync>> = std::result::Result<T, E>;
@@ -253,7 +254,7 @@ static ALONE: Mutex<()> = Mutex::new(());
 /// is skipped.
 pub fn cuda() -> Option<(Cuda, MutexGuard<'static, ()>)> {
     let alone = ALONE.lock().unwrap_or_else(PoisonError::into_inner);
-    Cuda::new().map(|cuda| (cuda, alone)).map_err(|e| eprintln!("no GPU: skipped. {e}")).ok()
+    gpu().map(|cuda| (cuda, alone))
 }
 
 /// The kernels, as a module of the GPU of `cuda`.
