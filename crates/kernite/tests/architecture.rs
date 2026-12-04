@@ -3,7 +3,7 @@
 //! join without its place being decided. Inside a crate, no modules use each other in a cycle.
 //! The composition hands on only the language and the use cases, and the macro names only
 //! those, `module`, `ptx_scope` and `ptx_room`. Every crate has a README.md with an example that
-//! `examples/readmes` runs, and a line in the README.md of the repository.
+//! `examples/readmes` runs, a line in the README.md of the repository, and the text of its LICENSE.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -160,6 +160,20 @@ fn the_readme_lists_every_crate_linked_to_its_folder() -> Result {
         assert!(
             readme.lines().any(|l| l.starts_with(&line)),
             "README.md's list of crates has no line for {name}; it needs one that starts with {line}"
+        );
+    }
+    Ok(())
+}
+
+/// Each crate has the text of the repository's LICENSE in its folder, so that its package on crates.io carries it.
+#[test]
+fn every_crate_has_the_license() -> Result {
+    let license = fs::read_to_string(workspace()?.join("LICENSE"))?;
+    for (dir, name) in crates("crates")? {
+        let text = fs::read_to_string(workspace()?.join(format!("crates/{dir}/LICENSE")));
+        assert!(
+            text.is_ok_and(|text| text == license),
+            "{name} does not have the license's text; crates/{dir} needs LICENSE, a link to ../../LICENSE"
         );
     }
     Ok(())
