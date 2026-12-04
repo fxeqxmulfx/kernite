@@ -7,6 +7,11 @@ release gives it its version.
 
 ## Unreleased
 
+- An x86 kernel writes the last of x86-64-v3: `cpuid`, `rdtsc`, `xgetbv`, `lahf` and `sahf`, the string compares
+  `vpcmpestri`, `vpcmpestrm`, `vpcmpistri` and `vpcmpistrm`, and `vmaskmovdqu`, each of its variables in the register it
+  names, and the address of `vmaskmovdqu` in `rdi`. `lahf` and `sahf` need `lahfsahf`, which stable Rust cannot check,
+  so a kernel that has them is an `unsafe fn`; `vzeroupper` and `vzeroall` stay out, as they clear registers whatever
+  variables are in them.
 - The listing of a GPU kernel begins the line of each access of global memory with the pointer it is of, `q:
   ld.global.f32 %v, [%a]: 4 sectors for 128 bytes, all used`, so that a program's own test holds a pointer to use all it
   moves and to read no byte twice, as GUIDE.md shows.

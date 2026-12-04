@@ -4541,4 +4541,317 @@ mod tests {
         }
         Ok(())
     }
+
+    /// Kernels for the tests alone: the instructions of x86-64-v3 that name registers of their own, but those of
+    /// `mulx`, `mul`, `div`, `cmpxchg` and the shifts.
+    #[kernite_macros::kernels]
+    mod registers {
+        /// What `cpuid` says of `leaf` and `subleaf`: `eax`, `ebx`, `ecx` and `edx`.
+        pub extern "sysv64" fn identify(leaf: u64, subleaf: u64, out: &mut [u32; 4]) {
+            let (a, b, c, d): (gpr, gpr, gpr, gpr);
+            mov(a, leaf);
+            mov(c, subleaf);
+            cpuid(a.r32, b.r32, c.r32, d.r32);
+            mov([out], a.r32);
+            mov([out + 4], b.r32);
+            mov([out + 8], c.r32);
+            mov([out + 12], d.r32);
+        }
+
+        /// The time stamp, read once every instruction before it is done, and before any after it starts.
+        pub extern "sysv64" fn stamp() -> u64 {
+            let (high, low): (gpr, gpr);
+            lfence();
+            rdtsc(high.r32, low.r32);
+            lfence();
+            shl(high, 32);
+            or(high, low);
+            ret(high);
+        }
+
+        /// The extended control register `which`.
+        pub extern "sysv64" fn control(which: u64) -> u64 {
+            let (high, low): (gpr, gpr);
+            xgetbv(high.r32, low.r32, which.r32);
+            shl(high, 32);
+            or(high, low);
+            ret(high);
+        }
+
+        /// The flags of `a - b` as `lahf` gives them in `ah`, at `out[1]`; then, after `xor` has changed them, those
+        /// that `sahf` gives back: SF, ZF, PF and CF each as 0 or 1 at `out[2..6]`, and all five by `lahf` at
+        /// `out[7]`.
+        pub unsafe extern "sysv64" fn flags(a: u64, b: u64, out: *mut [u8; 8]) {
+            let (f, g): (gpr, gpr);
+            zero(f);
+            zero(g);
+            cmp(a, b);
+            lahf(f.r16);
+            mov([out], f.r16);
+            xor(a, a);
+            sahf(f.r16);
+            sets([out + 2]);
+            setz([out + 3]);
+            setp([out + 4]);
+            setc([out + 5]);
+            lahf(g.r16);
+            mov([out + 6], g.r16);
+        }
+
+        /// Stores each byte of `v` whose byte of `mask` has its high bit set in `out`, and leaves the others.
+        pub extern "sysv64" fn store_under(v: &[u8; 16], mask: &[u8; 16], out: &mut [u8; 16]) {
+            let (x, m): (ymm, ymm);
+            vmovdqu(x.xmm, [v]);
+            vmovdqu(m.xmm, [mask]);
+            vmaskmovdqu(x.xmm, m.xmm, [out]);
+            sfence();
+        }
+
+        /// [`store_under`] of each 16 of the `n` bytes at `v` and `mask` to those at `out`, `n` a multiple of 16: the
+        /// address in a register that is not `rdi`, with `n` and the index held across it.
+        pub unsafe extern "sysv64" fn store_each_under(n: u64, v: *const u8, mask: *const u8, out: *mut u8) {
+            let (x, m): (ymm, ymm);
+            let i: gpr;
+            zero(i);
+            label(next);
+            cmp(i, n);
+            jae(done);
+            vmovdqu(x.xmm, [v + i]);
+            vmovdqu(m.xmm, [mask + i]);
+            vmaskmovdqu(x.xmm, m.xmm, [out + i]);
+            add(i, 16);
+            jmp(next);
+            label(done);
+            sfence();
+        }
+
+        /// What the string compares make of `a` and `b`, of lengths `la` and `lb` where they take them, under the
+        /// control byte `M`, into `out`: each index at 0, 8 and 48 and its flags CF, ZF, SF and OF after it, and each
+        /// mask at 16 and 32. `keep`, which comes in `xmm0`, is held across them, and given back.
+        #[instances(0x00, 0x0c, 0x1a, 0x39, 0x45, 0x72)]
+        pub extern "sysv64" fn compare<const M: u8>(
+            keep: f32,
+            a: &[u8; 16],
+            b: &[u8; 16],
+            la: u64,
+            lb: u64,
+            out: &mut [u8; 56],
+        ) -> f32 {
+            let (x, y, implicit, explicit): (ymm, ymm, ymm, ymm);
+            let (i, e): (gpr, gpr);
+            vmovdqu(x.xmm, [a]);
+            vmovdqu(y.xmm, [b]);
+            vpcmpistri(x.xmm, y.xmm, M, i.r32);
+            setc([out + 4]);
+            setz([out + 5]);
+            sets([out + 6]);
+            seto([out + 7]);
+            mov([out], i.r32);
+            vpcmpistrm(x.xmm, y.xmm, M, implicit.xmm);
+            vpcmpestri(x.xmm, y.xmm, M, e.r32, la.r32, lb.r32);
+            setc([out + 12]);
+            setz([out + 13]);
+            sets([out + 14]);
+            seto([out + 15]);
+            mov([out + 8], e.r32);
+            vpcmpestrm(x.xmm, y.xmm, M, explicit.xmm, la.r32, lb.r32);
+            vmovdqu([out + 16], implicit.xmm);
+            vmovdqu([out + 32], explicit.xmm);
+            vpcmpistri(x.xmm, [b], M, i.r32);
+            mov([out + 48], i.r32);
+            mov(dword[out + 52], 0);
+            ret(keep);
+        }
+    }
+
+    /// `cpuid` gives what Rust's `__cpuid_count` does, of leaves that every core of the CPU answers alike: its vendor,
+    /// its features, its brand and its XSAVE state, of subleaves 0 and 2.
+    #[test]
+    fn cpuid_gives_what_rusts_intrinsic_does() {
+        let leaves = [(0, 0), (7, 0), (0xd, 0), (0xd, 2), (0x8000_0002, 0), (0x8000_0003, 0), (0x8000_0004, 0)];
+        for (leaf, subleaf) in leaves {
+            let mut got = [9; 4];
+            registers::identify(u64::from(leaf), u64::from(subleaf), &mut got);
+            let want = std::arch::x86_64::__cpuid_count(leaf, subleaf);
+            assert_eq!(got, [want.eax, want.ebx, want.ecx, want.edx], "leaf {leaf:#x}, subleaf {subleaf}");
+        }
+    }
+
+    /// `rdtsc` gives the time stamp Rust's `_rdtsc` does: one after the one read before it, and before the one after.
+    #[test]
+    fn rdtsc_gives_the_time_stamp() {
+        let read = || {
+            // SAFETY: every x86-64 CPU has `lfence` and `rdtsc`.
+            unsafe {
+                std::arch::x86_64::_mm_lfence();
+                let t = std::arch::x86_64::_rdtsc();
+                std::arch::x86_64::_mm_lfence();
+                t
+            }
+        };
+        let (before, got, after) = (read(), registers::stamp(), read());
+        assert!(before < got && got < after, "{before} < {got} < {after}");
+    }
+
+    /// What names the extended control register a run of a test reads, in a process of its own.
+    const READS: &str = "KERNITE_MY_APP_READS";
+
+    /// `xgetbv` gives XCR0 as Rust's `_xgetbv` does, and one the CPU has not stops the process with SIGSEGV.
+    #[test]
+    fn xgetbv_gives_xcr0_and_faults_on_a_register_the_cpu_has_not() -> Result {
+        if !is_x86_feature_detected!("xsave") {
+            eprintln!("this cpu lacks XSAVE: skipped");
+            return Ok(());
+        }
+        if std::env::var_os(READS).is_some() {
+            // SAFETY: the cpu has XSAVE.
+            let got = unsafe { registers::control(100) };
+            return Err(format!("XCR100 is {got}").into());
+        }
+        // SAFETY: the cpu has XSAVE.
+        let (got, want) = unsafe { (registers::control(0), std::arch::x86_64::_xgetbv(0)) };
+        assert_eq!(got, want);
+        let out = std::process::Command::new(std::env::current_exe()?)
+            .args(["--exact", "tests::xgetbv_gives_xcr0_and_faults_on_a_register_the_cpu_has_not", "--test-threads=1"])
+            .env(READS, "100")
+            .output()?;
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert_eq!(std::os::unix::process::ExitStatusExt::signal(&out.status), Some(11), "{text}");
+        Ok(())
+    }
+
+    /// `lahf` gives SF, ZF, AF, PF and CF as `a - b` sets them, and `sahf` gives them back: for each pair of edges.
+    #[test]
+    fn lahf_gives_the_flags_and_sahf_gives_them_back() {
+        let edges = [0, 1, 7, 8, 0xf, 0x10, 0x7f, 0x80, 1 << 63, (1 << 63) - 1, u64::MAX];
+        for a in edges {
+            for b in edges {
+                let mut got = [9; 8];
+                // SAFETY: eight bytes behind the pointer; the cpu has LAHF-SAHF, as every x86-64-v2 one does.
+                unsafe { registers::flags(a, b, &mut got) };
+                let d = a.wrapping_sub(b);
+                let (sf, zf) = (u8::from(d >> 63 == 1), u8::from(d == 0));
+                let af = u8::from(a & 0xf < b & 0xf);
+                let (pf, cf) = (u8::from((d as u8).count_ones().is_multiple_of(2)), u8::from(a < b));
+                let ah = sf << 7 | zf << 6 | af << 4 | pf << 2 | 2 | cf;
+                assert_eq!(got, [0, ah, sf, zf, pf, cf, 0, ah], "{a:#x} - {b:#x}");
+            }
+        }
+    }
+
+    /// `vmaskmovdqu` stores the bytes its mask says and leaves the others, of 1 000 cases and of 64 in one run.
+    #[test]
+    fn vmaskmovdqu_stores_under_its_mask() -> Result {
+        if !is_x86_feature_detected!("avx") {
+            eprintln!("this cpu lacks AVX: skipped");
+            return Ok(());
+        }
+        let bytes: Vec<u8> = carried(2 * 2 * 16 * 1000 / 8, 5).iter().flat_map(|w| w.to_le_bytes()).collect();
+        let under = |v: &[u8], m: &[u8], out: &mut [u8]| {
+            for ((o, &v), &m) in out.iter_mut().zip(v).zip(m) {
+                if m & 0x80 != 0 {
+                    *o = v;
+                }
+            }
+        };
+        for case in bytes.as_chunks::<32>().0 {
+            let [v, m] = <[[u8; 16]; 2]>::try_from(case.as_chunks::<16>().0)?;
+            let (mut got, mut want) = ([0x5a; 16], [0x5a; 16]);
+            // SAFETY: the cpu has AVX.
+            unsafe { registers::store_under(&v, &m, &mut got) };
+            under(&v, &m, &mut want);
+            assert_eq!(got, want, "{v:x?} under {m:x?}");
+        }
+        let (v, m) = bytes.split_at(16 * 64);
+        let (mut got, mut want) = (vec![0x5a; 16 * 64 + 16], vec![0x5a; 16 * 64 + 16]);
+        // SAFETY: the cpu has AVX; `n` bytes behind each pointer, and `out`'s apart from the others.
+        unsafe { registers::store_each_under(16 * 64, v.as_ptr(), m.as_ptr(), got.as_mut_ptr()) };
+        under(&v[..16 * 64], &m[..16 * 64], &mut want);
+        assert_eq!(got, want);
+        Ok(())
+    }
+
+    /// What Rust's intrinsics make of `a` and `b` under the control byte `M`, as `registers::compare` lays it out.
+    #[target_feature(enable = "sse4.2")]
+    fn by_intrinsics<const M: i32>(a: &[u8; 16], b: &[u8; 16], la: i32, lb: i32) -> [u8; 56] {
+        use std::arch::x86_64::*;
+        // SAFETY: 16 bytes behind each pointer.
+        let (x, y) = unsafe { (_mm_loadu_si128(a.as_ptr().cast()), _mm_loadu_si128(b.as_ptr().cast())) };
+        let mut out = [0; 56];
+        let flags = |c: i32, z: i32, s: i32, o: i32| [c as u8, z as u8, s as u8, o as u8];
+        let mut put = |at: usize, bytes: &[u8]| {
+            if let Some(to) = out.get_mut(at..at + bytes.len()) {
+                to.copy_from_slice(bytes);
+            }
+        };
+        put(0, &_mm_cmpistri::<M>(x, y).to_le_bytes());
+        let (c, z) = (_mm_cmpistrc::<M>(x, y), _mm_cmpistrz::<M>(x, y));
+        put(4, &flags(c, z, _mm_cmpistrs::<M>(x, y), _mm_cmpistro::<M>(x, y)));
+        put(8, &_mm_cmpestri::<M>(x, la, y, lb).to_le_bytes());
+        let (c, z) = (_mm_cmpestrc::<M>(x, la, y, lb), _mm_cmpestrz::<M>(x, la, y, lb));
+        put(12, &flags(c, z, _mm_cmpestrs::<M>(x, la, y, lb), _mm_cmpestro::<M>(x, la, y, lb)));
+        for (at, mask) in [(16, _mm_cmpistrm::<M>(x, y)), (32, _mm_cmpestrm::<M>(x, la, y, lb))] {
+            let mut bytes = [0; 16];
+            // SAFETY: 16 bytes behind the pointer.
+            unsafe { _mm_storeu_si128(bytes.as_mut_ptr().cast(), mask) };
+            put(at, &bytes);
+        }
+        put(48, &_mm_cmpistri::<M>(x, y).to_le_bytes());
+        out
+    }
+
+    /// Each string compare gives what Rust's intrinsic does, its index, mask and flags, of 20 000 pairs of strings of
+    /// a small alphabet that end at a zero or at a length of -20 to 20 or the least `i32`, under six control bytes,
+    /// with a float held across them in `xmm0`. And each finds a substring where `windows` does.
+    #[test]
+    fn string_compares_give_what_rusts_intrinsics_do() -> Result {
+        if !is_x86_feature_detected!("sse4.2") || !is_x86_feature_detected!("avx") {
+            eprintln!("this cpu lacks SSE4.2 or AVX: skipped");
+            return Ok(());
+        }
+        type Compare = unsafe extern "sysv64" fn(f32, &[u8; 16], &[u8; 16], u64, u64, &mut [u8; 56]) -> f32;
+        type Reference = unsafe fn(&[u8; 16], &[u8; 16], i32, i32) -> [u8; 56];
+        let all: [(Compare, Reference); 6] = [
+            (registers::compare::<0x00>, by_intrinsics::<0x00>),
+            (registers::compare::<0x0c>, by_intrinsics::<0x0c>),
+            (registers::compare::<0x1a>, by_intrinsics::<0x1a>),
+            (registers::compare::<0x39>, by_intrinsics::<0x39>),
+            (registers::compare::<0x45>, by_intrinsics::<0x45>),
+            (registers::compare::<0x72>, by_intrinsics::<0x72>),
+        ];
+        let words = carried(6 * 20_000, 23);
+        for case in words.as_chunks::<6>().0 {
+            let [p, q, r, s, la, lb] = *case;
+            let byte = |w: u64| (w % 4) as u8;
+            let a: [u8; 16] = std::array::from_fn(|i| byte((if i < 8 { p } else { q }) >> (3 * i % 8 * 8)));
+            let b: [u8; 16] = std::array::from_fn(|i| byte((if i < 8 { r } else { s }) >> (3 * i % 8 * 8)));
+            let length = |w: u64| if w % 41 == 40 { i32::MIN } else { (w % 41) as i32 - 20 };
+            let (la, lb) = (length(la), length(lb));
+            for (kernel, reference) in all {
+                let mut got = [9; 56];
+                // SAFETY: the cpu has AVX and SSE4.2.
+                let (kept, want) = unsafe {
+                    (
+                        kernel(2.5, &a, &b, u64::from(la as u32), u64::from(lb as u32), &mut got),
+                        reference(&a, &b, la, lb),
+                    )
+                };
+                assert_eq!((kept, got), (2.5, want), "{a:?} and {b:?}, of {la} and {lb}");
+            }
+        }
+        let haystack = *b"abracadabra lamp";
+        for needle in [&b"cad"[..], b"abra l", b"lamp", b"zz", b"a"] {
+            let mut a = [0; 16];
+            a.iter_mut().zip(needle).for_each(|(to, &from)| *to = from);
+            let want = haystack.windows(needle.len()).position(|w| w == needle).unwrap_or(16) as u32;
+            let mut got = [9; 56];
+            // SAFETY: the cpu has AVX and SSE4.2.
+            unsafe { registers::compare::<0x0c>(0.0, &a, &haystack, needle.len() as u64, 16, &mut got) };
+            let index = |at: usize| got.get(at..at + 4).and_then(|b| b.try_into().ok()).map(u32::from_le_bytes);
+            assert_eq!([index(0), index(8), index(48)], [Some(want); 3], "{needle:?}");
+            let first = |at: usize| u128::from_le_bytes(std::array::from_fn(|i| got[at + i])).trailing_zeros().min(16);
+            assert_eq!([first(16), first(32)], [want; 2], "{needle:?}");
+        }
+        Ok(())
+    }
 }

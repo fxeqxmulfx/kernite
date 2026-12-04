@@ -2,14 +2,12 @@
 //! takes for it, which assembles Rust's `naked_asm!`, but those only AVX-512 encodes: one
 //! [`Form`] each, with the CPU feature it needs. They are x86-64's own on integers, SSE's to
 //! SSE4.2's as AVX writes them, `vaddps` and not `addps`, and those of AVX, AVX2, FMA, F16C,
-//! BMI1, BMI2, LZCNT, POPCNT, MOVBE and ADX, which is past x86-64-v3; not the stack's, which
-//! is the frame's, nor the strings', `loop`, x87's, MMX's or the system's. Those with
-//! registers of their own are among them where kernite places a kernel's variables in those
-//! registers: a kernel names the variables for `cmpxchg`'s accumulator, for the pairs of
-//! `cmpxchg8b` and `cmpxchg16b`, for those that `mul`, `div`, `mulx` and the widening moves
-//! name, and for a shift's count in `cl`, and kernite places each in its register,
-//! [`Kind::Fixed`] and [`Kind::Cl`]. The rest are not yet, `cpuid` say, and `vzeroupper`,
-//! which clears every vector: [`LATER`] has each.
+//! BMI1, BMI2, LZCNT, POPCNT, MOVBE, XSAVE and ADX, which is past x86-64-v3; not the stack's,
+//! which is the frame's, nor the strings', `loop`, x87's, MMX's or the system's, nor
+//! `vzeroupper` and `vzeroall`, which clear registers whatever variables are in them. Those with
+//! registers of their own are among them: a kernel gives a variable for each register an
+//! instruction names, and an address where it reaches memory at `rdi`, and kernite places each
+//! there, [`Kind::Fixed`], [`Kind::Cl`] and [`Kind::AtRdi`].
 //!
 //! A form is a line of [`TABLE`]. [`of`] gives an instruction's forms, by the name the language
 //! calls it, and [`choose`] the one that operands fit, or why none does.
@@ -43,8 +41,10 @@ use crate::op::Op;
 /// integer for an operation of `N` bits, as x86 encodes one: of `N` bits, of either sign, but at 64 of 32,
 /// sign-extended; and `imm64` one of 64 bits, as `mov` puts in a register. `#0-31` is an integer from 0 to 31, and
 /// `#0x1f` a control byte of no bits but those of 0x1f, which a listing shows in hex: x86 reads no more of either.
-/// `lab` is a label. `a/b` is either; `=` before an operand marks one the instruction writes, `+` one it reads and
-/// writes, and `~` one it reads nothing of; it reads the rest. `()` is no operands.
+/// `lab` is a label. A register's own name, `eax`, `xmm0` or `cl`, is a register the instruction names, which a kernel
+/// gives a variable for; and `[rdi]` is 16 bytes of memory at the address in `rdi`, which a kernel gives an address
+/// for. `a/b` is either; `=` before an operand marks one the instruction writes, `+` one it reads and writes, and `~`
+/// one it reads nothing of; it reads the rest. `()` is no operands.
 pub const TABLE: &str = r#"
 $cc = {a,ae,b,be,c,e,g,ge,l,le,na,nae,nb,nbe,nc,ne,ng,nge,nl,nle,no,np,ns,nz,o,p,pe,po,s,z}
 $pred = {eq,lt,le,unord,neq,nlt,nle,ord,eq_uq,nge,ngt,false,neq_oq,ge,gt,true,eq_os,lt_oq,le_oq,unord_s,neq_us,nlt_uq,nle_uq,ord_s,eq_us,nge_uq,ngt_uq,false_os,neq_os,ge_oq,gt_oq,true_us}
@@ -100,6 +100,16 @@ cdqe : +rax
 cwd : =dx, ax
 cdq : =edx, eax
 cqo : =rdx, rax
+# `cpuid` reads the leaf in `eax` and the subleaf in `ecx`, and writes what the CPU says of it to `eax`, `ebx`, `ecx`
+# and `edx`. `rdtsc` reads the time stamp into `edx:eax`, and `xgetbv` the extended control register that `ecx` names,
+# which faults where the CPU has none. A kernel names the high half of a pair first, as Intel writes it.
+cpuid : +eax, =ebx, +ecx, =edx
+rdtsc : =edx, =eax
+xgetbv @xsave : =edx, =eax, ecx
+# `lahf` writes the flags SF, ZF, AF, PF and CF to `ah`, and `sahf` writes them from `ah`. A kernel names `ax`, whose
+# high byte `ah` is.
+lahf @lahfsahf : +ax
+sahf @lahfsahf : ax
 # A bit at a register's offset may be past memory of the operand's size, in the bytes after.
 bt [16] : rN/mN, rN ; rN/mN, #0-15
 bt [32] : rN/mN, rN ; rN/mN, #0-31
@@ -291,33 +301,28 @@ vgatherqps vpgatherqd @avx2 : +xmm, vm32x, +xmm ; +xmm, vm32y, +xmm
 vgatherdpd vpgatherdq @avx2 : +xmm, vm64x, +xmm ; +ymm, vm64x, +ymm
 vgatherqpd vpgatherqq @avx2 : +xmm, vm64x, +xmm ; +ymm, vm64y, +ymm
 
+# The string compares: the strings in the first two operands, of which the second may be memory, compared as the
+# control byte says, whose bit 7 is reserved. Those of `e` take the strings' lengths in `eax` and `edx`, and the others
+# end each at its first zero. They give an index in `ecx`, or a mask in `xmm0`, which a kernel names after the rest.
+vpcmpistri @avx : xmm, xmm/m128, #0x7f, =ecx
+vpcmpistrm @avx : xmm, xmm/m128, #0x7f, =xmm0
+vpcmpestri @avx : xmm, xmm/m128, #0x7f, =ecx, eax, edx
+vpcmpestrm @avx : xmm, xmm/m128, #0x7f, =xmm0, eax, edx
+# `vmaskmovdqu` stores each byte of its first operand whose byte in the second has its high bit set, at the address in
+# `rdi`, which a kernel names last. It is a non-temporal store.
+vmaskmovdqu @avx : xmm, xmm, =[rdi]
+
 # The control and status of floats, which a kernel that writes it restores before it returns.
 vldmxcsr @avx : m32
 vstmxcsr @avx : =m32
 "#;
 
-/// The instructions of x86-64-v3 kernite does not yet write, each with what it does that keeps
-/// it out: it reaches registers of its own that kernite places no variable in yet, `xmm0` or
-/// `ah` say, or changes every vector.
-pub const LATER: &[(&str, &str)] = &[
-    ("cpuid", "reads `eax` and `ecx`, and writes them, `ebx` and `edx`"),
-    ("lahf", "loads the flags into `ah`"),
-    ("rdtsc", "reads the time stamp into `edx:eax`"),
-    ("sahf", "stores `ah` in the flags"),
-    ("vmaskmovdqu", "stores at `rdi`"),
-    ("vpcmpestri", "reads lengths in `eax` and `edx`, and writes `ecx`"),
-    ("vpcmpestrm", "reads lengths in `eax` and `edx`, and writes `xmm0`"),
-    ("vpcmpistri", "writes `ecx`"),
-    ("vpcmpistrm", "writes `xmm0`"),
-    ("vzeroall", "clears every vector"),
-    ("vzeroupper", "clears the upper half of every vector"),
-    ("xgetbv", "reads `ecx`, and writes `edx:eax`"),
-];
-
 /// A CPU feature past x86-64's own that an instruction needs, as Rust's `target_feature`
 /// names it; each after those it builds on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Feature {
+    /// `lahfsahf`, CPUID's LAHF-SAHF: `lahf` and `sahf` in 64-bit mode. Stable Rust has no such target feature.
+    Lahfsahf,
     /// `cmpxchg16b`, CPUID's CX16: `cmpxchg16b` and `lock.cmpxchg16b`.
     Cmpxchg16b,
     /// `popcnt`.
@@ -332,6 +337,8 @@ pub enum Feature {
     Bmi2,
     /// SSE4.2, of which kernite writes `crc32`, the rest being AVX's.
     Sse42,
+    /// XSAVE: `xgetbv`.
+    Xsave,
     /// AVX: vectors of 256 bits, and every vector instruction kernite writes.
     Avx,
     /// F16C: `vcvtph2ps` and `vcvtps2ph`.
@@ -346,7 +353,8 @@ pub enum Feature {
 
 impl Feature {
     /// Every feature, each after those it builds on.
-    pub const ALL: [Feature; 12] = [
+    pub const ALL: [Feature; 14] = [
+        Feature::Lahfsahf,
         Feature::Cmpxchg16b,
         Feature::Popcnt,
         Feature::Lzcnt,
@@ -354,6 +362,7 @@ impl Feature {
         Feature::Bmi1,
         Feature::Bmi2,
         Feature::Sse42,
+        Feature::Xsave,
         Feature::Avx,
         Feature::F16c,
         Feature::Fma,
@@ -364,6 +373,7 @@ impl Feature {
     /// Its name, as Rust's `target_feature` and `is_x86_feature_detected!` write it.
     pub fn name(self) -> &'static str {
         match self {
+            Feature::Lahfsahf => "lahfsahf",
             Feature::Cmpxchg16b => "cmpxchg16b",
             Feature::Popcnt => "popcnt",
             Feature::Lzcnt => "lzcnt",
@@ -371,6 +381,7 @@ impl Feature {
             Feature::Bmi1 => "bmi1",
             Feature::Bmi2 => "bmi2",
             Feature::Sse42 => "sse4.2",
+            Feature::Xsave => "xsave",
             Feature::Avx => "avx",
             Feature::F16c => "f16c",
             Feature::Fma => "fma",
@@ -380,9 +391,9 @@ impl Feature {
     }
 }
 
-/// The registers a form may name, `rax`, `rcx`, `rdx` and `rbx` at each width, by the name the table writes them, each
-/// with its number in the encoding.
-const FIXED: [(&str, u8, Width); 15] = [
+/// The registers a form may name, `rax`, `rcx`, `rdx` and `rbx` at each width and `xmm0`, by the name the table writes
+/// them, each with its number in the encoding: those of 128 bits are vector registers.
+const FIXED: [(&str, u8, Width); 16] = [
     ("al", 0, W8),
     ("ax", 0, W16),
     ("eax", 0, W32),
@@ -398,6 +409,7 @@ const FIXED: [(&str, u8, Width); 15] = [
     ("bx", 3, W16),
     ("ebx", 3, W32),
     ("rbx", 3, W64),
+    ("xmm0", 0, W128),
 ];
 
 /// What an operand of a form may be.
@@ -405,9 +417,9 @@ const FIXED: [(&str, u8, Width); 15] = [
 pub enum Kind {
     /// A general register at this width.
     Gpr(Width),
-    /// A register that the instruction names, at this width, `eax` or `rcx` say, which the listing does not name: a
-    /// kernel gives a gpr of that width where the form has it, and kernite places that in the register, as it places a
-    /// call's argument.
+    /// A register that the instruction names, at this width, `eax` or `xmm0` say, which the listing does not name: a
+    /// kernel gives a variable of that width where the form has it, and kernite places that in the register, as it
+    /// places a call's argument.
     Fixed(PReg, Width),
     /// The count of a shift or a rotation, which a kernel gives in a gpr's r8: kernite places it in `rcx`, and the
     /// listing names it, `cl`.
@@ -423,6 +435,9 @@ pub enum Kind {
     Aligned(Width),
     /// An address, which the instruction reaches nothing at: `lea`'s.
     Addr,
+    /// 16 bytes of memory at the address in `rdi`, which the listing does not name: a kernel gives an address, and
+    /// kernite puts it in `rdi`.
+    AtRdi,
     /// Memory at a vector of indices: elements of the first width, at indices in a vector of
     /// the second.
     Vsib(Width, Width),
@@ -445,6 +460,7 @@ impl Kind {
     pub fn size(self) -> Option<Width> {
         match self {
             Kind::Mem(w) | Kind::Aligned(w) | Kind::Vsib(w, _) => Some(w),
+            Kind::AtRdi => Some(W128),
             _ => None,
         }
     }
@@ -476,11 +492,13 @@ impl Kind {
     /// Whether the language's operand `shape` fits it.
     pub fn fits(self, shape: Shape) -> bool {
         match (self, shape) {
-            (Kind::Gpr(w) | Kind::Fixed(_, w), Shape::Gpr(v)) => w == v,
+            (Kind::Gpr(w), Shape::Gpr(v)) => w == v,
+            (Kind::Fixed(_, w), Shape::Gpr(v) | Shape::Vec(v)) => w == v,
             (Kind::Cl, Shape::Gpr(v)) => v == W8,
             (Kind::Vec(w), Shape::Vec(v)) => w.max(W128) == v,
             (Kind::Mem(w) | Kind::Aligned(w), Shape::Mem { size, vsib: None, .. }) => size.is_none_or(|s| s == w),
             (Kind::Addr, Shape::Mem { size: None, vsib: None, .. }) => true,
+            (Kind::AtRdi, Shape::Mem { size, vsib: None, .. }) => size.is_none_or(|s| s == W128),
             (Kind::Vsib(elem, index), Shape::Mem { size, data: None, vsib: Some(i) }) => {
                 i == index && size.is_none_or(|s| s == elem)
             }
@@ -508,8 +526,8 @@ impl Kind {
         }
     }
 
-    /// What the table writes for it, as [`kind_of`] reads it: `r32`, `eax`, `ymm`, `v64`, `m128`, `a256`, `m`, `vm32x`,
-    /// `i8`, `imm64`, `#0-31`, `#0x1f`, `lab`.
+    /// What the table writes for it, as [`kind_of`] reads it: `r32`, `eax`, `ymm`, `v64`, `m128`, `a256`, `m`,
+    /// `[rdi]`, `vm32x`, `i8`, `imm64`, `#0-31`, `#0x1f`, `lab`.
     pub(crate) fn text(self) -> String {
         let bits = |w: Width| w.bytes() * 8;
         match self {
@@ -524,6 +542,7 @@ impl Kind {
             Kind::Mem(w) => format!("m{}", bits(w)),
             Kind::Aligned(w) => format!("a{}", bits(w)),
             Kind::Addr => "m".into(),
+            Kind::AtRdi => "[rdi]".into(),
             Kind::Vsib(elem, index) => format!("vm{}{}", bits(elem), if index == W256 { 'y' } else { 'x' }),
             Kind::Imm(w) => format!("i{}", bits(w)),
             Kind::Imm64 => "imm64".into(),
@@ -537,12 +556,14 @@ impl Kind {
     fn noun(self) -> String {
         match self {
             Kind::Gpr(W64) | Kind::Fixed(_, W64) => "a gpr".into(),
+            Kind::Fixed(_, W128) => "an xmm".into(),
             Kind::Gpr(w) | Kind::Fixed(_, w) => format!("a gpr's r{}", w.bytes() * 8),
             Kind::Cl => "a gpr's r8".into(),
             Kind::Vec(W256) => "a ymm".into(),
             Kind::Vec(_) => "an xmm".into(),
             Kind::Mem(w) | Kind::Aligned(w) => format!("{} of memory", crate::bytes(w.bytes().into())),
             Kind::Addr => "memory".into(),
+            Kind::AtRdi => "16 bytes of memory".into(),
             Kind::Vsib(elem, index) => {
                 let at = if index == W256 { "a ymm" } else { "an xmm" };
                 format!("{} of memory at {at} of indices", crate::bytes(elem.bytes().into()))
@@ -561,7 +582,7 @@ impl Kind {
     fn sort(self) -> u8 {
         match self {
             Kind::Gpr(_) | Kind::Fixed(..) | Kind::Cl | Kind::Vec(_) => 0,
-            Kind::Mem(_) | Kind::Aligned(_) | Kind::Addr | Kind::Vsib(..) => 1,
+            Kind::Mem(_) | Kind::Aligned(_) | Kind::Addr | Kind::AtRdi | Kind::Vsib(..) => 1,
             Kind::Imm(_) | Kind::Imm64 | Kind::Range(..) | Kind::Control(_) => 2,
             Kind::Label => 3,
         }
@@ -797,7 +818,8 @@ pub fn names() -> impl Iterator<Item = &'static str> {
 pub fn form<R: Register>(op: Op, args: &[Arg<R>], implicit: &[Arg<R>]) -> Option<&'static Form> {
     of(op.name())?.iter().find(|f| {
         // A register the form names is not written out.
-        let written: Vec<&Spec> = f.operands.iter().filter(|s| !matches!(s.kind, Kind::Fixed(..))).collect();
+        let written: Vec<&Spec> =
+            f.operands.iter().filter(|s| !matches!(s.kind, Kind::Fixed(..) | Kind::AtRdi)).collect();
         written.len() == args.len() && written.iter().zip(args).all(|(s, a)| s.kind.takes(&a.operand, implicit))
     })
 }
@@ -953,12 +975,14 @@ fn kind_of(t: &str, n: u32, line: &str) -> Result<Kind, String> {
         return Ok(Kind::Cl);
     }
     if let Some(&(_, hw, w)) = FIXED.iter().find(|&&(name, ..)| name == t) {
-        return Ok(Kind::Fixed(PReg { class: Class::Gpr, hw }, w));
+        let class = if w == W128 { Class::Vec } else { Class::Gpr };
+        return Ok(Kind::Fixed(PReg { class, hw }, w));
     }
     match t.as_str() {
         "xmm" => return Ok(Kind::Vec(W128)),
         "ymm" => return Ok(Kind::Vec(W256)),
         "m" => return Ok(Kind::Addr),
+        "[rdi]" => return Ok(Kind::AtRdi),
         "imm64" => return Ok(Kind::Imm64),
         "lab" => return Ok(Kind::Label),
         "vm32x" => return Ok(Kind::Vsib(W32, W128)),
@@ -999,7 +1023,7 @@ mod tests {
         assert_eq!(of("cmovnle").map(<[Form]>::len), Some(6));
         assert_eq!(of("vcmpngt_uqps").map(<[Form]>::len), Some(4));
         assert_eq!(of("vfnmsub231pd").map(<[Form]>::len), Some(4));
-        assert!(of("lock.xadd").is_some() && of("cpuid").is_none());
+        assert!(of("lock.xadd").is_some() && of("vzeroupper").is_none());
         Ok(())
     }
 

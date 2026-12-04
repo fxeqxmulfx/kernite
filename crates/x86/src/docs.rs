@@ -149,6 +149,17 @@ stc : Sets the carry flag.
 cmc : Flips the carry flag.
 int3 : Raises a breakpoint trap, which a debugger takes and which stops a program that has none.
 ud2 : Raises an invalid-instruction fault, which stops the program.
+cpuid : Writes what the CPU says of the leaf in the first operand, `eax`, and the subleaf in the third, `ecx`, to
+    all four, `eax`, `ebx`, `ecx` and `edx`. It waits for every instruction before it, and none after it starts
+    until it is done.
+rdtsc : Reads the time stamp counter, which counts at a constant rate, into `edx:eax`, the first two operands. It
+    does not wait for the instructions before it, as `lfence` does.
+xgetbv : Reads the extended control register that the third operand, `ecx`, names, XCR0 for 0, into `edx:eax`, the
+    first two. Of a register the CPU has not it faults, which stops the process with SIGSEGV.
+lahf : Copies the flags to `ah`, the high byte of its operand: SF, ZF, AF, PF and CF to bits 15, 14, 12, 10 and 8,
+    with 1 in bit 9 and 0 in bits 11 and 13. Only an `unsafe fn` has it, as stable Rust cannot check for its feature.
+sahf : Sets SF, ZF, AF, PF and CF from `ah`, the high byte of its operand, bits 15, 14, 12, 10 and 8, and leaves the
+    overflow flag as it was. Only an `unsafe fn` has it, as stable Rust cannot check for its feature.
 clflush : Writes the cache line at the address back to memory, and drops it from every cache.
 prefetcht0 : Hints that the cache line at the address is read soon, and asks for it in each level of the cache.
 prefetcht1 : Hints that the cache line at the address is read soon, and asks for it in the second level of the cache
@@ -627,6 +638,20 @@ vmovntps vmovntpd vmovntdq : Stores 128 or 256 bits in memory at an address that
     without keeping the cache line; `sfence` orders the store with the others.
 vmovntdqa : Loads 128 or 256 bits from memory at an address that is a multiple of their size, and reads memory of
     the write-combining kind past the cache.
+vpcmpistri : Compares the strings in the first two operands, each ending at its first zero, as the control byte
+    says, and writes the index it asks for to `ecx`, the fourth: 16, or 8 of words, where there is none. It sets CF
+    where there is one, ZF and SF where the second and the first string end in their operand, and OF to the first
+    element's result.
+vpcmpistrm : Compares the strings in the first two operands, each ending at its first zero, as the control byte says,
+    and writes the mask it asks for to `xmm0`, the fourth: a bit for each element, or all ones in each element where
+    bit 6 of the control byte is set. It sets the flags as `vpcmpistri` does.
+vpcmpestri : As `vpcmpistri`, of strings of the lengths in `eax` and `edx`, the last two operands, a length past 16
+    bytes or 8 words being 16 or 8, and a negative one its absolute value. It writes the index to `ecx`, the fourth.
+vpcmpestrm : As `vpcmpistrm`, of strings of the lengths in `eax` and `edx`, the last two operands, a length past 16
+    bytes or 8 words being 16 or 8, and a negative one its absolute value. It writes the mask to `xmm0`, the fourth.
+vmaskmovdqu : Stores each byte of the first operand whose byte in the second has its high bit set, at the address in
+    the third, which kernite puts in `rdi`, and leaves the other bytes there. It is a non-temporal store, which
+    `sfence` orders with the others; it may fault where it stores no byte, so all 16 must be memory it may reach.
 vlddqu : Loads 128 or 256 bits from memory at any address, as a load of `vmovdqu` does; Intel's manual says it may be
     faster where the load crosses a cache line.
 vmovss : Copies a float of 32 bits: memory to an xmm, which zeros its rest; an xmm to memory; or an xmm to an xmm,
@@ -931,8 +956,12 @@ fn meaning(kind: Kind) -> Option<&'static str> {
     Some(match kind {
         Kind::Vec(w) if w < W128 => "`vN` is the low N bits of an xmm.",
         Kind::Fixed(..) => {
-            "A register's own name, `rax` or `ecx`, is a register the instruction names, which the listing does not \
-             name: a kernel gives a gpr of that width in its place, and kernite places that in the register."
+            "A register's own name, `ecx` or `xmm0`, is a register the instruction names, which the listing does not \
+             name: a kernel gives a variable of that width in its place, and kernite places that in the register."
+        }
+        Kind::AtRdi => {
+            "`[rdi]` is 16 bytes of memory at the address in `rdi`, which the listing does not name: a kernel gives \
+             an address in its place, and kernite puts it in `rdi`."
         }
         Kind::Cl => {
             "`cl` is a gpr's r8 that holds the count, which the listing names: a kernel gives a gpr's r8 in its place, \
@@ -1059,7 +1088,7 @@ mod tests {
             let doc = of(name).ok_or_else(|| format!("`{name}` has no doc"))?;
             assert!(doc.contains(&format!("{name}(")) && doc.contains("Intel's SDM, volume 2: "), "`{name}`: {doc}");
         }
-        for name in ["vaddpz", "ret", "cpuid", "label", ""] {
+        for name in ["vaddpz", "ret", "vzeroupper", "label", ""] {
             assert_eq!(of(name), None, "`{name}`");
         }
         Ok(())
