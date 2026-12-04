@@ -64,6 +64,68 @@ fn at_index(ty: &str, scale: u32, access: &[&str]) -> String {
     kernel(&format!("x: *mut {ty}"), &body)
 }
 
+/// A line of an access begins with the pointer it is of, where kernite knows the one: a load, a store, an atomic, a
+/// reduction and a copy, one it does not count, and a call passed one. It begins with none where kernite knows no
+/// pointer of the access, or the call is passed more than one.
+#[test]
+fn a_line_of_an_access_begins_with_the_pointer_it_is_of() -> Result {
+    let body = [
+        "let i: u32;",
+        "global_index(i);",
+        "let (at_q, at_s, at_t, to, n, p): (u64, u64, u64, u64, u32, u64);",
+        "mad.wide.u32(at_q, i, 4, q);",
+        "mad.wide.u32(at_s, i, 4, s);",
+        "mad.wide.u32(to, i, 4, out);",
+        "let (v, old): (f32, u32);",
+        "let tile: shared<[u32; 32], 16>;",
+        "ld.global.f32(v, [at_q]);",
+        "ld.global.u32(n, [at_s]);",
+        "st.global.f32([to], v);",
+        "atom.global.add.u32(old, [at_s], 1);",
+        "red.global.add.u32([at_s], 1);",
+        "cp.r#async.ca.shared.global([tile], [at_s], 4);",
+        "mad.wide.u32(at_q, n, 4, q);",
+        "ld.global.f32(v, [at_q]);",
+        "mad.wide.u32(at_t, i, 8, table);",
+        "ld.global.u64(p, [at_t]);",
+        "ld.global.f32(v, [p]);",
+        "call(both, (q, s));",
+        "call(one, out);",
+    ];
+    let functions = r#"
+extern "ptx-func" fn both(a: u64, b: u64) {}
+extern "ptx-func" fn one(a: u64) {}
+"#;
+    let src = format!("{}\n{functions}", kernel("q: *mut f32, s: *mut u32, table: *const u64, out: *mut f32", &body));
+    let got = report(&src)?;
+    let counted = |line: &str, sectors: &str| format!("{line}: {sectors}, all used");
+    let missed = |line: &str, why: &str| format!("{line}: not counted, as {why}");
+    let loaded = "its address comes from a value loaded from memory";
+    let followed = "kernite does not follow a function a kernel calls";
+    let untold = |q: &str| format!("{q}: not told how many times a byte is read, as a load of it is not counted");
+    assert_eq!(
+        lines(&got),
+        [
+            counted("q: ld.global.f32 %v, [%at_q]", "4 sectors for 128 bytes"),
+            counted("s: ld.global.u32 %n, [%at_s]", "4 sectors for 128 bytes"),
+            counted("out: st.global.f32 [%to], %v", "4 sectors for 128 bytes"),
+            counted("s: atom.global.add.u32 %old, [%at_s], 1", "4 sectors for 128 bytes"),
+            counted("s: red.global.add.u32 [%at_s], 1", "4 sectors for 128 bytes"),
+            counted("s: cp.async.ca.shared.global [tile], [%at_s], 4", "4 sectors for 128 bytes"),
+            missed("q: ld.global.f32 %v, [%at_q]", loaded),
+            counted("table: ld.global.u64 %p, [%at_t]", "8 sectors for 256 bytes"),
+            missed("ld.global.f32 %v, [%p]", loaded),
+            missed("call both, (%q, %s)", followed),
+            missed("out: call one, (%out)", followed),
+            untold("q"),
+            untold("s"),
+            "table: each byte is read at most once".to_string(),
+            untold("out"),
+        ]
+    );
+    Ok(())
+}
+
 /// What a warp moves, as the listing says of each access, in each case: the type of what `x` points to, the bytes
 /// from one thread's address to the next's, the lines that access it, and what the listing says of it, as the
 /// instruction is listed and then its line.
@@ -75,69 +137,74 @@ fn a_warp_moves_the_sectors_its_threads_addresses_are_in() -> Result {
             "f32",
             4,
             &["let v: f32;", "ld.global.f32(v, [at]);"],
-            "ld.global.f32 %v, [%at]: 4 sectors for 128 bytes, all used",
+            "x: ld.global.f32 %v, [%at]: 4 sectors for 128 bytes, all used",
         ),
         // Each thread the first float of 8: a sector to a thread, of which an eighth is used.
         (
             "f32",
             32,
             &["let v: f32;", "ld.global.f32(v, [at]);"],
-            "ld.global.f32 %v, [%at]: 32 sectors for 128 bytes, an eighth used",
+            "x: ld.global.f32 %v, [%at]: 32 sectors for 128 bytes, an eighth used",
         ),
         // One address for every thread: one sector, for the 4 bytes they all use.
         (
             "f32",
             0,
             &["let v: f32;", "ld.global.f32(v, [at]);"],
-            "ld.global.f32 %v, [%at]: 1 sector for 4 bytes, an eighth used",
+            "x: ld.global.f32 %v, [%at]: 1 sector for 4 bytes, an eighth used",
         ),
         // Vectors, each thread its own: 8 bytes, and 16.
         (
             "f32",
             8,
             &["let (v, w): (f32, f32);", "ld.global.v2.f32((v, w), [at]);"],
-            "ld.global.v2.f32 {%v, %w}, [%at]: 8 sectors for 256 bytes, all used",
+            "x: ld.global.v2.f32 {%v, %w}, [%at]: 8 sectors for 256 bytes, all used",
         ),
         (
             "f32",
             16,
             &["let (v, w, a, b): (f32, f32, f32, f32);", "ld.global.v4.f32((v, w, a, b), [at]);"],
-            "ld.global.v4.f32 {%v, %w, %a, %b}, [%at]: 16 sectors for 512 bytes, all used",
+            "x: ld.global.v4.f32 {%v, %w, %a, %b}, [%at]: 16 sectors for 512 bytes, all used",
         ),
         // The warp starts 4 bytes past a sector, and so moves a fifth.
         (
             "f32",
             4,
             &["let v: f32;", "ld.global.f32(v, [at + 4]);"],
-            "ld.global.f32 %v, [%at+4]: 5 sectors for 128 bytes",
+            "x: ld.global.f32 %v, [%at+4]: 5 sectors for 128 bytes",
         ),
         // The same byte for every thread: a sector, for the 1 byte they all use.
         (
             "u8",
             0,
             &["let v: u8;", "ld.global.u8(v, [at]);"],
-            "ld.global.u8 %v, [%at]: 1 sector for 1 byte, a thirty-second used",
+            "x: ld.global.u8 %v, [%at]: 1 sector for 1 byte, a thirty-second used",
         ),
         // Bytes, halves and doubles: 32 bytes in a sector, 64 in 2, 256 in 8.
-        ("u8", 1, &["let v: u8;", "ld.global.u8(v, [at]);"], "ld.global.u8 %v, [%at]: 1 sector for 32 bytes, all used"),
+        (
+            "u8",
+            1,
+            &["let v: u8;", "ld.global.u8(v, [at]);"],
+            "x: ld.global.u8 %v, [%at]: 1 sector for 32 bytes, all used",
+        ),
         (
             "u16",
             2,
             &["let v: u16;", "ld.global.u16(v, [at]);"],
-            "ld.global.u16 %v, [%at]: 2 sectors for 64 bytes, all used",
+            "x: ld.global.u16 %v, [%at]: 2 sectors for 64 bytes, all used",
         ),
         (
             "f64",
             8,
             &["let v: f64;", "ld.global.f64(v, [at]);"],
-            "ld.global.f64 %v, [%at]: 8 sectors for 256 bytes, all used",
+            "x: ld.global.f64 %v, [%at]: 8 sectors for 256 bytes, all used",
         ),
         // A store moves what a load does.
         (
             "f32",
             4,
             &["st.global.f32([at], 1.0);"],
-            "st.global.f32 [%at], 0f3F800000: 4 sectors for 128 bytes, all used",
+            "x: st.global.f32 [%at], 0f3F800000: 4 sectors for 128 bytes, all used",
         ),
     ];
     for (ty, scale, access, line) in cases {
@@ -159,43 +226,48 @@ fn how_much_of_what_a_warp_moves_is_used_is_said_in_words() -> Result {
             "u8",
             2,
             &["let v: u8;", "ld.global.u8(v, [at]);"],
-            "ld.global.u8 %v, [%at]: 2 sectors for 32 bytes, half used",
+            "x: ld.global.u8 %v, [%at]: 2 sectors for 32 bytes, half used",
         ),
         // A float in each 4: 16 sectors, of which a quarter is used.
         (
             "f32",
             16,
             &["let v: f32;", "ld.global.f32(v, [at]);"],
-            "ld.global.f32 %v, [%at]: 16 sectors for 128 bytes, a quarter used",
+            "x: ld.global.f32 %v, [%at]: 16 sectors for 128 bytes, a quarter used",
         ),
         // A sector to each thread, of which a half, a sixteenth and a thirty-second are used.
         (
             "f32",
             32,
             &["let (v, w, a, b): (f32, f32, f32, f32);", "ld.global.v4.f32((v, w, a, b), [at]);"],
-            "ld.global.v4.f32 {%v, %w, %a, %b}, [%at]: 32 sectors for 512 bytes, half used",
+            "x: ld.global.v4.f32 {%v, %w, %a, %b}, [%at]: 32 sectors for 512 bytes, half used",
         ),
         (
             "u16",
             32,
             &["let v: u16;", "ld.global.u16(v, [at]);"],
-            "ld.global.u16 %v, [%at]: 32 sectors for 64 bytes, a sixteenth used",
+            "x: ld.global.u16 %v, [%at]: 32 sectors for 64 bytes, a sixteenth used",
         ),
         (
             "u8",
             32,
             &["let v: u8;", "ld.global.u8(v, [at]);"],
-            "ld.global.u8 %v, [%at]: 32 sectors for 32 bytes, a thirty-second used",
+            "x: ld.global.u8 %v, [%at]: 32 sectors for 32 bytes, a thirty-second used",
         ),
         // Words 2 bytes apart overlap: their 66 bytes are in 3 sectors, and 66 of 96 is 11 sixteenths.
         (
             "u32",
             2,
             &["let v: u32;", "ld.global.u32(v, [at]);"],
-            "ld.global.u32 %v, [%at]: 3 sectors for 66 bytes, 11 sixteenths used",
+            "x: ld.global.u32 %v, [%at]: 3 sectors for 66 bytes, 11 sixteenths used",
         ),
         // A third of 12 sectors is no part that a word says.
-        ("f32", 12, &["let v: f32;", "ld.global.f32(v, [at]);"], "ld.global.f32 %v, [%at]: 12 sectors for 128 bytes"),
+        (
+            "f32",
+            12,
+            &["let v: f32;", "ld.global.f32(v, [at]);"],
+            "x: ld.global.f32 %v, [%at]: 12 sectors for 128 bytes",
+        ),
     ];
     for (ty, scale, access, line) in cases {
         let got = report(&at_index(ty, scale, access))?;
@@ -223,7 +295,7 @@ fn a_warp_whose_addresses_go_down_moves_the_sectors_they_are_in() -> Result {
         ],
     );
     let got = report(&src)?;
-    assert_eq!(lines(&got)[0], "ld.global.f32 %v, [%at]: 4 sectors for 128 bytes, all used");
+    assert_eq!(lines(&got)[0], "x: ld.global.f32 %v, [%at]: 4 sectors for 128 bytes, all used");
     Ok(())
 }
 
@@ -367,11 +439,11 @@ fn an_access_that_kernite_cannot_follow_says_why() -> Result {
         got,
         [
             HEAD,
-            "  ld.global.u64 %p, [%table]: 1 sector for 8 bytes, a quarter used",
+            "  table: ld.global.u64 %p, [%table]: 1 sector for 8 bytes, a quarter used",
             "  ld.global.f32 %v, [%p]: not counted, as its address comes from a value loaded from memory",
-            "  ld.f32 %v, [%at]: not counted, as it reaches memory by a generic address, which may be shared or local \
-             memory as well as global",
-            "  ld.global.f32 %v, [%below]: not counted, as its address comes from `tid.y`, which kernite does not \
+            "  x: ld.f32 %v, [%at]: not counted, as it reaches memory by a generic address, which may be shared or \
+             local memory as well as global",
+            "  x: ld.global.f32 %v, [%below]: not counted, as its address comes from `tid.y`, which kernite does not \
              follow",
             "  x: not told how many times a byte is read, as a load of it is not counted",
             "  table: each byte is read at most once by every thread",
@@ -426,21 +498,21 @@ fn what_an_atomic_a_reduction_a_copy_and_a_uniform_load_move_is_counted_as_a_loa
         (
             4,
             &["let old: u32;", "atom.global.add.u32(old, [at], 1);"],
-            "atom.global.add.u32 %old, [%at], 1: 4 sectors for 128 bytes, all used",
+            "x: atom.global.add.u32 %old, [%at], 1: 4 sectors for 128 bytes, all used",
         ),
         // The same, and nothing comes back.
-        (4, &["red.global.add.u32([at], 1);"], "red.global.add.u32 [%at], 1: 4 sectors for 128 bytes, all used"),
+        (4, &["red.global.add.u32([at], 1);"], "x: red.global.add.u32 [%at], 1: 4 sectors for 128 bytes, all used"),
         // Each thread copies its own word to shared memory.
         (
             4,
             &["let tile: shared<[u32; 32], 16>;", "cp.r#async.ca.shared.global([tile], [at], 4);"],
-            "cp.async.ca.shared.global [tile], [%at], 4: 4 sectors for 128 bytes, all used",
+            "x: cp.async.ca.shared.global [tile], [%at], 4: 4 sectors for 128 bytes, all used",
         ),
         // Every thread loads the same word, as `ldu` asks.
         (
             0,
             &["let v: u32;", "ldu.global.u32(v, [at]);"],
-            "ldu.global.u32 %v, [%at]: 1 sector for 4 bytes, an eighth used",
+            "x: ldu.global.u32 %v, [%at]: 1 sector for 4 bytes, an eighth used",
         ),
         // A copy may read fewer of the bytes it copies, the rest being zeros, by a number of them; and where it reads
         // none, as `n` of 0 says, it reads nothing. It is counted as one that reads all it copies.
@@ -451,7 +523,7 @@ fn what_an_atomic_a_reduction_a_copy_and_a_uniform_load_move_is_counted_as_a_loa
                 "mov.u32(n, 2);",
                 "cp.r#async.ca.shared.global([tile], [at], 4, n);",
             ],
-            "cp.async.ca.shared.global [tile], [%at], 4, %n: 4 sectors for 128 bytes, all used",
+            "x: cp.async.ca.shared.global [tile], [%at], 4, %n: 4 sectors for 128 bytes, all used",
         ),
         // The same, by a predicate that has it read none.
         (
@@ -461,7 +533,7 @@ fn what_an_atomic_a_reduction_a_copy_and_a_uniform_load_move_is_counted_as_a_loa
                 "setp.ge.u32(p, i, 1);",
                 "cp.r#async.ca.shared.global([tile], [at], 4, p);",
             ],
-            "cp.async.ca.shared.global [tile], [%at], 4, %p: 4 sectors for 128 bytes, all used",
+            "x: cp.async.ca.shared.global [tile], [%at], 4, %p: 4 sectors for 128 bytes, all used",
         ),
     ];
     for (scale, access, line) in cases {
@@ -548,7 +620,7 @@ extern "ptx-func" fn twice(n: u32) -> u32 {
         (
             &["call(w, peek, at);"],
             vec![
-                "call (%w), peek, (%at): not counted, as kernite does not follow a function a kernel calls",
+                "x: call (%w), peek, (%at): not counted, as kernite does not follow a function a kernel calls",
                 "x: not told how many times a byte is read, as a load of it is not counted",
             ],
         ),
@@ -556,7 +628,7 @@ extern "ptx-func" fn twice(n: u32) -> u32 {
         (
             &["let p: u64;", "call(p, address, x);", "ld.global.f32(w, [p]);"],
             vec![
-                "call (%p), address, (%x): not counted, as kernite does not follow a function a kernel calls",
+                "x: call (%p), address, (%x): not counted, as kernite does not follow a function a kernel calls",
                 "ld.global.f32 %w, [%p]: not counted, as its address comes from what a function returns",
                 "x: not told how many times a byte is read, as a load of it is not counted",
             ],
@@ -569,7 +641,7 @@ extern "ptx-func" fn twice(n: u32) -> u32 {
         body.extend(lines_after);
         let src = format!("{}{functions}", kernel("x: *const f32", &body));
         let got = report(&src)?;
-        let mut want = vec!["ld.global.f32 %v, [%at]: 4 sectors for 128 bytes, all used"];
+        let mut want = vec!["x: ld.global.f32 %v, [%at]: 4 sectors for 128 bytes, all used"];
         want.extend(tail);
         assert_eq!(lines(&got), want, "{lines_after:?}");
     }
@@ -592,9 +664,9 @@ fn what_a_wmma_moves_is_not_counted_yet_and_leaves_a_pointer_it_loads_from_not_t
     assert_eq!(
         lines(&got),
         [
-            "wmma.load.c.sync.aligned.row.m16n16k16.f32 {%c0, %c1, %c2, %c3, %c4, %c5, %c6, %c7}, [%x]: \
+            "x: wmma.load.c.sync.aligned.row.m16n16k16.f32 {%c0, %c1, %c2, %c3, %c4, %c5, %c6, %c7}, [%x]: \
              not counted, as kernite does not count what `wmma.load` moves yet",
-            "wmma.store.d.sync.aligned.row.m16n16k16.global.f32 [%y], {%c0, %c1, %c2, %c3, %c4, %c5, %c6, %c7}: \
+            "y: wmma.store.d.sync.aligned.row.m16n16k16.global.f32 [%y], {%c0, %c1, %c2, %c3, %c4, %c5, %c6, %c7}: \
              not counted, as kernite does not count what `wmma.store` moves yet",
             "x: not told how many times a byte is read, as a load of it is not counted",
         ]
@@ -616,14 +688,14 @@ fn a_number_is_taken_not_to_wrap_and_one_that_always_wraps_is_not_followed() -> 
     let got = kernel(&["add.u32(j, i, n);"])?;
     assert_eq!(
         lines(&got),
-        ["ld.global.f32 %v, [%at]: 4 sectors for 128 bytes, all used", "x: each byte is read at most once"]
+        ["x: ld.global.f32 %v, [%at]: 4 sectors for 128 bytes, all used", "x: each byte is read at most once"]
     );
     let got = kernel(&["sub.u32(j, i, 1);"])?;
     assert_eq!(
         lines(&got),
         [
-            "ld.global.f32 %v, [%at]: not counted, as its address comes from what `sub.u32` works out, which kernite \
-             does not follow",
+            "x: ld.global.f32 %v, [%at]: not counted, as its address comes from what `sub.u32` works out, which \
+             kernite does not follow",
             "x: not told how many times a byte is read, as a load of it is not counted",
         ]
     );
@@ -653,8 +725,8 @@ fn a_pointer_is_taken_to_be_to_memory_of_its_own() -> Result {
     assert_eq!(
         lines(&got),
         [
-            "ld.global.f32 %v, [%at]: 4 sectors for 128 bytes, all used",
-            "ld.global.u64 %p, [%table]: 1 sector for 8 bytes, a quarter used",
+            "x: ld.global.f32 %v, [%at]: 4 sectors for 128 bytes, all used",
+            "table: ld.global.u64 %p, [%table]: 1 sector for 8 bytes, a quarter used",
             "ld.global.f32 %w, [%p]: not counted, as its address comes from a value loaded from memory",
             "ld.global.f32 %u, [%n]: not counted, as its address is not an address of a pointer of the kernel's",
             "x: each byte is read at most once",
@@ -700,7 +772,7 @@ fn the_report_is_comments_before_its_kernel() -> Result {
         report,
         [
             "// A warp of 32 threads moves, in sectors of 32 bytes:",
-            "//   ld.global.f32 %v, [%at]: 4 sectors for 128 bytes, all used",
+            "//   x: ld.global.f32 %v, [%at]: 4 sectors for 128 bytes, all used",
             "//   x: each byte is read at most once",
         ]
     );
@@ -762,9 +834,9 @@ fn a_kernel_with_no_unsafe_says_what_it_moves_as_one_with_unsafe_does() -> Resul
     let trusted = safe.replace("pub extern", "pub unsafe extern");
     let want = [
         HEAD,
-        "  ld.global.f32 %xi, [%at_x]: 4 sectors for 128 bytes, all used",
-        "  ld.global.f32 %yi, [%at_y]: 4 sectors for 128 bytes, all used",
-        "  st.global.f32 [%at_y], %yi: 4 sectors for 128 bytes, all used",
+        "  x: ld.global.f32 %xi, [%at_x]: 4 sectors for 128 bytes, all used",
+        "  y: ld.global.f32 %yi, [%at_y]: 4 sectors for 128 bytes, all used",
+        "  y: st.global.f32 [%at_y], %yi: 4 sectors for 128 bytes, all used",
         "  x: each byte is read at most once",
         "  y: each byte is read at most once",
     ];
@@ -791,7 +863,7 @@ fn a_guarded_access_is_counted_for_every_thread_and_an_unknown_start_is_a_sector
             "}",
         ],
     )?;
-    assert_eq!(lines(&guarded)[0], "@%p st.global.f32 [%at], 0f3F800000: 4 sectors for 128 bytes, all used");
+    assert_eq!(lines(&guarded)[0], "x: @%p st.global.f32 [%at], 0f3F800000: 4 sectors for 128 bytes, all used");
     // `n` floats on: the launch gives where the warp starts, and kernite takes it to be a sector's start.
     let moved = whole(
         "x: *const f32, n: u32",
@@ -804,7 +876,7 @@ fn a_guarded_access_is_counted_for_every_thread_and_an_unknown_start_is_a_sector
             "ld.global.f32(v, [at]);",
         ],
     )?;
-    assert_eq!(lines(&moved)[0], "ld.global.f32 %v, [%at]: 4 sectors for 128 bytes, all used");
+    assert_eq!(lines(&moved)[0], "x: ld.global.f32 %v, [%at]: 4 sectors for 128 bytes, all used");
     // A block's start that is 4 bytes from the last one's moves each warp's start by that: no one count is the
     // warps'.
     let skewed = whole(
@@ -821,7 +893,7 @@ fn a_guarded_access_is_counted_for_every_thread_and_an_unknown_start_is_a_sector
     )?;
     assert_eq!(
         lines(&skewed)[0],
-        "ld.global.f32 %v, [%at]: not counted, as the start of its warps moves by 4 bytes from one block to the next"
+        "x: ld.global.f32 %v, [%at]: not counted, as the start of its warps moves by 4 bytes from one block to the next"
     );
     Ok(())
 }
@@ -843,7 +915,8 @@ fn an_address_that_kernite_does_not_follow_is_told_as_what_it_is() -> Result {
         (
             &["let (at, v): (u64, f32);", "call(at, address, x);", "ld.global.f32(v, [at]);"],
             vec![
-                "call (%at), address, (%x): not counted, as kernite does not follow a function a kernel calls".into(),
+                "x: call (%at), address, (%x): not counted, as kernite does not follow a function a kernel calls"
+                    .into(),
                 format!("{loaded} comes from what a function returns"),
                 unread.into(),
             ],
@@ -859,7 +932,7 @@ fn an_address_that_kernite_does_not_follow_is_told_as_what_it_is() -> Result {
                 "mad.wide.u32(at, k, 4, x);",
                 "ld.global.f32(v, [at]);",
             ],
-            vec![format!("{loaded} is not a sum of steps of its thread's index and its block's"), unread.into()],
+            vec![format!("x: {loaded} is not a sum of steps of its thread's index and its block's"), unread.into()],
         ),
         // A step from one thread to the next that the launch gives.
         (
@@ -873,7 +946,7 @@ fn an_address_that_kernite_does_not_follow_is_told_as_what_it_is() -> Result {
                 "ld.global.f32(v, [at]);",
             ],
             vec![
-                "ld.global.f32 %v, [%at]: not counted, as its step from one thread to the next is a number the \
+                "x: ld.global.f32 %v, [%at]: not counted, as its step from one thread to the next is a number the \
                  launch gives"
                     .into(),
                 unread.into(),
@@ -892,7 +965,7 @@ fn an_address_that_kernite_does_not_follow_is_told_as_what_it_is() -> Result {
                 "}",
                 "ld.global.f32(v, [at]);",
             ],
-            vec![format!("{loaded} comes from an instruction under a guard"), unread.into()],
+            vec![format!("x: {loaded} comes from an instruction under a guard"), unread.into()],
         ),
         // What an instruction kernite does not follow works out.
         (
@@ -904,7 +977,10 @@ fn an_address_that_kernite_does_not_follow_is_told_as_what_it_is() -> Result {
                 "mad.wide.u32(at, k, 4, x);",
                 "ld.global.f32(v, [at]);",
             ],
-            vec![format!("{loaded} comes from what `div.u32` works out, which kernite does not follow"), unread.into()],
+            vec![
+                format!("x: {loaded} comes from what `div.u32` works out, which kernite does not follow"),
+                unread.into(),
+            ],
         ),
         // No access of global memory: no line.
         (&["let v: f32;", "mov.f32(v, 1.0);"], vec![]),
@@ -926,7 +1002,7 @@ fn an_address_that_kernite_does_not_follow_is_told_as_what_it_is() -> Result {
         [
             "ld.global.u32 %v, [COUNTS+4]: not counted, as it reaches memory that the module declares, which kernite \
              does not follow yet",
-            "st.global.u32 [%y], %v: 1 sector for 4 bytes, an eighth used",
+            "y: st.global.u32 [%y], %v: 1 sector for 4 bytes, an eighth used",
         ]
     );
     Ok(())

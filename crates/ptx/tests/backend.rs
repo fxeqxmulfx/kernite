@@ -216,8 +216,8 @@ fn a_function_the_kernels_call_is_a_func() -> Result {
 }
 
 // A warp of 32 threads moves, in sectors of 32 bytes:
-//   ld.global.u32 %x, [%p]: 1 sector for 4 bytes, an eighth used
-//   st.global.u32 [%p], %x: 1 sector for 4 bytes, an eighth used
+//   p: ld.global.u32 %x, [%p]: 1 sector for 4 bytes, an eighth used
+//   p: st.global.u32 [%p], %x: 1 sector for 4 bytes, an eighth used
 //   p: each byte is read at most once by every thread
 .visible .entry _ZN7kernite3gpu1kILj1EEE(
 \t.param .u64 _ZN7kernite3gpu1kILj1EEE_param_0

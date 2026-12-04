@@ -1,7 +1,8 @@
 //! What a kernel's memory moves, which the listing says before the kernel: for each load, store, atomic and copy of
-//! global memory, the sectors of 32 bytes that a warp moves against the bytes its threads use, and for each pointer,
-//! how many times at most the launch reads a byte of it. [`Numbers`] says where each access is, whether the kernel has
-//! `unsafe` or not, and this counts. GUIDE.md says what it takes as given.
+//! global memory, the sectors of 32 bytes that a warp moves against the bytes its threads use, in a line that begins
+//! with the pointer it is of, and for each pointer, how many times at most the launch reads a byte of it. [`Numbers`]
+//! says where each access is, whether the kernel has `unsafe` or not, and this counts. GUIDE.md says what it takes as
+//! given.
 
 use std::collections::BTreeSet;
 
@@ -89,10 +90,14 @@ impl Traffic {
         }
         let mut lines = vec![format!("A warp of {WARP} threads moves, in sectors of {SECTOR} bytes:")];
         for a in &self.accesses {
-            lines.push(match &a.at {
-                Ok(at) => format!("  {}: {}", a.text, moves(at)),
-                Err((_, why)) => format!("  {}: not counted, as {why}", a.text),
-            });
+            let (of, says) = match &a.at {
+                Ok(at) => (std::slice::from_ref(&at.pointer), moves(at)),
+                Err((of, why)) => (of.as_slice(), format!("not counted, as {why}")),
+            };
+            // The line begins with the pointer the access is of, where kernite knows the one.
+            let pointer = if let [q] = of { n.pointers.get(q) } else { None };
+            let of = pointer.map_or(String::new(), |p| format!("{}: ", p.name));
+            lines.push(format!("  {of}{}: {says}", a.text));
         }
         for (&pointer, p) in &n.pointers {
             let loads = self.accesses.iter().filter(|a| a.read);

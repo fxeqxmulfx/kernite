@@ -7,6 +7,9 @@ release gives it its version.
 
 ## Unreleased
 
+- The listing of a GPU kernel begins the line of each access of global memory with the pointer it is of, `q:
+  ld.global.f32 %v, [%a]: 4 sectors for 128 bytes, all used`, so that a program's own test holds a pointer to use all it
+  moves and to read no byte twice, as GUIDE.md shows.
 - A safe GPU kernel loads and stores two or four of its pointer's numbers at once, `ld.global.v4.f32` through a
   `*const f32`, and its launch checks that the memory lent for the pointer is at a multiple of the bytes it moves, as
   it checks the memory's length: an error says where the memory is, and no kernel runs.

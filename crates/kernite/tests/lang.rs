@@ -627,7 +627,7 @@ fn named(declared: &str, used: &str) -> [Result<String, String>; 2] {
 /// `char::is_alphanumeric` takes: U+00B7 and U+203F, and U+0301 after a letter. A kernel whose names have one between
 /// two letters compiles to the listing of the kernel whose names are ASCII, but for the names, which each machine
 /// writes as it does: x86 as they are, in NFC, and a GPU's PTX with `$u` and the code point in hex and `$` for each
-/// character beyond ASCII.
+/// character beyond ASCII, but in the report's comments, which say a pointer's name as the kernel does.
 #[test]
 fn a_name_goes_on_with_each_character_rust_takes_in_one_on_every_machine() -> Result {
     let [x86, gpu] = named("", "");
@@ -636,7 +636,7 @@ fn a_name_goes_on_with_each_character_rust_takes_in_one_on_every_machine() -> Re
     for (c, on_x86, on_gpu) in [("·", "a·", "a$ub7$"), ("‿", "a‿", "a$u203f$"), ("\u{301}", "á", "$ue1$")] {
         let [on_x86_listing, on_gpu_listing] = named(c, c).map(|listing| listing.map_err(|e| format!("{c:?}: {e}")));
         assert_eq!(on_x86_listing?.replace(on_x86, "a"), x86, "{c:?}");
-        assert_eq!(on_gpu_listing?.replace(on_gpu, "a"), gpu, "{c:?}");
+        assert_eq!(on_gpu_listing?.replace(on_gpu, "a").replace(on_x86, "a"), gpu, "{c:?}");
     }
     Ok(())
 }
