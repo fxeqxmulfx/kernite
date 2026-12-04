@@ -477,10 +477,11 @@ impl Dropping {
     }
 
     /// Drops `memory` in the closure of a capture on the stream, while the kernels that `holds` launched with `flag`
-    /// and `out` still hold the GPU, which reach what `memory` gives back. The host writes the flag while it is in the
-    /// drop, and the drop waits for the kernels, though the driver refuses the wait while the capture is on: the
-    /// page-locked word `out` is the kernel's right after the drop. The capture is lost, and its error is the end's.
-    /// The work the closure enqueues after the drop does not run. The stream takes work after it, and captures again.
+    /// and `out` still hold the GPU, which reach what `memory` gives back. The host writes the flag as it drops, for
+    /// the kernels to go on late, and the drop waits for them, though the driver refuses the wait while the capture is
+    /// on: the page-locked word `out` is the kernel's right after the drop. The capture is lost, and its error is the
+    /// end's. The work the closure enqueues after the drop does not run. The stream takes work after it, and captures
+    /// again.
     fn drops<M>(&mut self, name: &str, flag: &mut Unified<u32>, out: &mut Unified<u32>, memory: M) -> Result {
         let (mut released, mut after, at) = (None, None, self.words.ptr());
         let captured = self.a.capture(|| {
@@ -507,7 +508,7 @@ impl Dropping {
     /// this thread captures on the stream. The drop waits for the GPU as a whole, which the driver refuses while any
     /// capture is on: its first call is refused, and loses this thread's capture, which the closure of the capture
     /// sees as a launch refused, and ends. The drop tries again until the capture is over, which `capture` ends as soon
-    /// as its closure does. Then it waits for the kernels, which the other thread lets go while it is in the drop: the
+    /// as its closure does. Then it waits for the kernels, which the other thread lets go late as it drops: the
     /// page-locked word the first writes is the kernel's right after the drop.
     fn drops_in_another_thread(&self, kind: &str) -> Result {
         let (ready, ready_rx) = mpsc::channel();

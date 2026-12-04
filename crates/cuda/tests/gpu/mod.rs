@@ -4,17 +4,18 @@
 //! when the work after it runs. `adds_one` and `doubles` change the words they are given, each its own way, to show in
 //! what order they ran. Then the way a kernel of the tests takes its start from that clock; the lock that keeps the
 //! other tests of a file off the null stream, which is the GPU's and not a thread's; the host's reads and writes of the
-//! words the kernels share; and the way the host lets a kernel go while it is in a call that waits for it.
+//! words the kernels share; and the way the host lets a kernel go late, so that a call that waits for it is in it
+//! first.
 //!
 //! No test holds a time. A kernel that holds work back waits for the host, and gives up only in a hang. A kernel that
 //! must not see a word looks for it a number of times, from when the host has done what the test asks of it: what
-//! runs beside it writes the word long before it is done, and what is queued behind it cannot.
+//! runs beside it writes the word long before it is done, and what is queued behind it cannot. So too a kernel that
+//! the host lets go late, of a call that is to wait for it: it looks at its flag a number of times more before it
+//! goes on, long after a call that does not wait for it is back.
 #![allow(dead_code, reason = "a test file takes what it needs of this module, and rustc calls the rest dead")]
 
 use std::ffi::c_void;
-use std::fs;
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::Ordering;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -45,23 +46,52 @@ MOVES:
 }
 ";
 
-/// The PTX of a module of the tests, for `sm_61` and later: its header, `clock_start`, and `kernels`, which call it by
-/// `call (%start), clock_start, ();`.
+/// What a kernel that waits for a flag calls once it has seen it, with the flag's address in global memory and the word
+/// it saw. Where the word is `LATE`, which `release_while` writes, it looks at the flag 2^16 times more, about 50 ms on
+/// page-locked memory here, and writes 1 to it before the kernel goes on.
+const LET_GO: &str = "
+.func let_go(.reg .u64 %flag, .reg .u32 %word)
+{
+	.reg .u64 %looks;
+	.reg .u32 %now, %one;
+	.reg .pred %late, %more;
+
+	setp.eq.u32 %late, %word, 2;
+	@!%late bra DONE;
+	mov.u64 %looks, 65536;
+LOOK:
+	ld.volatile.global.u32 %now, [%flag];
+	sub.u64 %looks, %looks, 1;
+	setp.ne.u64 %more, %looks, 0;
+	@%more bra LOOK;
+	mov.u32 %one, 1;
+	st.volatile.global.u32 [%flag], %one;
+	membar.sys;
+DONE:
+	ret;
+}
+";
+
+/// The value of a flag at which `let_go` holds its kernel back for a while more.
+const LATE: u32 = 2;
+
+/// The PTX of a module of the tests, for `sm_61` and later: its header, `clock_start`, `let_go`, and `kernels`, which
+/// call them by `call (%start), clock_start, ();` and `call let_go, (%flag, %word);`.
 pub fn ptx(kernels: &str) -> String {
     ptx_for("sm_61", kernels)
 }
 
 /// The same for `target` and later, for kernels whose instructions need it: `ld.acquire` and `st.release` need `sm_70`.
 pub fn ptx_for(target: &str, kernels: &str) -> String {
-    format!(".version 7.5\n.target {target}\n.address_size 64\n{CLOCK}{kernels}")
+    format!(".version 7.5\n.target {target}\n.address_size 64\n{CLOCK}{LET_GO}{kernels}")
 }
 
 /// The kernels.
 ///
-/// `waits(flag, out, looks)` looks at `*flag` until it is not 0, `looks` times at most; then it writes 1 to `*out` if
-/// it saw it, and 2 if not. `pauses(looks)` looks `looks` times at a word of the module's own, which nothing writes.
-/// `sets(flag, nanos)` writes 1 to `*flag` after `nanos` nanoseconds. `copies(from, to)` writes the word `*from` to
-/// `*to`. `adds_one` and `doubles` are below.
+/// `waits(flag, out, looks)` looks at `*flag` until it is not 0, `looks` times at most, and calls `let_go` once it
+/// sees it; then it writes 1 to `*out` if it saw it, and 2 if not. `pauses(looks)` looks `looks` times at a word of the
+/// module's own, which nothing writes. `sets(flag, nanos)` writes 1 to `*flag` after `nanos` nanoseconds.
+/// `copies(from, to)` writes the word `*from` to `*to`. `adds_one` and `doubles` are below.
 const PTX: &str = "
 .visible .entry waits(.param .u64 flag_param, .param .u64 out_param, .param .u64 looks_param)
 {
@@ -81,6 +111,7 @@ LOOK:
 	ld.volatile.global.u32 %word, [%flag];
 	setp.eq.u32 %clear, %word, 0;
 	@%clear bra LOOK;
+	call let_go, (%flag, %word);
 	mov.u32 %word, 1;
 	st.volatile.global.u32 [%out], %word;
 	ret;
@@ -214,13 +245,6 @@ pub const AT_ONCE: u64 = 0;
 /// How long the host waits for what must come before it says that it never came: only a hang takes this long.
 pub const HOST_HANG: Duration = Duration::from_secs(60);
 
-/// How much CPU a thread spends in a call that waits for a kernel before `release_while` writes the flag that holds the
-/// kernel back: far more than a call takes that does not wait. The driver spins while it waits for the GPU, here, with
-/// one context and twelve CPUs: the thread runs, and its CPU time grows. It does so while no other thread of the test
-/// is in the driver: a call of another may hold a lock of the driver that this thread sleeps on, with no CPU spent, so
-/// the tests that take `release_while` go one at a time, as `cuda` sees to.
-pub const IN_THE_CALL: Duration = Duration::from_millis(5);
-
 /// Held by each test of a file that takes it, from its start to its end.
 static ALONE: Mutex<()> = Mutex::new(());
 
@@ -293,43 +317,16 @@ pub fn poke(at: &mut Unified<'_, u32>, value: u32) {
     }
 }
 
-/// Calls `call`, which is to wait for a kernel that the page-locked word `flag` holds back, and has another thread
-/// write the flag while this one is in the call: once this thread has spent `IN_THE_CALL` of CPU in it. What the call
-/// gives; or, where the call returned before the flag was written, that it did not wait for the kernel.
+/// Calls `call`, which is to wait for a kernel that the page-locked word `flag` holds back, once the kernel is let go
+/// late: it goes on long after a call that does not wait for it is back. What the call gives; or, where the kernel has
+/// not gone on when the call returns, that the call did not wait for it.
 pub fn release_while<R>(flag: &mut Unified<'_, u32>, call: impl FnOnce() -> R) -> Result<R> {
-    let word = flag.atomics().first().ok_or("the flag has no word")?;
-    let (caller, returned) = (me()?, AtomicBool::new(false));
-    let start = cpu(&caller)?;
-    thread::scope(|scope| {
-        let releaser = scope.spawn(|| {
-            let waited = until("a call that waits for a kernel to spend its CPU on the wait", || {
-                Ok(returned.load(Ordering::Acquire) || cpu(&caller)? >= start + IN_THE_CALL)
-            });
-            // The flag is written whether or not the call returned, so that the kernel ends.
-            word.store(1, Ordering::Release);
-            waited
-        });
-        let got = call();
-        // This thread spent less than `IN_THE_CALL` on its CPU if the call did not wait, and the flag is still 0.
-        let early = word.load(Ordering::Acquire) == 0;
-        returned.store(true, Ordering::Release);
-        releaser.join().map_err(|_| "the thread that writes the flag panicked")??;
-        if early {
-            return Err("the call returned before the flag was written: it did not wait for the kernel it holds".into());
-        }
-        Ok(got)
-    })
-}
-
-/// The directory in `/proc` of the calling thread, `/proc/<pid>/task/<tid>`, which `/proc/thread-self` links to.
-pub fn me() -> Result<PathBuf> {
-    Ok(Path::new("/proc").join(fs::read_link("/proc/thread-self")?))
-}
-
-/// How long the thread whose directory in `/proc` is `task` has run on a CPU, as Linux counts it.
-pub fn cpu(task: &Path) -> Result<Duration> {
-    let stat = fs::read_to_string(task.join("schedstat"))?;
-    Ok(Duration::from_nanos(stat.split(' ').next().ok_or("schedstat is empty")?.parse()?))
+    poke(flag, LATE);
+    let got = call();
+    if peek(flag) != 1 {
+        return Err("the call returned before the kernel it holds went on: it did not wait for it".into());
+    }
+    Ok(got)
 }
 
 /// Waits until `now` says it has come, and says that `what` did not if it has not in `HOST_HANG`, as in a hang.

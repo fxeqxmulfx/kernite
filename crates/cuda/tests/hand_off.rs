@@ -62,6 +62,7 @@ WAIT:
 	nanosleep.u32 200;
 	bra WAIT;
 SAW:
+	call let_go, (%ack, %word);
 	mov.u32 %word, 1;
 	st.release.sys.global.u32 [%out], %word;
 	ret;
@@ -284,8 +285,8 @@ fn host_waits_for_the_kernel_to_be_done_where_atomics_do_not() -> Result {
     let Some((hands, _)) = load(&cuda)? else { return Ok(()) };
     let (job, mut ack, mut out) = (cuda.pinned::<f32>(FLOATS + 1)?, cuda.pinned::<u32>(1)?, cuda.pinned::<u32>(1)?);
     start(&hands, &job, &ack, &out)?;
-    // `host()` waits for the kernel, which waits for an ack that the host gives while it is in `host()`: the kernel
-    // sees it, and writes that, and the number is there too.
+    // `host()` waits for the kernel, which waits for an ack that the host gives as it calls `host()`, and goes on late:
+    // the kernel sees it, and writes that, and the number is there too.
     let number = release_while(&mut ack, || job.host().map(|floats| floats[FLOATS].to_bits()))??;
     assert_eq!(peek(&mut out), SEEN, "host() returned before the kernel was done");
     assert_eq!(number, SEQ);
@@ -308,7 +309,7 @@ fn host_now_reads_what_one_stream_wrote_while_a_kernel_of_another_runs_and_host_
     // and `out`, and no part of `written`.
     assert_eq!(unsafe { written.host_now() }, [7], "host_now did not give what the copy of `a` wrote");
     assert_eq!(peek(&mut out), 0, "the kernel of `b` was done when host_now returned: it did not run beside it");
-    // The host writes the flag while it is in `host()`, which waits for it, and for the kernel of `b` that saw it.
+    // The host writes the flag as it calls `host()`, which waits for it, and for the kernel of `b` that saw it.
     let read = release_while(&mut flag, || written.host().map(<[u32]>::to_vec))??;
     assert_eq!(read, [7]);
     assert_eq!(peek(&mut out), SEEN, "host() returned before the kernel of `b` was done");
