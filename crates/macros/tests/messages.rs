@@ -739,6 +739,25 @@ fn a_module_of_as_many_parts_as_a_constant_joins_and_of_one_more_has_each_kernel
     Ok(())
 }
 
+/// The PTX of a module of GPU kernels names the line and column of each instruction, by `.loc`, in files named by
+/// `.file` as `file!()` names them where the module is, remapped as a panic's are: fixtures/lines.rs says each. Built
+/// here with `--remap-path-prefix`, which Cargo gives the macros as it gives rustc.
+#[test]
+fn a_gpu_module_names_the_line_of_each_instruction_in_files_named_as_file_does() -> Result {
+    let remap = "build.rustflags=[\"--remap-path-prefix\", \"src=elsewhere\"]";
+    let printed = runs_quietly(&["test", "--config", remap, "--", "--nocapture"], "lines")?;
+    assert!(printed.contains("the crate's root is elsewhere/lib.rs"), "{printed}");
+    Ok(())
+}
+
+/// Compute Sanitizer's memcheck and Nsight Compute name the lines of a GPU kernel's Rust, as fixtures/tools.rs says,
+/// one tool at a time.
+#[test]
+fn the_tools_that_watch_a_gpu_kernel_name_its_lines() -> Result {
+    runs_quietly(&["test", "--", "--nocapture", "--test-threads=1"], "tools")?;
+    Ok(())
+}
+
 #[test]
 fn a_crate_is_built_again_when_its_workspace_is_renamed() -> Result {
     // The crate is a member of a workspace one directory up, as a user's is, each example among
@@ -4004,9 +4023,9 @@ fn a_number_named_as_a_type_with_no_size_is_refused_at_the_type_and_not_at_the_a
 
 /// A number written as a primitive's path, `core::primitive::u64`, is the number wherever a type is written, as Rust
 /// has it: a module of kernels by the paths, in the four spellings Rust has, builds without a word, each kernel is
-/// called as the same kernel by its names is, with the same result, and its listing, or its PTX, is the one of the
-/// kernel by its names. The tests the fixture holds run the kernels, the GPU ones on the GPU, which they skip where
-/// there is none.
+/// called as the same kernel by its names is, with the same result, and its listing, or its PTX but for the lines of
+/// Rust it names, is the one of the kernel by its names. The tests the fixture holds run the kernels, the GPU ones on
+/// the GPU, which they skip where there is none.
 #[test]
 fn a_kernel_typed_by_primitive_paths_builds_and_runs_as_the_kernel_typed_by_names() -> Result {
     let printed = runs_quietly(&["test"], "primitive_paths")?;
@@ -4020,9 +4039,9 @@ fn a_kernel_typed_by_primitive_paths_builds_and_runs_as_the_kernel_typed_by_name
 /// A constant named by a primitive's path, `core::primitive::u32::MAX`, is the constant its name gives, `u32::MAX`, as
 /// Rust has it: in a const, a static's data, a compile-time argument, the values an instance lists, and a kernel's
 /// operand, in the four spellings Rust has. A module of kernels by the paths builds without a word, each kernel is
-/// called as the same kernel by the names is, with the same result, and its listing, or its PTX, is the one of the
-/// kernel by the names. The tests the fixture holds run the kernels, the GPU ones on the GPU, which they skip where
-/// there is none.
+/// called as the same kernel by the names is, with the same result, and its listing, or its PTX but for the lines of
+/// Rust it names, is the one of the kernel by the names. The tests the fixture holds run the kernels, the GPU ones on
+/// the GPU, which they skip where there is none.
 #[test]
 fn a_constant_named_by_primitive_paths_builds_and_gives_the_value_the_names_give() -> Result {
     let printed = runs_quietly(&["test"], "primitive_paths_values")?;
@@ -5540,7 +5559,8 @@ fn an_attribute_written_raw_is_the_attribute_written_plain() -> Result {
 /// A raw string is a string for kernite, as it is for Rust, where kernite takes one: a note's text, `note(r#"a "b""#)`,
 /// and a function's ABI, `extern r"sysv64"` and `extern r#"ptx-kernel"#`. Rust builds the crate without a word. An x86
 /// module written so has the listings of the one written with plain strings, each note as its text says, and runs as it
-/// does; a GPU module written so is the PTX of the one written with plain strings, and its kernel runs on a GPU.
+/// does; a GPU module written so is the PTX of the one written with plain strings but for its lines, and its kernel
+/// runs on a GPU.
 #[test]
 fn a_raw_string_is_a_string_for_a_note_and_for_an_abi() -> Result {
     let printed = runs_quietly(&["test"], "raw_strings")?;

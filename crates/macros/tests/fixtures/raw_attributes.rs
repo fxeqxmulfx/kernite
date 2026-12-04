@@ -2,10 +2,10 @@
 //! `#[r#maxntid(..)]`, `#[r#reqntid(..)]`, `#[r#minnctapersm(..)]` and `#[r#maxnreg(..)]`, and the module's own,
 //! `#[kernels(r#consts = ..)]`. Rust reads `r#instances` as `instances`, so each is the attribute written plain. Rust
 //! builds the crate without a word, and the tests find: each x86 module written raw has the `LISTINGS` of the one
-//! written plain, and runs as it does; the GPU module written raw is the PTX of the one written plain, has the
-//! launchers of the one written plain, `together_blocks` among them, and the driver holds a launch to its directives;
-//! and the module that takes its consts as `r#consts = crate::sizes` reads them as the one that takes them as
-//! `consts = crate::sizes` does. The tests that need a GPU skip where there is none.
+//! written plain, and runs as it does; the GPU module written raw is the PTX of the one written plain but for the lines
+//! of Rust, has the launchers of the one written plain, `together_blocks` among them, and the driver holds a launch to
+//! its directives; and the module that takes its consts as `r#consts = crate::sizes` reads them as the one that takes
+//! them as `consts = crate::sizes` does. The tests that need a GPU skip where there is none.
 
 /// x86 kernels: one of instances, one cooperative, and one that is both.
 #[kernite_macros::kernels]
@@ -235,14 +235,16 @@ mod tests {
 
     #[test]
     fn a_gpu_module_with_attributes_written_raw_is_the_ptx_of_the_one_written_plain() {
-        // The PTX names each kernel by its module's path, `9plain_gpu` or `7raw_gpu`, and differs in nothing else.
+        // The PTX names each kernel by its module's path, `9plain_gpu` or `7raw_gpu`, and the lines of Rust of its
+        // module, and differs in nothing else.
+        let unlined = |ptx: &str| ptx.split_inclusive('\n').filter(|l| !l.starts_with("\t.loc ")).collect::<String>();
         let raw = raw_gpu::PTX.replace("7raw_gpu", "9plain_gpu");
         let directives =
             [".maxntid 256", ".reqntid 128", ".minnctapersm 2", ".maxnreg 32", ".reqntid 64", ".reqntid 96"];
         for directive in directives {
             assert!(plain_gpu::PTX.contains(directive), "{directive} in the PTX:\n{}", plain_gpu::PTX);
         }
-        assert_eq!(raw, plain_gpu::PTX);
+        assert_eq!(unlined(&raw), unlined(plain_gpu::PTX));
     }
 
     /// `blocks` blocks of `threads` threads along x.

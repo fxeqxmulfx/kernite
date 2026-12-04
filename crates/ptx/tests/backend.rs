@@ -43,7 +43,7 @@ fn ptx_compiles_a_kernel_through_the_port() -> Result {
         }
     "#;
     let module = kernite_lang::parse(src)?;
-    let ptx = Ptx::new("7kernite3gpu");
+    let ptx = Ptx::new("7kernite3gpu", vec![]);
     let counts = lay_out(&ptx, &module, "COUNTS", &[])?.map_err(|e| format!("{e:?}"))?;
     let count = ptx
         .finish(written(&ptx, &module, "count", std::slice::from_ref(&counts), &[])?, &[])
@@ -95,7 +95,7 @@ fn a_static_that_does_not_fit_beside_those_before_it_has_no_room() -> Result {
         static D: constant<[u8; 1]>;
     ";
     let module = kernite_lang::parse(src)?;
-    let ptx = Ptx::new("");
+    let ptx = Ptx::new("", vec![]);
     let three = StaticError::Value("`constant<[u32; 2]>` holds 2 elements; this has 3".into());
     assert_eq!(lay_out(&ptx, &module, "C", &[])?, Err(three));
     let mut laid = vec![];
@@ -121,7 +121,7 @@ fn a_static_the_module_has_no_room_for_is_outside_it() -> Result {
         static E: constant<[u8; 65528]>;
     ";
     let module = kernite_lang::parse(src)?;
-    let ptx = Ptx::new("");
+    let ptx = Ptx::new("", vec![]);
     let a = lay_out(&ptx, &module, "A", &[])?.map_err(|e| format!("{e:?}"))?;
     let b = lay_out(&ptx, &module, "B", std::slice::from_ref(&a))?.map_err(|e| format!("{e:?}"))?;
     let inside =
@@ -179,7 +179,7 @@ fn a_function_the_kernels_call_is_a_func() -> Result {
         unsafe extern "sysv64" fn nothing() {}
     "#;
     let module = kernite_lang::parse(src)?;
-    let ptx = Ptx::new("7kernite3gpu");
+    let ptx = Ptx::new("7kernite3gpu", vec![]);
     // A function is seen as one of its instances is, by the types of its parameters worked out.
     let callee = |name| -> Result<_> {
         let f = kernite_build::function(&module, name).ok_or("function gave None")?;
@@ -253,7 +253,7 @@ fn each_refusal_says_what_to_blame() -> Result {
         }
     "#;
     let module = kernite_lang::parse(src)?;
-    let ptx = Ptx::new("");
+    let ptx = Ptx::new("", vec![]);
     let empty = StaticError::Type("`global<[u32; 0]>` holds nothing".into());
     assert_eq!(lay_out(&ptx, &module, "EMPTY", &[])?, Err(empty));
     let big = StaticError::Value("this is 128, out of range for `s8`".into());
@@ -284,7 +284,7 @@ fn a_mask_without_lane_0_is_refused_at_its_instruction() -> Result {
         }
     "#;
     let module = kernite_lang::parse(src)?;
-    let ptx = Ptx::new("");
+    let ptx = Ptx::new("", vec![]);
     // At the last word of the instruction's name, as an error of the instruction's is.
     let at = Some(Span(src.find("sync(2)").ok_or("find gave None")? as u32));
     let message = "`bar.warp.sync` is run by thread 0, which is in lane 0; this mask leaves lane 0 out, and PTX \

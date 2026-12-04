@@ -3,6 +3,7 @@
 .version 4.2
 .target sm_53
 .address_size 64
+.file 1 "examples/my-app/src/gpu.rs"
 
 .global .align 4 .b8 _ZN7kernite6my_app3gpu6COUNTSE[64];
 .const .align 4 .b8 _ZN7kernite6my_app3gpu7WEIGHTSE[16] = {0, 0, 128, 63, 0, 0, 0, 63, 0, 0, 128, 62, 0, 0, 0, 64};
@@ -27,24 +28,38 @@
 	.reg .f32 %a, %xi, %yi;
 	.reg .u64 %x, %y, %at_x, %at_y;
 
+	.loc 1 5 32
 	ld.param.f32 %a, [_ZN7kernite6my_app3gpu5saxpyE_param_0];
 	ld.param.u64 %x, [_ZN7kernite6my_app3gpu5saxpyE_param_1];
 	cvta.to.global.u64 %x, %x;
 	ld.param.u64 %y, [_ZN7kernite6my_app3gpu5saxpyE_param_2];
 	cvta.to.global.u64 %y, %y;
 	ld.param.u32 %n, [_ZN7kernite6my_app3gpu5saxpyE_param_3];
+	.loc 1 220 13
 	mov.u32 %block, %ctaid.x;
+	.loc 1 221 13
 	mov.u32 %size, %ntid.x;
+	.loc 1 222 13
 	mov.u32 %thread, %tid.x;
+	.loc 1 223 16
 	mad.lo.u32 %i, %block, %size, %thread;
+	.loc 1 9 17
 	setp.ge.u32 %past, %i, %n;
+	.loc 1 11 13
 	@%past ret;
+	.loc 1 14 18
 	mad.wide.u32 %at_x, %i, 4, %x;
+	.loc 1 15 18
 	mad.wide.u32 %at_y, %i, 4, %y;
+	.loc 1 17 19
 	ld.global.f32 %xi, [%at_x];
+	.loc 1 18 19
 	ld.global.f32 %yi, [%at_y];
+	.loc 1 19 16
 	fma.rn.f32 %yi, %a, %xi, %yi;
+	.loc 1 20 19
 	st.global.f32 [%at_y], %yi;
+	.loc 1 5 32
 	ret;
 }
 
@@ -64,26 +79,39 @@
 	.reg .f32 %a, %v0, %v1, %v2, %v3;
 	.reg .u64 %x, %y, %at_x, %at_y;
 
+	.loc 1 26 32
 	ld.param.f32 %a, [_ZN7kernite6my_app3gpu6scale4E_param_0];
 	ld.param.u64 %x, [_ZN7kernite6my_app3gpu6scale4E_param_1];
 	cvta.to.global.u64 %x, %x;
 	ld.param.u64 %y, [_ZN7kernite6my_app3gpu6scale4E_param_2];
 	cvta.to.global.u64 %y, %y;
 	ld.param.u32 %quads, [_ZN7kernite6my_app3gpu6scale4E_param_3];
+	.loc 1 220 13
 	mov.u32 %block, %ctaid.x;
+	.loc 1 221 13
 	mov.u32 %size, %ntid.x;
+	.loc 1 222 13
 	mov.u32 %thread, %tid.x;
+	.loc 1 223 16
 	mad.lo.u32 %i, %block, %size, %thread;
+	.loc 1 30 17
 	setp.ge.u32 %past, %i, %quads;
+	.loc 1 32 13
 	@%past ret;
+	.loc 1 35 18
 	mad.wide.u32 %at_x, %i, 16, %x;
+	.loc 1 36 18
 	mad.wide.u32 %at_y, %i, 16, %y;
+	.loc 1 38 22
 	ld.global.v4.f32 {%v0, %v1, %v2, %v3}, [%at_x];
+	.loc 1 40 20
 	mul.rn.f32 %v0, %v0, %a;
 	mul.rn.f32 %v1, %v1, %a;
 	mul.rn.f32 %v2, %v2, %a;
 	mul.rn.f32 %v3, %v3, %a;
+	.loc 1 42 22
 	st.global.v4.f32 [%at_y], {%v0, %v1, %v2, %v3};
+	.loc 1 26 32
 	ret;
 }
 
@@ -102,61 +130,114 @@
 	.reg .u64 %x, %sums, %at;
 	.shared .align 16 .b8 tile[1024];
 
+	.loc 1 51 39
 	ld.param.u64 %x, [_ZN7kernite6my_app3gpu10block_sumsILj256EEE_param_0];
 	cvta.to.global.u64 %x, %x;
 	ld.param.u64 %sums, [_ZN7kernite6my_app3gpu10block_sumsILj256EEE_param_1];
 	cvta.to.global.u64 %sums, %sums;
+	.loc 1 54 13
 	mov.u32 %t, %tid.x;
+	.loc 1 55 13
 	mov.u32 %b, %ctaid.x;
+	.loc 1 56 16
 	mad.lo.u32 %i, %b, 256, %t;
+	.loc 1 58 18
 	mad.wide.u32 %at, %i, 4, %x;
+	.loc 1 60 19
 	ld.global.f32 %v, [%at];
+	.loc 1 61 13
 	mov.u32 %mine, tile;
+	.loc 1 62 16
 	mad.lo.u32 %mine, %t, 4, %mine;
+	.loc 1 63 19
 	st.shared.f32 [%mine], %v;
+	.loc 1 67 21
 	bar.sync 0;
+	.loc 1 68 25
 	setp.lt.u32 %lower, %t, 128;
+	.loc 1 70 31
 	@%lower ld.shared.f32 %w, [%mine+512];
+	.loc 1 71 28
 	@%lower add.rn.f32 %v, %v, %w;
+	.loc 1 72 31
 	@%lower st.shared.f32 [%mine], %v;
+	.loc 1 67 21
 	bar.sync 0;
+	.loc 1 68 25
 	setp.lt.u32 %lower, %t, 64;
+	.loc 1 70 31
 	@%lower ld.shared.f32 %w, [%mine+256];
+	.loc 1 71 28
 	@%lower add.rn.f32 %v, %v, %w;
+	.loc 1 72 31
 	@%lower st.shared.f32 [%mine], %v;
+	.loc 1 67 21
 	bar.sync 0;
+	.loc 1 68 25
 	setp.lt.u32 %lower, %t, 32;
+	.loc 1 70 31
 	@%lower ld.shared.f32 %w, [%mine+128];
+	.loc 1 71 28
 	@%lower add.rn.f32 %v, %v, %w;
+	.loc 1 72 31
 	@%lower st.shared.f32 [%mine], %v;
+	.loc 1 67 21
 	bar.sync 0;
+	.loc 1 68 25
 	setp.lt.u32 %lower, %t, 16;
+	.loc 1 70 31
 	@%lower ld.shared.f32 %w, [%mine+64];
+	.loc 1 71 28
 	@%lower add.rn.f32 %v, %v, %w;
+	.loc 1 72 31
 	@%lower st.shared.f32 [%mine], %v;
+	.loc 1 67 21
 	bar.sync 0;
+	.loc 1 68 25
 	setp.lt.u32 %lower, %t, 8;
+	.loc 1 70 31
 	@%lower ld.shared.f32 %w, [%mine+32];
+	.loc 1 71 28
 	@%lower add.rn.f32 %v, %v, %w;
+	.loc 1 72 31
 	@%lower st.shared.f32 [%mine], %v;
+	.loc 1 67 21
 	bar.sync 0;
+	.loc 1 68 25
 	setp.lt.u32 %lower, %t, 4;
+	.loc 1 70 31
 	@%lower ld.shared.f32 %w, [%mine+16];
+	.loc 1 71 28
 	@%lower add.rn.f32 %v, %v, %w;
+	.loc 1 72 31
 	@%lower st.shared.f32 [%mine], %v;
+	.loc 1 67 21
 	bar.sync 0;
+	.loc 1 68 25
 	setp.lt.u32 %lower, %t, 2;
+	.loc 1 70 31
 	@%lower ld.shared.f32 %w, [%mine+8];
+	.loc 1 71 28
 	@%lower add.rn.f32 %v, %v, %w;
+	.loc 1 72 31
 	@%lower st.shared.f32 [%mine], %v;
+	.loc 1 67 21
 	bar.sync 0;
+	.loc 1 68 25
 	setp.lt.u32 %lower, %t, 1;
+	.loc 1 70 31
 	@%lower ld.shared.f32 %w, [%mine+4];
+	.loc 1 71 28
 	@%lower add.rn.f32 %v, %v, %w;
+	.loc 1 72 31
 	@%lower st.shared.f32 [%mine], %v;
+	.loc 1 76 17
 	setp.eq.u32 %lower, %t, 0;
+	.loc 1 78 22
 	@%lower mad.wide.u32 %at, %b, 4, %sums;
+	.loc 1 79 23
 	@%lower st.global.f32 [%at], %v;
+	.loc 1 51 39
 	ret;
 }
 
@@ -175,71 +256,134 @@
 	.reg .u64 %x, %sums, %at;
 	.shared .align 16 .b8 tile[4096];
 
+	.loc 1 51 39
 	ld.param.u64 %x, [_ZN7kernite6my_app3gpu10block_sumsILj1024EEE_param_0];
 	cvta.to.global.u64 %x, %x;
 	ld.param.u64 %sums, [_ZN7kernite6my_app3gpu10block_sumsILj1024EEE_param_1];
 	cvta.to.global.u64 %sums, %sums;
+	.loc 1 54 13
 	mov.u32 %t, %tid.x;
+	.loc 1 55 13
 	mov.u32 %b, %ctaid.x;
+	.loc 1 56 16
 	mad.lo.u32 %i, %b, 1024, %t;
+	.loc 1 58 18
 	mad.wide.u32 %at, %i, 4, %x;
+	.loc 1 60 19
 	ld.global.f32 %v, [%at];
+	.loc 1 61 13
 	mov.u32 %mine, tile;
+	.loc 1 62 16
 	mad.lo.u32 %mine, %t, 4, %mine;
+	.loc 1 63 19
 	st.shared.f32 [%mine], %v;
+	.loc 1 67 21
 	bar.sync 0;
+	.loc 1 68 25
 	setp.lt.u32 %lower, %t, 512;
+	.loc 1 70 31
 	@%lower ld.shared.f32 %w, [%mine+2048];
+	.loc 1 71 28
 	@%lower add.rn.f32 %v, %v, %w;
+	.loc 1 72 31
 	@%lower st.shared.f32 [%mine], %v;
+	.loc 1 67 21
 	bar.sync 0;
+	.loc 1 68 25
 	setp.lt.u32 %lower, %t, 256;
+	.loc 1 70 31
 	@%lower ld.shared.f32 %w, [%mine+1024];
+	.loc 1 71 28
 	@%lower add.rn.f32 %v, %v, %w;
+	.loc 1 72 31
 	@%lower st.shared.f32 [%mine], %v;
+	.loc 1 67 21
 	bar.sync 0;
+	.loc 1 68 25
 	setp.lt.u32 %lower, %t, 128;
+	.loc 1 70 31
 	@%lower ld.shared.f32 %w, [%mine+512];
+	.loc 1 71 28
 	@%lower add.rn.f32 %v, %v, %w;
+	.loc 1 72 31
 	@%lower st.shared.f32 [%mine], %v;
+	.loc 1 67 21
 	bar.sync 0;
+	.loc 1 68 25
 	setp.lt.u32 %lower, %t, 64;
+	.loc 1 70 31
 	@%lower ld.shared.f32 %w, [%mine+256];
+	.loc 1 71 28
 	@%lower add.rn.f32 %v, %v, %w;
+	.loc 1 72 31
 	@%lower st.shared.f32 [%mine], %v;
+	.loc 1 67 21
 	bar.sync 0;
+	.loc 1 68 25
 	setp.lt.u32 %lower, %t, 32;
+	.loc 1 70 31
 	@%lower ld.shared.f32 %w, [%mine+128];
+	.loc 1 71 28
 	@%lower add.rn.f32 %v, %v, %w;
+	.loc 1 72 31
 	@%lower st.shared.f32 [%mine], %v;
+	.loc 1 67 21
 	bar.sync 0;
+	.loc 1 68 25
 	setp.lt.u32 %lower, %t, 16;
+	.loc 1 70 31
 	@%lower ld.shared.f32 %w, [%mine+64];
+	.loc 1 71 28
 	@%lower add.rn.f32 %v, %v, %w;
+	.loc 1 72 31
 	@%lower st.shared.f32 [%mine], %v;
+	.loc 1 67 21
 	bar.sync 0;
+	.loc 1 68 25
 	setp.lt.u32 %lower, %t, 8;
+	.loc 1 70 31
 	@%lower ld.shared.f32 %w, [%mine+32];
+	.loc 1 71 28
 	@%lower add.rn.f32 %v, %v, %w;
+	.loc 1 72 31
 	@%lower st.shared.f32 [%mine], %v;
+	.loc 1 67 21
 	bar.sync 0;
+	.loc 1 68 25
 	setp.lt.u32 %lower, %t, 4;
+	.loc 1 70 31
 	@%lower ld.shared.f32 %w, [%mine+16];
+	.loc 1 71 28
 	@%lower add.rn.f32 %v, %v, %w;
+	.loc 1 72 31
 	@%lower st.shared.f32 [%mine], %v;
+	.loc 1 67 21
 	bar.sync 0;
+	.loc 1 68 25
 	setp.lt.u32 %lower, %t, 2;
+	.loc 1 70 31
 	@%lower ld.shared.f32 %w, [%mine+8];
+	.loc 1 71 28
 	@%lower add.rn.f32 %v, %v, %w;
+	.loc 1 72 31
 	@%lower st.shared.f32 [%mine], %v;
+	.loc 1 67 21
 	bar.sync 0;
+	.loc 1 68 25
 	setp.lt.u32 %lower, %t, 1;
+	.loc 1 70 31
 	@%lower ld.shared.f32 %w, [%mine+4];
+	.loc 1 71 28
 	@%lower add.rn.f32 %v, %v, %w;
+	.loc 1 72 31
 	@%lower st.shared.f32 [%mine], %v;
+	.loc 1 76 17
 	setp.eq.u32 %lower, %t, 0;
+	.loc 1 78 22
 	@%lower mad.wide.u32 %at, %b, 4, %sums;
+	.loc 1 79 23
 	@%lower st.global.f32 [%at], %v;
+	.loc 1 51 39
 	ret;
 }
 
@@ -255,25 +399,44 @@
 	.reg .f32 %v;
 	.reg .u64 %x, %at;
 
+	.loc 1 87 39
 	ld.param.u64 %x, [_ZN7kernite6my_app3gpu12reverse_runsE_param_0];
 	cvta.to.global.u64 %x, %x;
+	.loc 1 90 13
 	mov.u32 %t, %tid.x;
+	.loc 1 91 13
 	mov.u32 %n, %ntid.x;
+	.loc 1 220 13
 	mov.u32 %block, %ctaid.x;
+	.loc 1 221 13
 	mov.u32 %size, %ntid.x;
+	.loc 1 222 13
 	mov.u32 %thread, %tid.x;
+	.loc 1 223 16
 	mad.lo.u32 %i, %block, %size, %thread;
+	.loc 1 94 18
 	mad.wide.u32 %at, %i, 4, %x;
+	.loc 1 96 19
 	ld.global.f32 %v, [%at];
+	.loc 1 97 13
 	mov.u32 %base, _ZZN7kernite6my_app3gpu12reverse_runsEE3run;
+	.loc 1 98 16
 	mad.lo.u32 %j, %t, 4, %base;
+	.loc 1 99 19
 	st.shared.f32 [%j], %v;
+	.loc 1 100 13
 	bar.sync 0;
+	.loc 1 101 13
 	sub.u32 %j, %n, %t;
+	.loc 1 102 13
 	sub.u32 %j, %j, 1;
+	.loc 1 103 16
 	mad.lo.u32 %j, %j, 4, %base;
+	.loc 1 104 19
 	ld.shared.f32 %v, [%j];
+	.loc 1 105 19
 	st.global.f32 [%at], %v;
+	.loc 1 87 39
 	ret;
 }
 
@@ -292,20 +455,32 @@
 	.reg .u32 %n, %i, %block, %size, %thread;
 	.reg .u64 %x, %at;
 
+	.loc 1 109 32
 	ld.param.u64 %x, [_ZN7kernite6my_app3gpu9scale_f16E_param_0];
 	cvta.to.global.u64 %x, %x;
 	ld.param.b16 %a, [_ZN7kernite6my_app3gpu9scale_f16E_param_1];
 	ld.param.u32 %n, [_ZN7kernite6my_app3gpu9scale_f16E_param_2];
+	.loc 1 220 13
 	mov.u32 %block, %ctaid.x;
+	.loc 1 221 13
 	mov.u32 %size, %ntid.x;
+	.loc 1 222 13
 	mov.u32 %thread, %tid.x;
+	.loc 1 223 16
 	mad.lo.u32 %i, %block, %size, %thread;
+	.loc 1 113 17
 	setp.ge.u32 %past, %i, %n;
+	.loc 1 115 13
 	@%past ret;
+	.loc 1 118 18
 	mad.wide.u32 %at, %i, 2, %x;
+	.loc 1 120 19
 	ld.global.b16 %v, [%at];
+	.loc 1 121 16
 	mul.rn.f16 %v, %v, %a;
+	.loc 1 122 19
 	st.global.b16 [%at], %v;
+	.loc 1 109 32
 	ret;
 }
 
@@ -331,6 +506,7 @@
 	.reg .u32 %n, %i, %block, %size, %thread, %x, %y, %d;
 	.reg .u64 %a, %b, %g, %at_a, %at_b, %at_g;
 
+	.loc 1 128 39
 	ld.param.u64 %a, [_ZN7kernite6my_app3gpu4gcdsE_param_0];
 	cvta.to.global.u64 %a, %a;
 	ld.param.u64 %b, [_ZN7kernite6my_app3gpu4gcdsE_param_1];
@@ -338,19 +514,33 @@
 	ld.param.u64 %g, [_ZN7kernite6my_app3gpu4gcdsE_param_2];
 	cvta.to.global.u64 %g, %g;
 	ld.param.u32 %n, [_ZN7kernite6my_app3gpu4gcdsE_param_3];
+	.loc 1 220 13
 	mov.u32 %block, %ctaid.x;
+	.loc 1 221 13
 	mov.u32 %size, %ntid.x;
+	.loc 1 222 13
 	mov.u32 %thread, %tid.x;
+	.loc 1 223 16
 	mad.lo.u32 %i, %block, %size, %thread;
+	.loc 1 132 17
 	setp.ge.u32 %past, %i, %n;
+	.loc 1 134 13
 	@%past ret;
+	.loc 1 137 18
 	mad.wide.u32 %at_a, %i, 4, %a;
+	.loc 1 138 18
 	mad.wide.u32 %at_b, %i, 4, %b;
+	.loc 1 139 18
 	mad.wide.u32 %at_g, %i, 4, %g;
+	.loc 1 141 19
 	ld.global.u32 %x, [%at_a];
+	.loc 1 142 19
 	ld.global.u32 %y, [%at_b];
+	.loc 1 143 9
 	call (%d), _ZN7kernite6my_app3gpu3gcdE, (%x, %y);
+	.loc 1 144 19
 	st.global.u32 [%at_g], %d;
+	.loc 1 128 39
 	ret;
 }
 
@@ -362,13 +552,19 @@
 	.reg .pred %done;
 	.reg .u32 %a, %b, %r, %g;
 
+	.loc 1 150 26
 	ld.param.u32 %a, [_ZN7kernite6my_app3gpu3gcdE_param_0];
 	ld.param.u32 %b, [_ZN7kernite6my_app3gpu3gcdE_param_1];
+	.loc 1 152 17
 	setp.eq.u32 %done, %b, 0;
+	.loc 1 154 13
 	@%done st.param.u32 [_ZN7kernite6my_app3gpu3gcdE_retval], %a;
 	@%done ret;
+	.loc 1 157 13
 	rem.u32 %r, %a, %b;
+	.loc 1 158 9
 	call (%g), _ZN7kernite6my_app3gpu3gcdE, (%b, %r);
+	.loc 1 159 9
 	st.param.u32 [_ZN7kernite6my_app3gpu3gcdE_retval], %g;
 	ret;
 }
@@ -386,21 +582,35 @@
 	.reg .u32 %n, %i, %block, %size, %thread, %bin;
 	.reg .u64 %x, %at;
 
+	.loc 1 174 39
 	ld.param.u64 %x, [_ZN7kernite6my_app3gpu9histogramE_param_0];
 	cvta.to.global.u64 %x, %x;
 	ld.param.u32 %n, [_ZN7kernite6my_app3gpu9histogramE_param_1];
+	.loc 1 220 13
 	mov.u32 %block, %ctaid.x;
+	.loc 1 221 13
 	mov.u32 %size, %ntid.x;
+	.loc 1 222 13
 	mov.u32 %thread, %tid.x;
+	.loc 1 223 16
 	mad.lo.u32 %i, %block, %size, %thread;
+	.loc 1 178 17
 	setp.ge.u32 %past, %i, %n;
+	.loc 1 180 13
 	@%past ret;
+	.loc 1 183 18
 	mad.wide.u32 %at, %i, 4, %x;
+	.loc 1 185 19
 	ld.global.u32 %bin, [%at];
+	.loc 1 186 13
 	shr.u32 %bin, %bin, 28;
+	.loc 1 187 13
 	mov.u64 %at, _ZN7kernite6my_app3gpu6COUNTSE;
+	.loc 1 188 18
 	mad.wide.u32 %at, %bin, 4, %at;
+	.loc 1 189 24
 	red.global.add.u32 [%at], 1;
+	.loc 1 174 39
 	ret;
 }
 
@@ -418,22 +628,38 @@
 	.reg .f32 %v, %w;
 	.reg .u64 %x, %at;
 
+	.loc 1 195 39
 	ld.param.u64 %x, [_ZN7kernite6my_app3gpu5weighE_param_0];
 	cvta.to.global.u64 %x, %x;
 	ld.param.u32 %n, [_ZN7kernite6my_app3gpu5weighE_param_1];
+	.loc 1 220 13
 	mov.u32 %block, %ctaid.x;
+	.loc 1 221 13
 	mov.u32 %size, %ntid.x;
+	.loc 1 222 13
 	mov.u32 %thread, %tid.x;
+	.loc 1 223 16
 	mad.lo.u32 %i, %block, %size, %thread;
+	.loc 1 199 17
 	setp.ge.u32 %past, %i, %n;
+	.loc 1 201 13
 	@%past ret;
+	.loc 1 204 18
 	mad.wide.u32 %at, %i, 4, %x;
+	.loc 1 206 19
 	ld.global.f32 %v, [%at];
+	.loc 1 208 13
 	and.b32 %weight, %i, 3;
+	.loc 1 210 13
 	mov.u32 %table, _ZN7kernite6my_app3gpu7WEIGHTSE;
+	.loc 1 211 16
 	mad.lo.u32 %weight, %weight, 4, %table;
+	.loc 1 212 20
 	ld.const.f32 %w, [%weight];
+	.loc 1 213 16
 	mul.rn.f32 %v, %v, %w;
+	.loc 1 214 19
 	st.global.f32 [%at], %v;
+	.loc 1 195 39
 	ret;
 }

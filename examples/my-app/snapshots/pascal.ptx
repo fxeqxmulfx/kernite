@@ -3,6 +3,7 @@
 .version 5.0
 .target sm_60
 .address_size 64
+.file 1 "examples/my-app/src/pascal.rs"
 
 // kernite does not follow a kernel that jumps yet: what its memory moves is not counted
 .visible .entry _ZN7kernite6my_app6pascal9normalizeE(
@@ -17,82 +18,152 @@
 	.reg .u64 %x, %sums, %at, %to;
 	.shared .align 16 .b8 tile[1024];
 
+	.loc 1 21 39
 	ld.param.u64 %x, [_ZN7kernite6my_app6pascal9normalizeE_param_0];
 	cvta.to.global.u64 %x, %x;
 	ld.param.u64 %sums, [_ZN7kernite6my_app6pascal9normalizeE_param_1];
 	cvta.to.global.u64 %sums, %sums;
 	ld.param.u32 %n, [_ZN7kernite6my_app6pascal9normalizeE_param_2];
+	.loc 1 24 13
 	mov.u32 %t, %tid.x;
+	.loc 1 25 13
 	mov.u32 %b, %ctaid.x;
+	.loc 1 26 16
 	mad.lo.u32 %i, %b, 1024, %t;
+	.loc 1 28 18
 	mad.wide.u32 %at, %i, 4, %x;
+	.loc 1 31 17
 	mov.f32 %v0, 0f00000000;
+	.loc 1 32 17
 	add.u32 %j, %i, 0;
+	.loc 1 33 21
 	setp.lt.u32 %inside, %j, %n;
+	.loc 1 35 27
 	@%inside ld.global.f32 %v0, [%at];
+	.loc 1 31 17
 	mov.f32 %v1, 0f00000000;
+	.loc 1 32 17
 	add.u32 %j, %i, 256;
+	.loc 1 33 21
 	setp.lt.u32 %inside, %j, %n;
+	.loc 1 35 27
 	@%inside ld.global.f32 %v1, [%at+1024];
+	.loc 1 31 17
 	mov.f32 %v2, 0f00000000;
+	.loc 1 32 17
 	add.u32 %j, %i, 512;
+	.loc 1 33 21
 	setp.lt.u32 %inside, %j, %n;
+	.loc 1 35 27
 	@%inside ld.global.f32 %v2, [%at+2048];
+	.loc 1 31 17
 	mov.f32 %v3, 0f00000000;
+	.loc 1 32 17
 	add.u32 %j, %i, 768;
+	.loc 1 33 21
 	setp.lt.u32 %inside, %j, %n;
+	.loc 1 35 27
 	@%inside ld.global.f32 %v3, [%at+3072];
 	// the thread's sum, then the block's, in a tree
+	.loc 1 41 13
 	mov.f32 %s, %v0;
+	.loc 1 43 20
 	add.rn.f32 %s, %s, %v1;
 	add.rn.f32 %s, %s, %v2;
 	add.rn.f32 %s, %s, %v3;
+	.loc 1 45 13
 	mov.u32 %mine, tile;
+	.loc 1 46 16
 	mad.lo.u32 %mine, %t, 4, %mine;
+	.loc 1 47 19
 	st.shared.f32 [%mine], %s;
+	.loc 1 50 17
 	bar.sync 0;
+	.loc 1 51 21
 	setp.lt.u32 %lower, %t, 128;
+	.loc 1 53 27
 	@%lower ld.shared.f32 %w, [%mine+512];
+	.loc 1 54 24
 	@%lower add.rn.f32 %s, %s, %w;
+	.loc 1 55 27
 	@%lower st.shared.f32 [%mine], %s;
+	.loc 1 50 17
 	bar.sync 0;
+	.loc 1 51 21
 	setp.lt.u32 %lower, %t, 64;
+	.loc 1 53 27
 	@%lower ld.shared.f32 %w, [%mine+256];
+	.loc 1 54 24
 	@%lower add.rn.f32 %s, %s, %w;
+	.loc 1 55 27
 	@%lower st.shared.f32 [%mine], %s;
+	.loc 1 50 17
 	bar.sync 0;
+	.loc 1 51 21
 	setp.lt.u32 %lower, %t, 32;
+	.loc 1 53 27
 	@%lower ld.shared.f32 %w, [%mine+128];
+	.loc 1 54 24
 	@%lower add.rn.f32 %s, %s, %w;
+	.loc 1 55 27
 	@%lower st.shared.f32 [%mine], %s;
+	.loc 1 50 17
 	bar.sync 0;
+	.loc 1 51 21
 	setp.lt.u32 %lower, %t, 16;
+	.loc 1 53 27
 	@%lower ld.shared.f32 %w, [%mine+64];
+	.loc 1 54 24
 	@%lower add.rn.f32 %s, %s, %w;
+	.loc 1 55 27
 	@%lower st.shared.f32 [%mine], %s;
+	.loc 1 50 17
 	bar.sync 0;
+	.loc 1 51 21
 	setp.lt.u32 %lower, %t, 8;
+	.loc 1 53 27
 	@%lower ld.shared.f32 %w, [%mine+32];
+	.loc 1 54 24
 	@%lower add.rn.f32 %s, %s, %w;
+	.loc 1 55 27
 	@%lower st.shared.f32 [%mine], %s;
+	.loc 1 50 17
 	bar.sync 0;
+	.loc 1 51 21
 	setp.lt.u32 %lower, %t, 4;
+	.loc 1 53 27
 	@%lower ld.shared.f32 %w, [%mine+16];
+	.loc 1 54 24
 	@%lower add.rn.f32 %s, %s, %w;
+	.loc 1 55 27
 	@%lower st.shared.f32 [%mine], %s;
+	.loc 1 50 17
 	bar.sync 0;
+	.loc 1 51 21
 	setp.lt.u32 %lower, %t, 2;
+	.loc 1 53 27
 	@%lower ld.shared.f32 %w, [%mine+8];
+	.loc 1 54 24
 	@%lower add.rn.f32 %s, %s, %w;
+	.loc 1 55 27
 	@%lower st.shared.f32 [%mine], %s;
+	.loc 1 50 17
 	bar.sync 0;
+	.loc 1 51 21
 	setp.lt.u32 %lower, %t, 1;
+	.loc 1 53 27
 	@%lower ld.shared.f32 %w, [%mine+4];
+	.loc 1 54 24
 	@%lower add.rn.f32 %s, %s, %w;
+	.loc 1 55 27
 	@%lower st.shared.f32 [%mine], %s;
+	.loc 1 59 17
 	setp.ne.u32 %others, %t, 0;
+	.loc 1 61 22
 	@!%others mad.wide.u32 %to, %b, 4, %sums;
+	.loc 1 62 23
 	@!%others st.global.f32 [%to], %s;
+	.loc 1 64 14
 	{
 	.reg .pred %others, %wait;
 	.reg .b32 %t, %u, %add, %old;
@@ -136,37 +207,67 @@ $Lgrid_done:
 	bar.sync 0;
 	}
 	// the first thread adds the blocks' sums, in order, for the others to read
+	.loc 1 68 13
 	@%others bra $L1;
+	.loc 1 71 13
 	mov.u32 %blocks, %nctaid.x;
+	.loc 1 72 13
 	mov.f32 %s, 0f00000000;
+	.loc 1 73 13
 	mov.u64 %to, %sums;
 $L0:
+	.loc 1 75 19
 	ld.global.f32 %w, [%to];
+	.loc 1 76 16
 	add.rn.f32 %s, %s, %w;
+	.loc 1 77 13
 	add.u64 %to, %to, 4;
+	.loc 1 78 13
 	sub.u32 %blocks, %blocks, 1;
+	.loc 1 79 17
 	setp.ne.u32 %more, %blocks, 0;
+	.loc 1 81 13
 	@%more bra $L0;
+	.loc 1 83 19
 	st.shared.f32 [tile], %s;
 $L1:
+	.loc 1 85 13
 	bar.sync 0;
+	.loc 1 86 19
 	ld.shared.f32 %s, [tile];
+	.loc 1 88 17
 	add.u32 %j, %i, 0;
+	.loc 1 89 21
 	setp.lt.u32 %inside, %j, %n;
+	.loc 1 91 24
 	@%inside div.rn.f32 %v0, %v0, %s;
+	.loc 1 92 27
 	@%inside st.global.f32 [%at], %v0;
+	.loc 1 88 17
 	add.u32 %j, %i, 256;
+	.loc 1 89 21
 	setp.lt.u32 %inside, %j, %n;
+	.loc 1 91 24
 	@%inside div.rn.f32 %v1, %v1, %s;
+	.loc 1 92 27
 	@%inside st.global.f32 [%at+1024], %v1;
+	.loc 1 88 17
 	add.u32 %j, %i, 512;
+	.loc 1 89 21
 	setp.lt.u32 %inside, %j, %n;
+	.loc 1 91 24
 	@%inside div.rn.f32 %v2, %v2, %s;
+	.loc 1 92 27
 	@%inside st.global.f32 [%at+2048], %v2;
+	.loc 1 88 17
 	add.u32 %j, %i, 768;
+	.loc 1 89 21
 	setp.lt.u32 %inside, %j, %n;
+	.loc 1 91 24
 	@%inside div.rn.f32 %v3, %v3, %s;
+	.loc 1 92 27
 	@%inside st.global.f32 [%at+3072], %v3;
+	.loc 1 21 39
 	ret;
 }
 
@@ -183,43 +284,73 @@ $L1:
 	.reg .f32 %v, %l, %r;
 	.reg .u64 %x, %y, %from, %to, %at;
 
+	.loc 1 107 39
 	ld.param.u64 %x, [_ZN7kernite6my_app6pascal7diffuseE_param_0];
 	cvta.to.global.u64 %x, %x;
 	ld.param.u64 %y, [_ZN7kernite6my_app6pascal7diffuseE_param_1];
 	cvta.to.global.u64 %y, %y;
 	ld.param.u32 %n, [_ZN7kernite6my_app6pascal7diffuseE_param_2];
 	ld.param.u32 %steps, [_ZN7kernite6my_app6pascal7diffuseE_param_3];
+	.loc 1 109 13
 	mov.u32 %i, %ctaid.x;
+	.loc 1 110 13
 	mov.u32 %j, %tid.x;
+	.loc 1 111 16
 	mad.lo.u32 %i, %i, 256, %j;
+	.loc 1 113 17
 	setp.ge.u32 %outside, %i, %n;
+	.loc 1 115 13
 	mov.u64 %from, %x;
+	.loc 1 116 13
 	mov.u64 %to, %y;
+	.loc 1 118 13
 	mov.f32 %v, 0f00000000;
+	.loc 1 120 22
 	@!%outside mad.wide.u32 %at, %i, 4, %x;
+	.loc 1 121 23
 	@!%outside ld.global.f32 %v, [%at];
+	.loc 1 123 17
 	setp.eq.u32 %end, %steps, 0;
+	.loc 1 125 13
 	@%end bra $L2;
 $L0:
 	// a thread past `n` has no float, and only waits
+	.loc 1 131 13
 	@%outside bra $L1;
+	.loc 1 133 18
 	mad.wide.u32 %at, %i, 4, %from;
+	.loc 1 134 13
 	mov.f32 %l, %v;
+	.loc 1 135 13
 	mov.f32 %r, %v;
+	.loc 1 136 17
 	setp.ne.u32 %end, %i, 0;
+	.loc 1 138 23
 	@%end ld.global.f32 %l, [%at+-4];
+	.loc 1 140 13
 	add.u32 %j, %i, 1;
+	.loc 1 141 17
 	setp.ne.u32 %end, %j, %n;
+	.loc 1 143 23
 	@%end ld.global.f32 %r, [%at+4];
+	.loc 1 145 16
 	sub.rn.f32 %l, %l, %v;
+	.loc 1 146 16
 	mul.rn.f32 %l, %l, 0f3E800000;
+	.loc 1 147 16
 	sub.rn.f32 %r, %r, %v;
+	.loc 1 148 16
 	mul.rn.f32 %r, %r, 0f3E800000;
+	.loc 1 149 16
 	add.rn.f32 %v, %v, %l;
+	.loc 1 150 16
 	add.rn.f32 %v, %v, %r;
+	.loc 1 151 18
 	mad.wide.u32 %at, %i, 4, %to;
+	.loc 1 152 19
 	st.global.f32 [%at], %v;
 $L1:
+	.loc 1 154 14
 	{
 	.reg .pred %others, %wait;
 	.reg .b32 %t, %u, %add, %old;
@@ -262,14 +393,23 @@ $Lgrid_wait:
 $Lgrid_done:
 	bar.sync 0;
 	}
+	.loc 1 155 13
 	mov.u64 %at, %from;
+	.loc 1 156 13
 	mov.u64 %from, %to;
+	.loc 1 157 13
 	mov.u64 %to, %at;
+	.loc 1 158 13
 	sub.u32 %steps, %steps, 1;
+	.loc 1 159 17
 	setp.ne.u32 %more, %steps, 0;
+	.loc 1 161 13
 	@%more bra $L0;
 $L2:
+	.loc 1 166 22
 	@!%outside mad.wide.u32 %at, %i, 4, %x;
+	.loc 1 167 23
 	@!%outside st.global.f32 [%at], %v;
+	.loc 1 107 39
 	ret;
 }

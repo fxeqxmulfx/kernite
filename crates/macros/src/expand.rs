@@ -85,7 +85,9 @@ pub(crate) fn expand(
     let consts = given
         .as_ref()
         .map(|(_, path)| kernite::Given { before: n, from: path.iter().map(TokenTree::to_string).collect() });
-    let made = kernite::module(module, consts, refused, &scope);
+    // Where each span is, for the GPU kernels' lines.
+    let places = spans.iter().map(|s| (s.file(), s.line() as u32, s.column() as u32)).collect();
+    let made = kernite::module(module, consts, refused, &scope, places);
     let module = &made.module;
     // The `cfg` of each item, what is kept of its attributes, and the condition it says. An item says
     // what is wrong with it under its `cfg`, as what is written for it is: Rust says nothing of a

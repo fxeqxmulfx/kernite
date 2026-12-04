@@ -82,12 +82,19 @@ pub fn x86_statics(module: &Module) -> Vec<Result<Compiled<X86Static>, kernite_l
 /// [`x86`] has it, and each the GPU runs for PTX, as [`ptx`] has it, into one module the GPU
 /// loads, with the statics each machine lays out as [`x86_statics`] and [`ptx_statics`] have
 /// them. `scope` is the namespaces its GPU kernels are in, as [`ptx_scope`] writes them, and
-/// `given` the consts it takes from a module of consts. What is wrong is said where it can be
+/// `given` the consts it takes from a module of consts. Its GPU kernels name the lines of the source, whose span `i` is
+/// in the file, line and column `places[i]`. What is wrong is said where it can be
 /// mended, and each item of the module is what [`ModuleOut`] says, for whatever writes the
 /// module out for Rust. A module that is `refused` whole, at its attribute, is not compiled, and
 /// nothing is said of its items: each is what it is otherwise.
-pub fn module(module: Module, given: Option<Given>, refused: bool, scope: &str) -> ModuleOut {
-    kernite_build::module(module, given, refused, &X86, &Ptx::new(scope))
+pub fn module(
+    module: Module,
+    given: Option<Given>,
+    refused: bool,
+    scope: &str,
+    places: Vec<(String, u32, u32)>,
+) -> ModuleOut {
+    kernite_build::module(module, given, refused, &X86, &Ptx::new(scope, places))
 }
 
 /// Kernel `name` of the module in `src`, for x86-64, or its instance `tile::<4>`; an error reads
@@ -120,7 +127,7 @@ pub fn x86_str(src: &str, name: &str) -> Result<Listing, String> {
 /// It names the module's memory, its statics, as [`ptx_statics`] has them in `scope`. A kernel
 /// that is [`cooperative`] may wait for its grid, `grid.sync()`.
 pub fn ptx(module: &Module, f: &Fn, args: &[Value], scope: &str) -> Result<Compiled<Entry>, kernite_lang::Error> {
-    let machine = Ptx::new(scope);
+    let machine = Ptx::new(scope, vec![]);
     compile(module, &prepare(module, &machine), &machine, f, args, &mut vec![])
 }
 
@@ -137,7 +144,7 @@ pub fn ptx_scope(path: &[&str]) -> String {
 /// the module keeps them all. One of global memory that the module has no room for is outside it, and is the constant
 /// memory that holds its address.
 pub fn ptx_statics(module: &Module, scope: &str) -> Vec<Result<Compiled<Static>, kernite_lang::Error>> {
-    statics(module, &Ptx::new(scope))
+    statics(module, &Ptx::new(scope, vec![]))
 }
 
 /// Why each of `types`, those of the statics a module's PTX keeps, in order, as
@@ -157,5 +164,5 @@ pub fn ptx_room(types: &[&str]) -> Vec<Option<String>> {
 /// reads `line:column: what`. A helper's `#[instances(..)]` is one, and its `#[cooperative]`.
 pub fn ptx_str(src: &str) -> Result<String, String> {
     let module = kernite_lang::parse(src).map_err(|e| e.at(src))?;
-    all(&module, &Ptx::new("")).map_err(|e| e.at(src))?
+    all(&module, &Ptx::new("", vec![])).map_err(|e| e.at(src))?
 }

@@ -3,6 +3,7 @@
 .version 7.5
 .target sm_80
 .address_size 64
+.file 1 "examples/matmul/src/tensor.rs"
 
 .extern .shared .align 128 .b8 _ZZN7kernite6matmul6tensor7kernels5hgemmEE4smem[];
 
@@ -44,6 +45,7 @@
 	.reg .u64 %c, %a, %b, %pa0, %pa1, %pb0, %pb1, %step_b;
 	.reg .u64 %pc;
 
+	.loc 1 87 39
 	ld.param.u64 %c, [_ZN7kernite6matmul6tensor7kernels5hgemmE_param_0];
 	cvta.to.global.u64 %c, %c;
 	ld.param.u64 %a, [_ZN7kernite6matmul6tensor7kernels5hgemmE_param_1];
@@ -53,98 +55,188 @@
 	ld.param.u32 %m, [_ZN7kernite6matmul6tensor7kernels5hgemmE_param_3];
 	ld.param.u32 %n, [_ZN7kernite6matmul6tensor7kernels5hgemmE_param_4];
 	ld.param.u32 %k, [_ZN7kernite6matmul6tensor7kernels5hgemmE_param_5];
+	.loc 1 92 13
 	mov.u32 %smem_a, _ZZN7kernite6matmul6tensor7kernels5hgemmEE4smem;
+	.loc 1 93 13
 	add.u32 %smem_b, %smem_a, 8192;
+	.loc 1 95 13
 	mov.u32 %t, %tid.x;
+	.loc 1 96 13
 	and.b32 %lane, %t, 31;
+	.loc 1 97 13
 	shr.u32 %warp, %t, 5;
+	.loc 1 287 13
 	sub.u32 %tiles_m, %m, 1;
+	.loc 1 288 13
 	div.u32 %tiles_m, %tiles_m, 128;
+	.loc 1 289 13
 	add.u32 %tiles_m, %tiles_m, 1;
+	.loc 1 290 13
 	sub.u32 %tiles_n, %n, 1;
+	.loc 1 291 13
 	div.u32 %tiles_n, %tiles_n, 128;
+	.loc 1 292 13
 	add.u32 %tiles_n, %tiles_n, 1;
+	.loc 1 293 16
 	mul.lo.u32 %width, %tiles_n, 4;
+	.loc 1 295 13
 	mov.u32 %id, %ctaid.x;
+	.loc 1 296 13
 	div.u32 %first, %id, %width;
+	.loc 1 297 16
 	mul.lo.u32 %within, %first, %width;
+	.loc 1 298 13
 	sub.u32 %within, %id, %within;
+	.loc 1 299 16
 	mul.lo.u32 %first, %first, 4;
+	.loc 1 300 13
 	sub.u32 %size, %tiles_m, %first;
+	.loc 1 301 13
 	min.u32 %size, %size, 4;
+	.loc 1 302 13
 	rem.u32 %bm, %within, %size;
+	.loc 1 303 13
 	add.u32 %bm, %bm, %first;
+	.loc 1 304 13
 	div.u32 %bn, %within, %size;
+	.loc 1 305 16
 	mul.lo.u32 %m0, %bm, 128;
+	.loc 1 306 16
 	mul.lo.u32 %n0, %bn, 128;
+	.loc 1 101 13
 	sub.u32 %rows, %m, %m0;
+	.loc 1 102 13
 	sub.u32 %cols, %n, %n0;
 	// what this thread copies: a piece of a's tile and one of b's, then the pieces THREADS on
+	.loc 1 106 13
 	div.u32 %ar, %t, 4;
+	.loc 1 107 13
 	rem.u32 %aq, %t, 4;
+	.loc 1 108 16
 	mul.lo.u32 %ka, %aq, 8;
+	.loc 1 113 17
 	add.u32 %idx, %ar, 0;
+	.loc 1 114 21
 	setp.lt.u32 %ok_a0, %idx, %rows;
+	.loc 1 115 17
 	add.u32 %idx, %idx, %m0;
+	.loc 1 116 20
 	mad.lo.u32 %idx, %idx, %k, %ka;
+	.loc 1 117 22
 	mad.wide.u32 %pa0, %idx, 2, %a;
+	.loc 1 113 17
 	add.u32 %idx, %ar, 64;
+	.loc 1 114 21
 	setp.lt.u32 %ok_a1, %idx, %rows;
+	.loc 1 115 17
 	add.u32 %idx, %idx, %m0;
+	.loc 1 116 20
 	mad.lo.u32 %idx, %idx, %k, %ka;
+	.loc 1 117 22
 	mad.wide.u32 %pa1, %idx, 2, %a;
+	.loc 1 120 13
 	div.u32 %br, %t, 16;
+	.loc 1 121 13
 	rem.u32 %bq, %t, 16;
+	.loc 1 122 16
 	mul.lo.u32 %kb, %bq, 8;
+	.loc 1 123 17
 	setp.lt.u32 %ok_b, %kb, %cols;
+	.loc 1 124 13
 	add.u32 %kb, %kb, %n0;
+	.loc 1 126 17
 	add.u32 %idx, %br, 0;
+	.loc 1 127 20
 	mad.lo.u32 %idx, %idx, %n, %kb;
+	.loc 1 128 22
 	mad.wide.u32 %pb0, %idx, 2, %b;
+	.loc 1 126 17
 	add.u32 %idx, %br, 16;
+	.loc 1 127 20
 	mad.lo.u32 %idx, %idx, %n, %kb;
+	.loc 1 128 22
 	mad.wide.u32 %pb1, %idx, 2, %b;
+	.loc 1 131 18
 	mul.wide.u32 %step_b, %n, 64;
 	// where they go in a stage: a piece's column xor a number of its row, so 8 rows meet in no bank
+	.loc 1 135 13
 	shr.u32 %x, %t, 3;
+	.loc 1 136 13
 	and.b32 %x, %x, 7;
+	.loc 1 137 13
 	xor.b32 %wa, %t, %x;
+	.loc 1 138 16
 	mad.lo.u32 %wa, %wa, 16, %smem_a;
+	.loc 1 139 13
 	and.b32 %x, %br, 7;
+	.loc 1 140 13
 	xor.b32 %x, %bq, %x;
+	.loc 1 141 16
 	mad.lo.u32 %wb, %br, 256, %smem_b;
+	.loc 1 142 16
 	mad.lo.u32 %wb, %x, 16, %wb;
 	// where ldmatrix reads: lane l gives the address of row l % 8 of matrix l / 8
+	.loc 1 147 13
 	div.u32 %wm, %warp, 4;
+	.loc 1 148 13
 	rem.u32 %wn, %warp, 4;
+	.loc 1 149 13
 	shr.u32 %x, %lane, 1;
+	.loc 1 150 13
 	and.b32 %x, %x, 7;
+	.loc 1 151 13
 	and.b32 %y, %lane, 15;
+	.loc 1 152 16
 	mul.lo.u32 %y, %y, 4;
+	.loc 1 154 17
 	shr.u32 %la0, %lane, 4;
+	.loc 1 155 17
 	add.u32 %la0, %la0, %y;
+	.loc 1 156 17
 	add.u32 %la0, %la0, 0;
+	.loc 1 157 17
 	xor.b32 %la0, %la0, %x;
+	.loc 1 158 20
 	mad.lo.u32 %la0, %wm, 256, %la0;
+	.loc 1 159 20
 	mad.lo.u32 %la0, %la0, 16, %smem_a;
+	.loc 1 154 17
 	shr.u32 %la1, %lane, 4;
+	.loc 1 155 17
 	add.u32 %la1, %la1, %y;
+	.loc 1 156 17
 	add.u32 %la1, %la1, 2;
+	.loc 1 157 17
 	xor.b32 %la1, %la1, %x;
+	.loc 1 158 20
 	mad.lo.u32 %la1, %wm, 256, %la1;
+	.loc 1 159 20
 	mad.lo.u32 %la1, %la1, 16, %smem_a;
+	.loc 1 161 13
 	and.b32 %x, %lane, 7;
+	.loc 1 162 13
 	shr.u32 %y, %lane, 4;
+	.loc 1 163 16
 	mad.lo.u32 %y, %wn, 4, %y;
+	.loc 1 165 13
 	and.b32 %row, %lane, 15;
+	.loc 1 167 17
 	add.u32 %lb0, %y, 0;
+	.loc 1 168 17
 	xor.b32 %lb0, %lb0, %x;
+	.loc 1 169 20
 	mad.lo.u32 %lb0, %lb0, 16, %smem_b;
+	.loc 1 170 20
 	mad.lo.u32 %lb0, %row, 256, %lb0;
+	.loc 1 167 17
 	add.u32 %lb1, %y, 2;
+	.loc 1 168 17
 	xor.b32 %lb1, %lb1, %x;
+	.loc 1 169 20
 	mad.lo.u32 %lb1, %lb1, 16, %smem_b;
+	.loc 1 170 20
 	mad.lo.u32 %lb1, %row, 256, %lb1;
+	.loc 1 175 17
 	mov.f32 %acc0, 0f00000000;
 	mov.f32 %acc1, 0f00000000;
 	mov.f32 %acc2, 0f00000000;
@@ -210,102 +302,192 @@
 	mov.f32 %acc62, 0f00000000;
 	mov.f32 %acc63, 0f00000000;
 	// the tiles of k, the last short if k is not a multiple of BK
+	.loc 1 181 13
 	div.u32 %left, %k, 32;
+	.loc 1 182 13
 	rem.u32 %rest, %k, 32;
+	.loc 1 184 17
 	setp.ne.u32 %short, %rest, 0;
+	.loc 1 186 17
 	@%short add.u32 %left, %left, 1;
+	.loc 1 188 13
 	mov.u32 %kleft, %k;
+	.loc 1 190 13
 	mov.u32 %rd, 0;
+	.loc 1 193 17
 	add.u32 %sa, %wa, 0;
+	.loc 1 194 17
 	add.u32 %sb, %wb, 0;
+	.loc 1 326 17
 	setp.lt.u32 %inside, %ka, %kleft;
+	.loc 1 328 17
 	and.pred %ok, %ok_a0, %inside;
+	.loc 1 329 34
 	cp.async.cg.shared.global [%sa], [%pa0], 16, !%ok;
+	.loc 1 330 17
 	add.u64 %pa0, %pa0, 64;
+	.loc 1 328 17
 	and.pred %ok, %ok_a1, %inside;
+	.loc 1 329 34
 	cp.async.cg.shared.global [%sa+4096], [%pa1], 16, !%ok;
+	.loc 1 330 17
 	add.u64 %pa1, %pa1, 64;
+	.loc 1 334 17
 	add.u32 %kk, %br, 0;
+	.loc 1 335 21
 	setp.lt.u32 %inside, %kk, %kleft;
+	.loc 1 336 17
 	and.pred %ok, %ok_b, %inside;
+	.loc 1 337 34
 	cp.async.cg.shared.global [%sb], [%pb0], 16, !%ok;
+	.loc 1 338 17
 	add.u64 %pb0, %pb0, %step_b;
+	.loc 1 334 17
 	add.u32 %kk, %br, 16;
+	.loc 1 335 21
 	setp.lt.u32 %inside, %kk, %kleft;
+	.loc 1 336 17
 	and.pred %ok, %ok_b, %inside;
+	.loc 1 337 34
 	cp.async.cg.shared.global [%sb+4096], [%pb1], 16, !%ok;
+	.loc 1 338 17
 	add.u64 %pb1, %pb1, %step_b;
+	.loc 1 340 13
 	max.u32 %kleft, %kleft, 32;
+	.loc 1 341 13
 	sub.u32 %kleft, %kleft, 32;
+	.loc 1 196 24
 	cp.async.commit_group;
+	.loc 1 193 17
 	add.u32 %sa, %wa, 16384;
+	.loc 1 194 17
 	add.u32 %sb, %wb, 16384;
+	.loc 1 326 17
 	setp.lt.u32 %inside_1, %ka, %kleft;
+	.loc 1 328 17
 	and.pred %ok_1, %ok_a0, %inside_1;
+	.loc 1 329 34
 	cp.async.cg.shared.global [%sa], [%pa0], 16, !%ok_1;
+	.loc 1 330 17
 	add.u64 %pa0, %pa0, 64;
+	.loc 1 328 17
 	and.pred %ok_1, %ok_a1, %inside_1;
+	.loc 1 329 34
 	cp.async.cg.shared.global [%sa+4096], [%pa1], 16, !%ok_1;
+	.loc 1 330 17
 	add.u64 %pa1, %pa1, 64;
+	.loc 1 334 17
 	add.u32 %kk_1, %br, 0;
+	.loc 1 335 21
 	setp.lt.u32 %inside_1, %kk_1, %kleft;
+	.loc 1 336 17
 	and.pred %ok_1, %ok_b, %inside_1;
+	.loc 1 337 34
 	cp.async.cg.shared.global [%sb], [%pb0], 16, !%ok_1;
+	.loc 1 338 17
 	add.u64 %pb0, %pb0, %step_b;
+	.loc 1 334 17
 	add.u32 %kk_1, %br, 16;
+	.loc 1 335 21
 	setp.lt.u32 %inside_1, %kk_1, %kleft;
+	.loc 1 336 17
 	and.pred %ok_1, %ok_b, %inside_1;
+	.loc 1 337 34
 	cp.async.cg.shared.global [%sb+4096], [%pb1], 16, !%ok_1;
+	.loc 1 338 17
 	add.u64 %pb1, %pb1, %step_b;
+	.loc 1 340 13
 	max.u32 %kleft, %kleft, 32;
+	.loc 1 341 13
 	sub.u32 %kleft, %kleft, 32;
+	.loc 1 196 24
 	cp.async.commit_group;
+	.loc 1 198 13
 	mov.u32 %wr, 32768;
+	.loc 1 200 17
 	setp.eq.u32 %no_tiles, %left, 0;
+	.loc 1 202 13
 	@%no_tiles bra $L1;
+	.loc 1 204 20
 	cp.async.wait_group 1;
+	.loc 1 205 13
 	bar.sync 0;
+	.loc 1 355 13
 	add.u32 %x_1, %la0, %rd;
+	.loc 1 359 50
 	ldmatrix.sync.aligned.m8n8.x4.shared.b16 {%fa0, %fa1, %fa2, %fa3}, [%x_1];
 	ldmatrix.sync.aligned.m8n8.x4.shared.b16 {%fa4, %fa5, %fa6, %fa7}, [%x_1+1024];
 	ldmatrix.sync.aligned.m8n8.x4.shared.b16 {%fa8, %fa9, %fa10, %fa11}, [%x_1+2048];
 	ldmatrix.sync.aligned.m8n8.x4.shared.b16 {%fa12, %fa13, %fa14, %fa15}, [%x_1+3072];
+	.loc 1 364 17
 	add.u32 %y_1, %lb0, %rd;
+	.loc 1 365 56
 	ldmatrix.sync.aligned.m8n8.x4.trans.shared.b16 {%fb0, %fb1, %fb2, %fb3}, [%y_1];
+	.loc 1 364 17
 	add.u32 %y_1, %lb1, %rd;
+	.loc 1 365 56
 	ldmatrix.sync.aligned.m8n8.x4.trans.shared.b16 {%fb4, %fb5, %fb6, %fb7}, [%y_1];
 $L0:
+	.loc 1 355 13
 	add.u32 %x_2, %la1, %rd;
+	.loc 1 359 50
 	ldmatrix.sync.aligned.m8n8.x4.shared.b16 {%fa16, %fa17, %fa18, %fa19}, [%x_2];
 	ldmatrix.sync.aligned.m8n8.x4.shared.b16 {%fa20, %fa21, %fa22, %fa23}, [%x_2+1024];
 	ldmatrix.sync.aligned.m8n8.x4.shared.b16 {%fa24, %fa25, %fa26, %fa27}, [%x_2+2048];
 	ldmatrix.sync.aligned.m8n8.x4.shared.b16 {%fa28, %fa29, %fa30, %fa31}, [%x_2+3072];
+	.loc 1 364 17
 	add.u32 %y_2, %lb0, %rd;
+	.loc 1 365 56
 	ldmatrix.sync.aligned.m8n8.x4.trans.shared.b16 {%fb8, %fb9, %fb10, %fb11}, [%y_2+4096];
+	.loc 1 364 17
 	add.u32 %y_2, %lb1, %rd;
+	.loc 1 365 56
 	ldmatrix.sync.aligned.m8n8.x4.trans.shared.b16 {%fb12, %fb13, %fb14, %fb15}, [%y_2+4096];
+	.loc 1 217 21
 	add.u32 %sa, %wa, %wr;
+	.loc 1 218 21
 	add.u32 %sb, %wb, %wr;
+	.loc 1 326 17
 	setp.lt.u32 %inside_2, %ka, %kleft;
+	.loc 1 328 17
 	and.pred %ok_2, %ok_a0, %inside_2;
+	.loc 1 329 34
 	cp.async.cg.shared.global [%sa], [%pa0], 16, !%ok_2;
+	.loc 1 330 17
 	add.u64 %pa0, %pa0, 64;
+	.loc 1 328 17
 	and.pred %ok_2, %ok_a1, %inside_2;
+	.loc 1 329 34
 	cp.async.cg.shared.global [%sa+4096], [%pa1], 16, !%ok_2;
+	.loc 1 330 17
 	add.u64 %pa1, %pa1, 64;
+	.loc 1 334 17
 	add.u32 %kk_2, %br, 0;
+	.loc 1 335 21
 	setp.lt.u32 %inside_2, %kk_2, %kleft;
+	.loc 1 336 17
 	and.pred %ok_2, %ok_b, %inside_2;
+	.loc 1 337 34
 	cp.async.cg.shared.global [%sb], [%pb0], 16, !%ok_2;
+	.loc 1 338 17
 	add.u64 %pb0, %pb0, %step_b;
+	.loc 1 334 17
 	add.u32 %kk_2, %br, 16;
+	.loc 1 335 21
 	setp.lt.u32 %inside_2, %kk_2, %kleft;
+	.loc 1 336 17
 	and.pred %ok_2, %ok_b, %inside_2;
+	.loc 1 337 34
 	cp.async.cg.shared.global [%sb+4096], [%pb1], 16, !%ok_2;
+	.loc 1 338 17
 	add.u64 %pb1, %pb1, %step_b;
+	.loc 1 340 13
 	max.u32 %kleft, %kleft, 32;
+	.loc 1 341 13
 	sub.u32 %kleft, %kleft, 32;
+	.loc 1 220 28
 	cp.async.commit_group;
+	.loc 1 375 63
 	mma.sync.aligned.m16n8k16.row.col.f32.f16.f16.f32 {%acc0, %acc1, %acc2, %acc3}, {%fa0, %fa1, %fa2, %fa3}, {%fb0, %fb1}, {%acc0, %acc1, %acc2, %acc3};
 	mma.sync.aligned.m16n8k16.row.col.f32.f16.f16.f32 {%acc4, %acc5, %acc6, %acc7}, {%fa0, %fa1, %fa2, %fa3}, {%fb2, %fb3}, {%acc4, %acc5, %acc6, %acc7};
 	mma.sync.aligned.m16n8k16.row.col.f32.f16.f16.f32 {%acc8, %acc9, %acc10, %acc11}, {%fa0, %fa1, %fa2, %fa3}, {%fb4, %fb5}, {%acc8, %acc9, %acc10, %acc11};
@@ -323,21 +505,34 @@ $L0:
 	mma.sync.aligned.m16n8k16.row.col.f32.f16.f16.f32 {%acc56, %acc57, %acc58, %acc59}, {%fa12, %fa13, %fa14, %fa15}, {%fb4, %fb5}, {%acc56, %acc57, %acc58, %acc59};
 	mma.sync.aligned.m16n8k16.row.col.f32.f16.f16.f32 {%acc60, %acc61, %acc62, %acc63}, {%fa12, %fa13, %fa14, %fa15}, {%fb6, %fb7}, {%acc60, %acc61, %acc62, %acc63};
 	// the next tile has landed and no warp reads this one now: its stage is the next to write
+	.loc 1 224 28
 	cp.async.wait_group 1;
+	.loc 1 225 21
 	bar.sync 0;
+	.loc 1 226 21
 	mov.u32 %wr, %rd;
+	.loc 1 227 21
 	add.u32 %rd, %rd, 16384;
+	.loc 1 229 25
 	setp.eq.u32 %end, %rd, 49152;
+	.loc 1 231 25
 	@%end mov.u32 %rd, 0;
+	.loc 1 355 13
 	add.u32 %x_3, %la0, %rd;
+	.loc 1 359 50
 	ldmatrix.sync.aligned.m8n8.x4.shared.b16 {%fa0, %fa1, %fa2, %fa3}, [%x_3];
 	ldmatrix.sync.aligned.m8n8.x4.shared.b16 {%fa4, %fa5, %fa6, %fa7}, [%x_3+1024];
 	ldmatrix.sync.aligned.m8n8.x4.shared.b16 {%fa8, %fa9, %fa10, %fa11}, [%x_3+2048];
 	ldmatrix.sync.aligned.m8n8.x4.shared.b16 {%fa12, %fa13, %fa14, %fa15}, [%x_3+3072];
+	.loc 1 364 17
 	add.u32 %y_3, %lb0, %rd;
+	.loc 1 365 56
 	ldmatrix.sync.aligned.m8n8.x4.trans.shared.b16 {%fb0, %fb1, %fb2, %fb3}, [%y_3];
+	.loc 1 364 17
 	add.u32 %y_3, %lb1, %rd;
+	.loc 1 365 56
 	ldmatrix.sync.aligned.m8n8.x4.trans.shared.b16 {%fb4, %fb5, %fb6, %fb7}, [%y_3];
+	.loc 1 375 63
 	mma.sync.aligned.m16n8k16.row.col.f32.f16.f16.f32 {%acc0, %acc1, %acc2, %acc3}, {%fa16, %fa17, %fa18, %fa19}, {%fb8, %fb9}, {%acc0, %acc1, %acc2, %acc3};
 	mma.sync.aligned.m16n8k16.row.col.f32.f16.f16.f32 {%acc4, %acc5, %acc6, %acc7}, {%fa16, %fa17, %fa18, %fa19}, {%fb10, %fb11}, {%acc4, %acc5, %acc6, %acc7};
 	mma.sync.aligned.m16n8k16.row.col.f32.f16.f16.f32 {%acc8, %acc9, %acc10, %acc11}, {%fa16, %fa17, %fa18, %fa19}, {%fb12, %fb13}, {%acc8, %acc9, %acc10, %acc11};
@@ -354,136 +549,266 @@ $L0:
 	mma.sync.aligned.m16n8k16.row.col.f32.f16.f16.f32 {%acc52, %acc53, %acc54, %acc55}, {%fa28, %fa29, %fa30, %fa31}, {%fb10, %fb11}, {%acc52, %acc53, %acc54, %acc55};
 	mma.sync.aligned.m16n8k16.row.col.f32.f16.f16.f32 {%acc56, %acc57, %acc58, %acc59}, {%fa28, %fa29, %fa30, %fa31}, {%fb12, %fb13}, {%acc56, %acc57, %acc58, %acc59};
 	mma.sync.aligned.m16n8k16.row.col.f32.f16.f16.f32 {%acc60, %acc61, %acc62, %acc63}, {%fa28, %fa29, %fa30, %fa31}, {%fb14, %fb15}, {%acc60, %acc61, %acc62, %acc63};
+	.loc 1 237 13
 	sub.u32 %left, %left, 1;
+	.loc 1 239 17
 	setp.ne.u32 %again, %left, 0;
+	.loc 1 241 13
 	@%again bra $L0;
 $L1:
+	.loc 1 245 20
 	cp.async.wait_all;
 	// this thread's floats of an mma tile: rows lane / 4 and + 8, columns 2 (lane % 4) and + 1
+	.loc 1 250 13
 	shr.u32 %gid, %lane, 2;
+	.loc 1 251 13
 	and.b32 %tig, %lane, 3;
+	.loc 1 252 13
 	shl.b32 %col, %tig, 1;
+	.loc 1 254 16
 	mad.lo.u32 %ci, %wm, 64, %gid;
+	.loc 1 255 16
 	mad.lo.u32 %cj, %wn, 32, %col;
+	.loc 1 258 17
 	add.u32 %x, %cj, 0;
+	.loc 1 259 21
 	setp.lt.u32 %ok_c0, %x, %cols;
+	.loc 1 258 17
 	add.u32 %x, %cj, 8;
+	.loc 1 259 21
 	setp.lt.u32 %ok_c1, %x, %cols;
+	.loc 1 258 17
 	add.u32 %x, %cj, 16;
+	.loc 1 259 21
 	setp.lt.u32 %ok_c2, %x, %cols;
+	.loc 1 258 17
 	add.u32 %x, %cj, 24;
+	.loc 1 259 21
 	setp.lt.u32 %ok_c3, %x, %cols;
+	.loc 1 265 21
 	add.u32 %x, %ci, 0;
+	.loc 1 266 25
 	setp.lt.u32 %ok_r, %x, %rows;
+	.loc 1 267 21
 	add.u32 %idx, %x, %m0;
+	.loc 1 268 24
 	mad.lo.u32 %idx, %idx, %n, %n0;
+	.loc 1 269 21
 	add.u32 %idx, %idx, %cj;
+	.loc 1 270 26
 	mad.wide.u32 %pc, %idx, 4, %c;
+	.loc 1 272 25
 	and.pred %ok_3, %ok_r, %ok_c0;
+	.loc 1 275 38
 	@%ok_3 st.global.v2.f32 [%pc], {%acc0, %acc1};
+	.loc 1 272 25
 	and.pred %ok_3, %ok_r, %ok_c1;
+	.loc 1 275 38
 	@%ok_3 st.global.v2.f32 [%pc+32], {%acc4, %acc5};
+	.loc 1 272 25
 	and.pred %ok_3, %ok_r, %ok_c2;
+	.loc 1 275 38
 	@%ok_3 st.global.v2.f32 [%pc+64], {%acc8, %acc9};
+	.loc 1 272 25
 	and.pred %ok_3, %ok_r, %ok_c3;
+	.loc 1 275 38
 	@%ok_3 st.global.v2.f32 [%pc+96], {%acc12, %acc13};
+	.loc 1 265 21
 	add.u32 %x, %ci, 8;
+	.loc 1 266 25
 	setp.lt.u32 %ok_r, %x, %rows;
+	.loc 1 267 21
 	add.u32 %idx, %x, %m0;
+	.loc 1 268 24
 	mad.lo.u32 %idx, %idx, %n, %n0;
+	.loc 1 269 21
 	add.u32 %idx, %idx, %cj;
+	.loc 1 270 26
 	mad.wide.u32 %pc, %idx, 4, %c;
+	.loc 1 272 25
 	and.pred %ok_3, %ok_r, %ok_c0;
+	.loc 1 275 38
 	@%ok_3 st.global.v2.f32 [%pc], {%acc2, %acc3};
+	.loc 1 272 25
 	and.pred %ok_3, %ok_r, %ok_c1;
+	.loc 1 275 38
 	@%ok_3 st.global.v2.f32 [%pc+32], {%acc6, %acc7};
+	.loc 1 272 25
 	and.pred %ok_3, %ok_r, %ok_c2;
+	.loc 1 275 38
 	@%ok_3 st.global.v2.f32 [%pc+64], {%acc10, %acc11};
+	.loc 1 272 25
 	and.pred %ok_3, %ok_r, %ok_c3;
+	.loc 1 275 38
 	@%ok_3 st.global.v2.f32 [%pc+96], {%acc14, %acc15};
+	.loc 1 265 21
 	add.u32 %x, %ci, 16;
+	.loc 1 266 25
 	setp.lt.u32 %ok_r, %x, %rows;
+	.loc 1 267 21
 	add.u32 %idx, %x, %m0;
+	.loc 1 268 24
 	mad.lo.u32 %idx, %idx, %n, %n0;
+	.loc 1 269 21
 	add.u32 %idx, %idx, %cj;
+	.loc 1 270 26
 	mad.wide.u32 %pc, %idx, 4, %c;
+	.loc 1 272 25
 	and.pred %ok_3, %ok_r, %ok_c0;
+	.loc 1 275 38
 	@%ok_3 st.global.v2.f32 [%pc], {%acc16, %acc17};
+	.loc 1 272 25
 	and.pred %ok_3, %ok_r, %ok_c1;
+	.loc 1 275 38
 	@%ok_3 st.global.v2.f32 [%pc+32], {%acc20, %acc21};
+	.loc 1 272 25
 	and.pred %ok_3, %ok_r, %ok_c2;
+	.loc 1 275 38
 	@%ok_3 st.global.v2.f32 [%pc+64], {%acc24, %acc25};
+	.loc 1 272 25
 	and.pred %ok_3, %ok_r, %ok_c3;
+	.loc 1 275 38
 	@%ok_3 st.global.v2.f32 [%pc+96], {%acc28, %acc29};
+	.loc 1 265 21
 	add.u32 %x, %ci, 24;
+	.loc 1 266 25
 	setp.lt.u32 %ok_r, %x, %rows;
+	.loc 1 267 21
 	add.u32 %idx, %x, %m0;
+	.loc 1 268 24
 	mad.lo.u32 %idx, %idx, %n, %n0;
+	.loc 1 269 21
 	add.u32 %idx, %idx, %cj;
+	.loc 1 270 26
 	mad.wide.u32 %pc, %idx, 4, %c;
+	.loc 1 272 25
 	and.pred %ok_3, %ok_r, %ok_c0;
+	.loc 1 275 38
 	@%ok_3 st.global.v2.f32 [%pc], {%acc18, %acc19};
+	.loc 1 272 25
 	and.pred %ok_3, %ok_r, %ok_c1;
+	.loc 1 275 38
 	@%ok_3 st.global.v2.f32 [%pc+32], {%acc22, %acc23};
+	.loc 1 272 25
 	and.pred %ok_3, %ok_r, %ok_c2;
+	.loc 1 275 38
 	@%ok_3 st.global.v2.f32 [%pc+64], {%acc26, %acc27};
+	.loc 1 272 25
 	and.pred %ok_3, %ok_r, %ok_c3;
+	.loc 1 275 38
 	@%ok_3 st.global.v2.f32 [%pc+96], {%acc30, %acc31};
+	.loc 1 265 21
 	add.u32 %x, %ci, 32;
+	.loc 1 266 25
 	setp.lt.u32 %ok_r, %x, %rows;
+	.loc 1 267 21
 	add.u32 %idx, %x, %m0;
+	.loc 1 268 24
 	mad.lo.u32 %idx, %idx, %n, %n0;
+	.loc 1 269 21
 	add.u32 %idx, %idx, %cj;
+	.loc 1 270 26
 	mad.wide.u32 %pc, %idx, 4, %c;
+	.loc 1 272 25
 	and.pred %ok_3, %ok_r, %ok_c0;
+	.loc 1 275 38
 	@%ok_3 st.global.v2.f32 [%pc], {%acc32, %acc33};
+	.loc 1 272 25
 	and.pred %ok_3, %ok_r, %ok_c1;
+	.loc 1 275 38
 	@%ok_3 st.global.v2.f32 [%pc+32], {%acc36, %acc37};
+	.loc 1 272 25
 	and.pred %ok_3, %ok_r, %ok_c2;
+	.loc 1 275 38
 	@%ok_3 st.global.v2.f32 [%pc+64], {%acc40, %acc41};
+	.loc 1 272 25
 	and.pred %ok_3, %ok_r, %ok_c3;
+	.loc 1 275 38
 	@%ok_3 st.global.v2.f32 [%pc+96], {%acc44, %acc45};
+	.loc 1 265 21
 	add.u32 %x, %ci, 40;
+	.loc 1 266 25
 	setp.lt.u32 %ok_r, %x, %rows;
+	.loc 1 267 21
 	add.u32 %idx, %x, %m0;
+	.loc 1 268 24
 	mad.lo.u32 %idx, %idx, %n, %n0;
+	.loc 1 269 21
 	add.u32 %idx, %idx, %cj;
+	.loc 1 270 26
 	mad.wide.u32 %pc, %idx, 4, %c;
+	.loc 1 272 25
 	and.pred %ok_3, %ok_r, %ok_c0;
+	.loc 1 275 38
 	@%ok_3 st.global.v2.f32 [%pc], {%acc34, %acc35};
+	.loc 1 272 25
 	and.pred %ok_3, %ok_r, %ok_c1;
+	.loc 1 275 38
 	@%ok_3 st.global.v2.f32 [%pc+32], {%acc38, %acc39};
+	.loc 1 272 25
 	and.pred %ok_3, %ok_r, %ok_c2;
+	.loc 1 275 38
 	@%ok_3 st.global.v2.f32 [%pc+64], {%acc42, %acc43};
+	.loc 1 272 25
 	and.pred %ok_3, %ok_r, %ok_c3;
+	.loc 1 275 38
 	@%ok_3 st.global.v2.f32 [%pc+96], {%acc46, %acc47};
+	.loc 1 265 21
 	add.u32 %x, %ci, 48;
+	.loc 1 266 25
 	setp.lt.u32 %ok_r, %x, %rows;
+	.loc 1 267 21
 	add.u32 %idx, %x, %m0;
+	.loc 1 268 24
 	mad.lo.u32 %idx, %idx, %n, %n0;
+	.loc 1 269 21
 	add.u32 %idx, %idx, %cj;
+	.loc 1 270 26
 	mad.wide.u32 %pc, %idx, 4, %c;
+	.loc 1 272 25
 	and.pred %ok_3, %ok_r, %ok_c0;
+	.loc 1 275 38
 	@%ok_3 st.global.v2.f32 [%pc], {%acc48, %acc49};
+	.loc 1 272 25
 	and.pred %ok_3, %ok_r, %ok_c1;
+	.loc 1 275 38
 	@%ok_3 st.global.v2.f32 [%pc+32], {%acc52, %acc53};
+	.loc 1 272 25
 	and.pred %ok_3, %ok_r, %ok_c2;
+	.loc 1 275 38
 	@%ok_3 st.global.v2.f32 [%pc+64], {%acc56, %acc57};
+	.loc 1 272 25
 	and.pred %ok_3, %ok_r, %ok_c3;
+	.loc 1 275 38
 	@%ok_3 st.global.v2.f32 [%pc+96], {%acc60, %acc61};
+	.loc 1 265 21
 	add.u32 %x, %ci, 56;
+	.loc 1 266 25
 	setp.lt.u32 %ok_r, %x, %rows;
+	.loc 1 267 21
 	add.u32 %idx, %x, %m0;
+	.loc 1 268 24
 	mad.lo.u32 %idx, %idx, %n, %n0;
+	.loc 1 269 21
 	add.u32 %idx, %idx, %cj;
+	.loc 1 270 26
 	mad.wide.u32 %pc, %idx, 4, %c;
+	.loc 1 272 25
 	and.pred %ok_3, %ok_r, %ok_c0;
+	.loc 1 275 38
 	@%ok_3 st.global.v2.f32 [%pc], {%acc50, %acc51};
+	.loc 1 272 25
 	and.pred %ok_3, %ok_r, %ok_c1;
+	.loc 1 275 38
 	@%ok_3 st.global.v2.f32 [%pc+32], {%acc54, %acc55};
+	.loc 1 272 25
 	and.pred %ok_3, %ok_r, %ok_c2;
+	.loc 1 275 38
 	@%ok_3 st.global.v2.f32 [%pc+64], {%acc58, %acc59};
+	.loc 1 272 25
 	and.pred %ok_3, %ok_r, %ok_c3;
+	.loc 1 275 38
 	@%ok_3 st.global.v2.f32 [%pc+96], {%acc62, %acc63};
+	.loc 1 87 39
 	ret;
 }
