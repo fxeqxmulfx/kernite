@@ -40,7 +40,15 @@ Never touch another worktree, the main checkout or another branch, and never pus
           env CARGO_BUILD_JOBS=4 TMPDIR=<worktree>/target/tmp cargo test -p <crate>
 
   A benchmark holds the lock for up to a quarter of an hour: wait, reading or editing meanwhile.
-  Time anything only through `.kanban/notes/matmul/bench.py`, and only if your task measures.
+- Judge speed by what the CPU runs, not by a time. Read the listing kernite writes, beside the
+  code it stands against, instruction by instruction: what each loop runs, and each move, load
+  and store in it. Where the listing does not settle it, count with `perf`: `perf stat -e
+  instructions,cycles,branch-misses`, and this CPU's own events, which `perf list` names,
+  `op_cache_hit_miss` and `ic_fetch_stall` say; `perf record` and `perf annotate` show where the
+  cycles go. A count of the work, of instructions, uops or branches, holds beside other work;
+  cycles and misses, which other work moves, take the lock held exclusively, as a time does.
+  Time a thing only where your task asks for a time, a GFLOPS beside a library's say, and then
+  only through `.kanban/notes/matmul/bench.py`.
 - CLAUDE.md holds, all of it, and so does the brief: the goals, the rules the code keeps, what
   a bug in kernite outside your task gets, and how far the API may change.
 - Commit each step that passes `./make.py check`, as CLAUDE.md says. Before you hand in, fold
@@ -62,8 +70,9 @@ evidence.
 
 - One `--pass` or `--fail` per acceptance test, by its index. Never claim a pass you did not see.
 - Evidence is what shows the test passed: the branch and commit, the gate's last lines, each test
-  by name and what it showed, and, for a measured task, the numbers and the library's from the
-  same sitting.
+  by name and what it showed, and, for a task of speed, the lines of the listing and the counts
+  of `perf` that show it, with the commands, and the numbers and the library's from the same
+  sitting where it asks for a time.
 
 Then mail the reviewer your report:
 

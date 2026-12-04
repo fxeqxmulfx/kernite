@@ -36,8 +36,9 @@ comes:
      every public item documented.
    - **Size.** Commits of one step each, that build and pass, with each later fix folded into
      the commit it belongs to.
-   - **Goals,** CLAUDE.md's nine. Zero cost: a measured task's numbers are measured again by
-     the reviewer, through `bench.py`, beside the library's in the same sitting. Minimum code:
+   - **Goals,** CLAUDE.md's nine. Zero cost: the reviewer reads a task's listings again, and
+     counts again with `perf` what its hand-in counts; a time the task asks for, and that alone,
+     it measures again, through `bench.py`, beside the library's in the same sitting. Minimum code:
      no line the task does not need, no function that only hands a value on, nothing left dead.
      The whole spec: no form refused that the target encodes, checked with its tools where in
      doubt. Safe where it can be. Clean architecture. An old form of an API kept beside the new
