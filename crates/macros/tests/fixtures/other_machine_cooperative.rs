@@ -36,11 +36,11 @@ mod tests {
         let (x, p) = (&mut [0.0f32; 8], &mut 0u64);
         // SAFETY: `x` is the eight floats a kernel writes, and `p` the u64 the others do.
         unsafe {
-            super::cpu::together(kernite_cpu::Grid::new(1), p)?;
+            super::cpu::together(kernite_cpu::Grid::new(1, 1), p)?;
             assert_eq!(*p, 3);
-            super::cpu::quarter(kernite_cpu::Grid::new(1), x.as_mut_ptr())?;
+            super::cpu::quarter(kernite_cpu::Grid::new(1, 1), x.as_mut_ptr())?;
             assert_eq!(*x, [0.25; 8]);
-            super::cpu::tiles::<2>(kernite_cpu::Grid::new(1), p)?;
+            super::cpu::tiles::<2>(kernite_cpu::Grid::new(1, 1), p)?;
             assert_eq!(*p, 2);
         }
         Ok(())

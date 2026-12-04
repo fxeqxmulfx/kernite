@@ -13,7 +13,7 @@
 /// unsafe {
 ///     beside::by_super::tile::<3>(&mut w);
 ///     assert_eq!(w.0, 3);
-///     beside::by_super::together(kernite_cpu::Grid::new(1), &mut w)?;
+///     beside::by_super::together(kernite_cpu::Grid::new(1, 1), &mut w)?;
 /// }
 /// assert_eq!(w.0, 4);
 /// # Ok::<(), kernite_cpu::Error>(())
@@ -208,7 +208,7 @@ fn each_x86_kernel_writes_through_its_pointer() -> Result<(), Box<dyn std::error
     macro_rules! writes {
         ($m:ident, $w:ty) => {{
             let mut w = <$w>::default();
-            let grid = kernite_cpu::Grid::new(1);
+            let grid = kernite_cpu::Grid::new(1, 1);
             unsafe {
                 $m::plain(&mut w);
                 assert_eq!(w.0, 1, "{}::plain", stringify!($m));

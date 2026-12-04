@@ -871,7 +871,7 @@ fn normalize_on_threads(x: &mut [f32], threads: usize) -> Run {
     let mut sums = vec![0.0; x.len().div_ceil(1024)];
     // SAFETY: `x.len()` floats behind `x` and a float a chunk behind `sums`, which nothing
     // else touches while the threads run, and the cpu has what the kernel needs.
-    unsafe { kernels::normalize(kernite_cpu::Grid::new(threads), x.as_mut_ptr(), sums.as_mut_ptr(), x.len()) }?;
+    unsafe { kernels::normalize(kernite_cpu::Grid::new(1, threads), x.as_mut_ptr(), sums.as_mut_ptr(), x.len()) }?;
     Ok(())
 }
 
@@ -885,7 +885,7 @@ fn diffuse_on_threads(x: &mut [f32], steps: usize, threads: usize) -> Run {
     let mut y = vec![0.0; x.len()];
     // SAFETY: `x.len()` floats behind each pointer, which nothing else touches while the
     // threads run, and the cpu has what the kernel needs.
-    unsafe { kernels::diffuse(kernite_cpu::Grid::new(threads), x.as_mut_ptr(), y.as_mut_ptr(), x.len(), steps) }?;
+    unsafe { kernels::diffuse(kernite_cpu::Grid::new(1, threads), x.as_mut_ptr(), y.as_mut_ptr(), x.len(), steps) }?;
     Ok(())
 }
 
@@ -2321,14 +2321,14 @@ mod tests {
         Ok(kernite_cpu::most()?.min(4))
     }
 
-    /// The error of a grid of more threads than the process runs at once.
+    /// The error of a block of more threads than the process runs at once.
     fn too_many(e: Box<dyn std::error::Error + Send + Sync>) -> Result {
         let e = e.downcast::<kernite_cpu::Error>().map_err(|e| format!("`{e}` is no error of a launch"))?;
         let most = kernite_cpu::most()?;
         assert_eq!(
             e.message,
             format!(
-                "the grid has {} threads, and the process runs {most} at once: the CPUs the caller's thread may run \
+                "each block has {} threads, and the process runs {most} at once: the CPUs the caller's thread may run \
                  on, or fewer where a cgroup limits the process to fewer",
                 most + 1
             )
@@ -2340,7 +2340,8 @@ mod tests {
     /// thread to four, each time of ten: of no float and of one, of a chunk and a float less and
     /// more, and of chunks enough that each thread has several, the last partial, so that a
     /// thread that went on before the others had written their sums would show; and a grid of
-    /// more threads than the process runs at once is an error.
+    /// more threads than the process runs at once is an error, as is one of no block or of two,
+    /// for a cooperative kernel's grid is one block: no thread runs then.
     #[test]
     fn normalize_on_threads_is_the_gpus_reference_bit_for_bit() -> Result {
         super::supported()?;
@@ -2365,6 +2366,20 @@ mod tests {
                 .err()
                 .ok_or("normalize_on_threads gave Ok")?,
         )?;
+        for blocks in [0, 2] {
+            let (mut x, mut sums, grid) = ([1.0f32], [0.0], kernite_cpu::Grid::new(blocks, 1));
+            // SAFETY: a float behind `x` and one behind `sums`, which nothing else touches; the launcher refuses the
+            // grid, so no thread runs.
+            let refused = unsafe { super::kernels::normalize(grid, x.as_mut_ptr(), sums.as_mut_ptr(), 1) };
+            assert_eq!(
+                refused.err().ok_or("normalize gave Ok")?.message,
+                format!(
+                    "`normalize` is `#[cooperative]`, whose threads all wait for each other, so its grid is one block, \
+                     and this has [{blocks}, 1, 1]"
+                )
+            );
+            assert_eq!((x, sums), ([1.0], [0.0]));
+        }
         Ok(())
     }
 
@@ -2380,7 +2395,7 @@ mod tests {
                 let x: Vec<f32> = floats(n, n as u32 + 11).iter().map(|x| x / 2.0 + 1.0).collect();
                 let want: Vec<u32> = normalized(&x).iter().map(|v| v.to_bits()).collect();
                 let (mut got, mut sums) = (x.clone(), vec![0.0; n.div_ceil(1024)]);
-                let grid = kernite_cpu::Grid::on(&cpus[..threads]);
+                let grid = kernite_cpu::Grid::new(1, threads).on(&cpus[..threads]);
                 // SAFETY: `n` floats behind `got` and a float a chunk behind `sums`, which nothing
                 // else touches while the threads run, and the cpu has what the kernel needs.
                 unsafe { super::kernels::normalize(grid, got.as_mut_ptr(), sums.as_mut_ptr(), n) }?;
@@ -2411,13 +2426,13 @@ mod tests {
             assert_eq!(got.iter().map(|v| v.to_bits()).collect::<Vec<_>>(), want, "{threads} threads");
             Ok(())
         };
-        let blocks = |blocks: u64| -> Result {
+        let blocks = |blocks: usize| -> Result {
             let ran = Arc::new(AtomicU64::new(0));
             let into = Arc::clone(&ran);
-            kernite_cpu::launch_blocks(kernite_cpu::Grid::new(threads), blocks, move |_| {
+            kernite_cpu::launch(kernite_cpu::Grid::new(blocks, 1), move |_| {
                 into.fetch_add(1, Ordering::Relaxed);
             })?;
-            assert_eq!(ran.load(Ordering::Relaxed), blocks, "blocks that ran");
+            assert_eq!(ran.load(Ordering::Relaxed), blocks as u64, "blocks that ran");
             Ok(())
         };
         for count in [0, 1, 2, 3, 100] {
@@ -2469,7 +2484,7 @@ mod tests {
                 let mut out = vec![0u64; threads];
                 // SAFETY: a word a thread behind `out`, which nothing else touches while the
                 // threads run, and the kernel reaches nothing else.
-                unsafe { framed::framed(kernite_cpu::Grid::new(threads), out.as_mut_ptr()) }?;
+                unsafe { framed::framed(kernite_cpu::Grid::new(1, threads), out.as_mut_ptr()) }?;
                 assert_eq!(out, want, "{threads} threads, launch {launch}");
             }
         }

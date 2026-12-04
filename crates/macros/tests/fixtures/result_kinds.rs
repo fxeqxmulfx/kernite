@@ -264,7 +264,7 @@ pub mod gpu_never {
 
 /// Each x86 kernel, called as Rust calls it.
 pub fn on_the_cpu(p: *const u8, q: *mut u32) -> Result<(), kernite_cpu::Error> {
-    let grid = || kernite_cpu::Grid::new(1);
+    let grid = || kernite_cpu::Grid::new(1, 1);
     unsafe {
         let _: u64 = plain::reference(p);
         plain::import(p);

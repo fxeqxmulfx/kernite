@@ -14,9 +14,9 @@ use waits::{Result, asleep, me, until};
 fn threads_of(grid: usize) -> Result<Vec<(ThreadId, PathBuf)>> {
     let seen = Arc::new(Mutex::new(vec![]));
     let into = Arc::clone(&seen);
-    launch(Grid::new(grid), move |place| {
+    launch(Grid::new(1, grid), move |place| {
         let task = me().map_err(|e| e.to_string());
-        into.lock().unwrap_or_else(PoisonError::into_inner).push((place.thread(), thread::current().id(), task));
+        into.lock().unwrap_or_else(PoisonError::into_inner).push((place.tid()[0], thread::current().id(), task));
     })?;
     let mut seen = std::mem::take(&mut *seen.lock().unwrap_or_else(PoisonError::into_inner));
     seen.sort_by_key(|&(t, ..)| t);

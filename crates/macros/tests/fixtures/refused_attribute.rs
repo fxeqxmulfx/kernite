@@ -97,7 +97,7 @@ pub fn from_the_root(
 ) -> Result<u64, Box<dyn std::error::Error>> {
     let grid = kernite_cuda::Grid::new(1, 1);
     unsafe {
-        cpu::together(kernite_cpu::Grid::new(1), x)?;
+        cpu::together(kernite_cpu::Grid::new(1, 1), x)?;
         kernels.scale(grid, p, 2.0)?;
         Ok(cpu::step(cpu::STEP) + cpu::tile::<2>(1) + cpu::foreign(1) + cpu::Pair(1, 2).0 + unreadable::same(1))
     }
@@ -110,7 +110,7 @@ pub mod other {
     use crate::unreadable::same;
 
     pub fn by_path(x: *mut u32) -> Result<usize, kernite_cpu::Error> {
-        unsafe { crate::cpu::together(kernite_cpu::Grid::new(1), x)? };
+        unsafe { crate::cpu::together(kernite_cpu::Grid::new(1, 1), x)? };
         Ok(crate::cpu::COUNTS.len()
             + crate::cpu::LISTINGS.len()
             + unsafe { crate::cpu::step(crate::cpu::STEP) } as usize)
@@ -126,7 +126,7 @@ pub mod cpu_globbed {
     use crate::cpu::*;
 
     pub fn all(x: *mut u32) -> Result<u64, kernite_cpu::Error> {
-        unsafe { together(kernite_cpu::Grid::new(1), x)? };
+        unsafe { together(kernite_cpu::Grid::new(1, 1), x)? };
         COUNTS.zero();
         Ok(LISTINGS.len() as u64 + unsafe { step(STEP) + tile::<2>(1) + foreign(1) + Pair(1, 2).0 })
     }

@@ -466,7 +466,7 @@ pub fn sgemm(
     // for each block of `k`; and the CPU has what the kernel needs.
     unsafe {
         kernels::sgemm(
-            kernite_cpu::Grid::new(threads),
+            kernite_cpu::Grid::new(1, threads),
             c.as_mut_ptr(),
             a.as_ptr(),
             b.as_ptr(),

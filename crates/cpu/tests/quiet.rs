@@ -15,6 +15,11 @@ use kernite_cpu::{Grid, cpus, launch, most};
 
 type Result<T = (), E = Box<dyn std::error::Error + Send + Sync>> = std::result::Result<T, E>;
 
+/// A block of a thread on each of `cpus`.
+fn each_of(cpus: &[usize]) -> Grid<'_> {
+    Grid::new(1, cpus.len()).on(cpus)
+}
+
 /// What names the process `strace` runs, and says how many threads its grid has.
 const CHILD: &str = "KERNITE_CPU_CHILD";
 
@@ -45,7 +50,7 @@ fn first_cpus(threads: usize) -> Result<Vec<usize>> {
 fn launches(threads: usize) -> Result {
     let on = first_cpus(threads)?;
     let placed = env::var_os(PLACED).is_some();
-    let grid = || if placed { Grid::on(&on) } else { Grid::new(threads) };
+    let grid = || if placed { each_of(&on) } else { Grid::new(1, threads) };
     launch(grid(), |_| {})?;
     mark(0);
     for _ in 0..1000 {
@@ -241,13 +246,13 @@ fn script(cpus: &[usize], threads: usize) -> Result<Vec<Step>> {
 /// What the process `strace` runs for the test of changes does: a launch not placed, which starts
 /// the threads and asks how many the process runs, then the steps, a mark before each.
 fn changes(threads: usize) -> Result {
-    launch(Grid::new(threads), |_| {})?;
+    launch(Grid::new(1, threads), |_| {})?;
     let script = script(&cpus()?, threads)?;
     for (step, Step { placed, threads, .. }) in script.iter().enumerate() {
         mark(step);
         let grid = match placed {
-            Some(cpus) => Grid::on(cpus),
-            None => Grid::new(*threads),
+            Some(cpus) => each_of(cpus),
+            None => Grid::new(1, *threads),
         };
         launch(grid, |_| {})?;
     }
@@ -301,7 +306,7 @@ fn a_launch_that_changes_the_placement_makes_a_call_for_each_thread_that_moves_a
 fn starts(threads: usize) -> Result {
     let on = first_cpus(threads)?;
     mark(0);
-    launch(Grid::on(&on), |_| {})?;
+    launch(each_of(&on), |_| {})?;
     mark(1);
     Ok(())
 }

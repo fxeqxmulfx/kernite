@@ -34,8 +34,8 @@ fn kept_threads_sleep_until_a_launch_comes_and_end_with_their_caller() -> Result
         let kept = Arc::new(Mutex::new(vec![]));
         for launches in 1..=2 {
             let into = Arc::clone(&kept);
-            launch(Grid::new(threads), move |place| {
-                if launches == 1 && place.thread() > 0 {
+            launch(Grid::new(1, threads), move |place| {
+                if launches == 1 && place.tid()[0] > 0 {
                     into.lock().unwrap_or_else(PoisonError::into_inner).push(me().map_err(|e| e.to_string()));
                 }
             })?;

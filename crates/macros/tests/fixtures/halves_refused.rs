@@ -73,14 +73,14 @@ pub fn on_the_cpu() -> Result<(), kernite_cpu::Error> {
     unsafe {
         halves::plain(1.0);
         halves::tiles::<1>(1.0);
-        halves::together(kernite_cpu::Grid::new(1), 1.0)?;
-        halves::together_tiles::<2>(kernite_cpu::Grid::new(1), 1.0)?;
+        halves::together(kernite_cpu::Grid::new(1, 1), 1.0)?;
+        halves::together_tiles::<2>(kernite_cpu::Grid::new(1, 1), 1.0)?;
         let _: u64 = halves::result(1);
         let _: u64 = halves::tiles_result::<2>(1);
         brains::plain(1.0);
         brains::tiles::<1>(1.0);
-        brains::together(kernite_cpu::Grid::new(1), 1.0)?;
-        brains::together_tiles::<2>(kernite_cpu::Grid::new(1), 1.0)?;
+        brains::together(kernite_cpu::Grid::new(1, 1), 1.0)?;
+        brains::together_tiles::<2>(kernite_cpu::Grid::new(1, 1), 1.0)?;
         let _: u64 = brains::result(1);
         let _: u64 = brains::tiles_result::<2>(1);
     }

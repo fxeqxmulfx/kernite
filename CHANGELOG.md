@@ -10,8 +10,8 @@ release gives it its version.
 - A build with `KERNITE_SANITIZE=address`, linked by clang with `-fsanitize=address`, has each access through a pointer
   of an `unsafe` x86 kernel checked by AddressSanitizer, on a stable toolchain: an access past a heap block or after a
   free is reported with the kernel's name. `kernite_x86::X86` has a field `asan`.
-- GUIDE.md gives what a launch on CPUs costs on a Ryzen 5 5600H, where it gave a Xeon's: 49 ns on one thread and 0.17 to
-  0.35 microseconds on 2 to 12, back to back.
+- GUIDE.md gives what a launch on CPUs costs on a Ryzen 5 5600H, where it gave a Xeon's: 32 ns on one thread and 0.16 to
+  0.37 microseconds on 2 to 12, back to back.
 - kernite-cuda's `write` and `upload` say that they return once the driver has read the host's slice, when the words may
   not be on the GPU yet; `shrink`, a split's move on a stream apart and `Stream::run` name them among the work still
   running, which `cuda.sync()` waits for.

@@ -2,10 +2,9 @@
 //! writes: the threads a cooperative kernel runs on and the CPUs they run on, and the memory of a
 //! module's.
 //!
-//! - [`launch`] runs a kernel on each thread of a [`Grid`], given its [`Place`] there, which
-//!   holds the barrier its `grid.sync()` waits at.
-//! - [`launch_blocks`] runs a kernel once for each of some blocks, on the threads of a [`Grid`]:
-//!   each thread takes the next block when it ends one, and no block waits for another.
+//! - [`launch`] runs a kernel on each thread of each block of a [`Grid`], given its [`Place`] there,
+//!   which holds the barrier its `grid.sync()` waits at. The threads of a block run at once, and no
+//!   block waits for another.
 //! - [`launch_parts`] runs a kernel on each thread of a [`Grid`], given its own part of some slices
 //!   in [`Rows`], which it writes, and [`Items`] are parts that the threads of a launch take.
 //! - [`Global`] is a static of the module's, which its kernels name and the host reads and
@@ -24,7 +23,7 @@
 //! }
 //!
 //! let mut x = vec![0; kernite_cpu::most()?];
-//! unsafe { cpu::fill(kernite_cpu::Grid::new(x.len()), x.as_mut_ptr())? };
+//! unsafe { cpu::fill(kernite_cpu::Grid::new(1, x.len()), x.as_mut_ptr())? };
 //! ```
 //!
 //! A thread that waits at `grid.sync()` spins until the last comes, so each needs a core of
@@ -106,51 +105,61 @@ pub use global::Stub;
 pub use global::{Align, Alignment, Element, Global};
 pub use split::{Items, Rows, Shares, Split, Tiles, launch_parts};
 
+use std::any::Any;
 use std::cell::{Cell, RefCell};
 use std::fmt;
+use std::hint::spin_loop;
 use std::io;
 use std::num::NonZero;
 use std::panic::{self, AssertUnwindSafe};
-use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{
+    AtomicU64, AtomicUsize,
+    Ordering::{AcqRel, Acquire, Relaxed, Release},
+};
 use std::sync::{LazyLock, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
-/// How many threads a kernel runs on, each all of it, at once, where they run: on any CPU the
-/// caller's thread may run on, as the system likes, or on the CPUs the caller gives; and how long
-/// they wait spinning before they sleep, [`SPIN`] unless [`Grid::spin`] says otherwise.
+/// How many blocks a kernel is launched in and how many threads each block has, along x, y and z, as
+/// kernite-cuda's `Grid` has them; and, as a CPU's, which CPUs it runs on, and how long its threads wait
+/// spinning before they sleep, [`SPIN`] unless [`Grid::spin`] says otherwise.
+///
+/// The threads of a block run at once, as a barrier needs, on consecutive threads of the grid: of `n` threads a
+/// block, on threads `n * k` to `n * k + n - 1`. As many blocks run at once as the grid's threads have room for, and
+/// threads past the last whole block wait. A block waits for no other.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Grid<'a> {
-    /// The threads: one at least, and at most [`most`].
-    threads: usize,
-    /// The CPU of each thread, if the caller places them.
+    /// The blocks, along x, y and z.
+    pub blocks: [usize; 3],
+    /// The threads of each block, along x, y and z.
+    pub threads: [usize; 3],
+    /// The CPU of each thread of the grid, if the caller places them.
     cpus: Option<&'a [usize]>,
     /// How long a thread of the grid that waits spins before it sleeps.
     spin: Duration,
 }
 
 impl Grid<'static> {
-    /// A grid of `threads` threads, which the system runs on any CPU the caller's thread may run
-    /// on, and moves from one to another as it likes.
-    pub fn new(threads: usize) -> Grid<'static> {
-        Grid { threads, cpus: None, spin: SPIN }
+    /// `blocks` blocks of `threads` threads, along x, which the system runs on any CPU the caller's thread may run
+    /// on, and moves from one to another as it likes, on as many threads as the grid has use for, [`most`] at most.
+    pub fn new(blocks: usize, threads: usize) -> Grid<'static> {
+        Grid { blocks: [blocks, 1, 1], threads: [threads, 1, 1], cpus: None, spin: SPIN }
     }
 }
 
 impl<'a> Grid<'a> {
-    /// A grid with a thread for each of `cpus`, thread `t` on CPU `cpus[t]` and on no other, in
-    /// every launch. [`cpus`] lists the CPUs to choose from. A CPU the caller's thread may not run
-    /// on is an error, and so is one given to two threads, since a thread that waits at
-    /// `grid.sync()` needs a CPU of its own. Grids launched from threads at once are not checked
-    /// against each other: two that place a thread on one CPU share it.
+    /// The grid on a thread for each of `cpus`, thread `t` on CPU `cpus[t]` and on no other, in every launch.
+    /// [`cpus`] lists the CPUs to choose from. A CPU the caller's thread may not run on is an error, and so is one
+    /// given to two threads, since a thread that waits needs a CPU of its own. Grids launched from threads at once
+    /// are not checked against each other: two that place a thread on one CPU share it.
     ///
     /// The caller's thread is the first. The first launch that places it puts it on `cpus[0]`, and
     /// it stays there, as the grid's other threads stay where they are placed, until a launch from
     /// it places it elsewhere, or places none, which puts it and every thread kept for it back on
     /// the CPUs it could run on. A thread it starts meanwhile starts on that one CPU, as a thread
     /// starts on the CPUs of its creator. [`launch`] says the rest.
-    pub fn on(cpus: &'a [usize]) -> Grid<'a> {
-        Grid { threads: cpus.len(), cpus: Some(cpus), spin: SPIN }
+    pub fn on<'b>(self, cpus: &'b [usize]) -> Grid<'b> {
+        Grid { blocks: self.blocks, threads: self.threads, cpus: Some(cpus), spin: self.spin }
     }
 
     /// The grid with its threads waiting spinning for `spin` before they sleep, not for [`SPIN`]: a
@@ -168,28 +177,56 @@ impl<'a> Grid<'a> {
     }
 }
 
-/// What a thread of a grid is given, in the register after the kernel's parameters: its index,
-/// how many threads there are, and the address of the grid's barrier, a word each, in that
-/// order, as kernite-x86 reads them. The barrier is two words: how many threads have come to it
-/// since all last did, and how many times all have.
+/// Where a thread of a launch is: which block of how many, and which thread of how many in it, along x, y and z,
+/// as a GPU kernel reads `ctaid`, `nctaid`, `tid` and `ntid`.
+///
+/// An x86 kernel is given its address in the register after its parameters, and reads these words as kernite-x86
+/// says, 8 bytes each, in this order: the thread's number in its block and how many threads the block has, which a
+/// cooperative kernel reads as `grid.thread` and `grid.threads`; the address of the barrier its `grid.sync()` waits
+/// at, two words, how many threads have come to it since all last did and how many times all have; then `ctaid`,
+/// `nctaid`, `tid` and `ntid`.
 #[repr(C)]
 #[derive(Debug)]
 pub struct Place {
-    thread: u64,
-    threads: u64,
+    thread: usize,
+    threads: usize,
     barrier: *const Barrier,
+    ctaid: [usize; 3],
+    nctaid: [usize; 3],
+    tid: [usize; 3],
+    ntid: [usize; 3],
 }
 
 impl Place {
-    /// The thread's index in the grid, from 0, as a kernel reads it: `grid.thread`.
-    pub fn thread(&self) -> u64 {
-        self.thread
+    /// The block's place in the grid along x, y and z, from 0.
+    pub fn ctaid(&self) -> [usize; 3] {
+        self.ctaid
     }
 
-    /// How many threads the grid has, as a kernel reads it: `grid.threads`.
-    pub fn threads(&self) -> u64 {
-        self.threads
+    /// How many blocks the grid has along x, y and z.
+    pub fn nctaid(&self) -> [usize; 3] {
+        self.nctaid
     }
+
+    /// The thread's place in its block along x, y and z, from 0.
+    pub fn tid(&self) -> [usize; 3] {
+        self.tid
+    }
+
+    /// How many threads each block has along x, y and z.
+    pub fn ntid(&self) -> [usize; 3] {
+        self.ntid
+    }
+}
+
+/// Where number `i` of a box of `dims` is along x, y and z, x counting fastest.
+#[inline]
+fn along(i: usize, dims: [usize; 3]) -> [usize; 3] {
+    let [x, y, _] = dims;
+    // The CPU divides slowly, and need not along an axis of one.
+    let (rest, x) = if i < x { (0, i) } else { (i / x, i % x) };
+    let (z, y) = if rest < y { (0, rest) } else { (rest / y, rest % y) };
+    [x, y, z]
 }
 
 /// What `grid.sync()` waits at: how many threads have come to it since all last did, and how
@@ -281,20 +318,19 @@ fn checked(on: &[usize], home: &Cpus) -> Result<(), Error> {
 /// launch some microseconds, and more once the machine has been idle.
 pub const SPIN: Duration = Duration::from_micros(200);
 
-/// Runs `kernel` on each thread of `grid`, given its place there, and returns once all have
+/// Runs `kernel` on each thread of each block of `grid`, given its place there, and returns once all have
 /// ended, everything they wrote seen by the caller. So the kernel may borrow what the caller has,
 /// as a thread of [`std::thread::scope`] may, and each thread has the kernel itself, not a copy:
 ///
 /// ```
 /// use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 ///
-/// let (xs, sum) = ([1, 2, 3, 4], AtomicU64::new(0));
-/// kernite_cpu::launch(kernite_cpu::Grid::new(2), |place| {
-///     // Thread 0 has the first half, and thread 1 the other.
-///     let half = xs.chunks(2).nth(place.thread() as usize).unwrap_or_default();
-///     sum.fetch_add(half.iter().sum(), Relaxed);
+/// let (xs, sum) = ([1, 2, 3, 4, 5], AtomicU64::new(0));
+/// // A block for each element.
+/// kernite_cpu::launch(kernite_cpu::Grid::new(xs.len(), 1), |place| {
+///     sum.fetch_add(xs.get(place.ctaid()[0]).copied().unwrap_or_default(), Relaxed);
 /// })?;
-/// assert_eq!(sum.into_inner(), 10);
+/// assert_eq!(sum.into_inner(), 15);
 /// # Ok::<(), kernite_cpu::Error>(())
 /// ```
 ///
@@ -302,23 +338,30 @@ pub const SPIN: Duration = Duration::from_micros(200);
 ///
 /// ```compile_fail,E0277
 /// let count = std::cell::Cell::new(0);
-/// kernite_cpu::launch(kernite_cpu::Grid::new(1), |_| count.set(1))?;
+/// kernite_cpu::launch(kernite_cpu::Grid::new(1, 1), |_| count.set(1))?;
 /// # Ok::<(), kernite_cpu::Error>(())
 /// ```
 ///
-/// The caller's thread is the first; the
-/// others are threads kept from the caller's launches before, and those the grid needs that
-/// none has started are started now, with the stack Rust gives a thread, 2 MB unless
-/// `RUST_MIN_STACK` says otherwise. Each is the same thread of the grid in every launch, and
-/// named by it: `grid thread 3` is the fourth. None runs the kernel until all exist and are
-/// where the grid places them, so that one that cannot start, or move, leaves none waiting for
-/// it at `grid.sync()`: the launch is an error then, as it is for a grid of no threads, or of
-/// more than [`most`], or a placed one that gives a thread a CPU the caller's thread may not run
-/// on, or two threads the same, for which no kernel runs and no thread moves.
+/// The grid has threads of its own, as many as [`Grid::on`] places, or, unplaced, as many as it has use for, [`most`]
+/// at most. The caller's thread is the first; the others are threads kept from the caller's launches before, and those
+/// the grid needs that none has started are started now, with the stack Rust gives a thread, 2 MB unless
+/// `RUST_MIN_STACK` says otherwise. Each is the same thread of the grid in every launch, and named by it:
+/// `grid thread 3` is the fourth. None runs the kernel until all exist and are where the grid places them, so that one
+/// that cannot start, or move, leaves none waiting for it: the launch is an error then, as it is for a block of no
+/// threads, or of more threads than the grid has CPUs, a grid placed on more CPUs than [`most`], or one that gives a
+/// thread a CPU the caller's thread may not run on, or two threads the same, or a grid of more than `usize::MAX / 2`
+/// threads in all its blocks. No kernel runs and no thread moves then. A grid of no blocks runs nothing.
 ///
-/// A grid made by [`Grid::new`] leaves its threads to the system, on the CPUs the caller's thread
+/// A block of `n` threads runs on the grid's threads `n * k` to `n * k + n - 1`, its threads at once. One block, and
+/// each block of several threads of a grid with no more of them than run at once, has its own threads: block `k` those
+/// of that `k`, in every launch. Else the threads take the blocks, each block's together, the next as they end one, as
+/// they do blocks of one thread each, however few, and more blocks than run at once: so a thread that is late holds
+/// back no block it has not taken, which the system may have put aside for another process. The launch then takes
+/// itself back from the threads that have not come when no block is left. No block waits for another.
+///
+/// A grid with no [`Grid::on`] leaves its threads to the system, on the CPUs the caller's thread
 /// could run on, whatever the launches before it did: it puts the caller's thread back there, and
-/// every kept thread a placed launch placed. A grid made by [`Grid::on`] has each thread on its
+/// every kept thread a placed launch placed. A placed grid has each thread on its
 /// CPU, and the caller's thread stays on `cpus[0]` when the launch ends, as the kept threads stay
 /// where they are placed, until a launch from it places it elsewhere, or places none. A thread
 /// the caller starts meanwhile starts on that one CPU, as a thread starts on the CPUs of its
@@ -339,130 +382,269 @@ pub const SPIN: Duration = Duration::from_micros(200);
 /// are where the launch puts them, so that none spins on the caller's CPU, where the caller has to
 /// run to start the next.
 ///
-/// Launches from threads at once run at once, each on threads of its own. A thread of the grid
-/// that panics ends the launch, when all have, with that panic in the caller, the first thread's
-/// if more than one panic; the threads are kept as they are.
+/// Launches from threads at once run at once, each on threads of its own. A thread that panics ends the launch, once
+/// every block taken has ended, as a panic in the caller with the payload it was given; no block is taken after it, and
+/// the threads are kept as they are. Where more than one panics and each has a block of its own, it is the panic of the
+/// first thread of those; where the blocks are taken, of the first to panic.
 pub fn launch(grid: Grid<'_>, kernel: impl Fn(&Place) + Sync) -> Result<(), Error> {
-    on_team(grid, &kernel, None)
+    let (nctaid, ntid) = (grid.blocks, grid.threads);
+    // A grid along x alone, as most are, holds nothing but the kernel for its threads: what else is in a place along
+    // x comes to each thread with its part. Any other holds its shape as well.
+    if nctaid[1..] == [1, 1] && ntid[1..] == [1, 1] {
+        on_grid(&grid, [nctaid[0], ntid[0]], move |block, blocks, t, threads, barrier: &Barrier| {
+            let (ctaid, nctaid, tid, ntid) = ([block, 0, 0], [blocks, 1, 1], [t, 0, 0], [threads, 1, 1]);
+            kernel(&Place { thread: t, threads, barrier, ctaid, nctaid, tid, ntid });
+        })
+    } else {
+        launch_shaped(grid, kernel)
+    }
 }
 
-/// Runs `kernel` once for each block from 0 to `blocks`, on the threads of `grid`, and returns
-/// once the last block has ended, everything they wrote seen by the caller. Each thread, the
-/// caller's the first, takes the next block when it ends one, so a thread that is late holds
-/// nothing back: the system may have put it aside for another process, and the others take its
-/// blocks. A launch of one block or of none wakes no thread, and one of `n` wakes `n - 1` at most.
-/// The launch takes itself back from the threads that have not come when no block is left: they
-/// have nothing of it, and the caller drops the kernel.
+/// [`launch`] of a grid along more axes than x: out of line, so that one along x, as most are, makes no frame for it.
+#[inline(never)]
+fn launch_shaped(grid: Grid<'_>, kernel: impl Fn(&Place) + Sync) -> Result<(), Error> {
+    let (nctaid, ntid) = (grid.blocks, grid.threads);
+    // A count past a `usize`'s is its most, which is past every limit, and one of a 0 along any axis is 0.
+    let counts = [nctaid, ntid].map(|dims| dims.into_iter().fold(1, usize::saturating_mul));
+    on_grid(&grid, counts, move |block, _, t, threads, barrier: &Barrier| {
+        let (ctaid, tid) = (along(block, nctaid), along(t, ntid));
+        kernel(&Place { thread: t, threads, barrier, ctaid, nctaid, tid, ntid });
+    })
+}
+
+/// Runs `thread` for each thread of each block of a launch of `grid`, which has `blocks` blocks of `threads` threads.
+/// `thread` is given the block's number, how many blocks there are, the thread's number in its block, how many threads
+/// the block has and what they meet at.
 ///
-/// The kernel may borrow what the caller has, as a kernel of [`launch`] may:
-///
-/// ```
-/// use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
-///
-/// let (xs, sum) = ([1, 2, 3, 4, 5], AtomicU64::new(0));
-/// kernite_cpu::launch_blocks(kernite_cpu::Grid::new(1), 5, |block| {
-///     sum.fetch_add(xs.get(block as usize).copied().unwrap_or_default(), Relaxed);
-/// })?;
-/// assert_eq!(sum.into_inner(), 15);
-/// # Ok::<(), kernite_cpu::Error>(())
-/// ```
-///
-/// No block waits for another: the kernel is given the index of its block, and no [`Place`], whose
-/// barrier a `grid.sync()` waits at, and a block that waits for one taken later waits for ever, if
-/// every thread is in one. A closure that takes the index runs, and one that takes a place does not
-/// compile, as these two show, which differ in that alone:
-///
-/// ```
-/// kernite_cpu::launch_blocks(kernite_cpu::Grid::new(1), 4, |block: u64| _ = block)?;
-/// # Ok::<(), kernite_cpu::Error>(())
-/// ```
-///
-/// ```compile_fail,E0631
-/// kernite_cpu::launch_blocks(kernite_cpu::Grid::new(1), 4, |block: &kernite_cpu::Place| _ = block)?;
-/// # Ok::<(), kernite_cpu::Error>(())
-/// ```
-///
-/// A block that panics ends the launch, once every block taken has ended, as a panic in the caller
-/// with the payload it was given, the first if more than one panicked; no block is taken after it.
-/// The threads run the next launch as before.
-///
-/// The grid is as [`launch`] says: the same errors, in the same words, and no block runs when
-/// there is one. The kept threads, their CPUs and their spin are as [`launch`] leaves them, and a
-/// launch of blocks and a launch of threads each can follow the other on the same kept threads. A
-/// thread that the launch wakes and takes itself back from waits for the next launch anew, spinning
-/// as after the last it ran. A launch has `u64::MAX / 2` blocks at most, and says so if it has more.
-pub fn launch_blocks(grid: Grid<'_>, blocks: u64, kernel: impl Fn(u64) + Sync) -> Result<(), Error> {
-    if blocks > MOST_BLOCKS {
-        let message = format!("a launch has {MOST_BLOCKS} blocks at most, and this has {blocks}");
-        return Err(Error { message });
+/// This is generic over the kernel, and is compiled with it. What the kernel has no part in is in [`on_team`] and what
+/// it calls, which are not: they are compiled in this crate, in one another.
+fn on_grid(
+    grid: &Grid<'_>,
+    [blocks, threads]: [usize; 2],
+    thread: impl Fn(usize, usize, usize, usize, &Barrier) + Sync,
+) -> Result<(), Error> {
+    // Each part holds `thread` itself, not by reference: a thread that comes reads it where the part is.
+    if blocks == 1 {
+        // The number of the block and how many there are, known here.
+        let part = move |t: usize, threads: usize, barrier: &Barrier| thread(0, 1, t, threads, barrier);
+        let barrier = Barrier::default();
+        return on_team(grid, 1, post::Launch { part: &part, threads, barrier: &barrier, spin: grid.spin }, false);
     }
-    // The next block to take, which each try counts, and a thread that finds none tries no more:
-    // it is `blocks` or more when no block is left. And the first panic of a block.
-    let (next, panicked) = (AtomicU64::new(0), Mutex::new(None));
-    let take = |_: &Place| {
-        loop {
-            let block = next.fetch_add(1, Relaxed);
-            if block >= blocks {
-                return;
-            }
-            if let Err(payload) = panic::catch_unwind(AssertUnwindSafe(|| kernel(block))) {
-                panicked.lock().unwrap_or_else(PoisonError::into_inner).get_or_insert(payload);
-                next.fetch_max(blocks, Relaxed);
-            }
-        }
+    of_blocks(grid, [blocks, threads], thread)
+}
+
+/// [`on_grid`] of several blocks, or of none: out of line, so that a launch of one block, as most are, makes no frame
+/// for them.
+#[inline(never)]
+fn of_blocks(
+    grid: &Grid<'_>,
+    [blocks, threads]: [usize; 2],
+    thread: impl Fn(usize, usize, usize, usize, &Barrier) + Sync,
+) -> Result<(), Error> {
+    let barrier = Barrier::default();
+    let run = |part: &(dyn Fn(usize, usize, &Barrier) + Sync), open| {
+        on_team(grid, blocks, post::Launch { part, threads, barrier: &barrier, spin: grid.spin }, open)
     };
-    // The caller takes a block too.
-    let others = usize::try_from(blocks.saturating_sub(1)).unwrap_or(usize::MAX);
-    on_team(grid, &take, Some(others))?;
+    // How many blocks of several threads run at once, which the parts below are chosen by.
+    let at_once = if threads > 1 { at_once(grid, blocks, threads)? } else { 0 };
+    if blocks == at_once && threads > 1 && blocks != 0 {
+        // Each block has threads of its own, which take none from a count, and the same each launch.
+        let part = move |t: usize, threads: usize, barrier: &Barrier| {
+            thread(t / threads, blocks, t % threads, threads, barrier);
+        };
+        return run(&part, false);
+    }
+    let panicked = Mutex::new(None);
+    // Each part takes it by value, and so a thread that comes reads it where the part is.
+    let taken = Taken { next: AtomicUsize::new(0), blocks, panicked: &panicked };
+    if threads <= 1 {
+        let part = move |_: usize, _: usize, barrier: &Barrier| {
+            let mut block = taken.take();
+            let blocks = taken.blocks;
+            while block < blocks {
+                taken.run(|| thread(block, blocks, 0, 1, barrier));
+                block = taken.take();
+            }
+        };
+        run(&part, true)?;
+    } else {
+        // Each block of threads has a round to meet at. They are kept for the caller's next launch, so that it
+        // allocates none.
+        let mut rounds = ROUNDS.take();
+        rounds.clear();
+        rounds.resize_with(at_once, Round::default);
+        let ran = {
+            let rounds = rounds.as_slice();
+            let part = move |t: usize, threads: usize, barrier: &Barrier| {
+                // A launch of no block has no round, and its caller waits for none.
+                let Some(round) = rounds.get(t / threads) else { return };
+                let blocks = taken.blocks;
+                for number in 0.. {
+                    let Some(block) = round.meet(number, threads, &taken, blocks) else { return };
+                    taken.run(|| thread(block, blocks, t % threads, threads, barrier));
+                }
+            };
+            run(&part, true)
+        };
+        ROUNDS.replace(rounds);
+        ran?;
+    }
     match panicked.into_inner().unwrap_or_else(PoisonError::into_inner) {
-        None => Ok(()),
         Some(payload) => panic::resume_unwind(payload),
+        None => Ok(()),
     }
 }
 
-/// How many blocks a launch has at most: half of what a count holds, so that the count of the tries to
-/// take a block has room for the last try of each thread, which finds none.
-const MOST_BLOCKS: u64 = u64::MAX / 2;
-
-/// Puts the grid's threads where it says, starts those it needs that none has, and runs `kernel` on
-/// each, given its place, the caller's the first. A thread of the grid that is gone, which no panic
-/// of a kernel's makes it, is an error, and a team that has one is no more: the next launch starts
-/// another. If `others` says a number, the launch is left for so many of the kept threads at most,
-/// and it takes itself back from those that have not come when the caller's has run the kernel.
-fn on_team(grid: Grid<'_>, kernel: &(dyn Fn(&Place) + Sync), others: Option<usize>) -> Result<(), Error> {
+/// How many of the `blocks` blocks of `threads` threads of a launch of `grid` run at once; or why it does not run.
+#[inline]
+fn at_once(grid: &Grid<'_>, blocks: usize, threads: usize) -> Result<usize, Error> {
     let most = most()?;
-    let threads = grid.threads;
+    let said = |message| Err(Error { message });
+    if let Some(on) = grid.cpus
+        && on.len() > most
+    {
+        return said(format!(
+            "the grid is placed on {} CPUs, and the process runs {most} threads at once: the CPUs the caller's thread \
+             may run on, or fewer where a cgroup limits the process to fewer",
+            on.len()
+        ));
+    }
+    let room = grid.cpus.map_or(most, <[usize]>::len);
     if threads == 0 {
-        return Err(Error { message: "a grid has one thread at least, and this has none".into() });
+        return said("each block has one thread at least, and this grid's have none".into());
     }
-    if threads > most {
-        let message = format!(
-            "the grid has {threads} threads, and the process runs {most} at once: the CPUs the caller's thread may run \
-             on, or fewer where a cgroup limits the process to fewer"
-        );
-        return Err(Error { message });
+    if threads > room {
+        // Said in a `u128`, which holds more than a `usize`'s most.
+        let each = grid.threads.into_iter().fold(1u128, |each, n| each.saturating_mul(n as u128));
+        return said(match grid.cpus {
+            Some(_) => format!("each block has {each} threads, and the grid is placed on {room} CPUs"),
+            None => format!(
+                "each block has {each} threads, and the process runs {most} at once: the CPUs the caller's thread may \
+                 run on, or fewer where a cgroup limits the process to fewer"
+            ),
+        });
     }
+    // One block, as most launches are: its threads are as many as there is room for, or fewer, and so in any count.
+    if blocks == 1 {
+        return Ok(1);
+    }
+    let all = blocks.saturating_mul(threads);
+    if all > MOST {
+        return said(format!(
+            "a launch has {MOST} threads at most in all its blocks, and this has {:?} blocks of {:?}",
+            grid.blocks, grid.threads
+        ));
+    }
+    // All the blocks, as most grids' do, or as many as there is room for: a division, only where they do not fit.
+    Ok(if all <= room { blocks } else { room / threads })
+}
+
+/// Checks a launch of `blocks` blocks of `grid`, puts the grid's threads where it says, starts those it needs that
+/// none has, and runs the part of `launch` on the caller's thread and on those of the kept ones the blocks at once
+/// need, each given its number, the caller's 0. A thread that panicked ends it with its panic, the first such thread's.
+/// If `open`, the launch takes itself back from the kept threads that have not come when the caller's has run its part.
+fn on_team(grid: &Grid<'_>, blocks: usize, launch: post::Launch<'_>, open: bool) -> Result<(), Error> {
+    // The caller's thread is one of them.
+    let others = (at_once(grid, blocks, launch.threads)? * launch.threads).saturating_sub(1);
+    // The thread-locals are replaced, not set: `set` also asks whether there is a value yet, at some tens of
+    // instructions each. A launch from `part` finds none kept, as the kept ones are with this launch.
     let id = LAUNCHES.get() + 1;
-    LAUNCHES.set(id);
-    let mut team = KEPT.take();
+    LAUNCHES.replace(id);
+    let mut team = KEPT.take().unwrap_or_default();
     let ready = CALLER.with_borrow_mut(|caller| match grid.cpus {
         Some(on) => put_on(&mut team, caller, on, id),
-        None => put_anywhere(&mut team, caller, threads - 1),
+        None => put_anywhere(&mut team, caller, others),
     });
-    let barrier = Barrier::default();
-    let launch = post::Launch { kernel, threads: threads as u64, barrier: &barrier, spin: grid.spin };
     let ran = ready.and_then(|()| {
-        if team.iter().take(threads - 1).any(|worker| worker.thread.is_finished()) {
+        if team.iter().take(others).any(|worker| worker.thread.is_finished()) {
             team.clear();
             return Err(Error { message: "a thread of the grid ended before its launch did".into() });
         }
-        let most = others.unwrap_or(threads).min(threads - 1);
-        Ok(post::run(team.get_mut(..most).unwrap_or_default(), id, launch, others.is_some()))
+        let workers = team.get_mut(..others).unwrap_or_default();
+        Ok(post::run(workers, id, launch, open))
     });
-    KEPT.set(team);
+    drop(KEPT.replace(Some(team)));
     match ran? {
         Ok(()) => Ok(()),
         Err(payload) => panic::resume_unwind(payload),
+    }
+}
+
+/// How many threads a launch has at most in all its blocks: half of what a count holds, so that a part of each has a
+/// number, and the count of the tries to take a block has room for the last try of each thread, which finds none.
+const MOST: usize = usize::MAX / 2;
+
+/// The blocks of a launch that its threads take. It has a cache line to itself, which each take writes: a thread that
+/// comes reads what it needs with the count, and a take makes no thread read again what else the part or the caller
+/// holds. A thread reads `blocks` once and keeps it, as a read after another's take would fetch the line again. One
+/// that takes its blocks alone reads it after its first take, which has fetched the line.
+#[repr(align(64))]
+struct Taken<'l> {
+    /// The next block to take, which each try counts, and a thread that finds none tries no more: it is `blocks` or
+    /// more when no block is left.
+    next: AtomicUsize,
+    blocks: usize,
+    /// The first panic of a block.
+    panicked: &'l Mutex<Option<Box<dyn Any + Send>>>,
+}
+
+impl Taken<'_> {
+    /// Takes the next block, which no other thread has: gives its number, `blocks` or more where none is left.
+    #[inline]
+    fn take(&self) -> usize {
+        // `Acquire`, so that what is read of the line after it is not read before it.
+        self.next.fetch_add(1, Acquire)
+    }
+
+    /// Runs a thread of a block, and takes no block after it if it panics.
+    #[inline]
+    fn run(&self, thread: impl FnOnce()) {
+        if let Err(payload) = panic::catch_unwind(AssertUnwindSafe(thread)) {
+            self.panicked.lock().unwrap_or_else(PoisonError::into_inner).get_or_insert(payload);
+            self.next.fetch_max(self.blocks, Relaxed);
+        }
+    }
+}
+
+/// Where the threads of a block meet to take the next together: all of them or none, so that no block is taken that a
+/// thread does not come to run.
+#[repr(align(64))]
+#[derive(Default)]
+struct Round {
+    /// The number of the round that is, in the high half, and how many threads have come to it, in the low.
+    state: AtomicU64,
+    /// The block that the round before took.
+    block: AtomicUsize,
+}
+
+impl Round {
+    /// Waits until `threads` threads have come to round `number`, and gives each the block that the last to come took
+    /// for them; none if no block is left. A thread that waits for others when no block is left goes, as they have
+    /// nothing to run.
+    fn meet(&self, number: u32, threads: usize, taken: &Taken, blocks: usize) -> Option<usize> {
+        let round = |state: u64| (state >> 32) as u32;
+        let come = |state: u64| state as u32 as usize;
+        let state = self.state.fetch_add(1, AcqRel) + 1;
+        if come(state) == threads {
+            let block = taken.take();
+            self.block.store(block, Relaxed);
+            self.state.store(u64::from(number.wrapping_add(1)) << 32, Release);
+            return Some(block).filter(|&block| block < blocks);
+        }
+        loop {
+            let state = self.state.load(Acquire);
+            if round(state) != number {
+                return Some(self.block.load(Relaxed)).filter(|&block| block < blocks);
+            }
+            // One that has come goes only while not all have, so that none that is counted is gone.
+            if come(state) < threads
+                && taken.next.load(Relaxed) >= blocks
+                && self.state.compare_exchange(state, state - 1, Relaxed, Relaxed).is_ok()
+            {
+                return None;
+            }
+            spin_loop();
+        }
     }
 }
 
@@ -579,7 +761,7 @@ fn move_caller(cpu: usize) -> Result<(), Error> {
 fn start(team: &mut Vec<Worker>, workers: usize, on: Option<&[usize]>) -> Result<(), Error> {
     while team.len() < workers {
         let t = team.len() + 1;
-        let started = Worker::start(t as u64, on.and_then(|on| on.first().copied()));
+        let started = Worker::start(t, on.and_then(|on| on.first().copied()));
         let mut worker = started.map_err(|e| Error { message: format!("a thread of the grid did not start: {e}") })?;
         if let Some(&cpu) = on.and_then(|on| on.get(t)) {
             worker.go_to(cpu)?;
@@ -610,7 +792,7 @@ impl Worker {
     /// Starts the thread that serves as thread `t` of each launch it is given, as [`serve`] says, until the `Worker` is
     /// dropped. It is named by its place, `grid thread 3`, as a profiler or a debugger lists it. It starts on the CPUs
     /// of the caller's thread, which are the one CPU `at`, or any it may run on if there is none.
-    fn start(t: u64, at: Option<usize>) -> io::Result<Worker> {
+    fn start(t: usize, at: Option<usize>) -> io::Result<Worker> {
         let (post, kept) = post::post();
         let name = format!("grid thread {t}");
         let thread = thread::Builder::new().name(name).spawn(move || serve(t, kept))?;
@@ -642,17 +824,21 @@ impl Worker {
 
 thread_local! {
     /// The threads this thread's launches have started, which its next launches run on, the one
-    /// at index `i` as thread `i + 1` of each grid. They end with this thread.
-    static KEPT: RefCell<Vec<Worker>> = const { RefCell::new(Vec::new()) };
+    /// at index `i` as thread `i + 1` of each grid. They end with this thread. None while a launch has them: so what it
+    /// puts back replaces nothing to drop, at the cost of a tag's check, but those of a launch from its own part.
+    static KEPT: Cell<Option<Vec<Worker>>> = const { Cell::new(None) };
     /// Where a placed launch from this thread has put it, if no launch has let it go since.
     static CALLER: RefCell<Option<Placed>> = const { RefCell::new(None) };
     /// How many launches this thread has made, a launch of blocks as one of threads: the number of the last, which
     /// each launch has.
     static LAUNCHES: Cell<u64> = const { Cell::new(0) };
+    /// Where the blocks of this thread's launches meet to be taken, kept so that a launch allocates none that one
+    /// before it did.
+    static ROUNDS: Cell<Vec<Round>> = const { Cell::new(Vec::new()) };
 }
 
 /// What a kept thread does as thread `t`, until its `Worker` is dropped: runs its part of each launch left at its post.
-fn serve(t: u64, mut post: post::Kept) {
+fn serve(t: usize, mut post: post::Kept) {
     while post.wait() {
         post.run(t);
     }
@@ -677,7 +863,7 @@ mod tests {
     use std::thread;
     use std::time::Duration;
 
-    use super::{Barrier, Cpus, Grid, Place, Worker, checked, cpus, launch, launch_blocks, most, post, put_on, rest};
+    use super::{Barrier, Cpus, Grid, Place, Worker, checked, cpus, launch, most, post, put_on, rest};
     use crate::waits::{HANG, Result, asleep, me, until};
 
     #[test]
@@ -685,12 +871,12 @@ mod tests {
         for threads in 1..=most()?.min(4) {
             let seen = Arc::new(Mutex::new(vec![]));
             let into = Arc::clone(&seen);
-            launch(Grid::new(threads), move |place| {
-                into.lock().unwrap_or_else(PoisonError::into_inner).push((place.thread(), place.threads()))
+            launch(Grid::new(1, threads), move |place| {
+                into.lock().unwrap_or_else(PoisonError::into_inner).push((place.tid()[0], place.ntid()[0]))
             })?;
             let mut seen = seen.lock().unwrap_or_else(PoisonError::into_inner).clone();
             seen.sort();
-            let want: Vec<(u64, u64)> = (0..threads as u64).map(|t| (t, threads as u64)).collect();
+            let want: Vec<(usize, usize)> = (0..threads).map(|t| (t, threads)).collect();
             assert_eq!(seen, want);
         }
         Ok(())
@@ -705,14 +891,14 @@ mod tests {
         for _ in 0..3 {
             let named = Arc::new(Mutex::new(vec![]));
             let into = Arc::clone(&named);
-            launch(Grid::new(threads), move |place| {
+            launch(Grid::new(1, threads), move |place| {
                 into.lock()
                     .unwrap_or_else(PoisonError::into_inner)
-                    .push((place.thread(), thread::current().name().map(String::from)));
+                    .push((place.tid()[0], thread::current().name().map(String::from)));
             })?;
             let mut named = named.lock().unwrap_or_else(PoisonError::into_inner).clone();
             named.sort();
-            let want: Vec<(u64, Option<String>)> = (0..threads as u64)
+            let want: Vec<(usize, Option<String>)> = (0..threads)
                 .map(|t| (t, if t == 0 { caller.clone() } else { Some(format!("grid thread {t}")) }))
                 .collect();
             assert_eq!(named, want);
@@ -728,40 +914,21 @@ mod tests {
         let threads = most()?.min(4);
         let ran = Arc::new(Mutex::new(vec![]));
         let into = Arc::clone(&ran);
-        launch(Grid::new(threads), move |place| {
-            let waited = match place.thread() {
+        launch(Grid::new(1, threads), move |place| {
+            let waited = match place.tid()[0] {
                 0 => Ok(()),
                 _ => until("the caller asleep", || asleep(&task)).map_err(|e| e.to_string()),
             };
             into.lock().unwrap_or_else(PoisonError::into_inner).push((
-                place.thread(),
+                place.tid()[0],
                 thread::current().id() == caller,
                 waited,
             ));
         })?;
         let mut ran = ran.lock().unwrap_or_else(PoisonError::into_inner).clone();
         ran.sort();
-        let want: Vec<(u64, bool, Result<(), String>)> = (0..threads as u64).map(|t| (t, t == 0, Ok(()))).collect();
+        let want: Vec<(usize, bool, Result<(), String>)> = (0..threads).map(|t| (t, t == 0, Ok(()))).collect();
         assert_eq!(ran, want);
-        Ok(())
-    }
-
-    #[test]
-    fn a_grid_has_one_thread_to_as_many_as_the_process_runs_at_once() -> Result {
-        let most = most()?;
-        let never = |_: &Place| {};
-        assert_eq!(
-            launch(Grid::new(0), never).err().ok_or("launch gave Ok")?.message,
-            "a grid has one thread at least, and this has none"
-        );
-        assert_eq!(
-            launch(Grid::new(most + 1), never).err().ok_or("launch gave Ok")?.message,
-            format!(
-                "the grid has {} threads, and the process runs {most} at once: the CPUs the caller's thread may run \
-                 on, or fewer where a cgroup limits the process to fewer",
-                most + 1
-            )
-        );
         Ok(())
     }
 
@@ -776,7 +943,7 @@ mod tests {
         let callers: Vec<_> = Vec::from_fn(2, |_| {
             let (meet, ids) = (Arc::clone(&meet), Arc::clone(&ids));
             thread::spawn(move || -> Result {
-                launch(Grid::new(threads), move |_| {
+                launch(Grid::new(1, threads), move |_| {
                     meet.wait();
                     ids.lock().unwrap_or_else(PoisonError::into_inner).push(thread::current().id());
                 })?;
@@ -797,11 +964,11 @@ mod tests {
     #[test]
     fn a_panic_in_a_thread_of_the_grid_ends_the_launch_in_the_caller() -> Result {
         let threads = most()?.min(3);
-        let last = threads as u64 - 1;
+        let last = threads - 1;
         // `resume_unwind` panics without the message a hook would print.
         let launched = panic::catch_unwind(|| {
-            launch(Grid::new(threads), move |place| {
-                if place.thread() == last {
+            launch(Grid::new(1, threads), move |place| {
+                if place.tid()[0] == last {
                     panic::resume_unwind(Box::new("the last thread panics"));
                 }
             })
@@ -810,12 +977,12 @@ mod tests {
         assert_eq!(payload.downcast_ref::<&str>(), Some(&"the last thread panics"));
         let ran = Arc::new(Mutex::new(vec![]));
         let into = Arc::clone(&ran);
-        launch(Grid::new(threads), move |place| {
-            into.lock().unwrap_or_else(PoisonError::into_inner).push(place.thread())
+        launch(Grid::new(1, threads), move |place| {
+            into.lock().unwrap_or_else(PoisonError::into_inner).push(place.tid()[0])
         })?;
         let mut ran = ran.lock().unwrap_or_else(PoisonError::into_inner).clone();
         ran.sort();
-        assert_eq!(ran, (0..threads as u64).collect::<Vec<_>>());
+        assert_eq!(ran, (0..threads).collect::<Vec<_>>());
         Ok(())
     }
 
@@ -829,7 +996,7 @@ mod tests {
         }
         let second = AtomicBool::new(false);
         let launched = panic::catch_unwind(panic::AssertUnwindSafe(|| {
-            launch(Grid::new(3), |place| match place.thread() {
+            launch(Grid::new(1, 3), |place| match place.tid()[0] {
                 0 => {}
                 1 => {
                     let waited = until("thread 2 about to panic", || Ok(second.load(Acquire)));
@@ -855,9 +1022,9 @@ mod tests {
             let mut seen: Vec<AtomicU64> = (0..threads).map(|_| AtomicU64::new(0)).collect();
             for round in 1..=100 {
                 let ten = String::from("ten bytes.");
-                launch(Grid::new(threads), |place| {
-                    if let Some(seen) = seen.get(place.thread() as usize) {
-                        seen.store(round * ten.len() as u64 + place.thread(), Relaxed);
+                launch(Grid::new(1, threads), |place| {
+                    if let Some(seen) = seen.get(place.tid()[0]) {
+                        seen.store(round * ten.len() as u64 + place.tid()[0] as u64, Relaxed);
                     }
                 })?;
                 drop(ten);
@@ -878,8 +1045,8 @@ mod tests {
         }
         let (caller, waited) = (me()?, Mutex::new(None));
         let launched = panic::catch_unwind(panic::AssertUnwindSafe(|| {
-            launch(Grid::new(2), |place| {
-                if place.thread() == 0 {
+            launch(Grid::new(1, 2), |place| {
+                if place.tid()[0] == 0 {
                     panic::resume_unwind(Box::new("the caller panics"));
                 }
                 let slept = until("the caller asleep", || asleep(&caller));
@@ -900,7 +1067,7 @@ mod tests {
         within("a launch waited for a thread that slept", move || {
             let ran = AtomicU64::new(0);
             for _ in 0..10_000 {
-                launch(Grid::new(threads).spin(Duration::ZERO), |_| _ = ran.fetch_add(1, Relaxed))?;
+                launch(Grid::new(1, threads).spin(Duration::ZERO), |_| _ = ran.fetch_add(1, Relaxed))?;
             }
             assert_eq!(ran.into_inner(), 10_000 * threads as u64);
             Ok(())
@@ -997,15 +1164,16 @@ mod tests {
         let worker = Worker::start(70, None)?;
         let name = "grid thread 70";
         until(&format!("{name} asleep"), || task_named(name).as_deref().map_or(Ok(false), asleep))?;
-        super::KEPT.set(vec![worker]);
+        super::KEPT.set(Some(vec![worker]));
         let (ran, places) = (AtomicU64::new(0), Mutex::new(vec![]));
-        launch(Grid::new(2), |place| {
+        launch(Grid::new(1, 2), |_| {
             ran.fetch_add(1, Relaxed);
-            places.lock().unwrap_or_else(PoisonError::into_inner).push(place.thread());
+            let named = thread::current().name() == Some(name);
+            places.lock().unwrap_or_else(PoisonError::into_inner).push(named);
         })?;
         let mut places = places.into_inner().unwrap_or_else(PoisonError::into_inner);
         places.sort();
-        assert_eq!((ran.into_inner(), places), (2, vec![0, 70]));
+        assert_eq!((ran.into_inner(), places), (2, vec![false, true]));
         Ok(())
     }
 
@@ -1035,9 +1203,9 @@ mod tests {
         let (team, held) = fakes(1);
         drop(held);
         until("a thread gone", || Ok(team.iter().all(|worker| worker.thread.is_finished())))?;
-        super::KEPT.set(team);
+        super::KEPT.set(Some(team));
         let ran = AtomicU64::new(0);
-        super::launch(Grid::new(1), |_| ())?;
+        super::launch(Grid::new(1, 1), |_| ())?;
         let refused = launch(&ran).err().ok_or("launch gave Ok")?;
         assert_eq!(refused.message, "a thread of the grid ended before its launch did");
         assert_eq!(ran.load(Relaxed), 0);
@@ -1048,12 +1216,12 @@ mod tests {
 
     #[test]
     fn a_thread_that_is_gone_ends_the_launch_in_an_error_and_the_next_launch_starts_afresh() -> Result {
-        gone(|ran| launch(Grid::new(2), |_| _ = ran.fetch_add(1, Relaxed)))
+        gone(|ran| launch(Grid::new(1, 2), |_| _ = ran.fetch_add(1, Relaxed)))
     }
 
     #[test]
     fn a_thread_that_is_gone_ends_a_launch_of_blocks_in_an_error_and_the_next_launch_starts_afresh() -> Result {
-        gone(|ran| launch_blocks(Grid::new(2), 2, |_| _ = ran.fetch_add(1, Relaxed)))
+        gone(|ran| launch(Grid::new(2, 1), |_| _ = ran.fetch_add(1, Relaxed)))
     }
 
     /// Runs `test` on a thread of its own, where it makes the kept threads it needs by hand, and says `waited` if it
@@ -1065,47 +1233,54 @@ mod tests {
         heard.recv_timeout(HANG).map_err(|_| format!("{waited}: not in {HANG:?}, a hang"))?
     }
 
-    /// A kept thread that never comes holds a launch of blocks back by nothing: the caller runs each block, once, and
-    /// takes back what it left for the thread, which finds nothing after.
+    /// A kept thread that never comes holds a launch of blocks of one thread back by nothing, however few the blocks:
+    /// the caller runs each block, once, the thread's too where the blocks are as many as the grid's threads, and takes
+    /// back what it left for the thread, which finds nothing after.
     #[test]
     fn a_thread_that_never_comes_holds_a_launch_of_blocks_back_by_nothing() -> Result {
         if most()? < 2 {
             eprintln!("the process runs one thread at once: skipped");
             return Ok(());
         }
-        let (mut seen, caller, left) = within("a launch of blocks waited for a thread that never comes", || {
-            let (team, held) = fakes(1);
-            super::KEPT.set(team);
-            let seen = Mutex::new(vec![]);
-            let was_left = AtomicBool::new(false);
-            launch_blocks(Grid::new(2), 100, |block| {
-                was_left.fetch_or(held.iter().all(|(kept, _)| kept.has_one()), Relaxed);
-                seen.lock().unwrap_or_else(PoisonError::into_inner).push((block, thread::current().id()));
-            })?;
-            let is_left = held.into_iter().any(|(mut kept, _)| kept.has_one() || kept.run(1).is_some());
-            let seen = seen.into_inner().unwrap_or_else(PoisonError::into_inner);
-            Ok((seen, thread::current().id(), (was_left.into_inner(), is_left)))
-        })?;
-        seen.sort_by_key(|&(block, _)| block);
-        assert_eq!(seen.iter().map(|&(block, _)| block).collect::<Vec<_>>(), (0..100).collect::<Vec<_>>());
-        assert!(seen.iter().all(|&(_, runner)| runner == caller), "a block ran on a thread that never came");
-        assert_eq!(left, (true, false), "whether the launch was left for the thread while it ran, and after");
+        for blocks in [2, 100] {
+            let on = cpus()?;
+            let (mut seen, caller, left) =
+                within("a launch of blocks waited for a thread that never comes", move || {
+                    let (team, held) = fakes(1);
+                    super::KEPT.set(Some(team));
+                    let seen = Mutex::new(vec![]);
+                    let was_left = AtomicBool::new(false);
+                    launch(Grid::new(blocks, 1).on(&on[..2]), |place| {
+                        let block = place.ctaid()[0];
+                        was_left.fetch_or(held.iter().all(|(kept, _)| kept.has_one()), Relaxed);
+                        seen.lock().unwrap_or_else(PoisonError::into_inner).push((block, thread::current().id()));
+                    })?;
+                    let is_left = held.into_iter().any(|(mut kept, _)| kept.has_one() || kept.run(1).is_some());
+                    let seen = seen.into_inner().unwrap_or_else(PoisonError::into_inner);
+                    Ok((seen, thread::current().id(), (was_left.into_inner(), is_left)))
+                })?;
+            seen.sort_by_key(|&(block, _)| block);
+            assert_eq!(seen.iter().map(|&(block, _)| block).collect::<Vec<_>>(), (0..blocks).collect::<Vec<_>>());
+            assert!(seen.iter().all(|&(_, runner)| runner == caller), "a block ran on a thread that never came");
+            assert_eq!(left, (true, false), "whether the launch was left for the thread while it ran, and after");
+        }
         Ok(())
     }
 
-    /// A launch of blocks is left for a thread for each block but the caller's, and for no more: none for 0 blocks or
-    /// 1, one for 2, two for 3, and two for any count above, of the three threads the grid has besides the caller's.
+    /// A launch of more blocks than run at once is left for the threads of those that do but the caller's, and a launch
+    /// of one block or of none for no thread: of the three threads the grid has besides the caller's.
     #[test]
-    fn a_launch_of_blocks_wakes_a_thread_for_each_block_but_the_callers_at_most() -> Result {
-        if most()? < 3 {
+    fn a_launch_of_blocks_wakes_no_thread_that_has_no_block_to_run() -> Result {
+        let on = cpus()?;
+        if most()? < 3 || on.len() < 3 {
             eprintln!("the process runs fewer than 3 threads at once: skipped");
             return Ok(());
         }
-        for (blocks, woken) in [(0, 0), (1, 0), (2, 1), (3, 2), (4, 2), (100, 2)] {
+        for (blocks, woken) in [(0, 0), (1, 0), (4, 2), (100, 2)] {
             let (team, held) = fakes(2);
-            super::KEPT.set(team);
+            super::KEPT.set(Some(team));
             let most_left = AtomicUsize::new(0);
-            launch_blocks(Grid::new(3), blocks, |_| {
+            launch(Grid::new(blocks, 1).on(&on[..3]), |_| {
                 most_left.fetch_max(held.iter().filter(|(kept, _)| kept.has_one()).count(), Relaxed);
             })?;
             assert_eq!(most_left.into_inner(), woken, "threads that a launch of {blocks} blocks is left for");
@@ -1122,8 +1297,9 @@ mod tests {
             eprintln!("the process runs one thread at once: skipped");
             return Ok(());
         }
+        let on = cpus()?;
         let (team, mut held) = fakes(1);
-        super::KEPT.set(team);
+        super::KEPT.set(Some(team));
         let (mut kept, _alive) = held.pop().ok_or("pop gave None")?;
         let (task, caller) = (me()?, thread::current().id());
         let (open, gate) = mpsc::channel();
@@ -1132,7 +1308,8 @@ mod tests {
             kept.run(1)
         });
         let (began, seen) = (AtomicBool::new(false), Mutex::new(vec![]));
-        launch_blocks(Grid::new(2), 100, |block| {
+        launch(Grid::new(100, 1).on(&on[..2]), |place| {
+            let block = place.ctaid()[0];
             let waited = if thread::current().id() != caller {
                 began.store(true, Release);
                 until("the caller asleep", || asleep(&task))
@@ -1149,25 +1326,6 @@ mod tests {
         assert!(seen.iter().all(|(.., waited)| *waited == Ok(())), "{seen:?}");
         assert_eq!(seen.iter().filter(|&&(_, runner, _)| runner != caller).count(), 1, "blocks of the other thread");
         assert_eq!(late.join().map_err(|_| "the late thread panicked")?, Some(super::LAUNCHES.get()));
-        Ok(())
-    }
-
-    /// A launch of blocks drops its kernel in the caller, before it returns, whoever ran its blocks.
-    #[test]
-    fn a_launch_of_blocks_drops_its_kernel_in_the_caller_before_it_returns() -> Result {
-        /// Says which thread dropped it.
-        struct Guard(mpsc::Sender<thread::ThreadId>);
-        impl Drop for Guard {
-            fn drop(&mut self) {
-                let _ = self.0.send(thread::current().id());
-            }
-        }
-        let (dropped, said) = mpsc::channel();
-        for threads in 1..=most()?.min(3) {
-            let guard = Guard(dropped.clone());
-            launch_blocks(Grid::new(threads), 100, move |_| _ = &guard)?;
-            assert_eq!(said.try_recv(), Ok(thread::current().id()), "the thread that dropped the kernel");
-        }
         Ok(())
     }
 
@@ -1196,9 +1354,10 @@ mod tests {
             eprintln!("the process runs one thread at once: skipped");
             return Ok(());
         }
-        let late = within("a thread woken for nothing slept on", || {
+        let on = cpus()?;
+        let late = within("a thread woken for nothing slept on", move || {
             let (team, mut held) = fakes(1);
-            super::KEPT.set(team);
+            super::KEPT.set(Some(team));
             let (mut kept, _alive) = held.pop().ok_or("pop gave None")?;
             let (said, heard) = mpsc::channel();
             let late = thread::spawn(move || {
@@ -1207,7 +1366,7 @@ mod tests {
             });
             let task = heard.recv()??;
             until("the thread asleep", || asleep(&task))?;
-            launch_blocks(Grid::new(2), 2, |_| {})?;
+            launch(Grid::new(3, 1).on(&on[..2]), |_| {})?;
             late.thread().unpark();
             Ok(late.join().map_err(|_| "the thread panicked")?)
         })?;
@@ -1220,8 +1379,17 @@ mod tests {
     #[test]
     fn a_place_is_laid_out_as_a_kernel_reads_it() {
         assert_eq!((offset_of!(Place, thread), offset_of!(Place, threads), offset_of!(Place, barrier)), (0, 8, 16));
-        assert_eq!(size_of::<Place>(), 24);
+        assert_eq!((offset_of!(Place, ctaid), offset_of!(Place, nctaid)), (24, 48));
+        assert_eq!((offset_of!(Place, tid), offset_of!(Place, ntid), size_of::<Place>()), (72, 96, 120));
         assert_eq!((offset_of!(Barrier, arrived), offset_of!(Barrier, generation)), (0, 8));
         assert_eq!((size_of::<Barrier>(), align_of::<Barrier>()), (64, 64));
+    }
+
+    /// Where a number of a box is along its axes.
+    #[test]
+    fn a_number_is_along_x_first_then_y_then_z() {
+        let all: Vec<_> = (0..12).map(|i| super::along(i, [2, 3, 2])).collect();
+        let want: Vec<_> = (0..2).flat_map(|z| (0..3).flat_map(move |y| (0..2).map(move |x| [x, y, z]))).collect();
+        assert_eq!(all, want);
     }
 }

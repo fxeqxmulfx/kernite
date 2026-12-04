@@ -588,9 +588,9 @@ fn grid_launcher(
         lead..lead,
         parse(&format!(
             "#[doc = \"\"]\n#[doc = \"{space}Every thread of the grid runs at once, as `grid.sync()` needs, each on \
-             a core, so a grid has at most as many threads as the process runs at once, [`kernite_cpu::most`]: the \
-             CPUs the caller's thread may run on, or fewer where a cgroup limits the process to fewer. More is an \
-             error.\"]\n#[doc = \"\"]",
+             a core. The grid is one block, `Grid::new(1, threads)`, of at most as many threads as the process runs \
+             at once, [`kernite_cpu::most`]: the CPUs the caller's thread may run on, or fewer where a cgroup limits \
+             the process to fewer. More threads are an error, and so are more blocks.\"]\n#[doc = \"\"]",
         )),
     );
     let mut out: TokenStream = docs.into_iter().collect();
@@ -638,8 +638,15 @@ fn grid_launcher(
                 }
             }
             args.push("$__kernite_grid".to_string());
+            let one_block = format!(
+                "`{}` is `#[cooperative]`, whose threads all wait for each other, so its grid is one block",
+                f.name
+            );
             format!(
-                "{addresses}::kernite_cpu::launch($__kernite_grid, \
+                "if $__kernite_grid.blocks != [1, 1, 1] {{ \
+                 let message = ::std::format!(\"{{}}, and this has {{:?}}\", {one_block:?}, $__kernite_grid.blocks); \
+                 return ::core::result::Result::Err(::kernite_cpu::Error {{ message }}); }}\n\
+                 {addresses}::kernite_cpu::launch($__kernite_grid, \
                  move |$__kernite_grid: &::kernite_cpu::Place| unsafe {{ ({kernel})({}) }})",
                 args.join(", ")
             )

@@ -4,7 +4,7 @@
 /// Each x86 kernel, called as Rust calls it.
 pub fn on_the_cpu(x: *mut u32) -> Result<u64, kernite_cpu::Error> {
     unsafe {
-        cpu::together(kernite_cpu::Grid::new(1), x)?;
+        cpu::together(kernite_cpu::Grid::new(1, 1), x)?;
         Ok(cpu::step(1) + cpu::tile::<2>(1) + cpu::COUNTS.read()[0] as u64)
     }
 }

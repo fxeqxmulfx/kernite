@@ -13,7 +13,7 @@ pub fn callers(
 ) -> Result<u32, Box<dyn std::error::Error>> {
     unsafe {
         grid.k::<1>(kernite_cuda::Grid::new(1, 1), xs)?;
-        cpu_grid::k::<1>(kernite_cpu::Grid::new(1), x)?;
+        cpu_grid::k::<1>(kernite_cpu::Grid::new(1, 1), x)?;
     }
     Ok(threads.k_blocks::<1>(32, 0)? + shared.k_blocks::<2>(32, 0)?)
 }

@@ -112,7 +112,7 @@ pub mod gpu {
 fn each_x86_kernel_does_what_it_does_without_a_mut() {
     let mut written = 0u64;
     let written = &raw mut written;
-    let grid = kernite_cpu::Grid::new(1);
+    let grid = kernite_cpu::Grid::new(1, 1);
     unsafe {
         assert_eq!(cpu::both(40, 2), 42);
         assert_eq!(cpu::second(40, 2), 42);

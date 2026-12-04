@@ -56,8 +56,8 @@ tuples! {
     (A 0, B 1, C 2, D 3, E 4, F 5, G 6, H 7)
 }
 
-/// Runs `kernel` on each thread of `grid`, as [`launch`] does, given its place there and its own part of `of`, which it
-/// may write:
+/// Runs `kernel` on each thread of each block of `grid`, as [`launch`] does, given its place there and its own part of
+/// `of`, which it may write: of all the threads of all the blocks, part `block * threads + thread`.
 ///
 /// ```
 /// use kernite_cpu::{Grid, Rows, launch_parts, most};
@@ -65,7 +65,7 @@ tuples! {
 /// // 3 rows of 100, of which each thread has some columns, in whole eights, and of as many sums as threads its own.
 /// let (mut x, mut sums) = (vec![1.0; 300], vec![0.0; most()?]);
 /// let of = (Rows::new(&mut x, 100).by_columns(8), Rows::new(&mut sums, 1).by_rows(1));
-/// launch_parts(Grid::new(most()?), of, |place, (mut x, mut sums)| {
+/// launch_parts(Grid::new(1, most()?), of, |place, (mut x, mut sums)| {
 ///     let mut sum = 0.0;
 ///     for row in x.rows() {
 ///         for x in x.row_mut(row).unwrap_or_default() {
@@ -73,7 +73,7 @@ tuples! {
 ///             sum += *x;
 ///         }
 ///     }
-///     sums.row_mut(place.thread() as usize).unwrap_or_default().fill(sum);
+///     sums.row_mut(place.tid()[0]).unwrap_or_default().fill(sum);
 /// })?;
 /// assert_eq!(x, [[1.0; 100], [2.0; 100], [3.0; 100]].concat());
 /// assert_eq!(sums.iter().sum::<f64>(), 600.0);
@@ -88,7 +88,7 @@ tuples! {
 /// use kernite_cpu::{Grid, Rows, launch_parts};
 ///
 /// let mut x = [Rc::new(1), Rc::new(2)];
-/// launch_parts(Grid::new(1), Rows::new(&mut x, 1).by_rows(1), |_, _| ())?;
+/// launch_parts(Grid::new(1, 1), Rows::new(&mut x, 1).by_rows(1), |_, _| ())?;
 /// # Ok::<(), kernite_cpu::Error>(())
 /// ```
 ///
@@ -98,14 +98,16 @@ tuples! {
 /// let mut x = [1, 2];
 /// let of = Rows::new(&mut x, 1).by_rows(1);
 /// x[0] = 3;
-/// launch_parts(Grid::new(1), of, |_, _| ())?;
+/// launch_parts(Grid::new(1, 1), of, |_, _| ())?;
 /// # Ok::<(), kernite_cpu::Error>(())
 /// ```
 pub fn launch_parts<S: Split>(grid: Grid<'_>, of: S, kernel: impl Fn(&Place, S::Part) + Sync) -> Result<(), Error> {
     launch(grid, |place| {
-        // SAFETY: the launch, which alone has the split, runs this once on each thread of the grid, whose numbers are
-        // less than how many they are.
-        let part = unsafe { of.part(place.thread() as usize, place.threads() as usize) };
+        let ([x, y, z], [bx, by, bz]) = (place.ctaid(), place.nctaid());
+        let (block, blocks) = (x + bx * (y + by * z), bx * by * bz);
+        // SAFETY: the launch, which alone has the split, runs this once on each thread of each block, whose numbers are
+        // less than how many they are, and which the launch counts in a `usize`.
+        let part = unsafe { of.part(block * place.threads + place.thread, blocks * place.threads) };
         kernel(place, part);
     })
 }
@@ -120,7 +122,7 @@ pub fn launch_parts<S: Split>(grid: Grid<'_>, of: S, kernel: impl Fn(&Place, S::
 /// // 6 items, each a tile of 2 rows of 4 columns, of 4 rows of 12.
 /// let mut x = [0; 48];
 /// let items = Items::new(6, Rows::new(&mut x, 12).by_tiles(2, 4));
-/// launch(Grid::new(most()?), |_| {
+/// launch(Grid::new(1, most()?), |_| {
 ///     for (item, mut tile) in &items {
 ///         for row in tile.rows() {
 ///             tile.row_mut(row).unwrap_or_default().fill(item);

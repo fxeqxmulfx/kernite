@@ -47,9 +47,10 @@ mod cpu {
 }
 
 /// `cpu::raise`, of each element of `x`: each thread of the place has its own part, in whole cache lines.
-fn raise(at: CpuPlace, x: &mut [u32], v: u64) -> Result<(), kernite_cpu::Error> {
+fn raise(at: CpuPlace, threads: usize, x: &mut [u32], v: u64) -> Result<(), kernite_cpu::Error> {
     let len = x.len();
-    launch_parts(at.grid(), Rows::new(x, len).by_columns(16), |_, mut x| cpu::raise(x.row_mut(0).unwrap_or_default(), v))
+    let each = Rows::new(x, len).by_columns(16);
+    launch_parts(at.grid(threads, 1), each, |_, mut x| cpu::raise(x.row_mut(0).unwrap_or_default(), v))
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
@@ -59,8 +60,9 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let mut x = e.near(|node| node.zeros::<u32>(1_000_000))?;
     let mut sums = e.graph.memory(vec![0; e.cpus.len()])?;
     for (p, (cpu, x)) in e.cpus.iter().copied().zip(&mut x).enumerate() {
+        let threads = e.nodes[p].cpus().len();
         calls! { &mut e.graph =>
-            cpu: raise(cpu, &mut x[..], p as u64 + 1);
+            cpu: raise(cpu, threads, &mut x[..], p as u64 + 1);
             cpu: sums[p] = cpu::sum(&x[..]);
         }
     }

@@ -19,7 +19,7 @@ pub type Call<'g> = Box<dyn FnMut() -> Result<(), AnyError> + Send + 'g>;
 /// CPUs of the host's, with a thread on each, as a place for the calls of graphs: the CPUs of one socket, say.
 ///
 /// The calls there are made on a thread of the place's own, on the first of its CPUs, one at a time, in the order they
-/// were written. A call that runs a kernel on all of the CPUs launches it on the place's grid, which
+/// were written. A call that runs a kernel on all of the CPUs launches it on a grid of the place's, which
 /// [`CpuPlace::grid`](crate::CpuPlace::grid) gives: the place's thread is the grid's first, and the others are kept for
 /// it. A launch on another grid moves the place's thread, as any launch moves the thread it is made on, until the next
 /// launch on the place's.
@@ -45,7 +45,7 @@ impl Cpu {
         let cpus = kept(cpus);
         let start = move || {
             // A launch of nothing puts this thread on the first of the CPUs, and starts the others there.
-            let launched = kernite_cpu::launch(Grid::on(cpus), |_| ());
+            let launched = kernite_cpu::launch(Grid::new(1, cpus.len()).on(cpus), |_| ());
             let is_placed = launched.is_ok();
             // `Cpu::on` waits for it.
             let _ = outbox.send(launched);

@@ -173,7 +173,7 @@ macro_rules! x86_kernels_run {
             assert_eq!($kernels::sum64(1.5, 2.25), 3.75);
             assert_eq!($kernels::after(bytes.as_ptr()), bytes.as_ptr().add(1));
             assert_eq!(($kernels::plus::<2>(10), $kernels::plus::<3>(10)), (12, 13));
-            $kernels::together(kernite_cpu::Grid::new(1), &mut word)?;
+            $kernels::together(kernite_cpu::Grid::new(1, 1), &mut word)?;
             assert_eq!($kernels::doubled(21), 42);
         }
         assert_eq!(word, 1);

@@ -45,7 +45,7 @@ mod tests {
             super::cpu::inst::<2>(p);
             assert_eq!(*p, 10);
             *p = 9;
-            super::cpu::together(kernite_cpu::Grid::new(1), p)?;
+            super::cpu::together(kernite_cpu::Grid::new(1, 1), p)?;
             assert_eq!(*p, 0);
         }
         Ok(())

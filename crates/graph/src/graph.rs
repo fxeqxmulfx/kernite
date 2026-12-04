@@ -410,7 +410,8 @@ pub struct CpuPlace {
 }
 
 impl CpuPlace {
-    /// The grid of the place's CPUs, a thread on each, for a call there to launch a kernel on:
+    /// `blocks` blocks of `threads` threads on the place's CPUs, a thread of the grid on each, with the place's spin,
+    /// for a call there to launch a kernel on:
     ///
     /// ```
     /// use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
@@ -423,13 +424,13 @@ impl CpuPlace {
     /// let cpus = kernite_cpu::cpus()?;
     /// let mut g = Graph::new();
     /// let cpu0 = g.cpu(Cpu::on(&cpus)?);
-    /// cpu0.call(&mut g, (), move |()| kernite_cpu::launch(cpu0.grid(), |_| _ = RAN.fetch_add(1, Relaxed)));
+    /// cpu0.call(&mut g, (), move |()| kernite_cpu::launch(cpu0.grid(100, 1), |_| _ = RAN.fetch_add(1, Relaxed)));
     /// g.run()?;
-    /// assert_eq!(RAN.load(Relaxed), cpus.len());
+    /// assert_eq!(RAN.load(Relaxed), 100);
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
-    pub fn grid(self) -> Grid<'static> {
-        Grid::on(self.cpus).spin(self.spin)
+    pub fn grid(self, blocks: usize, threads: usize) -> Grid<'static> {
+        Grid::new(blocks, threads).on(self.cpus).spin(self.spin)
     }
 
     /// The place, with `name` as that of the calls written at it, by which a [timed run](Graph::run_timed) lists them.

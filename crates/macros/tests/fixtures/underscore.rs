@@ -176,7 +176,7 @@ fn each_x86_kernel_reads_what_comes_after_the_parameters_named_underscore() -> R
     // named `_`, to memory they must not write.
     let (junk, mut written) = (999u64, 0u64);
     let (junk, written) = (&raw const junk, &raw mut written);
-    let grid = kernite_cpu::Grid::new(1);
+    let grid = kernite_cpu::Grid::new(1, 1);
     unsafe {
         assert_eq!(cpu::plain(1, 50, junk, 8), 42);
         assert_eq!(cpu::named_plain(1, 2, 50), 49);
