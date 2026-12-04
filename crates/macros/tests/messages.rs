@@ -760,19 +760,33 @@ fn the_tools_that_watch_a_gpu_kernel_name_its_lines() -> Result {
     Ok(())
 }
 
-/// The newest clang here that has AddressSanitizer's runtime, LLVM's compiler-rt, or `$CLANG`; or none.
-fn clang_with_asan() -> Option<PathBuf> {
+/// `$CLANG`; or the clang of the newest LLVM here that has its runtime for the sanitizer `sanitizer`, in
+/// `/usr/lib/llvm-*`.
+fn clang_with(sanitizer: &str) -> Option<PathBuf> {
     if let Some(clang) = std::env::var_os("CLANG") {
         return Some(clang.into());
     }
+    let runtime = format!("libclang_rt.{sanitizer}-x86_64.a");
     let newest = fs::read_dir("/usr/lib").ok()?.flatten().filter_map(|entry| {
         let version: u32 = entry.file_name().to_str()?.strip_prefix("llvm-")?.parse().ok()?;
         let releases = fs::read_dir(entry.path().join("lib/clang")).ok()?;
         let mut releases = releases.flatten().map(|release| release.path().join("lib/linux"));
-        let runtime = releases.any(|lib| lib.join("libclang_rt.asan-x86_64.a").is_file());
-        runtime.then(|| (version, entry.path().join("bin/clang")))
+        releases.any(|lib| lib.join(&runtime).is_file()).then(|| (version, entry.path().join("bin/clang")))
     });
     newest.max().map(|(_, clang)| clang)
+}
+
+/// Cargo's arguments for the tests of a fixture linked by clang with LLVM's runtime for the sanitizer `sanitizer`, as
+/// `-fsanitize={flag}` asks for it; or `None`, after a line that says the test is skipped, where no clang here has it.
+fn linked_with(sanitizer: &str, flag: &str) -> Option<[String; 7]> {
+    let Some(clang) = clang_with(sanitizer) else {
+        eprintln!("no clang with the runtime of -fsanitize={flag} here: skipped; set CLANG to run it");
+        return None;
+    };
+    let target = "x86_64-unknown-linux-gnu";
+    let linker = format!("target.{target}.linker={:?}", clang.display().to_string());
+    let flags = format!("target.{target}.rustflags=[\"-Clink-arg=-fsanitize={flag}\"]");
+    Some(["test", "--target", target, "--config", &linker, "--config", &flags].map(String::from))
 }
 
 /// A build that asks for AddressSanitizer's checks, `KERNITE_SANITIZE=address`, linked by clang with LLVM's runtime,
@@ -780,14 +794,8 @@ fn clang_with_asan() -> Option<PathBuf> {
 /// more, with no check.
 #[test]
 fn a_build_that_asks_for_addresssanitizer_has_each_bad_access_of_a_kernel_reported() -> Result {
-    let Some(clang) = clang_with_asan() else {
-        eprintln!("no clang with AddressSanitizer's runtime here: skipped; set CLANG to run it");
-        return Ok(());
-    };
-    let target = "x86_64-unknown-linux-gnu";
-    let linker = format!("target.{target}.linker={:?}", clang.display().to_string());
-    let flags = format!("target.{target}.rustflags=[\"-Clink-arg=-fsanitize=address\"]");
-    let unasked = ["test", "--target", target, "--config", &linker, "--config", &flags];
+    let Some(unasked) = linked_with("asan", "address") else { return Ok(()) };
+    let unasked = unasked.each_ref().map(String::as_str);
     let asked = [&unasked[..], &["--config", "env.KERNITE_SANITIZE=\"address\""]].concat();
     let dir = written("asan")?;
     runs_quietly_in(&asked, "asan", &dir)?;
@@ -797,6 +805,15 @@ fn a_build_that_asks_for_addresssanitizer_has_each_bad_access_of_a_kernel_report
     let (built, said) = cargo_in(&unknown, &dir)?;
     let want = "error: `KERNITE_SANITIZE` is `address`, or unset, not \"thread\"";
     assert!(!built && said.iter().any(|line| line.ends_with(want)), "{}", said.join("\n"));
+    Ok(())
+}
+
+/// A program of kernels linked by clang with LLVM's LeakSanitizer runtime has its own leaks reported, and none of
+/// kernite's, as fixtures/lsan.rs says.
+#[test]
+fn leaksanitizer_reports_a_leak_of_the_programs_and_none_of_kernites() -> Result {
+    let Some(cargo) = linked_with("lsan", "leak") else { return Ok(()) };
+    runs_quietly(&cargo.each_ref().map(String::as_str), "lsan")?;
     Ok(())
 }
 

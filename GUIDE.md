@@ -1246,6 +1246,39 @@ KERNITE_SANITIZE=address CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER=clang \
   --skip listings_match_their_snapshots --skip scale_is_scale_counted_with_a_pointer_and_a_count --skip ncu_counts
 ```
 
+## LeakSanitizer
+
+A program of kernels runs under LeakSanitizer on a stable toolchain, with LLVM's compiler-rt linked into it by clang,
+and the runtime reports, as the program ends, each block it leaked, a slice it leaked to lend or register it for good
+among them. It reports nothing of kernite's: not what the threads that a grid or a graph keeps hold, a graph's memory or
+a module's statics, nor anything the CUDA driver keeps to the end, with the driver here, 620.70.10.
+
+```sh
+CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER=clang RUSTFLAGS=-Clink-arg=-fsanitize=leak \
+  LSAN_OPTIONS=fast_unwind_on_malloc=0 cargo test --target x86_64-unknown-linux-gnu
+```
+
+`fast_unwind_on_malloc=0` has each report name the functions of the program that allocated the block: Rust's code keeps
+no frame pointers, by which the fast unwinder finds them.
+
+The runtime takes `SIGSEGV` and `SIGFPE` to report them, too: a program that is to be stopped by a fault itself, at a
+stack's guard page say, needs `handle_segv=0:handle_sigfpe=0` in `LSAN_OPTIONS`.
+
+A program run under Nsight Systems, `nsys`, or Nsight Compute, `ncu`, has libraries of the tool's put into it, which
+keep blocks to its end that the runtime reports: the program fails, though it leaked nothing. A suppression names those
+libraries alone, in a file that `LSAN_OPTIONS` gives by its whole path, `suppressions=/path/to/lsan.supp`:
+
+```text
+leak:libToolsInjection
+leak:libcupti
+leak:libcuda-injection
+```
+
+The first two are of nsys 2026.5 here, the last of ncu 2026.4. A suppression keeps out each block with a function of the
+library on the stack that allocated it, and a leak of the program's own is still reported under either tool. With
+`handle_segv=0:handle_sigfpe=0` and these, my-app's tests, one of which runs ncu, microgpt's and matmul's pass, and the
+one report is of a slice that a test of my-app's leaks on purpose.
+
 ## On a GPU
 
 An `extern "ptx-kernel"` function is compiled to PTX. The module's kernels are one PTX module, `PTX`, which

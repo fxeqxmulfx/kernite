@@ -78,6 +78,8 @@ fn steps_of(name: &str, threads: usize, placed: bool) -> Result<Option<Vec<Vec<S
         .args(["--exact", name, "--test-threads=1"])
         .env(CHILD, threads.to_string())
         .envs(placed.then_some((PLACED, "1")))
+        // LeakSanitizer, where the build has it, cannot look for leaks in a process `strace` traces, and fails it.
+        .env("LSAN_OPTIONS", "detect_leaks=0")
         .output()
     {
         Ok(run) => run,
