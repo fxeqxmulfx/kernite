@@ -54,15 +54,17 @@ pub(crate) fn abi_or_error(f: &Fn) -> Result<Option<Abi>, Error> {
 
 /// Why `f`, of ABI `abi`, must be an `unsafe fn` and is not, if so, as the error at the place it is mended. A
 /// `#[cooperative]` kernel runs all the threads of its grid at once, or all the blocks, which wait for each other and
-/// reach one memory together, and kernite does not prove that safe. Any other kernel is proved where it is compiled,
-/// and its machine says what it cannot prove. A function the kernels call is called by nothing else, so it promises
-/// Rust nothing, and need not be one.
+/// reach one memory together, and kernite does not prove that safe. Nor does it prove that the threads of an x86 kernel
+/// that reads where it is in a grid reach memory apart. Any other kernel is proved where it is compiled, and its
+/// machine says what it cannot prove. A function the kernels call is called by nothing else, so it promises Rust
+/// nothing, and need not be one.
 pub(crate) fn must_be_unsafe(f: &Fn, abi: Abi) -> Option<Error> {
     if f.unsafe_fn {
         return None;
     }
     match (abi, &f.cooperative) {
-        (Abi::PtxFunc, _) | (Abi::Sysv64 | Abi::PtxKernel, None) => None,
+        (Abi::PtxFunc, _) | (Abi::PtxKernel, None) => None,
+        (Abi::Sysv64, None) => f.names_place.then(|| said(Refusal::Placed, f.span)),
         (Abi::Sysv64, Some(c)) => Some(said(Refusal::Grid, c.span)),
         (Abi::PtxKernel, Some(c)) => Some(said(Refusal::Blocks, c.span)),
     }

@@ -316,6 +316,24 @@ fn a_call_to_a_cooperative_function_is_refused() -> Result {
     Ok(())
 }
 
+/// Nor does it call one that reads where it is in a grid, whose threads its launcher starts as well.
+#[test]
+fn a_call_to_a_function_that_reads_where_it_is_is_refused() -> Result {
+    let src = "unsafe extern \"sysv64\" fn split(x: *mut u64) { mov(qword[x], ctaid.x); }\n\
+               unsafe extern \"sysv64\" fn k(x: *mut u64) {\n\
+               call(split, x);\n\
+               }";
+    let module = parse(src)?;
+    let k = function(&module, "k").ok_or("function gave None")?;
+    assert_eq!(callee_of(&module, "split")?, Some(Callee::Placed));
+    let callees = [Called { name: "split".into(), function: "split".into(), args: vec![], callee: Callee::Placed }];
+    let mut kernel = X86.kernel(k, "k", &[], false, &[], &callees);
+    let e = kernite_lang::kernel(&module, k, &[], &mut kernel).err().ok_or("kernel gave Ok")?;
+    let want = "3:6: `split` reads where it is in a grid, which its launcher starts, so no kernel calls it";
+    assert_eq!(e.at(src), want);
+    Ok(())
+}
+
 /// The port sees a function `extern "sysv64"` that takes what SysV does not pass whole in a
 /// register as broken: an array, or a `u32`, whose high bits SysV leaves as they were. A
 /// function of another ABI, `extern "ptx-func"`, or a helper, which names no ABI, is one its

@@ -61,7 +61,7 @@ behind `kernite-macros`, each depending only on those below it.
 
 - [`kernite-macros`](crates/macros): `#[kernite_macros::kernels]` on a module compiles each function that names an ABI.
 - [`kernite-cuda`](crates/cuda): the CUDA driver, opened when a GPU is asked for: memory on it, modules, launches.
-- [`kernite-cpu`](crates/cpu): the threads of a cooperative kernel's grid, and the memory of a module of x86 kernels.
+- [`kernite-cpu`](crates/cpu): the threads of an x86 kernel's grid, and the memory of a module of x86 kernels.
 - [`kernite-graph`](crates/graph): a graph of calls of kernels, on CPUs and GPUs, each beside those it need not
   wait for.
 - [`kernite-graph-engine`](crates/graph-engine): a graph, with a place on each NUMA node of a machine, memory near it,

@@ -313,9 +313,14 @@
 //! `cpu::normalize(kernite_cpu::Grid::new(1, 4), x.as_mut_ptr(), sums.as_mut_ptr(), n)?`. Its grid is
 //! one block, whose threads spin at `grid.sync()` until the last comes, so it has at most as many as
 //! the process runs at once, `kernite_cpu::most()`: the CPUs the caller's thread may run on, or fewer
-//! where a cgroup limits the process to fewer. More is an error. A crate with such a kernel needs
-//! a dependency named `kernite-cpu` for it, not renamed in `Cargo.toml`, and the error is at the
-//! kernel when it has none.
+//! where a cgroup limits the process to fewer. More is an error.
+//!
+//! So does an x86 kernel that reads where it is by a GPU's names, `ctaid`, `nctaid`, `tid` or `ntid`, along x, y or z,
+//! itself or by a helper it calls, with no attribute, but its blocks wait for none: its launcher takes a grid of as
+//! many blocks of as many threads, and runs the kernel once for each thread of each:
+//! `cpu::scale(kernite_cpu::Grid::new(blocks, 1), x.as_mut_ptr(), n, s)?`. A crate with a kernel that runs on a grid
+//! needs a dependency named `kernite-cpu` for it, not renamed in `Cargo.toml`, and the error is at the kernel when it
+//! has none.
 //!
 //! `calls!` writes calls of kernels to a graph of `kernite-graph`'s, each as a call of a function is written, after
 //! the place that it is made at:

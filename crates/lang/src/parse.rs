@@ -6,7 +6,7 @@ use crate::ast::{
     BinOp, Block, Const, Cooperative, Directive, Expr, Fn, Generic, Instances, Item, ItemKind, Module, Param, Ret,
     Shape, Static, Stmt, Struct, Type, UnOp,
 };
-use crate::token::{Delim, Span, Tree, path, primitive, read_type, root, text, unraw};
+use crate::token::{Delim, Span, Tree, calls_one, names_place, path, primitive, read_type, root, text, unraw};
 use crate::value::{self, Value, Want};
 use crate::{Error, nested};
 
@@ -96,7 +96,34 @@ pub fn read(trees: &[Tree], given: usize) -> (Module, Option<Error>) {
         items.retain(|item| !matches!(item.kind, ItemKind::Static(_)));
     }
     let shared = named_once(&mut items, given);
+    place_by_helpers(trees, &mut items);
     (Module { items, rust: false }, error.or(shared))
+}
+
+/// Says of each function of `items` that it names its place if a helper it calls does, at any depth: a helper is
+/// compiled where it is called, so what it reads, its caller reads.
+fn place_by_helpers(trees: &[Tree], items: &mut [Item]) {
+    loop {
+        let placed: Vec<String> = items
+            .iter()
+            .filter_map(|item| match &item.kind {
+                ItemKind::Fn(f) if f.abi.is_none() && f.names_place => Some(f.name.clone()),
+                _ => None,
+            })
+            .collect();
+        let mut more = false;
+        for item in items.iter_mut() {
+            if let ItemKind::Fn(f) = &mut item.kind
+                && !f.names_place
+                && trees.get(item.tokens.clone()).is_some_and(|trees| calls_one(trees, &placed))
+            {
+                (f.names_place, more) = (true, true);
+            }
+        }
+        if !more {
+            return;
+        }
+    }
 }
 
 /// Leaves out of `items` each const, function and static that another has the name of, but for the
@@ -651,12 +678,14 @@ impl<'a> Parser<'a> {
         let Some((body, span_body)) = self.group(Delim::Brace) else {
             return self.error(format!("a kernel is written in its body, and `{name}` has none"));
         };
+        let names_place = names_place(body);
         let body = block(body, span_body);
         Ok(Fn {
             attrs,
             instances,
             cooperative,
             directives,
+            names_place,
             head,
             abi,
             unsafe_fn,

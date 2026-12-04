@@ -1,9 +1,9 @@
-//! Kernels whose parameters name a type beside their module, by each path Rust has for it, in each
-//! kind of x86 kernel: one that is called as it is written, one of compile-time arguments and one
-//! that is cooperative. A parameter's type means in all of them what it means in any function of
-//! the module. Rust builds the crate without a word, and the test runs each x86 kernel, which
-//! writes through its pointer: what it wrote is what the test finds. The doc test of `W` is a crate
-//! of its own, which calls two of them from outside.
+//! Kernels whose parameters name a type beside their module, by each path Rust has for it, in each kind of x86 kernel:
+//! one that is called as it is written, one of compile-time arguments, one that is cooperative and, in one module, one
+//! that reads where it is in a grid. A parameter's type means in all of them what it means in any function of the
+//! module. Rust builds the crate without a word, and the test runs each x86 kernel, which writes through its pointer:
+//! what it wrote is what the test finds. The doc test of `W` is a crate of its own, which calls two of them from
+//! outside.
 
 /// A type beside the modules of kernels: a word, which a kernel writes. A doc test is another
 /// crate, which calls a kernel of compile-time arguments and a cooperative one as one would:
@@ -37,6 +37,14 @@ pub mod by_super {
     #[cooperative]
     pub unsafe extern "sysv64" fn together(p: *mut super::W) {
         mov(qword[p], 4);
+    }
+
+    #[instances(2, 3)]
+    pub unsafe extern "sysv64" fn spread<const N: u64>(p: *mut super::W) {
+        let n: gpr;
+        mov(n, nctaid.x);
+        add(n, N);
+        mov(qword[p], n);
     }
 }
 
@@ -229,5 +237,9 @@ fn each_x86_kernel_writes_through_its_pointer() -> Result<(), Box<dyn std::error
     writes!(by_name, by_name::W);
     writes!(near, outer::V);
     writes!(far, W);
+    let mut w = W::default();
+    // SAFETY: `w` is the word the one block writes, which nothing else touches.
+    unsafe { by_super::spread::<3>(kernite_cpu::Grid::new(1, 1), &mut w) }?;
+    assert_eq!(w.0, 4, "by_super::spread::<3>");
     Ok(())
 }

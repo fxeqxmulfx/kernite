@@ -10,8 +10,8 @@
 /// below its length by a compare of the kernel's own. Each other kernel reads what its pointers
 /// point at, or names the module's memory, or runs on a grid, so it is `unsafe`; all but
 /// `histogram`, `add_pairs`, `product_by_mulx` and `product_by_mul`, which take integers, need AVX, `dot` FMA as well,
-/// and `count_bytes`, `normalize`, `scale` and `scale_counted` AVX2. `add_pairs` needs ADX, which x86-64-v3 has not,
-/// and `product_by_mulx` BMI2.
+/// and `count_bytes`, `normalize`, `scale`, `scale_counted` and `scale_blocks` AVX2. `add_pairs` needs ADX, which
+/// x86-64-v3 has not, and `product_by_mulx` BMI2.
 #[kernite_macros::kernels]
 mod kernels {
     /// The sum of the eight floats at `xs`.
@@ -435,6 +435,41 @@ mod kernels {
         jnz(copy);
         add(c, grid.threads);
         jmp(back);
+        label(done);
+    }
+
+    /// `x[i] *= s` for each `i < n`, each product rounded once, in blocks of 1024 floats, as a GPU kernel runs them:
+    /// block `ctaid.x` takes the floats from `1024 * ctaid.x` to the end of its chunk, or of `x`, eight at a time, then
+    /// each of the rest. It names `ctaid.x`, so it runs on a grid, whose launch takes how many blocks,
+    /// `n.div_ceil(1024)` for all of the floats, of one thread each: two threads of a block would each scale its
+    /// floats. No block waits for another, or reads or writes what another does, so the blocks run in any order.
+    pub unsafe extern "sysv64" fn scale_blocks(x: *mut f32, n: usize, s: f32) {
+        let (i, end, next): (gpr, gpr, gpr);
+        let (w, v): (ymm, ymm);
+        vbroadcastss(w, s);
+        note("the block's floats, from the first of its chunk to its last, or the last of x");
+        mov(i, ctaid.x);
+        shl(i, 10);
+        lea(end, [i + 1024]);
+        cmp(end, n);
+        cmova(end, n);
+
+        label(eight);
+        lea(next, [i + 8]);
+        cmp(next, end);
+        ja(rest);
+        vmulps(v, w, [x + i * 4]);
+        vmovups([x + i * 4], v);
+        mov(i, next);
+        jmp(eight);
+
+        label(rest);
+        cmp(i, end);
+        jae(done);
+        vmulss(v.xmm, w.xmm, [x + i * 4]);
+        vmovss([x + i * 4], v.xmm);
+        inc(i);
+        jmp(rest);
         label(done);
     }
 
@@ -889,6 +924,22 @@ fn diffuse_on_threads(x: &mut [f32], steps: usize, threads: usize) -> Run {
     Ok(())
 }
 
+/// `x[i] *= s` on the cpu, each product rounded once, in blocks of 1024 floats that wait for none: the threads of the
+/// grid take them one at a time, so a thread that comes late takes fewer. `on` says where the threads run, if anywhere:
+/// each of the CPUs it names runs one.
+fn scale_on_blocks(x: &mut [f32], s: f32, on: Option<&[usize]>) -> Run {
+    supported()?;
+    let grid = kernite_cpu::Grid::new(x.len().div_ceil(1024), 1);
+    let grid = match on {
+        Some(cpus) => grid.on(cpus),
+        None => grid,
+    };
+    // SAFETY: `x.len()` floats behind `x`, which nothing else touches while the blocks run, each of one thread, which
+    // writes its own 1024 of them and none past the last; and the cpu has what the kernel needs.
+    unsafe { kernels::scale_blocks(grid, x.as_mut_ptr(), x.len(), s) }?;
+    Ok(())
+}
+
 /// `y = a * x + y` on the GPU, each element rounded once; `x` and `y` must be as long as each
 /// other, or it is an error.
 fn saxpy(cuda: &Cuda, kernels: &gpu::Kernels, a: f32, x: &[f32], y: &mut [f32]) -> Run {
@@ -1185,6 +1236,11 @@ fn main() -> Run {
             println!("16 among cold floats, after two steps of heat spreading on {threads} threads: {heat:?}");
         }
         Err(e) => println!("the cpu's cooperative kernels failed: {e}"),
+    }
+    let mut x: Vec<f32> = Vec::from_fn(3000, |i| i as f32);
+    match scale_on_blocks(&mut x, 0.5, None) {
+        Ok(()) => println!("3000 floats halved on the cpu in 3 blocks, the last three: {:?}", x.get(2997..)),
+        Err(e) => println!("the cpu's kernel of blocks failed: {e}"),
     }
     let gpu = Cuda::new().and_then(|cuda| gpu::Kernels::load(&cuda).map(|kernels| (cuda, kernels)));
     match gpu {
@@ -2333,6 +2389,31 @@ mod tests {
                 most + 1
             )
         );
+        Ok(())
+    }
+
+    /// The cpu's `scale_blocks`, which runs on a grid, against a scalar loop, bit for bit: of no float, of one, of a
+    /// block's floats and one more, and of a million, the last block partial, on the threads the system places and on
+    /// threads placed on the first CPUs the caller's thread may run on. A grid of no blocks runs nothing.
+    #[test]
+    fn scale_on_blocks_is_its_reference_bit_for_bit() -> Result {
+        super::supported()?;
+        let cpus = kernite_cpu::cpus()?;
+        let placed = &cpus[..threads()?];
+        for n in [0, 1, 1024, 1025, 1_000_000] {
+            let x = floats(n, n as u32 + 17);
+            let want: Vec<u32> = x.iter().map(|x| (x * 1.7).to_bits()).collect();
+            for on in [None, Some(placed)] {
+                let mut got = x.clone();
+                super::scale_on_blocks(&mut got, 1.7, on)?;
+                assert_eq!(bits(&got), want, "{n} floats, on {on:?}");
+            }
+        }
+        let mut x = floats(2048, 3);
+        let before = bits(&x);
+        // SAFETY: a grid of no blocks runs no kernel, and `x` is as long as it says.
+        unsafe { super::kernels::scale_blocks(kernite_cpu::Grid::new(0, 1), x.as_mut_ptr(), x.len(), 2.0) }?;
+        assert_eq!(bits(&x), before);
         Ok(())
     }
 

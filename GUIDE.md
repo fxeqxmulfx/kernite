@@ -78,9 +78,9 @@ beside the module of kernels, and `self::W` the one in it. It may name the kerne
 generic function: in `fn arr<const N: usize>(p: *mut [u8; N])`, `arr::<2>` takes a pointer to two bytes. Rust takes the
 argument in a type alone, `N` or `{ N }`, and no expression of it, `N + 1`. An error in a type is Rust's, a pointer's
 among them, said once, at the type, in a kernel of every kind, and so is a lint, at the level the kernel's `allow`,
-`warn`, `deny`, `forbid` or `expect` gives it: a kernel of instances, or a cooperative one, on x86 or on a GPU, is no
-different from any function. Rust's lint of needless parentheses is one: `*mut ([u8])` has its warning, on x86 and on a
-GPU as in a plain function, and `*const (dyn Debug + Send)`, where the pointer needs them, has none. The one exception
+`warn`, `deny`, `forbid` or `expect` gives it: a kernel of instances, or one that runs on a grid, on x86 or on a GPU, is
+no different from any function. Rust's lint of needless parentheses is one: `*mut ([u8])` has its warning, on x86 and on
+a GPU as in a plain function, and `*const (dyn Debug + Send)`, where the pointer needs them, has none. The one exception
 is a pointer that a kernel of instances gives back, which the next paragraph tells. A generic is a value: `<T>` is an
 error at the `T`, and so is `impl` in a parameter's type or the result's, wherever in it, `x: impl Copy`,
 `Option<impl Copy>` or `-> *mut impl Copy`, at the `impl`: in a parameter it makes the function generic over a type, and
@@ -204,7 +204,7 @@ pointer to such a type is a pointer, and is said as above: `*mut f128` is Rust's
 word that it is unstable, beside kernite's error: one that a macro writes, `half!()`, or one in an expression of the
 type, as in an array's length, `[u8; size_of::<f16>()]`.
 
-A cooperative x86 kernel's threads return nothing, and so does a GPU kernel: a result is kernite's error, at the type.
+An x86 kernel that runs on a grid, and a GPU kernel, return nothing: a result is kernite's error, at the type.
 Rust sees the type as it sees a plain x86 kernel's, and says what it says of any function's result, once, at the type,
 in the same words. A pointer to a type with no size, `-> *const CStr`, has Rust say that the size cannot be known, and
 `-> *const NeedsCopy<String>` that the bound is not met. A lifetime it cannot find, `-> &'a u64`, a `_`, `-> *const _`,
@@ -404,7 +404,7 @@ same `#[cfg(..)]` or `#[cfg_attr(.., cfg(..))]`: a kernel that does not compile,
 helper, a static. Where `cfg` leaves them out, the crate builds without a word; where it keeps them, each error is said
 where it is. A crate that keeps its x86 kernels on x86-64 alone, by `cfg(target_arch = "x86_64")`, builds for another
 machine without a word, though only x86-64 has `extern "sysv64"`: each function kernite writes for a kernel is under the
-kernel's `cfg` too, as one for each instance of a kernel of compile-time arguments or of a cooperative one.
+kernel's `cfg` too, as one for each instance of a kernel of compile-time arguments or of one that runs on a grid.
 
 A kernel names the items of its module that it uses: a const it reads, a static, a helper, a kernel or an
 `extern "ptx-func"` function it calls. A kernel names an item in its body, in its `#[instances(..)]`, in its directives
@@ -430,8 +430,8 @@ Rust tells of an item of a module of kernels that has no doc, where `missing_doc
 plain Rust: at the item's `pub`, and not at the module's attribute. That holds of a static of x86 kernels, of a static
 of GPU kernels, which Rust has as a method of `Kernels`, and of an x86 kernel. Clippy tells there too of a public x86
 kernel that is an `unsafe fn` and whose docs have no `# Safety`, as it does of any public `unsafe fn`. Neither tells of
-a GPU kernel or a cooperative x86 kernel, whose launcher the macros write with a doc, a `# Safety` where it is an
-`unsafe fn`, nor of an x86 kernel that names a static of its module, or whose code needs a CPU feature past x86-64's
+a GPU kernel or an x86 kernel that runs on a grid, whose launcher the macros write with a doc, a `# Safety` where it is
+an `unsafe fn`, nor of an x86 kernel that names a static of its module, or whose code needs a CPU feature past x86-64's
 own, an `unsafe fn` or not, plain or of instances: the macros write its `# Safety` where its docs have none, and add to
 the one they have.
 
@@ -495,9 +495,9 @@ the kernel, whichever code writes it: a place that only a helper writes first is
 the module's where the kernel sets none, though the helper has a level of its own. Where the kernel allows the lint or
 expects it, Rust says nothing of the operand, and the place has the level of its code. The function is naked, and Rust
 takes no `expect` on a naked function: a plain x86 kernel with an `expect` is Rust's error, "the `expect` attribute is
-incompatible with `#[unsafe(naked)]`". A kernel of instances, or a cooperative one, takes `expect`, as the function of
-each instance allows the lint instead: where the crate forbids the lint, Rust says at the attribute that neither the
-`expect` nor the `allow` can overrule the `forbid`.
+incompatible with `#[unsafe(naked)]`". A kernel of instances, or one that runs on a grid, takes `expect`, as the
+function of each instance allows the lint instead: where the crate forbids the lint, Rust says at the attribute that
+neither the `expect` nor the `allow` can overrule the `forbid`.
 
 The level of a lint that a static sets holds at each place its type or its data names an item, as in a static of Rust's:
 a static of x86 kernels, in reach of `rip` or far from it, and a static in the GPU's memory. `#[allow(deprecated)]` on
@@ -733,6 +733,35 @@ and its jump, or between two links of a chain of `adc`, `adcx` or `adox`. Only w
 instruction names more variables than there are registers, is it an error, which names the variables at the declaration
 of the one that found none.
 
+A kernel that reads where it is by a GPU's names, `ctaid` of `nctaid`, its block's place among the blocks, and `tid`
+of `ntid`, its thread's among its block's, along `x`, `y` or `z`, runs on a grid as a GPU kernel does, and says so by
+nothing else. Each is 8 bytes of memory, as in `mov(b, ctaid.x)` or `cmp(i, ntid.x)`. It becomes the function that
+launches it, which takes a [`kernite_cpu::Grid`](crates/cpu/src/lib.rs) and the kernel's parameters, runs the kernel
+once for each thread of each block, and returns when all have ended:
+
+```rust
+#[kernite_macros::kernels]
+mod kernels {
+    /// `x[i] *= s` for each `i < n`, in blocks of 1024 floats of one thread each.
+    pub unsafe extern "sysv64" fn scale(x: *mut f32, n: usize, s: f32) {
+        let i: gpr;
+        mov(i, ctaid.x);
+        shl(i, 10);
+        ..
+    }
+}
+
+let blocks = x.len().div_ceil(1024);
+unsafe { kernels::scale(kernite_cpu::Grid::new(blocks, 1), x.as_mut_ptr(), x.len(), 2.0)? };
+```
+
+A block's threads run at once, and no block waits for another, so such a kernel has no `grid.sync()`, `grid.thread` or
+`grid.threads`. It is an `unsafe fn`, as kernite does not prove that its threads reach memory apart. A safe kernel runs
+on a grid by `kernite_cpu::launch_parts`, below, each thread calling it on its own part of a slice. A kernel that calls
+a helper that reads one reads it, as a GPU's does, for a helper is compiled where it is called; no kernel calls a kernel
+that does. Its place takes the last integer register, so it takes five integers at most and no slice, and it returns
+nothing.
+
 A kernel whose threads wait for each other is `#[cooperative]`, and runs on the threads of a grid, as a GPU kernel runs
 on its blocks: each thread runs all of it, and reads where it is as memory, `grid.thread` of `grid.threads`, as in
 `mov(t, grid.thread)`. Its `grid.sync()` waits until every thread has come to it, so that what each wrote before, every
@@ -887,8 +916,8 @@ threads are on, so a `grid.sync()` over threads on two nodes passes that line be
 
 The kernel's parameters keep the names they are written with, but `_`, which the macros name for Rust. The launcher
 names its grid `__kernite_grid`, and a compile-time argument may not be named so, for Rust cannot keep a const apart
-from a parameter of its name: that is an error at its name. A crate with a cooperative kernel needs a dependency named
-`kernite-cpu` for the grid, not renamed in `Cargo.toml`. kernite says at the kernel when it has none.
+from a parameter of its name: that is an error at its name. A crate with a kernel that runs on a grid needs a
+dependency named `kernite-cpu` for it, not renamed in `Cargo.toml`. kernite says at the kernel when it has none.
 
 A kernel calls the module's others, itself among them, as SysV calls a function: `call(g, gcd, (a, b))` moves `a` to
 `rdi` and `b` to `rsi`, and `g` from `rax`, and is checked against what `gcd` takes and returns. A move to a register
@@ -2419,7 +2448,7 @@ Each crate depends only on the layers inside it. `crates/kernite/tests/architect
 | composition | `kernite` | which machine and syntax each kernel compiles with |
 | delivery | `kernite-macros` | kernels as functions: `#[unsafe(naked)]`, and the safe functions that call them; launchers of a grid's threads, or launchers of PTX; the calls of a graph, as `calls!` writes them |
 | runtime | `kernite-cuda` | the CUDA driver: the GPUs, memory on each and how much of it is free, memory the host reaches too, even while kernels run, modules, launches and what a safe kernel's launch must hold, streams that launches, copies and zeroings go to, events that order and time them, graphs that record the work of a stream to launch it again, the part of a program that NVIDIA's profilers profile, copies between GPUs; `f16` and `bf16`; depends on no other crate |
-| runtime | `kernite-cpu` | the threads of a cooperative x86 kernel's grid, the CPUs they run on and the parts of slices they have, and the memory of a module of x86 kernels; depends on no other crate |
+| runtime | `kernite-cpu` | the threads of an x86 kernel's grid, the CPUs they run on and the parts of slices they have, and the memory of a module of x86 kernels; depends on no other crate |
 | runtime | `kernite-graph` | a graph of calls: which waits for which, by the memory each reads and writes; the places they are made at, CPUs and a GPU's streams, and the `Queue` port of another device's; depends on `kernite-cuda` and `kernite-cpu` |
 | runtime | `kernite-graph-engine` | a machine's NUMA nodes: their cores, a graph's places on them, memory near each; and what the graph's runs take; depends on `kernite-graph`, `kernite-cuda` and `kernite-cpu` |
 

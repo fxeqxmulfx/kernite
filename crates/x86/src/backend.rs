@@ -57,6 +57,9 @@ impl Backend for X86 {
         if cooperative(g) == Ok(true) {
             return Some(Callee::Cooperative);
         }
+        if g.names_place {
+            return Some(Callee::Placed);
+        }
         // One of no prototype says why where it is compiled; a kernel that calls it, that it
         // does not compile.
         let calls = if g.unsafe_fn { Callee::Unsafe } else { Callee::Calls };
@@ -78,6 +81,8 @@ impl Backend for X86 {
         }
         if cooperative {
             kernel.cooperative();
+        } else if f.names_place {
+            kernel.placed();
         }
         for s in statics {
             kernel.module_memory(s);

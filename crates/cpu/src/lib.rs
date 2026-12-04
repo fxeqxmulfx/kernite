@@ -1,6 +1,6 @@
 //! What x86 kernels need of the process beyond their code, for what `#[kernite_macros::kernels]`
-//! writes: the threads a cooperative kernel runs on and the CPUs they run on, and the memory of a
-//! module's.
+//! writes: the threads of the grid of a kernel that waits, `#[cooperative]`, or reads where it is,
+//! `ctaid.x` say, the CPUs they run on, and the memory of a module's.
 //!
 //! - [`launch`] runs a kernel on each thread of each block of a [`Grid`], given its [`Place`] there,
 //!   which holds the barrier its `grid.sync()` waits at. The threads of a block run at once, and no
@@ -178,7 +178,7 @@ impl<'a> Grid<'a> {
 }
 
 /// Where a thread of a launch is: which block of how many, and which thread of how many in it, along x, y and z,
-/// as a GPU kernel reads `ctaid`, `nctaid`, `tid` and `ntid`.
+/// as a GPU kernel reads `ctaid`, `nctaid`, `tid` and `ntid`, and an x86 kernel that reads where it is does too.
 ///
 /// An x86 kernel is given its address in the register after its parameters, and reads these words as kernite-x86
 /// says, 8 bytes each, in this order: the thread's number in its block and how many threads the block has, which a

@@ -2,7 +2,7 @@
 
 `#[kernite_macros::kernels]` on a module compiles each function in it that names an ABI: kernels written where they are
 called, in Rust's syntax read as instructions over variables, for x86-64 and for NVIDIA GPUs. A crate of kernels adds
-this crate, with `kernite-cuda` for a GPU kernel, `kernite-cpu` for a cooperative x86 kernel or an x86 static, and
+this crate, with `kernite-cuda` for a GPU kernel, `kernite-cpu` for an x86 kernel on a grid or an x86 static, and
 `kernite-graph` for `calls!`, which writes the calls of a graph.
 
 ```sh
