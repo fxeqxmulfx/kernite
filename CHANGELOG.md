@@ -7,6 +7,8 @@ release gives it its version.
 
 ## Unreleased
 
+- A GPU kernel's listing says, for each load and store of shared memory and each `ldmatrix`, how many times a warp's
+  access passes through the 32 banks, and its bank conflicts, as Nsight Compute counts them on an `sm_86` GPU.
 - The top of each loop of an x86 kernel is at a multiple of 32 bytes, and a kernel with a loop starts at a multiple of
   64, so a small loop runs as fast wherever the linker puts it: one that crossed a line of 64 bytes took up to twice as
   long.

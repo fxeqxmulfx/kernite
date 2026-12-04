@@ -17,6 +17,7 @@
 //! after its variable too.
 
 mod backend;
+mod banks;
 mod call;
 mod docs;
 mod entry;

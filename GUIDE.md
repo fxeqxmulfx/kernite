@@ -1959,10 +1959,11 @@ Memory serves the threads of a warp in sectors of 32 bytes, each moved whole. A 
 sector of their own moves 8 times the bytes it uses. The listing of a GPU kernel says what its global memory moves, in
 comments before the kernel, so that a change that makes a kernel move more shows in review, as a spill does. It says it
 for each load, store, atomic and copy of global memory, `ld`, `ldu`, `st`, `atom`, `red` and `cp.async`, of every kernel
-that does not jump, `unsafe` or not. A kernel with none has no report, and nor has a function it calls. A call that is
-passed an address of a pointer of the kernel's has a line, `x: call (%w), peek, (%at): not counted, as kernite does not
-follow a function a kernel calls`, and leaves that pointer not told how many times a byte of it is read, whether the
-function loads from it or gives it back for a load to use. For `saxpy` of
+that does not jump, `unsafe` or not, and for each load and store of shared memory, as
+[Shared memory's banks](#shared-memorys-banks) says. A kernel with neither has no report, and nor has a function it
+calls. A call that is passed an address of a pointer of the kernel's has a line, `x: call (%w), peek, (%at): not
+counted, as kernite does not follow a function a kernel calls`, and leaves that pointer not told how many times a byte
+of it is read, whether the function loads from it or gives it back for a load to use. For `saxpy` of
 [`examples/my-app`](examples/my-app/src/gpu.rs):
 
 ```
@@ -2024,7 +2025,7 @@ load is not counted of, or a call is passed, is not told how many times a byte o
 whose loads step differently, whose loads start apart by a number the launch gives, or whose blocks may read the same
 bytes. What reaches global memory and has no line: `prefetch`, `prefetchu`, `applypriority` and `discard`, which move
 no value, and `tex`, `tld4`, `suld`, `sust` and `sured`, which reach it by a handle that is no pointer of the kernel's.
-What reaches shared, local or constant memory has no line either.
+What reaches local or constant memory has no line either.
 
 A program holds a kernel to what the report says of a pointer by a test of its own, which reads the module's `PTX`.
 kernite has no item for it, as this function is all it takes, for a kernel with no generic parameter:
@@ -2063,6 +2064,48 @@ report counts, and takes as given what the report does: an access of no pointer 
 test of `examples/my-app` holds kernels of one module with it: one that reads `q` once and whole; ones that use an
 eighth of what they move, read a byte twice, load at an index they loaded, and jump; one that reads `q` once and `s`
 twice; and `x5whole`, whose `.entry` ends as `whole`'s does.
+
+### Shared memory's banks
+
+Shared memory is in 32 banks, a word of 4 bytes to a bank in turn, and what a warp's threads reach it serves in passes,
+each of one word of each bank at most, however many threads reach that word. Threads whose words are in one bank wait
+for each other: a tile of 32 by 32 floats read down a column, `tile[tid.x * 32 + j]`, passes 32 times, and a tile
+padded to 33, `tile[tid.x * 33 + j]`, once. The listing says it for each load and store of shared memory, `ld`, `st`
+and `ldmatrix`, of every kernel that does not jump, after what its global memory moves:
+
+```
+// A warp of 32 threads reaches shared memory, in 32 banks of 4 bytes:
+//   ld.shared.f32 %v, [%a]: 32 times through the banks, 31 bank conflicts
+//   st.shared.f32 [%b], %v: once through the banks
+```
+
+A line begins with its instruction, as shared memory is no pointer of the kernel's. It says how many times the warp's
+access passes through the banks and, where there are any, its bank conflicts. 16 bytes a thread, side by side, pass 4
+times, and 8 bytes twice, with no conflict. The counts are those of an RTX 3050, `sm_86`, as Nsight Compute counts them;
+PTX's ISA says nothing of banks, and another GPU may count otherwise. There:
+
+- An access of 4 bytes a thread or fewer is served whole. One of 8 bytes is served as two halves of the warp, lanes 0
+  to 15 and 16 to 31, and one of 16 bytes as four quarters, each by itself: a store of the same 8 bytes by every thread
+  passes twice. A load serves two such parts, next to each other, as one where each of them passes twice at most: every
+  thread's load of the same 8 bytes passes once.
+- `ldmatrix` serves each matrix it loads by itself, the 8 threads of its rows.
+- The bank conflicts are the passes of each part served by itself past the fewest that its words need, a pass for each
+  32 of them.
+
+kernite counts an access whose address is a step of the thread's index, in bytes, from a start that is the same for
+each thread: `tile` and what a thread works out from it, as `mad.lo.u32(a, tid, 128, a)`, or an address that is a
+number. A warp is 32 threads of consecutive `tid.x`, which all run the access, a thread that a guard may stop among
+them. Where a warp starts changes nothing of an access of 4 bytes a thread or more, nor of `ldmatrix`, which are
+aligned to their bytes; one of 1 or 2 bytes is counted where it passes as often wherever in a word the warp starts, and
+else says so. Where kernite does not count an access, it says why in its line, as for global memory: its address comes
+from what it does not follow, its step from one thread to the next is a number the launch gives, or `ldmatrix` takes a
+generic address. A load or a store at a generic address has its line with global memory. Atomics and reductions of
+shared memory, `atom` and `red`, and what `cp.async` copies into it, have no line.
+
+A test of `examples/my-app` runs kernels of the shapes of access that the listing counts under `ncu`, where `ncu` and
+a GPU are here, and holds `l1tex__data_pipe_lsu_wavefronts_mem_shared_op_ld.sum` and `_st.sum`, and
+`l1tex__data_bank_conflicts_pipe_lsu_mem_shared_op_ld.sum` and `_st.sum`, to what the listing says, times the warps:
+exactly.
 
 ## A GPU kernel's lines
 

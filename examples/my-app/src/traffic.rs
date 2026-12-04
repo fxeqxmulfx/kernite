@@ -1,8 +1,9 @@
-//! What the listing of a GPU kernel says a warp moves, held to what the GPU counts. Each kernel of `shapes` reaches `x`
-//! and `y` at its threads' indexes in the grid, in a shape of its own. NVIDIA's profiler, `ncu`, runs them and counts
-//! the sectors of 32 bytes that their loads, stores, atomics and reductions of global memory take, and the requests
-//! that ask for them. Each count is what the listing says of a warp, times the warps of the grid: exactly, but for the
-//! loads of `overlap`, whose warps share a sector that the GPU may count once.
+//! What the listing of a GPU kernel says a warp moves, held to what the GPU counts. Each kernel of `shapes` reaches
+//! memory in a shape of its own: `x` and `y` at its threads' indexes in the grid, or shared memory. NVIDIA's profiler,
+//! `ncu`, runs them and counts the sectors of 32 bytes that their loads, stores, atomics and reductions of global
+//! memory take, the requests that ask for them, and the times their loads and stores of shared memory pass through the
+//! banks, with the conflicts. Each count is what the listing says of a warp, times the warps of the grid: exactly, but
+//! for the loads of `overlap`, whose warps share a sector that the GPU may count once.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -220,6 +221,165 @@ mod shapes {
         st.global.u32([to], v);
     }
 
+    /// A tile of 32 by 32 floats of shared memory, stored and loaded down a column: every thread's float is in one
+    /// bank. A barrier after each store of these kernels keeps ptxas from handing what is stored to the load after it,
+    /// with no load at all.
+    pub unsafe extern "ptx-kernel" fn column(x: *const u8, y: *mut u8) {
+        let tile: shared<[f32; 1056], 16>;
+        let a: u32;
+        mov.u32(a, tile);
+        of_thread::<128>(a);
+        let v: f32;
+        mov.f32(v, 1.0);
+        st.shared.f32([a], v);
+        bar.sync(0);
+        ld.shared.f32(v, [a]);
+        let (i, to): (u32, u64);
+        global_index(i);
+        mad.wide.u32(to, i, 4, y);
+        st.global.f32([to], v);
+    }
+
+    /// The same along a row of the tile, where the threads' floats are side by side.
+    pub unsafe extern "ptx-kernel" fn row(x: *const u8, y: *mut u8) {
+        let tile: shared<[f32; 1056], 16>;
+        let a: u32;
+        mov.u32(a, tile);
+        of_thread::<4>(a);
+        let v: f32;
+        mov.f32(v, 1.0);
+        st.shared.f32([a], v);
+        bar.sync(0);
+        ld.shared.f32(v, [a]);
+        let (i, to): (u32, u64);
+        global_index(i);
+        mad.wide.u32(to, i, 4, y);
+        st.global.f32([to], v);
+    }
+
+    /// The same down a column of a tile padded to 33: each thread's float is in a bank of its own.
+    pub unsafe extern "ptx-kernel" fn padded(x: *const u8, y: *mut u8) {
+        let tile: shared<[f32; 1056], 16>;
+        let a: u32;
+        mov.u32(a, tile);
+        of_thread::<132>(a);
+        let v: f32;
+        mov.f32(v, 1.0);
+        st.shared.f32([a], v);
+        bar.sync(0);
+        ld.shared.f32(v, [a]);
+        let (i, to): (u32, u64);
+        global_index(i);
+        mad.wide.u32(to, i, 4, y);
+        st.global.f32([to], v);
+    }
+
+    /// 16 bytes a thread, side by side, and down a column.
+    pub unsafe extern "ptx-kernel" fn wide(x: *const u8, y: *mut u8) {
+        let tile: shared<[f32; 1056], 16>;
+        let (a, c): (u32, u32);
+        mov.u32(a, tile);
+        of_thread::<16>(a);
+        mov.u32(c, tile);
+        of_thread::<128>(c);
+        let (p, q, r, s): (f32, f32, f32, f32);
+        ld.global.v4.f32((p, q, r, s), [x]);
+        st.shared.v4.f32([a], (p, q, r, s));
+        bar.sync(0);
+        ld.shared.v4.f32((p, q, r, s), [a]);
+        st.shared.v4.f32([c], (p, q, r, s));
+        bar.sync(0);
+        ld.shared.v4.f32((p, q, r, s), [c]);
+        let (i, to): (u32, u64);
+        global_index(i);
+        mad.wide.u32(to, i, 16, y);
+        st.global.v4.f32([to], (p, q, r, s));
+    }
+
+    /// 8 bytes a thread: side by side, every thread's the same, down a column, and 32 bytes apart, where the two halves
+    /// of a warp's loads are not served as one.
+    pub unsafe extern "ptx-kernel" fn doubled(x: *const u8, y: *mut u8) {
+        let tile: shared<[f32; 2048], 16>;
+        let (a, b, c, d): (u32, u32, u32, u32);
+        mov.u32(a, tile);
+        of_thread::<8>(a);
+        mov.u32(b, tile);
+        of_thread::<0>(b);
+        mov.u32(c, tile);
+        of_thread::<128>(c);
+        mov.u32(d, tile);
+        of_thread::<32>(d);
+        let v: f64;
+        ld.global.f64(v, [x]);
+        st.shared.f64([a], v);
+        bar.sync(0);
+        ld.shared.f64(v, [a]);
+        st.shared.f64([b], v);
+        bar.sync(0);
+        ld.shared.f64(v, [b]);
+        st.shared.f64([c], v);
+        bar.sync(0);
+        ld.shared.f64(v, [c]);
+        st.shared.f64([d], v);
+        bar.sync(0);
+        ld.shared.f64(v, [d]);
+        let (i, to): (u32, u64);
+        global_index(i);
+        mad.wide.u32(to, i, 8, y);
+        st.global.f64([to], v);
+    }
+
+    /// Bytes: side by side, and down a column.
+    pub unsafe extern "ptx-kernel" fn narrow(x: *const u8, y: *mut u8) {
+        let tile: shared<[u8; 4096], 16>;
+        let (a, c): (u32, u32);
+        mov.u32(a, tile);
+        of_thread::<1>(a);
+        mov.u32(c, tile);
+        of_thread::<128>(c);
+        let v: u32;
+        ld.global.u8(v, [x]);
+        st.shared.u8([a], v);
+        bar.sync(0);
+        ld.shared.u8(v, [a]);
+        st.shared.u8([c], v);
+        bar.sync(0);
+        ld.shared.u8(v, [c]);
+        let (i, to): (u32, u64);
+        global_index(i);
+        mad.wide.u32(to, i, 4, y);
+        st.global.u32([to], v);
+    }
+
+    /// `ldmatrix` of 4 matrices whose rows are side by side, of 2 whose rows are 32 bytes apart, and of 1 down a
+    /// column.
+    pub unsafe extern "ptx-kernel" fn matrices(x: *const u8, y: *mut u8) {
+        let tile: shared<[f32; 1024], 16>;
+        let (a, b, c): (u32, u32, u32);
+        mov.u32(a, tile);
+        of_thread::<16>(a);
+        mov.u32(b, tile);
+        of_thread::<32>(b);
+        mov.u32(c, tile);
+        of_thread::<128>(c);
+        let (p, q, r, s, e, f, g): (u32, u32, u32, u32, u32, u32, u32);
+        ldmatrix.sync.aligned.m8n8.x4.shared.b16((p, q, r, s), [a]);
+        ldmatrix.sync.aligned.m8n8.x2.trans.shared.b16((e, f), [b]);
+        ldmatrix.sync.aligned.m8n8.x1.shared.b16(g, [c]);
+        let (i, to): (u32, u64);
+        global_index(i);
+        mad.wide.u32(to, i, 32, y);
+        st.global.v4.u32([to], (p, q, r, s));
+        st.global.v4.u32([to + 16], (e, f, g, g));
+    }
+
+    /// Moves `a` on by this thread's `tid.x` times `STEP` bytes.
+    fn of_thread<const STEP: u32>(a: u32) {
+        let t: u32;
+        mov.u32(t, tid.x);
+        mad.lo.u32(a, t, STEP, a);
+    }
+
     /// The index of this thread among all the grid's.
     fn global_index(i: u32) {
         let (block, size, thread): (u32, u32, u32);
@@ -246,7 +406,7 @@ struct Shape {
 
 /// Each kernel of `shapes`. A grid is `BLOCKS` blocks of its threads. A block of `back` and of `past` is one warp, as
 /// their kernels say.
-fn launches() -> [Shape; 16] {
+fn launches() -> [Shape; 23] {
     macro_rules! shape {
         ($kernel:ident, $threads:expr, $shares:expr) => {
             Shape {
@@ -278,6 +438,13 @@ fn launches() -> [Shape; 16] {
         shape!(counts, 128, false),
         shape!(reduces, 128, false),
         shape!(copies, 128, false),
+        shape!(column, 32, false),
+        shape!(row, 32, false),
+        shape!(padded, 32, false),
+        shape!(wide, 32, false),
+        shape!(doubled, 32, false),
+        shape!(narrow, 32, false),
+        shape!(matrices, 32, false),
     ]
 }
 
@@ -303,19 +470,44 @@ fn run() -> Result {
 const KINDS: [(&str, &[&str]); 4] =
     [("ld", &["ld", "ldu", "cp"]), ("st", &["st"]), ("atom", &["atom"]), ("red", &["red"])];
 
-/// What the listing says of a kernel's accesses of each kind: how many it has, and how many sectors a warp moves in all
-/// of them.
-type Said = BTreeMap<&'static str, (u64, u64)>;
+/// What the listing says of a kernel's accesses of global memory of each kind: how many it has, and how many sectors a
+/// warp moves in all of them.
+type Moved = BTreeMap<&'static str, (u64, u64)>;
+
+/// What the listing says of a kernel: of its accesses of global memory, and of its loads, `ld`, and stores, `st`, of
+/// shared memory, the times a warp passes through the banks and the conflicts.
+#[derive(Debug, Default)]
+struct Said {
+    moved: Moved,
+    banked: BTreeMap<&'static str, (u64, u64)>,
+}
+
+/// The times a line says a warp's access passes through the banks, and the conflicts: `once through the banks`, or
+/// `8 times through the banks, 4 bank conflicts`.
+fn banks(says: &str) -> Option<(u64, u64)> {
+    let (times, rest) = says.split_once(" through the banks")?;
+    let times = match times {
+        "once" => 1,
+        "twice" => 2,
+        times => times.strip_suffix(" times")?.parse().ok()?,
+    };
+    let conflicts = match rest.strip_prefix(", ") {
+        Some(conflicts) => conflicts.split_whitespace().next()?.parse().ok()?,
+        None => 0,
+    };
+    Some((times, conflicts))
+}
 
 /// What the listing of `shapes` says of each kernel, by the kernel's name in the listing: the report that comes before
-/// its `.entry`, an access to a line, as `1 sector for 4 bytes` and `4 sectors for 128 bytes, all used` say it.
+/// its `.entry`, an access to a line, as `1 sector for 4 bytes`, `4 sectors for 128 bytes, all used` and `once through
+/// the banks` say it.
 fn said() -> Result<BTreeMap<String, Said>> {
     let mut said = BTreeMap::new();
     let mut report: Vec<&str> = vec![];
     for line in shapes::PTX.lines() {
         if let Some(entry) = line.strip_prefix(".visible .entry ") {
             let name = entry.split('(').next().ok_or("an entry has no name")?;
-            let mut kernel = Said::new();
+            let mut kernel = Said::default();
             for line in report.iter().filter_map(|l| l.strip_prefix("//   ")) {
                 // A line begins with its pointer, `x: `, where kernite knows it.
                 let word = |text: &str| text.chars().all(|c| c.is_alphanumeric() || c == '_');
@@ -323,6 +515,11 @@ fn said() -> Result<BTreeMap<String, Said>> {
                 let Some((instruction, count)) = access.split_once(": ") else { continue };
                 let op = instruction.split_whitespace().find(|word| !word.starts_with('@')).unwrap_or("");
                 let op = op.split('.').next().unwrap_or("");
+                if let Some((times, conflicts)) = banks(count) {
+                    let (all, in_conflict) = kernel.banked.entry(if op == "st" { "st" } else { "ld" }).or_default();
+                    (*all, *in_conflict) = (*all + times, *in_conflict + conflicts);
+                    continue;
+                }
                 // The lines of a pointer, `x: each byte is read at most once`, have no instruction.
                 let Some((kind, _)) = KINDS.iter().find(|(_, ops)| ops.contains(&op)) else { continue };
                 let sectors: u64 = count
@@ -330,7 +527,7 @@ fn said() -> Result<BTreeMap<String, Said>> {
                     .next()
                     .and_then(|n| n.parse().ok())
                     .ok_or_else(|| format!("{name}: `{access}` is not counted"))?;
-                let (accesses, all) = kernel.entry(kind).or_default();
+                let (accesses, all) = kernel.moved.entry(kind).or_default();
                 *accesses += 1;
                 *all += sectors;
             }
@@ -393,6 +590,15 @@ fn counted(csv: &str) -> Result<BTreeMap<String, Counted>> {
         launched.metrics.insert(get(metric)?.to_string(), get(value)?.replace(',', "").parse()?);
     }
     Ok(all)
+}
+
+/// The metric that counts what `what` says of the loads, `op` being `ld`, or the stores, `st`, of shared memory: the
+/// times they pass through the banks, `what` being `wavefronts`, or the conflicts, `what` being `conflicts`.
+fn banked_metric(what: &str, op: &str) -> String {
+    match what {
+        "wavefronts" => format!("l1tex__data_pipe_lsu_wavefronts_mem_shared_op_{op}.sum"),
+        _ => format!("l1tex__data_bank_conflicts_pipe_lsu_mem_shared_op_{op}.sum"),
+    }
 }
 
 /// The metric that counts the sectors, `what` being `sectors`, or the requests, `what` being `requests`, that the L1
@@ -591,8 +797,11 @@ mod tests {
             return Ok(());
         }
         let log = std::env::temp_dir().join(format!("my-app-ncu-{}.csv", std::process::id()));
-        let metrics: Vec<String> =
-            KINDS.iter().flat_map(|(kind, _)| [metric("sectors", kind), metric("requests", kind)]).collect();
+        let metrics: Vec<String> = KINDS
+            .iter()
+            .flat_map(|(kind, _)| [metric("sectors", kind), metric("requests", kind)])
+            .chain(["ld", "st"].iter().flat_map(|op| [banked_metric("wavefronts", op), banked_metric("conflicts", op)]))
+            .collect();
         let out = Command::new(ncu)
             .args(["--csv", "--page", "details", "--print-kernel-base", "mangled", "--metrics", &metrics.join(",")])
             .arg("--log-file")
@@ -617,13 +826,22 @@ mod tests {
                 .ok_or_else(|| format!("the listing has no kernel {name}"))?;
             let ncu = counted.get(entry).ok_or_else(|| format!("ncu did not count {name}"))?;
             assert_eq!(ncu.warps, u64::from(BLOCKS) * u64::from(threads / 32), "{name}: the grid's warps");
-            assert!(!kernel.is_empty(), "{name}: the listing says nothing of its accesses");
+            assert!(!kernel.moved.is_empty(), "{name}: the listing says nothing of its accesses");
+            for op in ["ld", "st"] {
+                let got = |what| {
+                    let metric = banked_metric(what, op);
+                    ncu.metrics.get(&metric).copied().ok_or_else(|| format!("ncu has no {metric} of {name}"))
+                };
+                let (times, conflicts) = kernel.banked.get(op).copied().unwrap_or_default();
+                assert_eq!(got("wavefronts")?, times * ncu.warps, "{name}: passes of {op} through the banks");
+                assert_eq!(got("conflicts")?, conflicts * ncu.warps, "{name}: bank conflicts of {op}");
+            }
             for (kind, _) in KINDS {
                 let got = |what: &str| {
                     let metric = metric(what, kind);
                     ncu.metrics.get(&metric).copied().ok_or_else(|| format!("ncu has no {metric} of {name}"))
                 };
-                let (accesses, sectors) = kernel.get(kind).copied().unwrap_or_default();
+                let (accesses, sectors) = kernel.moved.get(kind).copied().unwrap_or_default();
                 let (loaded, most) = (got("sectors")?, sectors * ncu.warps);
                 if shares && kind == "ld" {
                     // A warp has one sector that is the first of the warp after it, which the GPU may serve once
