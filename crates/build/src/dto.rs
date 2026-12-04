@@ -49,6 +49,10 @@ pub struct Naked {
     pub reach: Vec<String>,
     /// The statics it names, each by what the source calls it: `COUNTS`.
     pub statics: Vec<String>,
+    /// What memory it reaches at an address kernite does not check must be a multiple of, where an instruction faults
+    /// otherwise, and that of each function it may call: each the parameter the address is built on, if it is a pointer
+    /// it takes, the bytes, and the instruction, each once.
+    pub aligned: Vec<(Option<String>, u32, String)>,
 }
 
 /// A constant's bytes, and what its address is a multiple of.

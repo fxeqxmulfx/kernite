@@ -372,6 +372,7 @@ impl Native for Echo {
             funcs: code.funcs.clone(),
             reach: code.reach.clone(),
             statics: code.statics.clone(),
+            aligned: vec![],
         }
     }
 

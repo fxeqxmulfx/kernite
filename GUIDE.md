@@ -560,10 +560,14 @@ variable twice is an error: `cmpxchg(g, h, g)`, which writes the first operand a
 `cmpxchg8b([p], c, b, g, g)`, which writes `edx` and `eax`, and `mul(b, g, g)`. `mulx(h, h, b, a)`, whose two written
 operands are not registers of its own, writes the high half to `h`.
 
-`cmpxchg16b` faults unless its memory is at a multiple of 16, which kernite checks where it can, as it checks `vmovaps`:
-a safe kernel's `cmpxchg16b` reaches a slice or an array of a type aligned to 16, or memory the module or the kernel
-declares so, and a kernel that reaches other memory by it, through a pointer say, is an `unsafe fn`. It needs the CPU
-feature `cmpxchg16b`; the `# Safety` of a kernel that is an `unsafe fn` and may run it says that its memory must be so.
+`cmpxchg16b` needs the CPU feature `cmpxchg16b`, and faults unless its memory is at a multiple of 16, as `vmovaps`,
+`vmovdqa` and the other moves of aligned memory fault unless theirs is at a multiple of what they move. kernite holds
+them to that where it can: in memory the kernel names, its stack, the module's, an array or a slice, which must be of a
+type aligned so. A safe kernel reaches no other memory by them, so a kernel that does, through a pointer say, is an
+`unsafe fn`, and its `# Safety` says what that memory must be a multiple of. Where the address is built on a pointer it
+takes, it names the pointer: "The memory of `p` that `vmovaps` reaches must be at a multiple of 32 bytes". Where it is
+built on none of them, on a copy of one say, or where a function the kernel calls reaches the memory, it names the
+instruction alone.
 
 Memory is as much as the other operands say, or, where an instruction's forms differ by that alone, as Intel's word
 before the brackets says, `movzx(g.r32, byte[x])`, which kernite checks wherever it is given. An address is a base gpr,
