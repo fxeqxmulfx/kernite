@@ -29,6 +29,10 @@ release gives it its version.
 - An x86 kernel reads a value that a call or a `cmpxchg` gave back in the register it was given in, and a move into a
   register that nothing reads after is left out, the kernel's own too: `call(x, gcd, (x, y)); ret(x);` has no move
   after the call.
+- `cuda.profile(|| ..)` tells NVIDIA's profilers which part of a program to profile: Nsight Compute started with
+  `--profile-from-start off` profiles the kernels its closure launches alone, and Nsight Systems started with
+  `--capture-range=cudaProfilerApi` holds what the GPU does while it runs. Regions may nest and run on several
+  threads; the first starts the profilers and the last to end stops them.
 
 ## 0.8.1 (2026-11-30)
 
