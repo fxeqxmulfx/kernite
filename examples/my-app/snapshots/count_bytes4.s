@@ -4,6 +4,7 @@
 # tables: 4096 bytes at rsp
 # bytes=rdi n=rsi counts=rdx z=ymm0 i=rax b=rax
 # count=rcx s=ymm0
+    .p2align 6
     push rbp
     mov rbp, rsp
     # the frame a page at a time, each touched, so that an overflow faults
@@ -13,6 +14,7 @@
     # the tables cleared
     vxorps xmm0, xmm0, xmm0
     xor eax, eax
+    .p2align 5
 2:
     vmovaps ymmword ptr [rsp + rax*1], ymm0
     vmovaps ymmword ptr [rsp + rax*1 + 32], ymm0
@@ -24,6 +26,7 @@
     # a byte to each table in turn
     cmp rsi, 4
     jb 4f
+    .p2align 5
 3:
     movzx eax, byte ptr [rdi]
     mov ecx, dword ptr [rsp + rax*4]
@@ -48,6 +51,7 @@
 4:
     test rsi, rsi
     jz 6f
+    .p2align 5
 5:
     movzx eax, byte ptr [rdi]
     mov ecx, dword ptr [rsp + rax*4]
@@ -59,6 +63,7 @@
 6:
     # the tables added to the counts
     xor eax, eax
+    .p2align 5
 7:
     vmovdqa ymm0, ymmword ptr [rsp + rax*1]
     vpaddd ymm0, ymm0, ymmword ptr [rsp + rax*1 + 1024]

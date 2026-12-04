@@ -6,6 +6,7 @@
 # douts=ymm4 vs=r10 ws=r11 left=rbx sum=ymm5 dw=ymm6,ymm8
 # ww=ymm7,ymm9 q=r12 ks=r13 dks=r14 qs=ymm6 dq=ymm7
 # acc=ymm10
+    .p2align 6
     push rbx
     push r12
     push r13
@@ -13,6 +14,7 @@
     test r8, r8
     jz 16f
     xor eax, eax
+    .p2align 5
 2:
     # head 0: the output's gradient
     imul r9, rax, 256
@@ -28,6 +30,7 @@
     lea r11, [r9]
     lea rbx, [rax + 1]
     vxorps xmm5, xmm5, xmm5
+    .p2align 5
 3:
     vxorps xmm6, xmm6, xmm6
     vfmadd231ss xmm6, xmm0, dword ptr [r10]
@@ -49,6 +52,7 @@
     lea r11, [r9]
     lea rbx, [rax + 1]
     vxorps xmm7, xmm7, xmm7
+    .p2align 5
 4:
     vxorps xmm8, xmm8, xmm8
     vfmadd231ss xmm8, xmm0, dword ptr [r10]
@@ -79,6 +83,7 @@
     cmp rax, r8
     jb 2b
     xor eax, eax
+    .p2align 5
 5:
     # head 1: the output's gradient
     imul r9, rax, 256
@@ -94,6 +99,7 @@
     lea r11, [r9 + 64]
     lea rbx, [rax + 1]
     vxorps xmm5, xmm5, xmm5
+    .p2align 5
 6:
     vxorps xmm6, xmm6, xmm6
     vfmadd231ss xmm6, xmm0, dword ptr [r10]
@@ -115,6 +121,7 @@
     lea r11, [r9 + 64]
     lea rbx, [rax + 1]
     vxorps xmm7, xmm7, xmm7
+    .p2align 5
 7:
     vxorps xmm8, xmm8, xmm8
     vfmadd231ss xmm8, xmm0, dword ptr [r10]
@@ -145,6 +152,7 @@
     cmp rax, r8
     jb 5b
     xor eax, eax
+    .p2align 5
 8:
     # head 2: the output's gradient
     imul r9, rax, 256
@@ -160,6 +168,7 @@
     lea r11, [r9 + 128]
     lea rbx, [rax + 1]
     vxorps xmm5, xmm5, xmm5
+    .p2align 5
 9:
     vxorps xmm6, xmm6, xmm6
     vfmadd231ss xmm6, xmm0, dword ptr [r10]
@@ -181,6 +190,7 @@
     lea r11, [r9 + 128]
     lea rbx, [rax + 1]
     vxorps xmm7, xmm7, xmm7
+    .p2align 5
 12:
     vxorps xmm8, xmm8, xmm8
     vfmadd231ss xmm8, xmm0, dword ptr [r10]
@@ -211,6 +221,7 @@
     cmp rax, r8
     jb 8b
     xor eax, eax
+    .p2align 5
 13:
     # head 3: the output's gradient
     imul r9, rax, 256
@@ -226,6 +237,7 @@
     lea r11, [r9 + 192]
     lea rbx, [rax + 1]
     vxorps xmm5, xmm5, xmm5
+    .p2align 5
 14:
     vxorps xmm6, xmm6, xmm6
     vfmadd231ss xmm6, xmm0, dword ptr [r10]
@@ -247,6 +259,7 @@
     lea r11, [r9 + 192]
     lea rbx, [rax + 1]
     vxorps xmm7, xmm7, xmm7
+    .p2align 5
 15:
     vxorps xmm8, xmm8, xmm8
     vfmadd231ss xmm8, xmm0, dword ptr [r10]

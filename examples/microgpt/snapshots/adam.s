@@ -4,6 +4,7 @@
 # p=rdi g=rsi m=rdx v=rcx n=r8 lr=ymm0
 # b1=ymm1 ob1=ymm2 b2=ymm3 ob2=ymm4 bc1=ymm5 bc2=ymm6
 # eps=ymm7 z=ymm8 gs=ymm9 ms=ymm10 vs=ymm11 ps=ymm9
+    .p2align 6
     test r8, r8
     jz 3f
     vbroadcastss ymm0, xmm0
@@ -15,6 +16,7 @@
     vbroadcastss ymm6, xmm6
     vbroadcastss ymm7, xmm7
     vxorps xmm8, xmm8, xmm8
+    .p2align 5
 2:
     vmovups ymm9, ymmword ptr [rsi]
     # m = b1 m + (1 - b1) g; v = b2 v + (1 - b2) g^2

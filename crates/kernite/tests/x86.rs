@@ -81,6 +81,48 @@ const KERNELS: &str = r#"
     }
 "#;
 
+/// `.p2align 5` goes before each label that a jump after it goes back to, a loop's top, and before no other: a loop, a
+/// loop in a loop, a loop whose test is at its end and which is come to by a jump, two jumps back to one label, and
+/// labels that only a jump before them goes to. `.p2align 6` is the first line of a kernel with a loop, and of one that
+/// jumps to itself, an instance too, and not of one that calls itself and comes back, or of one with no loop.
+#[test]
+fn the_top_of_a_loop_and_no_other_label_is_at_a_multiple_of_32() -> Result {
+    let cases = [
+        ("label(top);\ndec(n);\njnz(top);", ".p2align 6\n.p2align 5\n2:\ndec rdi\njnz 2b\nret"),
+        (
+            "label(outer);\nlabel(inner);\ndec(m);\njnz(inner);\ndec(n);\njnz(outer);",
+            ".p2align 6\n.p2align 5\n2:\n.p2align 5\n3:\ndec rsi\njnz 3b\ndec rdi\njnz 2b\nret",
+        ),
+        (
+            "jmp(test);\nlabel(top);\ndec(m);\nlabel(test);\ndec(n);\njnz(top);",
+            ".p2align 6\njmp 3f\n.p2align 5\n2:\ndec rsi\n3:\ndec rdi\njnz 2b\nret",
+        ),
+        (
+            "label(top);\ndec(n);\njz(top);\ndec(m);\njnz(top);",
+            ".p2align 6\n.p2align 5\n2:\ndec rdi\njz 2b\ndec rsi\njnz 2b\nret",
+        ),
+        (
+            "test(n, n);\njz(skip);\njmp(done);\nlabel(skip);\ndec(m);\nlabel(done);",
+            "test rdi, rdi\njz 2f\njmp 3f\n2:\ndec rsi\n3:\nret",
+        ),
+        (
+            "test(n, n);\njz(done);\ndec(n);\ncall(k, (n, m));\nret();\nlabel(done);",
+            ".p2align 6\ntest rdi, rdi\njz 2f\ndec rdi\njmp {f0}\n2:\nret",
+        ),
+        (
+            "test(n, n);\njz(done);\ndec(n);\ncall(k, (n, m));\ndec(m);\nlabel(done);",
+            "push rbx\nmov rbx, rsi\ntest rdi, rdi\njz 2f\ndec rdi\ncall {f0}\ndec rbx\n2:\npop rbx\nret",
+        ),
+    ];
+    for (body, want) in cases {
+        assert_eq!(compile("n: usize, m: usize", body)?, want, "{body}");
+    }
+    let src = "#[instances(4)]\nunsafe extern \"sysv64\" fn k<const N: usize>(n: usize) {\n\
+               test(n, n);\njz(done);\ndec(n);\ncall(k::<N>, (n));\nret();\nlabel(done);\n}\n";
+    assert_eq!(kernite::x86_str(src, "k::<4>")?.code().next(), Some(".p2align 6"));
+    Ok(())
+}
+
 /// `tests/builder` holds the listings `kernite-x86`'s builder made of these kernels, before the
 /// language: what the language writes must compile to the same instructions in the same registers.
 #[test]
@@ -1570,14 +1612,15 @@ fn a_float_is_read_as_far_as_every_way_to_the_read_has_written_it() {
     let rotated = "let acc: ymm;\nvbroadcastss(a.ymm, a);\nzero(acc);\njmp(test);\nlabel(top);\n\
                    vfmadd231ps(acc, a.ymm, [x]);\nadd(x, 32);\nsub(n, 8);\nlabel(test);\ntest(n, n);\njnz(top);\n\
                    vmovups([y], acc);";
-    let want = "vbroadcastss ymm0, xmm0\nvxorps xmm1, xmm1, xmm1\njmp 3f\n2:\nvfmadd231ps ymm1, ymm0, ymmword ptr \
-                [rdi]\nadd rdi, 32\nsub rdx, 8\n3:\ntest rdx, rdx\njnz 2b\nvmovups ymmword ptr [rsi], ymm1\n\
-                vzeroupper\nret";
+    let want = ".p2align 6\nvbroadcastss ymm0, xmm0\nvxorps xmm1, xmm1, xmm1\njmp 3f\n.p2align 5\n2:\n\
+                vfmadd231ps ymm1, ymm0, ymmword ptr [rdi]\nadd rdi, 32\nsub rdx, 8\n3:\ntest rdx, rdx\njnz 2b\n\
+                vmovups ymmword ptr [rsi], ymm1\nvzeroupper\nret";
     assert_eq!(compile(params_rotated, rotated).as_deref(), Ok(want));
     let again = "test(n, n);\njz(skip);\nzero(x);\nlabel(top);\nvbroadcastss(x.ymm, [p]);\nvmovups([p], x.ymm);\n\
                  label(skip);\ndec(n);\njnz(top);";
-    let want = "test rdi, rdi\njz 3f\nvxorps xmm0, xmm0, xmm0\n2:\nvbroadcastss ymm0, dword ptr [rsi]\nvmovups \
-                ymmword ptr [rsi], ymm0\n3:\ndec rdi\njnz 2b\nvzeroupper\nret";
+    let want = ".p2align 6\ntest rdi, rdi\njz 3f\nvxorps xmm0, xmm0, xmm0\n.p2align 5\n2:\n\
+                vbroadcastss ymm0, dword ptr [rsi]\n\
+                vmovups ymmword ptr [rsi], ymm0\n3:\ndec rdi\njnz 2b\nvzeroupper\nret";
     assert_eq!(compile(params, again).as_deref(), Ok(want));
     for body in ["ret();\nlabel(top);\nvmovups([p], x);\ndec(n);\njnz(top);", "zero(x);\nret();\nvmovups([p], x);"] {
         assert_eq!(compile(params, body).map(|_| ()), Ok(()), "{body}");
@@ -2531,12 +2574,14 @@ fn a_static_is_reached_at_a_displacement_from_rip() -> Result {
     let want = "# count(gpr, gpr) -> ()
 # frame: 0 bytes aligned to 0, saves []
 # x=rdi n=rsi p=rcx v=rdx c=rax
+    .p2align 6
     mov rax, qword ptr [rip + {SEEN}]
     add rax, rsi
     mov qword ptr [rip + {SEEN}], rax
     test rsi, rsi
     jz 3f
     lea rcx, [rip + {COUNTS}]
+    .p2align 5
 2:
     movzx edx, byte ptr [rdi]
     mov eax, dword ptr [rcx + rdx*4]
@@ -3023,6 +3068,7 @@ fn a_cooperative_kernel_waits_for_its_grid_at_a_barrier_of_its_own() -> Result {
 # frame: 0 bytes aligned to 0, saves []
 # x=rdi t=rax u=rcx grid=rsi barrier=rcx,rdx generation=rdx,r8
 # arrived=r8,r9
+    .p2align 6
     mov rax, qword ptr [rsi]
     mov qword ptr [rdi + rax*8], rax
     # grid.sync()
@@ -3038,6 +3084,7 @@ fn a_cooperative_kernel_waits_for_its_grid_at_a_barrier_of_its_own() -> Result {
     inc rdx
     mov qword ptr [rcx + 8], rdx
     jmp 3f
+    .p2align 5
 2:
     # the others wait for it
     pause
@@ -3064,6 +3111,7 @@ fn a_cooperative_kernel_waits_for_its_grid_at_a_barrier_of_its_own() -> Result {
     inc r8
     mov qword ptr [rdx + 8], r8
     jmp 6f
+    .p2align 5
 5:
     # the others wait for it
     pause
@@ -3319,7 +3367,10 @@ fn a_frame_of_more_than_a_page_is_touched_a_page_at_a_time() -> Result {
         ("local<[u8; 4096], 16>", page.into()),
         ("local<[u8; 4096], 4096>", format!("push rbp\nmov rbp, rsp\n{page}\nand rsp, -4096")),
         ("local<[u8; 16384]>", format!("{page}\n{page}\n{page}\nsub rsp, 3968")),
-        ("local<[u8; 16385]>", format!("lea r11, [rsp - 16384]\n2:\n{page}\ncmp rsp, r11\njne 2b")),
+        (
+            "local<[u8; 16385]>",
+            format!(".p2align 6\nlea r11, [rsp - 16384]\n.p2align 5\n2:\n{page}\ncmp rsp, r11\njne 2b"),
+        ),
     ];
     for (ty, want) in cases {
         assert_eq!(prologue(ty)?, want, "{ty}");
@@ -3358,13 +3409,16 @@ fn a_frame_past_what_an_address_reaches_is_refused() -> Result {
 #[test]
 fn the_prologues_loop_comes_before_the_bodys_labels() -> Result {
     let code = compile("n: usize", "let b: local<[u64; 4096]>;\nlabel(top);\nmov([b], n);\ndec(n);\njnz(top);")?;
-    let want = "lea r11, [rsp - 28672]
+    let want = ".p2align 6
+lea r11, [rsp - 28672]
+.p2align 5
 2:
 sub rsp, 4096
 or qword ptr [rsp], 0
 cmp rsp, r11
 jne 2b
 sub rsp, 3968
+.p2align 5
 3:
 mov qword ptr [rsp - 128], rdi
 dec rdi
@@ -3581,6 +3635,7 @@ fn a_function_calls_itself_with_its_arguments_where_sysv_passes_them() -> Result
     let want = "# gcd(gpr, gpr) -> gpr
 # frame: 0 bytes aligned to 0, saves []
 # a=rdi,rax b=rsi t=rax g=rax
+    .p2align 6
     test rsi, rsi
     jnz 2f
     mov rax, rdi
@@ -3795,9 +3850,11 @@ fn a_move_in_a_loop_is_left_out_where_the_way_in_and_the_jump_back_leave_the_val
     let want = "# k(gpr, gpr) -> gpr
 # frame: 0 bytes aligned to 0, saves [], and 8 more so that it calls at a multiple of 16
 # x=rcx,rdi n=rsi r=rax s=rdx,rdi b=rsi
+    .p2align 6
     sub rsp, 8
     mov rcx, rdi
     mov rdx, 0
+    .p2align 5
 2:
     call {f0}
     add rdx, rax
@@ -3821,10 +3878,12 @@ fn a_move_in_a_loop_is_left_out_where_the_way_in_and_the_jump_back_leave_the_val
     let want = "# k(gpr, gpr) -> gpr
 # frame: 0 bytes aligned to 0, saves [], and 8 more so that it calls at a multiple of 16
 # x=rcx,rdi n=rsi r=rax s=rdx,rdi b=rsi
+    .p2align 6
     sub rsp, 8
     mov rcx, rdi
     mov rdx, 0
     jmp 3f
+    .p2align 5
 2:
     call {f0}
     add rdx, rax
@@ -3847,10 +3906,12 @@ unsafe extern \"sysv64\" fn g(a: u64, b: u64) -> u64 { sub(a, b); ret(a); }";
     let want = "# k(gpr, gpr) -> gpr
 # frame: 0 bytes aligned to 0, saves [], and 8 more so that it calls at a multiple of 16
 # x=rcx,rdi n=rdx,rsi r=rax s=r8,rax b=rsi
+    .p2align 6
     sub rsp, 8
     mov rcx, rdi
     mov rdx, rsi
     mov r8, 0
+    .p2align 5
 2:
     mov rdi, rcx
     mov rsi, 1
@@ -4655,7 +4716,7 @@ fn a_function_that_never_returns_is_checked() -> Result {
     for (src, want) in cases {
         assert_eq!(kernite::x86_str(src, "k").err().ok_or("x86_str gave Ok")?, want, "{src}");
     }
-    assert_eq!(calling("", " -> !", "label(spin); pause(); jmp(spin);")?, "2:\npause\njmp 2b");
+    assert_eq!(calling("", " -> !", "label(spin); pause(); jmp(spin);")?, ".p2align 6\n.p2align 5\n2:\npause\njmp 2b");
     Ok(())
 }
 
@@ -4716,7 +4777,9 @@ fn a_take_with_lock_cmpxchg_has_no_move_but_the_load() -> Result<(), String> {
     let want = "# take(gpr) -> gpr
 # frame: 0 bytes aligned to 0, saves []
 # state=rdi old=rax new=rcx
+    .p2align 6
     mov rax, qword ptr [rdi]
+    .p2align 5
 2:
     lea rcx, [rax + 1]
     lock cmpxchg qword ptr [rdi], rcx
@@ -4742,9 +4805,11 @@ fn a_take_after_a_call_moves_old_to_rax_and_back() -> Result<(), String> {
     let outside = "# k(gpr) -> gpr
 # frame: 0 bytes aligned to 0, saves [], and 8 more so that it calls at a multiple of 16
 # x=rdi old=rcx,rax new=rdx
+    .p2align 6
     sub rsp, 8
     mov rcx, qword ptr [rdi]
     call {f0}
+    .p2align 5
 2:
     lea rdx, [rcx + 1]
     mov rax, rcx
@@ -4757,7 +4822,7 @@ fn a_take_after_a_call_moves_old_to_rax_and_back() -> Result<(), String> {
 ";
     assert_eq!(take("call(writes_rax);", "")?, outside);
     // In the loop, the call comes round with it.
-    let inside = outside.replace("    call {f0}\n2:\n", "2:\n    call {f0}\n");
+    let inside = outside.replace("    call {f0}\n    .p2align 5\n2:\n", "    .p2align 5\n2:\n    call {f0}\n");
     assert_eq!(take("", "call(writes_rax);")?, inside);
     Ok(())
 }
@@ -4876,9 +4941,11 @@ fn a_take_with_lock_cmpxchg16b_has_no_move_but_the_loads() -> Result<(), String>
 # needs: cmpxchg16b
 # frame: 0 bytes aligned to 0, saves [rbx]
 # state=rdi old_hi=rdx old_lo=rax new_hi=rcx new_lo=rbx
+    .p2align 6
     push rbx
     mov rax, qword ptr [rdi]
     mov rdx, qword ptr [rdi + 8]
+    .p2align 5
 2:
     lea rbx, [rax + 1]
     lea rcx, [rdx + 1]
@@ -4900,10 +4967,12 @@ fn a_take_of_a_pair_after_a_call_moves_each_half_to_its_register_and_back() -> R
 # needs: cmpxchg16b
 # frame: 0 bytes aligned to 0, saves [rbx]
 # state=rdi old_hi=rdx old_lo=rsi,rax new_hi=rcx new_lo=rbx
+    .p2align 6
     push rbx
     mov rsi, qword ptr [rdi]
     mov rdx, qword ptr [rdi + 8]
     call {f0}
+    .p2align 5
 2:
     lea rbx, [rsi + 1]
     lea rcx, [rdx + 1]
@@ -5689,7 +5758,8 @@ fn vzeroupper_goes_where_a_way_to_it_may_have_set_an_upper_half() -> Result {
             "",
             "let v: ymm; label(top); call(fp, ()); vmovups(v, [p]); vaddps(v, v, v); vmovups([p], v); dec(n); \
              jnz(top); ret();",
-            "push rbx\npush r12\npush r13\nmov rbx, rdx\nmov r12, rsi\nmov r13, rdi\n2:\nvzeroupper\ncall \
+            ".p2align 6\npush rbx\npush r12\npush r13\nmov rbx, rdx\nmov r12, rsi\nmov r13, rdi\n.p2align 5\n2:\n\
+             vzeroupper\ncall \
              r13\nvmovups ymm0, ymmword ptr [r12]\nvaddps ymm0, ymm0, ymm0\nvmovups ymmword ptr [r12], ymm0\ndec \
              rbx\njnz 2b\npop r13\npop r12\npop rbx\nvzeroupper\nret",
         ),
@@ -5698,8 +5768,8 @@ fn vzeroupper_goes_where_a_way_to_it_may_have_set_an_upper_half() -> Result {
             "",
             "let v: ymm; label(top); vmovups(v, [p]); vaddps(v, v, v); vmovups([p], v); dec(n); jnz(top); call(fp, \
              ()); ret();",
-            "2:\nvmovups ymm0, ymmword ptr [rsi]\nvaddps ymm0, ymm0, ymm0\nvmovups ymmword ptr [rsi], ymm0\ndec \
-             rdx\njnz 2b\nvzeroupper\njmp rdi",
+            ".p2align 6\n.p2align 5\n2:\nvmovups ymm0, ymmword ptr [rsi]\nvaddps ymm0, ymm0, ymm0\n\
+             vmovups ymmword ptr [rsi], ymm0\ndec rdx\njnz 2b\nvzeroupper\njmp rdi",
         ),
         (
             "p: *mut f32, n: u64",

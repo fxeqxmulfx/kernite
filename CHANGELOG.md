@@ -7,6 +7,9 @@ release gives it its version.
 
 ## Unreleased
 
+- The top of each loop of an x86 kernel is at a multiple of 32 bytes, and a kernel with a loop starts at a multiple of
+  64, so a small loop runs as fast wherever the linker puts it: one that crossed a line of 64 bytes took up to twice as
+  long.
 - A GPU kernel's PTX names the line of its Rust that each instruction comes from, by `.file` and `.loc`, so that Compute
   Sanitizer names the line of a bad access and Nsight Compute shows each line's cost beside its SASS. `ptxas` writes the
   same code, and kernite-cuda asks the driver to keep the lines. `ptx_str` and `x86_str`, of text of no file, write

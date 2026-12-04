@@ -4,9 +4,11 @@
 # y=rdi x=rsi w=rdx n=rcx z=ymm0 acc0=ymm1
 # acc1=ymm2 acc2=ymm3 acc3=ymm4 acc4=ymm5 acc5=ymm6 acc6=ymm7
 # acc7=ymm8 b=ymm9
+    .p2align 6
     test rcx, rcx
     jz 3f
     vxorps xmm0, xmm0, xmm0
+    .p2align 5
 2:
     vxorps xmm1, xmm1, xmm1
     vxorps xmm2, xmm2, xmm2

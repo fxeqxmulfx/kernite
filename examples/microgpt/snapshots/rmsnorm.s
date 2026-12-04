@@ -3,9 +3,11 @@
 # frame: 0 bytes aligned to 0, saves []
 # y=rdi r=rsi x=rdx n=rcx one=ymm0 ss=ymm1
 # v=ymm2,ymm1 s=ymm1
+    .p2align 6
     test rcx, rcx
     jz 3f
     vmovss xmm0, dword ptr [rip + {c0}]
+    .p2align 5
 2:
     # the mean square
     vxorps xmm1, xmm1, xmm1

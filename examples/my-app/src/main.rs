@@ -1503,6 +1503,16 @@ mod tests {
         (a, b, want)
     }
 
+    /// The code of a kernel with a loop is at a multiple of 64 bytes, as kernite writes `.p2align 6` as its first line,
+    /// which raises the alignment of the kernel's section. A safe kernel, or one of instances, is called by a function
+    /// of Rust's, so each of these is neither: its name is its code.
+    #[test]
+    fn a_kernel_with_a_loop_is_at_a_multiple_of_64_bytes() {
+        for at in [kernels::weigh as *const () as usize, kernels::histogram as *const () as usize] {
+            assert_eq!(at % 64, 0, "{at:#x}");
+        }
+    }
+
     /// `gcds` on the cpu against Euclid's algorithm in Rust, on the GPU's pairs; and `gcd`
     /// alone on 64 bits, at the ends of the range and on pairs with a factor in common, a
     /// power of two in it, which Stein's algorithm halves away a call a bit.

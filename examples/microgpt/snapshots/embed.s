@@ -3,8 +3,10 @@
 # frame: 0 bytes aligned to 0, saves []
 # x0=rdi p=rsi tokens=rdx t0=rcx n=r8 tok=rax
 # at=r9 x=ymm0
+    .p2align 6
     cmp rcx, r8
     jae 3f
+    .p2align 5
 2:
     mov eax, dword ptr [rdx + rcx*4]
     shl rax, 6

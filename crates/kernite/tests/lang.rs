@@ -2424,8 +2424,10 @@ fn loops_unroll_and_number_their_labels_afresh() -> Result {
 # needs: avx, fma
 # frame: 0 bytes aligned to 0, saves []
 # x=rdi n=rsi acc0=ymm0 acc1=ymm1
+    .p2align 6
     vxorps xmm0, xmm0, xmm0
     vxorps xmm1, xmm1, xmm1
+    .p2align 5
 2:
     vfmadd231ps ymm0, ymm0, ymmword ptr [rdi]
     vfmadd231ps ymm1, ymm1, ymmword ptr [rdi + 32]

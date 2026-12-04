@@ -22,6 +22,7 @@
 # acc7=ymm7 acc8=ymm8 acc9=ymm9 acc10=ymm10 acc11=ymm11 b0=ymm12
 # b1=ymm13 grid=r9 m=rax,rdi ak=rsi,r9,rdx bk=rdx,r10,rsi k=rcx,rdx,r9
 # counters=rdx,rdi,rsi
+    .p2align 6
     push rbx
     push r12
     push r13
@@ -31,6 +32,7 @@
     mov rbp, rsp
     # the frame a page at a time, each touched, so that an overflow faults
     lea r11, [rsp - 196608]
+    .p2align 5
 2:
     sub rsp, 4096
     or qword ptr [rsp], 0
@@ -65,6 +67,7 @@
     mov rdx, qword ptr [rdx + 40]
     # counters spilled
     mov qword ptr [rsp + 196664], rdx
+    .p2align 5
 3:
     # k reloaded
     mov rdx, qword ptr [rsp + 196648]
@@ -73,6 +76,7 @@
     cmp rdx, rsi
     cmova rdx, rsi
     # parts of PACK rows of a, packed by the first thread to come for each
+    .p2align 5
 4:
     mov rsi, 1
     # counters reloaded
@@ -107,6 +111,7 @@
     # k reloaded
     mov r9, qword ptr [rsp + 196648]
     shl r9, 2
+    .p2align 5
 5:
     cmp rdi, 6
     jb 7f
@@ -115,6 +120,7 @@
     lea r11, [rsi + r9*2]
     add r11, r9
     mov rbx, rdx
+    .p2align 5
 6:
     mov r12d, dword ptr [r10]
     mov dword ptr [r8], r12d
@@ -141,12 +147,14 @@
     # the last sliver, short of MR rows: a row at a time, then zeros
 7:
     xor r10d, r10d
+    .p2align 5
 8:
     mov r11, r8
     mov rbx, rdx
     cmp r10, rdi
     jae 12f
     mov r12, rsi
+    .p2align 5
 9:
     mov r13d, dword ptr [r12]
     mov dword ptr [r11], r13d
@@ -155,6 +163,7 @@
     dec rbx
     jnz 9b
     jmp 13f
+    .p2align 5
 12:
     mov dword ptr [r11], 0
     add r11, 24
@@ -173,6 +182,7 @@
     jmp 4b
 15:
     mov rsi, qword ptr [rdi + 24]
+    .p2align 5
 16:
     # counters reloaded
     mov rdi, qword ptr [rsp + 196664]
@@ -182,6 +192,7 @@
     jmp 16b
 17:
     # pieces of c, columns and rows, each taken by the first thread to come for it
+    .p2align 5
 18:
     mov rsi, 1
     # counters reloaded
@@ -212,6 +223,7 @@
     test rdx, rdx
     jz 21f
     mov rbx, r8
+    .p2align 5
 19:
     mov r12, rbx
     mov r13, 16
@@ -223,6 +235,7 @@
     vpcmpgtd ymm0, ymm0, ymmword ptr [rip + {c1}]
     mov r12, r10
     mov r13, rdx
+    .p2align 5
 20:
     vmaskmovps ymm2, ymm1, ymmword ptr [r12]
     vmovaps ymmword ptr [r11], ymm2
@@ -244,11 +257,13 @@
     lea r10, [r11 + r10*4]
     imul r9, rax
     lea rdi, [rdi + r9*1]
+    .p2align 5
 22:
     # slivers of NR columns of the piece, a tile of c each
     lea r9, [rsp]
     mov r11, rdi
     mov rbx, r8
+    .p2align 5
 23:
     mov r12, r10
     vxorps xmm0, xmm0, xmm0
@@ -332,6 +347,7 @@
     mov r13, rdx
     sub r13, 4
     jb 28f
+    .p2align 5
 27:
     vmovaps ymm12, ymmword ptr [r9]
     vmovaps ymm13, ymmword ptr [r9 + 32]
@@ -421,6 +437,7 @@
     # the steps past the last whole turn
     add r13, 4
     jz 30f
+    .p2align 5
 29:
     vmovaps ymm12, ymmword ptr [r9]
     vmovaps ymm13, ymmword ptr [r9 + 32]
@@ -523,6 +540,7 @@
     jmp 18b
 33:
     mov rsi, qword ptr [rdi + 32]
+    .p2align 5
 34:
     # counters reloaded
     mov rdx, qword ptr [rsp + 196664]

@@ -3,10 +3,12 @@
 # frame: 0 bytes aligned to 0, saves []
 # probs=rdi logits=rsi inv_temp=ymm0 n=rdx one=ymm1 p=ymm2,ymm3,ymm5,ymm4
 # m=ymm2 k=ymm4,ymm2 total=ymm2 inv=ymm2
+    .p2align 6
     test rdx, rdx
     jz 3f
     vmovss xmm1, dword ptr [rip + {c0}]
     vbroadcastss ymm0, xmm0
+    .p2align 5
 2:
     # scaled, and the largest
     vmulps ymm2, ymm0, ymmword ptr [rsi]
