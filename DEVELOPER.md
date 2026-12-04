@@ -36,17 +36,20 @@ Never touch another worktree, the main checkout or another branch, and never pus
 - The machine is shared, and a build spoils another's benchmark. Run every cargo command and
   `./make.py` under the machine's lock, shared, in your worktree's own `target/`:
 
-      flock -s <main>/.kanban/notes/matmul/machine.lock \
+      uv run <main>/.kanban/notes/matmul/lock.py shared \
           env CARGO_BUILD_JOBS=4 TMPDIR=<worktree>/target/tmp cargo test -p <crate>
 
-  A benchmark holds the lock for up to a quarter of an hour: wait, reading or editing meanwhile.
+  `lock.py exclusive` takes it alone, for what other work moves. It goes before each shared taker
+  that comes after it, which bare `flock` would not: gates that overlap would keep it out for
+  ever. A benchmark holds the lock for up to a quarter of an hour: wait, reading or editing
+  meanwhile.
 - Judge speed by what the CPU runs, not by a time. Read the listing kernite writes, beside the
   code it stands against, instruction by instruction: what each loop runs, and each move, load
   and store in it. Where the listing does not settle it, count with `perf`: `perf stat -e
   instructions,cycles,branch-misses`, and this CPU's own events, which `perf list` names,
   `op_cache_hit_miss` and `ic_fetch_stall` say; `perf record` and `perf annotate` show where the
   cycles go. A count of the work, of instructions, uops or branches, holds beside other work;
-  cycles and misses, which other work moves, take the lock held exclusively, as a time does.
+  cycles and misses, which other work moves, take the lock by `lock.py exclusive`, as a time does.
   Time a thing only where your task asks for a time, a GFLOPS beside a library's say, and then
   only through `.kanban/notes/matmul/bench.py`.
 - CLAUDE.md holds, all of it, and so does the brief: the goals, the rules the code keeps, what
