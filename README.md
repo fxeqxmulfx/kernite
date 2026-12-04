@@ -67,7 +67,7 @@ behind `kernite-macros`, each depending only on those below it.
 - [`kernite-graph-engine`](crates/graph-engine): a graph, with a place on each NUMA node of a machine, memory near it,
   and a profile of its runs.
 - [`kernite`](crates/kernite): kernels compiled from text, `x86_str` and `ptx_str`, for tools and tests.
-- [`kernite-x86`](crates/x86): x86-64-v3: its instructions, the System V calling convention, Intel syntax.
+- [`kernite-x86`](crates/x86): x86-64-v3 and ADX: its instructions, the System V calling convention, Intel syntax.
 - [`kernite-ptx`](crates/ptx): PTX for NVIDIA GPUs: each instruction checked against the types its name gives.
 - [`kernite-build`](crates/build): what kernite does with a module of kernels, whatever machine compiles it.
 - [`kernite-compile`](crates/compile): the allocator: liveness, register allocation that spills, the frame's layout.

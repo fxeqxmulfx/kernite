@@ -1560,10 +1560,11 @@ fn a_safe_kernel_has_a_safety_contract_of_its_cpu_features_alone_and_a_crate_tha
     builds_quietly("safe_kernels")?;
     let docs = documents_quietly("safe_kernels")?.join("cpu");
     let page = |f: &str| fs::read_to_string(docs.join(format!("fn.{f}.html")));
-    for f in ["twice", "first", "four_times", "fill", "tile", "second", "sum", "set"] {
+    for f in ["twice", "first", "four_times", "sum_of", "fill", "tile", "second", "sum", "set"] {
         let page = page(f)?;
-        // `first` alone needs a CPU feature.
-        assert_eq!(page.contains(">Safety</h2>"), f == "first", "the docs of `{f}` have a `# Safety`, or lack one");
+        // `first` and `sum_of` alone need a CPU feature.
+        let needs = ["first", "sum_of"].contains(&f);
+        assert_eq!(page.contains(">Safety</h2>"), needs, "the docs of `{f}` have a `# Safety`, or lack one");
         assert!(!page.contains("unsafe fn"), "`{f}` is an `unsafe fn` in its docs");
     }
     let said = "The first of the four floats at <code>xs</code>.";
@@ -1577,6 +1578,9 @@ fn a_safe_kernel_has_a_safety_contract_of_its_cpu_features_alone_and_a_crate_tha
           <code>unsafe</code>, and any other calls it in an <code>unsafe</code> block, which says why the CPU has \
           it.</p>"]
     );
+    // ADX is past x86-64-v3, and Rust takes it as it takes `avx`.
+    let said = "Needs the CPU feature <code>adx</code>, past x86-64’s own, which Rust checks where it is called";
+    assert!(page("sum_of")?.contains(said), "the docs of `sum_of` lack `{said}`");
     assert!(!page("twice")?.contains("Needs the CPU"), "the docs of `twice` name a feature it needs not");
     Ok(())
 }

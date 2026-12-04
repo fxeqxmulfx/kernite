@@ -1,6 +1,7 @@
 //! A crate that forbids `unsafe_code` has x86 kernels that are no `unsafe fn`, of numbers, arrays and slices, and calls
-//! them as it calls any function: the code the macro writes for one is no `unsafe` of the crate's. One needs a CPU
-//! feature past x86-64's own, so Rust lets only a function that has it call it without `unsafe`.
+//! them as it calls any function: the code the macro writes for one is no `unsafe` of the crate's. Two need a CPU
+//! feature past x86-64's own, one of x86-64-v3's and ADX, which is past it, so Rust lets only a function that has it
+//! call them without `unsafe`.
 
 #![forbid(unsafe_code)]
 
@@ -24,6 +25,13 @@ pub mod cpu {
         call(x, twice, x);
         call(x, twice, x);
         ret(x);
+    }
+
+    /// `a + b`, by `adcx`, from a carry of 0.
+    pub extern "sysv64" fn sum_of(mut a: u64, b: u64) -> u64 {
+        clc();
+        adcx(a, b);
+        ret(a);
     }
 
     /// Sets the two integers at `xs` to `x`.

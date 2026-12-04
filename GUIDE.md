@@ -520,16 +520,18 @@ cannot read is said whatever `cfg` holds, as Rust says a syntax error in a funct
 function, as `fn k<T>()`, rests on no other item. What rests on all the items together is said whatever `cfg` leaves
 out: a name that two items share, though each is under a `cfg` the other is not.
 
-The x86 target knows every instruction of x86-64-v3, in each form `llvm-mc` takes, [`forms`](crates/x86/src/forms.rs):
-x86-64's own on integers of 8 to 64 bits, SSE's to SSE4.2's as AVX writes them, `vaddps` and not `addps`, and AVX's,
-AVX2's, FMA's, F16C's, BMI1's, BMI2's, LZCNT's, POPCNT's and MOVBE's. It leaves out the stack's, which is the frame's,
-the strings', `loop`, x87's, MMX's and the system's; and it does not yet write most of those that take registers of
-their own, as `mul` takes `rax` and `rdx` and `shl` may take `cl`, which it names as such. It writes `cmpxchg` and
-`lock.cmpxchg`, which compare with `al`, `ax`, `eax` or `rax`, and `cmpxchg8b` and `cmpxchg16b`, with `lock.` too, which
-compare memory of 8 or 16 bytes with `edx:eax` or `rdx:rax` and, where they are equal, store `ecx:ebx` or `rcx:rbx`
-there. A kernel gives the variable for each register an instruction names as its last operands, each a gpr of the width
-of the others, `lock.cmpxchg([p], new, old)`; for a pair, the high half first, as Intel writes it,
-`lock.cmpxchg16b([p], new_hi, new_lo, old_hi, old_lo)`. kernite places each in its register as it places a call's
+The x86 target knows every instruction of x86-64-v3 and ADX, in each form `llvm-mc` takes, all listed in one table,
+[`forms`](crates/x86/src/forms.rs): x86-64's own on integers of 8 to 64 bits, SSE's to SSE4.2's as AVX writes them,
+`vaddps` and not `addps`, and AVX's, AVX2's, FMA's, F16C's, BMI1's, BMI2's, LZCNT's, POPCNT's and MOVBE's; and ADX's
+`adcx` and `adox`, which are past x86-64-v3 and need the CPU feature `adx`: `adcx` adds with the carry flag and writes
+it alone, and `adox` the overflow flag, so that a kernel runs two carry chains at once. It leaves out the stack's, which
+is the frame's, the strings', `loop`, x87's, MMX's and the system's; and it does not yet write most of those that take
+registers of their own, as `mul` takes `rax` and `rdx` and `shl` may take `cl`, which it names as such. It writes
+`cmpxchg` and `lock.cmpxchg`, which compare with `al`, `ax`, `eax` or `rax`, and `cmpxchg8b` and `cmpxchg16b`, with
+`lock.` too, which compare memory of 8 or 16 bytes with `edx:eax` or `rdx:rax` and, where they are equal, store
+`ecx:ebx` or `rcx:rbx` there. A kernel gives the variable for each register an instruction names as its last operands,
+each a gpr of the width of the others, `lock.cmpxchg([p], new, old)`; for a pair, the high half first, as Intel writes
+it, `lock.cmpxchg16b([p], new_hi, new_lo, old_hi, old_lo)`. kernite places each in its register as it places a call's
 argument, with a move to the register before the instruction, and one back after it for each register the instruction
 writes, each left out where the variable is in the register already; neither changes the flags, so a `jne` may follow.
 Where the compare finds the operands unequal, the instruction writes what the memory held to the registers it compared
@@ -668,9 +670,10 @@ Where two ways meet, at a label, a register holds the variable only if each way 
 no way from it comes to a load of the variable before another store of it, and so is a slot that no move uses. After its
 loop, `dot::<16>` reads `acc15` in `ymm15`, where the last turn left it, and does not load it.
 
-A spill moves a register with `mov` or `vmovups`, which leave the flags as they were, so it may go between a
-comparison and its jump. Only when no spill makes room, as when one instruction names more variables than there are
-registers, is it an error, which names the variables at the declaration of the one that found none.
+A spill moves a register with `mov` or `vmovups`, which leave the flags as they were, so it may go between a comparison
+and its jump, or between two links of a chain of `adc`, `adcx` or `adox`. Only when no spill makes room, as when one
+instruction names more variables than there are registers, is it an error, which names the variables at the declaration
+of the one that found none.
 
 A kernel whose threads wait for each other is `#[cooperative]`, and runs on the threads of a grid, as a GPU kernel runs
 on its blocks: each thread runs all of it, and reads where it is as memory, `grid.thread` of `grid.threads`, as in

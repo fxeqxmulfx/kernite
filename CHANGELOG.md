@@ -33,6 +33,9 @@ release gives it its version.
   `--profile-from-start off` profiles the kernels its closure launches alone, and Nsight Systems started with
   `--capture-range=cudaProfilerApi` holds what the GPU does while it runs. Regions may nest and run on several
   threads; the first starts the profilers and the last to end stops them.
+- An x86 kernel writes ADX's `adcx` and `adox`, of 32 and 64 bits, of a gpr or of memory: `adcx` adds with the carry
+  flag and writes it alone, and `adox` the overflow flag, so that a kernel runs two carry chains at once. They are past
+  x86-64-v3, and a kernel that has them needs the CPU feature `adx`, which its listing and its `# Safety` name.
 
 ## 0.8.1 (2026-11-30)
 

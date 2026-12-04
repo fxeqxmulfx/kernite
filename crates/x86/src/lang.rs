@@ -31,10 +31,11 @@
 //! its indices and its mask are three registers.
 //!
 //! A form needs the CPU features it is of past x86-64's own: AVX for every vector instruction,
-//! AVX2 for integers in a ymm, and FMA, F16C, BMI1, BMI2, LZCNT, POPCNT, MOVBE and SSE4.2's
-//! `crc32` for theirs. A kernel's listing names what it needs, which kernite does not check for
-//! when it runs. A kernel that loads MXCSR, the control of floats, with `vldmxcsr`, stores the
-//! caller's as it starts and loads it back before it returns, as SysV asks.
+//! AVX2 for integers in a ymm, and FMA, F16C, BMI1, BMI2, LZCNT, POPCNT, MOVBE, ADX,
+//! `cmpxchg16b` and SSE4.2's `crc32` for theirs. A kernel's listing names what it needs, which
+//! kernite does not check for when it runs. A kernel that loads MXCSR, the control of floats,
+//! with `vldmxcsr`, stores the caller's as it starts and loads it back before it returns, as
+//! SysV asks.
 //!
 //! Stack memory is declared as PTX's local memory is: `let buf: local<[f32; 64], 32>;` is 256
 //! bytes of the kernel's frame at a multiple of 32, and `local<u64>` one `u64`, at a multiple of
