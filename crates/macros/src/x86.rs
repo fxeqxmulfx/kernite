@@ -669,7 +669,8 @@ fn features(instances: &[NativeInstance]) -> Vec<String> {
 /// The paragraph that names the CPU `features`, past x86-64's own, which the code of a kernel needs; none if it needs
 /// none. For a kernel that is an `unsafe fn` it says that nothing checks for them when it runs; for one that is not,
 /// that Rust checks where it is called, for only a function that has them calls it without `unsafe`, and any other
-/// calls it in an `unsafe` block, which says why the CPU has them.
+/// calls it in an `unsafe` block, which says why the CPU has them. A kernel that is an `unsafe fn` and may run
+/// `cmpxchg16b` says too that its memory must be at a multiple of 16 bytes, which a safe kernel is proved to give it.
 fn needs(features: &[String], safe: bool) -> String {
     if features.is_empty() {
         return String::new();
@@ -684,7 +685,11 @@ fn needs(features: &[String], safe: bool) -> String {
         ),
         false => "which nothing checks for when it runs".to_string(),
     };
-    format!("Needs the CPU {noun} {}, past x86-64's own, {checked}.", list(features))
+    let aligned = match !safe && features.iter().any(|f| f == "cmpxchg16b") {
+        true => " The memory `cmpxchg16b` reaches must be at a multiple of 16 bytes, as x86 faults otherwise.",
+        false => "",
+    };
+    format!("Needs the CPU {noun} {}, past x86-64's own, {checked}.{aligned}", list(features))
 }
 
 /// `f`, an x86 kernel that does not compile, or that gives back a type with a `_` in it, or a

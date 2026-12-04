@@ -1114,16 +1114,6 @@ fn a_wrong_operand_is_named_by_what_the_instruction_wants() -> Result {
         ("vzeroupper();", "2:1: kernite does not yet write `vzeroupper`, which clears the upper half of every vector"),
         ("pcmpestri(x, x, 0);", "2:1: kernite writes `pcmpestri` as AVX does: `vpcmpestri`"),
         ("mul(x);", "2:1: kernite does not yet write `mul`, which multiplies `rax` into `rdx:rax`"),
-        (
-            "cmpxchg8b(x);",
-            "2:1: kernite does not yet write `cmpxchg8b`, which compares with `edx:eax`, which it writes, and stores \
-             `ecx:ebx`",
-        ),
-        (
-            "cmpxchg16b(x);",
-            "2:1: kernite does not yet write `cmpxchg16b`, which compares with `rdx:rax`, which it writes, and stores \
-             `rcx:rbx`",
-        ),
         ("imul(x);", "2:1: kernite does not yet write `imul` of 1 operand, which multiplies `rax` into `rdx:rax`"),
         ("shld(x, x);", "2:1: kernite does not yet write `shld` of 2 operands, which shifts by `cl`"),
         (
@@ -4827,6 +4817,146 @@ fn cmpxchg_refuses_what_no_form_takes() -> Result {
     Ok(())
 }
 
+/// A take of 128 bits, as a pool's of two counts: `lock.cmpxchg16b` compares `rdx:rax` with the memory and stores
+/// `rcx:rbx`, which the kernel names, the high half of each pair first. The listing is as written by hand: no move but
+/// the two loads, into `rax` and `rdx`, two `lea`s into `rbx` and `rcx`, and the frame saves `rbx`, the caller's.
+const TAKE_PAIR: &str = "let (old_hi, old_lo, new_hi, new_lo): (gpr, gpr, gpr, gpr);
+    mov(old_lo, [state]);
+    mov(old_hi, [state + 8]);
+    {call}
+    label(again);
+    lea(new_lo, [old_lo + 1]);
+    lea(new_hi, [old_hi + 1]);
+    lock.cmpxchg16b([state], new_hi, new_lo, old_hi, old_lo);
+    jne(again);
+    ret(old_lo);";
+
+/// [`TAKE_PAIR`] with `call` in place of `{call}`, listed.
+fn take_pair(call: &str) -> Result<intel::Listing, String> {
+    listing("state: *mut u64", " -> u64", &TAKE_PAIR.replace("{call}", call))
+}
+
+#[test]
+fn a_take_with_lock_cmpxchg16b_has_no_move_but_the_loads() -> Result<(), String> {
+    let want = "# k(gpr) -> gpr
+# needs: cmpxchg16b
+# frame: 0 bytes aligned to 0, saves [rbx]
+# state=rdi old_hi=rdx old_lo=rax new_hi=rcx new_lo=rbx
+    push rbx
+    mov rax, qword ptr [rdi]
+    mov rdx, qword ptr [rdi + 8]
+2:
+    lea rbx, [rax + 1]
+    lea rcx, [rdx + 1]
+    lock cmpxchg16b xmmword ptr [rdi]
+    jne 2b
+    pop rbx
+    ret
+";
+    assert_eq!(take_pair("")?.to_string(), want);
+    Ok(())
+}
+
+/// Where a call between the loads and the `lock.cmpxchg16b` changes `rax`, `rcx` and `rdx`, the halves wait elsewhere:
+/// moves put each in its register for the instruction, and take back what it leaves in `rdx:rax`, before the `jne` that
+/// reads the flags, which no move changes.
+#[test]
+fn a_take_of_a_pair_after_a_call_moves_each_half_to_its_register_and_back() -> Result<(), String> {
+    let want = "# k(gpr) -> gpr
+# needs: cmpxchg16b
+# frame: 0 bytes aligned to 0, saves [rbx]
+# state=rdi old_hi=rdx old_lo=rsi,rax new_hi=rcx new_lo=rbx
+    push rbx
+    mov rsi, qword ptr [rdi]
+    mov rdx, qword ptr [rdi + 8]
+    call {f0}
+2:
+    lea rbx, [rsi + 1]
+    lea rcx, [rdx + 1]
+    mov rax, rsi
+    lock cmpxchg16b xmmword ptr [rdi]
+    mov rsi, rax
+    jne 2b
+    pop rbx
+    ret
+# f0: writes_rax_rcx
+";
+    assert_eq!(take_pair("call(writes_rax_rcx);")?.to_string(), want);
+    Ok(())
+}
+
+/// The registers `cmpxchg16b` names are no variable's own: the values that `rdx` and `rcx` hold across one, as the
+/// kernel's parameters arrive there, wait in other registers, and the operands go into theirs with no move.
+#[test]
+fn values_wait_elsewhere_while_cmpxchg16b_has_its_registers() -> Result<(), String> {
+    let body = "let (a, b, hi, lo): (gpr, gpr, gpr, gpr);
+        zero(a); zero(b); zero(hi); zero(lo);
+        lock.cmpxchg16b([x], a, b, hi, lo);
+        add(lo, p); add(lo, q); add(lo, r); add(lo, s); ret(lo);";
+    let want = "# k(gpr, gpr, gpr, gpr, gpr) -> gpr
+# needs: cmpxchg16b
+# frame: 0 bytes aligned to 0, saves [rbx]
+# x=rdi p=rsi q=r10,rdx r=r9,rcx s=r8 a=rcx
+# b=rbx hi=rdx lo=rax
+    push rbx
+    mov r9, rcx
+    mov r10, rdx
+    xor ecx, ecx
+    xor ebx, ebx
+    xor edx, edx
+    xor eax, eax
+    lock cmpxchg16b xmmword ptr [rdi]
+    add rax, rsi
+    add rax, r10
+    add rax, r9
+    add rax, r8
+    pop rbx
+    ret
+";
+    let params = "x: *mut u64, p: u64, q: u64, r: u64, s: u64";
+    assert_eq!(listing(params, " -> u64", body)?.to_string(), want);
+    Ok(())
+}
+
+/// `cmpxchg8b` and `cmpxchg16b` take memory of 8 and of 16 bytes and a gpr of 32 or 64 bits for each register they
+/// name, as `lock.cmpxchg`'s refusals say it; one variable is written once; and a safe kernel's `cmpxchg16b` reaches
+/// memory at a multiple of 16 alone, so an array of `u64`s, which is at a multiple of 8, is an error that says what
+/// aligns it.
+#[test]
+fn cmpxchg8b_and_cmpxchg16b_refuse_what_no_form_takes() -> Result {
+    let cases = [
+        ("lock.cmpxchg16b(g, g, g, g, g);", "2:76: `lock.cmpxchg16b` wants 16 bytes of memory; this is a gpr"),
+        (
+            "lock.cmpxchg16b(qword[x], g, g, h, j);",
+            "2:81: `lock.cmpxchg16b` wants 16 bytes of memory; this is 8 bytes of memory",
+        ),
+        (
+            "cmpxchg8b(dword[x], g.r32, g.r32, h.r32, j.r32);",
+            "2:75: `cmpxchg8b` wants 8 bytes of memory; this is 4 bytes of memory",
+        ),
+        ("cmpxchg16b([x], g.r32, g, h, j);", "2:78: `cmpxchg16b` wants a gpr; this is a gpr's r32"),
+        ("lock.cmpxchg16b([x], g, h, j);", "2:65: `lock.cmpxchg16b` takes 5 operands, not 4"),
+        (
+            "cmpxchg8b([x], g.r32, h.r32, j.r32, j.r32);",
+            "2:98: `cmpxchg8b` writes `edx` and the accumulator: `j` is both",
+        ),
+        ("lock.cmpxchg16b([x], g, h, j, j);", "2:90: `lock.cmpxchg16b` writes `rdx` and the accumulator: `j` is both"),
+    ];
+    for (call, want) in cases {
+        let body = format!("let (g, h, j): (gpr, gpr, gpr); zero(g); zero(h); zero(j); {call}");
+        let got = compile("x: *mut u64", &body).err().ok_or("compile gave Ok")?;
+        assert_eq!(got, want, "{call}");
+    }
+    // One variable that the instruction reads twice, or reads and writes, is one value in each of its registers.
+    compile("x: *mut u64", "let (g, h): (gpr, gpr); zero(g); zero(h); lock.cmpxchg16b([x], g, h, g, h);")?;
+    let safe = "pub extern \"sysv64\" fn k(x: &mut [u64; 2]) {\nlet (a, b): (gpr, gpr); zero(a); zero(b);\n\
+                lock.cmpxchg16b([x], a, b, a, b);\n}\n";
+    let want = "3:17: `lock.cmpxchg16b` reads and writes 16 bytes at once, at an address that is a multiple of 16; `x` \
+                is at a multiple of 8: elements of a `#[repr(C, align(16))]` type";
+    assert_eq!(kernite::x86_str(safe, "k").err().ok_or("x86_str gave Ok")?, want);
+    Ok(())
+}
+
 /// A program of the toolchain: `$var`, or `name` on the path, if it runs.
 fn tool(var: &str, name: &str) -> Option<PathBuf> {
     if let Some(p) = std::env::var_os(var) {
@@ -4858,7 +4988,7 @@ fn call(name: &str, form: &Form, most: bool, float: Option<usize>) -> Result<Str
         };
         args.push(match spec.kind {
             Kind::Vec(w) if float == Some(i) => if w.bytes() == 32 { "f.ymm" } else { "f" }.into(),
-            Kind::Gpr(w) | Kind::Acc(w) => {
+            Kind::Gpr(w) | Kind::Fixed(_, w) => {
                 body += &format!("let g{i}: gpr; zero(g{i});\n");
                 after += &format!("\n{test}(g{i}, g{i});");
                 if w.bytes() == 8 { format!("g{i}") } else { format!("g{i}.r{}", w.bytes() * 8) }
@@ -4924,6 +5054,7 @@ fn assemble(program: &PathBuf, args: &[&str], name: &str, text: &str) -> Result<
 fn gas(f: Feature) -> &'static str {
     match f {
         Feature::Bmi1 => "bmi",
+        Feature::Cmpxchg16b => "cx16",
         f => f.name(),
     }
 }
@@ -5049,7 +5180,8 @@ fn kernite_knows_every_instruction_of_x86_64_v3() {
     const V3: &str = "
         adc add and andn bextr blsi blsmsk blsr bsf bsr bswap bt btc btr bts bzhi cbw cdq cdqe clc clflush cmc cmp
         cmpxchg cmpxchg16b cmpxchg8b cpuid cqo crc32 cwd cwde dec div idiv imul inc int3 jmp lahf lea lfence lock.adc
-        lock.add lock.and lock.btc lock.btr lock.bts lock.cmpxchg lock.dec lock.inc lock.neg lock.not lock.or lock.sbb
+        lock.add lock.and lock.btc lock.btr lock.bts lock.cmpxchg lock.cmpxchg16b lock.cmpxchg8b lock.dec lock.inc
+        lock.neg lock.not lock.or lock.sbb
         lock.sub lock.xadd lock.xchg lock.xor lzcnt mfence mov movbe movnti movsx movsxd movzx mul mulx neg nop not or
         pause pdep pext popcnt prefetchnta prefetcht0 prefetcht1 prefetcht2 rcl rcr rdtsc rol ror rorx sahf sal sar sarx
         sbb sfence shl shld shlx shr shrd shrx stc sub test tzcnt ud2 vaddpd vaddps vaddsd vaddss vaddsubpd vaddsubps

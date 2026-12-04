@@ -2104,19 +2104,143 @@ mod tests {
             mov([out], cell);
             ret(old);
         }
+
+        /// `take` of a pair of numbers at `state`, 16 bytes at a multiple of 16: it adds 1 to each in one atomic
+        /// step, and gives back the low one it took. `lock.cmpxchg16b` replaces the pair unless another thread has,
+        /// where it goes round with the pair it found.
+        pub unsafe extern "sysv64" fn take_pair(state: *mut u64) -> u64 {
+            let (old_high, old_low, new_high, new_low): (gpr, gpr, gpr, gpr);
+            mov(old_low, [state]);
+            mov(old_high, [state + 8]);
+            label(again);
+            lea(new_low, [old_low + 1]);
+            lea(new_high, [old_high + 1]);
+            lock.cmpxchg16b([state], new_high, new_low, old_high, old_low);
+            jne(again);
+            ret(old_low);
+        }
+
+        /// `take_pair` with a call between the loads and the `lock.cmpxchg16b`, which changes `rax`, so that the low
+        /// half waits in another register and moves to `rax` for the `lock.cmpxchg16b`, and back.
+        pub unsafe extern "sysv64" fn take_pair_after_a_call(state: *mut u64) -> u64 {
+            let (old_high, old_low, new_high, new_low): (gpr, gpr, gpr, gpr);
+            mov(old_low, [state]);
+            mov(old_high, [state + 8]);
+            call(writes_rax);
+            label(again);
+            lea(new_low, [old_low + 1]);
+            lea(new_high, [old_high + 1]);
+            lock.cmpxchg16b([state], new_high, new_low, old_high, old_low);
+            jne(again);
+            ret(old_low);
+        }
+
+        /// `take_pair` while it holds twelve numbers more, those at `more`, and adds their sum to what it gives back.
+        /// Those and the halves are more than x86 has registers for, so some of the twelve wait on the stack, and none
+        /// is in a register the `lock.cmpxchg16b` names while it runs.
+        pub unsafe extern "sysv64" fn take_pair_holding(state: *mut u64, more: *const [u64; 12]) -> u64 {
+            let (old_high, old_low, new_high, new_low): (gpr, gpr, gpr, gpr);
+            let (v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, v10, v11): (
+                gpr,
+                gpr,
+                gpr,
+                gpr,
+                gpr,
+                gpr,
+                gpr,
+                gpr,
+                gpr,
+                gpr,
+                gpr,
+                gpr,
+            );
+            mov(v0, [more]);
+            mov(v1, [more + 8]);
+            mov(v2, [more + 16]);
+            mov(v3, [more + 24]);
+            mov(v4, [more + 32]);
+            mov(v5, [more + 40]);
+            mov(v6, [more + 48]);
+            mov(v7, [more + 56]);
+            mov(v8, [more + 64]);
+            mov(v9, [more + 72]);
+            mov(v10, [more + 80]);
+            mov(v11, [more + 88]);
+            mov(old_low, [state]);
+            mov(old_high, [state + 8]);
+            label(again);
+            lea(new_low, [old_low + 1]);
+            lea(new_high, [old_high + 1]);
+            lock.cmpxchg16b([state], new_high, new_low, old_high, old_low);
+            jne(again);
+            add(old_low, v0);
+            add(old_low, v1);
+            add(old_low, v2);
+            add(old_low, v3);
+            add(old_low, v4);
+            add(old_low, v5);
+            add(old_low, v6);
+            add(old_low, v7);
+            add(old_low, v8);
+            add(old_low, v9);
+            add(old_low, v10);
+            add(old_low, v11);
+            ret(old_low);
+        }
+
+        /// `take_pair` of a pair whose halves are alike: it faults if the halves it took are not.
+        pub unsafe extern "sysv64" fn take_pair_alike(state: *mut u64) -> u64 {
+            let (old_high, old_low, new_high, new_low): (gpr, gpr, gpr, gpr);
+            mov(old_low, [state]);
+            mov(old_high, [state + 8]);
+            label(again);
+            lea(new_low, [old_low + 1]);
+            lea(new_high, [old_high + 1]);
+            lock.cmpxchg16b([state], new_high, new_low, old_high, old_low);
+            jne(again);
+            cmp(old_high, old_low);
+            je(alike);
+            ud2();
+            label(alike);
+            ret(old_low);
+        }
+
+        /// `cmpxchg8b` of the 8 bytes at `p`, which compares them with the low halves of `old_high` and `old_low` and
+        /// holds those of `new_high` and `new_low` after, where they are equal. What it leaves in the gprs of
+        /// `old_high` and `old_low` is stored at `out`, the high one first.
+        pub unsafe extern "sysv64" fn exchange8(
+            p: *mut u64,
+            old_high: u64,
+            old_low: u64,
+            new_high: u64,
+            new_low: u64,
+            out: *mut [u64; 2],
+        ) {
+            cmpxchg8b([p], new_high.r32, new_low.r32, old_high.r32, old_low.r32);
+            mov([out], old_high);
+            mov([out + 8], old_low);
+        }
     }
 
-    /// `threads` threads each take `each` numbers from one counter that starts at 0, by `take`: the counter after, and
-    /// how many times each number below `threads * each` was taken.
-    fn taken(take: unsafe extern "sysv64" fn(*mut u64) -> u64, threads: usize, each: usize) -> Result<(u64, Vec<u8>)> {
-        let counter = AtomicU64::new(0);
+    /// Counters at a multiple of 16 bytes, as `lock.cmpxchg16b` reaches a pair of them.
+    #[repr(C, align(16))]
+    struct Aligned<const N: usize>([AtomicU64; N]);
+
+    /// `threads` threads each take `each` numbers from the counters `state`, which start at 0, by `take`: the counters
+    /// after, and how many times each number below `threads * each` was taken.
+    fn taken<const N: usize>(
+        take: unsafe extern "sysv64" fn(*mut u64) -> u64,
+        state: &Aligned<N>,
+        threads: usize,
+        each: usize,
+    ) -> Result<([u64; N], Vec<u8>)> {
         let taken: Vec<Vec<u64>> = std::thread::scope(|s| {
             let spawned: Vec<_> = (0..threads)
                 .map(|_| {
                     s.spawn(|| {
-                        // SAFETY: the counter is a `u64` that lives past the scope, which every thread changes only
-                        // through `take`, in atomic steps.
-                        (0..each).map(|_| unsafe { take(counter.as_ptr()) }).collect::<Vec<u64>>()
+                        // SAFETY: the counters are as many `u64`s as `take` reaches, at a multiple of 16 bytes, that
+                        // live past the scope, which every thread changes only through `take`, in atomic steps.
+                        (0..each).map(|_| unsafe { take(state.0.as_ptr().cast_mut().cast()) }).collect::<Vec<u64>>()
                     })
                 })
                 .collect();
@@ -2127,7 +2251,7 @@ mod tests {
             let slot = times.get_mut(number as usize).ok_or_else(|| format!("{number} is past the end"))?;
             *slot = slot.saturating_add(1);
         }
-        Ok((counter.load(Ordering::SeqCst), times))
+        Ok((state.0.each_ref().map(|counter| counter.load(Ordering::SeqCst)), times))
     }
 
     /// 12 threads take 1 000 000 numbers each from one counter, and the counter ends at 12 000 000 and each number
@@ -2137,11 +2261,65 @@ mod tests {
     #[test]
     fn twelve_threads_take_each_number_once() -> Result {
         for take in [exchange::take, exchange::take_after_a_call] {
-            let (end, times) = taken(take, 12, 1_000_000)?;
-            assert_eq!(end, 12_000_000);
+            let (end, times) = taken(take, &Aligned([AtomicU64::new(0)]), 12, 1_000_000)?;
+            assert_eq!(end, [12_000_000]);
             assert!(times.iter().all(|&n| n == 1), "a number was taken twice or never");
         }
         Ok(())
+    }
+
+    /// 12 threads take 1 000 000 pairs of numbers each from one pair of counters at a multiple of 16 bytes, by
+    /// `lock.cmpxchg16b`: both end at 12 000 000, each number below it was taken once, and the halves each take took
+    /// were alike, which `take_pair_alike` faults on otherwise. So with a call between the loads and the
+    /// `lock.cmpxchg16b`.
+    #[test]
+    fn twelve_threads_take_each_pair_once() -> Result {
+        if !std::arch::is_x86_feature_detected!("cmpxchg16b") {
+            eprintln!("this CPU has no `cmpxchg16b`: skipped");
+            return Ok(());
+        }
+        for take in [exchange::take_pair, exchange::take_pair_after_a_call, exchange::take_pair_alike] {
+            let state = Aligned([AtomicU64::new(0), AtomicU64::new(0)]);
+            let (end, times) = taken(take, &state, 12, 1_000_000)?;
+            assert_eq!(end, [12_000_000; 2]);
+            assert!(times.iter().all(|&n| n == 1), "a pair was taken twice or never");
+        }
+        Ok(())
+    }
+
+    /// A take of a pair that holds twelve numbers across its `lock.cmpxchg16b`, more than x86 has registers for, takes
+    /// the pair and adds the twelve as it found them.
+    #[test]
+    fn a_take_of_a_pair_keeps_what_it_holds() {
+        if !std::arch::is_x86_feature_detected!("cmpxchg16b") {
+            eprintln!("this CPU has no `cmpxchg16b`: skipped");
+            return;
+        }
+        let state = Aligned([AtomicU64::new(7), AtomicU64::new(9)]);
+        let more: [u64; 12] = std::array::from_fn(|i| 100 << i);
+        // SAFETY: the pair is 16 bytes at a multiple of 16, which this thread alone reaches, and `more` twelve `u64`s.
+        let got = unsafe { exchange::take_pair_holding(state.0.as_ptr().cast_mut().cast(), &more) };
+        assert_eq!(got, 7 + more.iter().sum::<u64>());
+        assert_eq!(state.0.each_ref().map(|half| half.load(Ordering::SeqCst)), [8, 10]);
+    }
+
+    /// `cmpxchg8b` compares the 8 bytes at `p` with `old_high:old_low`, the low halves of their gprs: equal, the bytes
+    /// hold `new_high:new_low` after, and the gprs it compared with are as they were, upper halves too; unequal, they
+    /// are as they were, and each gpr holds the half of them, its upper half cleared.
+    #[test]
+    fn cmpxchg8b_leaves_what_x86_does_in_the_gprs_it_compares_with() {
+        let high = 0xAAAA_AAAA_0000_0000u64;
+        let (new_high, new_low) = (high | 0x6666_6666, high | 0x5555_5555);
+        for (old, equal) in [([0x2222_2222, 0x1111_1111], true), ([0x2222_2222, 0x1111_1110], false)] {
+            let mut held = 0x2222_2222_1111_1111u64;
+            let mut out = [0; 2];
+            let old = old.map(|half: u64| high | half);
+            // SAFETY: `held` is 8 bytes to read and write, and `out` two `u64`s to write.
+            unsafe { exchange::exchange8(&mut held, old[0], old[1], new_high, new_low, &mut out) };
+            let want =
+                if equal { (0x6666_6666_5555_5555, old) } else { (0x2222_2222_1111_1111, [0x2222_2222, 0x1111_1111]) };
+            assert_eq!((held, out), want, "equal: {equal}");
+        }
     }
 
     /// Each width of `lock.cmpxchg` of memory and of `cmpxchg` of a register compares as many bits as it is written

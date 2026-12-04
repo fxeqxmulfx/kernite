@@ -776,8 +776,8 @@ fn a_slice_takes_no_bit_at_a_register_and_no_store_that_may_come_after() -> Resu
     );
     assert_eq!(error(&src)?, want);
     code(&trusted(&src))?;
-    // A store of a vector is at a multiple of 32, which no slice is, as its elements are no more than 8 bytes: the
-    // address of the slice is a multiple of its element's alignment, and kernite does not say more of it.
+    // A store of a vector is at a multiple of 32, which a slice of numbers is not, as its elements are no more than 8
+    // bytes: the address of the slice is a multiple of its element's alignment, and kernite does not say more of it.
     for (elem, store, size) in [("f32", "vmovntps", 4), ("f64", "vmovntpd", 8), ("u64", "vmovntdq", 8)] {
         let src = format!(
             "pub extern \"sysv64\" fn k(xs: &mut [{elem}]) {{\nlet v: ymm;\nzero(v);\ncmp(xs.len, 8);\njb(done);\n\
@@ -785,7 +785,7 @@ fn a_slice_takes_no_bit_at_a_register_and_no_store_that_may_come_after() -> Resu
         );
         let want = format!(
             "{}: `{store}` writes 32 bytes at once, at an address that is a multiple of 32; `xs` is at a multiple of \
-             {size}",
+             {size}: elements of a `#[repr(C, align(32))]` type",
             at(&src, "[xs], v")?
         );
         assert_eq!(error(&src)?, want, "{store}");
@@ -807,7 +807,7 @@ fn a_slice_is_at_a_multiple_of_its_elements_bytes() -> Result {
     let aligned = src("vmovaps");
     let want = format!(
         "{}: `vmovaps` reads 32 bytes at once, at an address that is a multiple of 32; `xs` is at a multiple of 4: \
-         `vmovups` at any",
+         elements of a `#[repr(C, align(32))]` type, or `vmovups` at any",
         at(&aligned, "[xs]")?
     );
     assert_eq!(error(&aligned)?, want);

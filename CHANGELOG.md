@@ -18,6 +18,12 @@ release gives it its version.
 - A safe x86 kernel reaches an element of more than 8 bytes by an index that `lea`, `shl` or `imul` makes a multiple
   of the element's number, and a scale that divides the element's bytes.
 - Breaks: kernite-lang's `ItemKind` has `Struct`, and kernite-build's `NativeOut` has `params`.
+- An x86 kernel writes `cmpxchg8b` and `cmpxchg16b`, and their `lock.` forms: it gives a variable for each register
+  they name, the high half of a pair first, `lock.cmpxchg16b([p], new_hi, new_lo, old_hi, old_lo)`, and kernite
+  places each in its register, saving `rbx` for the caller. `cmpxchg16b` needs the CPU feature of its name, and a
+  safe kernel's reaches a slice or an array of a type aligned to 16.
+- The refusal of an instruction that needs an aligned address says, of a slice or an array, that elements of a
+  `#[repr(C, align(..))]` type mend it.
 
 ## 0.8.1 (2026-11-30)
 
