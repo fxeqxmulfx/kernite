@@ -70,7 +70,7 @@ pub fn module<N: Native, D: Device>(
                 items.push(ItemOut::Given);
                 continue;
             }
-            ItemKind::Const(_) | ItemKind::Other => {
+            ItemKind::Const(_) | ItemKind::Struct(_) | ItemKind::Other => {
                 items.push(ItemOut::Rust);
                 continue;
             }
@@ -124,6 +124,8 @@ pub fn module<N: Native, D: Device>(
             // the process's does not reach, as the first of them says.
             let reaches = whose.is_ok() || instances.iter().all(|k| k.naked.statics.is_empty());
             let written = holds && errors.is_empty() && reaches;
+            let params = instances.first().and_then(|k| kernite_lang::param_types(m, f, &k.args).ok());
+            let params = params.unwrap_or_default();
             let mut listings = vec![];
             if written {
                 for k in &mut instances {
@@ -131,8 +133,18 @@ pub fn module<N: Native, D: Device>(
                     listings.push((kernite_lang::instance(f, &k.args).unwrap_or_default(), k.naked.text.clone()));
                 }
             }
-            let out =
-                NativeOut { not_unsafe, said, instances, mentions, written, count, listings, touched: vec![], errors };
+            let out = NativeOut {
+                not_unsafe,
+                said,
+                params,
+                instances,
+                mentions,
+                written,
+                count,
+                listings,
+                touched: vec![],
+                errors,
+            };
             items.push(ItemOut::Native(out));
             continue;
         }
@@ -263,7 +275,7 @@ fn take(module: &mut Module, given: &Given) -> Vec<Error> {
         ItemKind::Const(c) => Some((c.name.clone(), c.span)),
         ItemKind::Fn(f) => Some((f.name.clone(), f.span)),
         ItemKind::Static(s) => Some((s.name.clone(), s.span)),
-        ItemKind::Other => None,
+        ItemKind::Struct(_) | ItemKind::Other => None,
     };
     let (theirs, own): (Vec<&Item>, Vec<&Item>) =
         module.items.iter().partition(|item| item.tokens.start < given.before);

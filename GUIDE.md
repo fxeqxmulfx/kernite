@@ -916,13 +916,13 @@ and so do two versions of one crate.
 An x86 kernel that is no `unsafe fn` is one kernite proves safe where it compiles it, and Rust calls it as it calls any
 function, with no `unsafe`. It takes numbers, arrays by reference, `&[f32; 8]` for an array it reads and `&mut [f32; 8]`
 for one it writes, and slices, `&[f32]` and `&mut [f32]`, and gives back a number, a pointer or nothing. An array holds
-Rust's numbers, as stack memory does, and is 2147483647 bytes at most, for a kernel reaches each element at a
-displacement from the array's address, of 32 bits, signed; its length may be a compile-time argument, `&[f32; N]`, or a
-const. Rust says an array is as long as its type says, and kernite checks each address the kernel reaches in one as it
-checks one in stack memory: inside the array, at a displacement known now, and at the alignment its instruction needs.
-So nothing is checked when the kernel runs, and there is nothing for the caller to promise. The code of a safe kernel is
-that of the same kernel written with `unsafe` and a pointer for each array, and a pointer and a count for each slice:
-kernite adds none.
+Rust's numbers, as stack memory does, or an aligned type, below, and is 2147483647 bytes at most, for a kernel reaches
+each element at a displacement from the array's address, of 32 bits, signed; its length may be a compile-time argument,
+`&[f32; N]`, or a const. Rust says an array is as long as its type says, and kernite checks each address the kernel
+reaches in one as it checks one in stack memory: inside the array, at a displacement known now, and at the alignment its
+instruction needs. So nothing is checked when the kernel runs, and there is nothing for the caller to promise. The code
+of a safe kernel is that of the same kernel written with `unsafe` and a pointer for each array, and a pointer and a
+count for each slice: kernite adds none.
 
 ```rust
 #[kernite_macros::kernels]
@@ -949,10 +949,11 @@ as above.
 A slice is two registers: its address, in one, and its length in elements, in the next, which the kernel names `xs.len`.
 It takes two of the six registers SysV passes integers in, so a kernel takes six integers in all, slices and numbers
 together, and the function the macro writes takes the slice and passes its address and its length. A slice holds Rust's
-numbers, as an array does, and has any length, none too. It is at a multiple of its element's bytes, as Rust lays it
-out, and kernite takes it to be at no more: `vmovaps` of a `ymm`, which needs a multiple of 32, is an error in a slice
-of floats, where `vmovups` reads at any. kernite does not know the length, so it proves each address the kernel reaches
-in the slice from the compares the kernel makes of an index with `xs.len`:
+numbers, as an array does, or an aligned type, below, and has any length, none too. It is at a multiple of its element's
+alignment, which is its bytes for a number, as Rust lays it out, and kernite takes it to be at no more: `vmovaps` of a
+`ymm`, which needs a multiple of 32, is an error in a slice of floats, where `vmovups` reads at any. kernite does not
+know the length, so it proves each address the kernel reaches in the slice from the compares the kernel makes of an
+index with `xs.len`:
 
 ```rust
 #[kernite_macros::kernels]
@@ -998,6 +999,61 @@ The length stays as the kernel was given it, for the compares are of it: `mov(n,
 may change, and an instruction that writes `xs.len` is an error. A kernel passes no slice to a function it calls: the
 callee takes the address and the length as two numbers, `*const f32` and `n: usize`, and is an `unsafe fn`, as is a
 `#[cooperative]` kernel, which takes no slice but the two numbers.
+
+A slice or an array of floats is at a multiple of 4, which no instruction that needs a multiple of 32 can rest on. A
+kernel that needs one takes an aligned type instead of a number: a struct of its module that is a tuple of one array of
+Rust's numbers and an alignment, and no more. Rust keeps each element at a multiple of the alignment, and kernite takes
+it to be at that, and at no more:
+
+```rust
+#[kernite_macros::kernels]
+mod kernels {
+    /// Eight floats at a multiple of 32.
+    #[repr(C, align(32))]
+    pub struct F8(pub [f32; 8]);
+
+    /// `s` times each float of `xs`, an `F8` at a time.
+    pub extern "sysv64" fn scale(xs: &mut [F8], s: f32) {
+        let (i, o): (gpr, gpr);
+        let (v, k): (ymm, ymm);
+        vbroadcastss(k, s);
+        zero(i);
+        label(top);
+        cmp(i, xs.len);
+        jae(done);
+        lea(o, [i * 8]);
+        vmovaps(v, [xs + o * 4]);
+        vmulps(v, v, k);
+        vmovaps([xs + o * 4], v);
+        inc(i);
+        jmp(top);
+        label(done);
+    }
+}
+```
+
+The array holds Rust's numbers, and its length may be a const. The alignment is a power of 2 up to 2^29, written
+`align(..)` among the struct's `#[repr(..)]`s, and the struct is not `packed`, which lays its field out at any address.
+An element is as many bytes as its array, rounded up to a multiple of its alignment or of its array's, the greater, as
+Rust lays it out: `F8` is 32 bytes, and an `F7` of seven floats aligned to 32 is 32 as well, 28 of them floats. kernite
+reads the `#[repr(..)]`s as they are written, in the first struct of that name in the module, and the macro asks Rust to
+check, where a kernel takes the type, that the type it names is laid out so: where a `cfg_attr` of Rust's moves it, or a
+`use` or a `cfg` gives the name another type, Rust says so, at that type. A struct is Rust's as it is written, so one
+that is no aligned type is said to be none where a kernel takes it, and by itself it is no error. A kernel takes the
+struct of its own module only, by `&[F8]`, `&mut [F8]`, `&[F8; 4]` or `&mut [F8; 4]`, and not by value, by `&F8` or in a
+slice of arrays, which no kernel takes of a number. A raw pointer, `*const F8`, is a pointer as any other is: the kernel
+is an `unsafe fn`, and its caller promises that it is at a multiple of 32, as it promises that the pointer is to the
+memory the kernel reaches. A GPU kernel takes no slice, so no aligned type either.
+
+x86 scales an index by 1, 2, 4 or 8 and no more, so an element of more than 8 bytes, 12 or 32 say, is reached by a gpr
+that holds its number times a count known now, and a scale that is left, which together are its bytes: `[xs + o * 4]`
+for 32, `o` being 8 times the number. `lea(o, [i * 8])` makes `o` of `i`, so does `mov(o, i)` then `shl(o, 3)`, and so
+does `imul(o, i, 8)`; `mov(p, o)` and `lea(p, [o * 2])` make a gpr of one that holds a multiple. kernite follows such a
+gpr as it follows a number: it holds the multiple until the gpr or the number is written, where the two ways of a jump
+meet it is what both ways say, and the compares of the number with `xs.len` prove the address as they do for numbers.
+The multiple wraps in no address that is inside, for the number is below the length and a slice is no more than
+`isize::MAX` bytes. A scale that does not divide the element's bytes is an error that says the scale to use, and the
+count that goes with it.
 
 What kernite cannot prove it refuses, at the first parameter, operand or call it cannot, and the error says that the
 kernel is then an `unsafe fn`, which compiles as it always has, and which Rust calls in an `unsafe` block. A kernel is

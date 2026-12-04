@@ -4,9 +4,9 @@
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
-use crate::ast::{BinOp, Block, Const, Expr, Fn, Generic, ItemKind, Module, Static, Stmt, Type, UnOp};
+use crate::ast::{BinOp, Block, Const, Expr, Fn, Generic, ItemKind, Module, Static, Stmt, Struct, Type, UnOp};
 use crate::target::{Fault, Guard, Mem, Operand, Target};
-use crate::token::{Span, starts_name, unraw};
+use crate::token::{Span, aligned_name, array_ref, starts_name, unraw};
 use crate::unicode::is_xid_continue;
 use crate::value::{self, Value, Want};
 use crate::{DEPTH, Error, nested};
@@ -293,6 +293,8 @@ enum Lin<V> {
 struct Eval<'a, T: Target> {
     target: &'a mut T,
     consts: Vec<&'a Const>,
+    /// The module's structs.
+    structs: Vec<&'a Struct>,
     /// The constants a function has named, by name.
     states: BTreeMap<&'a str, State>,
     /// The names of the module's statics.
@@ -326,18 +328,21 @@ struct Eval<'a, T: Target> {
 impl<'a, T: Target> Eval<'a, T> {
     fn new(module: &'a Module, target: &'a mut T) -> Self {
         let (mut consts, mut statics, mut helpers, mut compiled) = (vec![], vec![], vec![], vec![]);
+        let mut structs = vec![];
         for item in &module.items {
             match &item.kind {
                 ItemKind::Const(c) => consts.push(c),
                 ItemKind::Static(s) => statics.push(s.name.as_str()),
                 ItemKind::Fn(f) if f.abi.is_some() => compiled.push(f),
                 ItemKind::Fn(f) => helpers.push(f),
+                ItemKind::Struct(s) => structs.push(s),
                 ItemKind::Other => {}
             }
         }
         Eval {
             target,
             consts,
+            structs,
             states: BTreeMap::new(),
             statics,
             made: BTreeMap::new(),
@@ -582,13 +587,39 @@ impl<'a, T: Target> Eval<'a, T> {
         }
     }
 
+    /// The elements `name` of a slice or an array a kernel takes, as the target reads them: the name, or, for a struct
+    /// of the module, which aligns an array of Rust's numbers, `#[repr(C, align(32))] pub struct F8(pub [f32; 8]);`,
+    /// [`aligned_name`]'s text of it, its array's length worked out among the module's constants.
+    fn element(&mut self, name: &str, span: Span) -> Result<String, Error> {
+        let Some(s) = self.structs.iter().copied().find(|s| s.name == name) else { return Ok(name.to_string()) };
+        let shape = s.shape.as_ref().map_err(|message| err(span, message.clone()))?;
+        Ok(aligned_name(&s.name, &shape.elem, self.count(&shape.len)?, shape.align))
+    }
+
     /// The type `t` as the target reads it, with what its arguments name worked out:
     /// `shared<[f32; 256], 16>`.
     fn type_name(&mut self, t: &Type) -> Result<String, Error> {
+        self.named(t, false)
+    }
+
+    /// [`type_name`](Self::type_name) of `t`, which is the array a reference is to if `behind`: the elements of the
+    /// array, and of a slice, may be a struct of the module, which the target reads as [`element`](Self::element) says.
+    fn named(&mut self, t: &Type, behind: bool) -> Result<String, Error> {
         Ok(match t {
-            Type::Name(name, _) => name.clone(),
-            Type::Ref(write, array, _) => format!("&{}{}", if *write { "mut " } else { "" }, self.type_name(array)?),
-            Type::Array(elem, len, _) => format!("[{}; {}]", self.type_name(elem)?, self.count(len)?),
+            Type::Name(name, span) => match array_ref(name) {
+                Some((write, elem, None)) => {
+                    format!("&{}[{}]", if write { "mut " } else { "" }, self.element(elem, *span)?)
+                }
+                _ => name.clone(),
+            },
+            Type::Ref(write, array, _) => format!("&{}{}", if *write { "mut " } else { "" }, self.named(array, true)?),
+            Type::Array(elem, len, _) => {
+                let elem = match &**elem {
+                    Type::Name(name, span) if behind => self.element(name, *span)?,
+                    elem => self.type_name(elem)?,
+                };
+                format!("[{elem}; {}]", self.count(len)?)
+            }
             Type::Slice(elem, _) => format!("[{}]", self.type_name(elem)?),
             Type::Generic(name, args, _) => {
                 let mut out = vec![];

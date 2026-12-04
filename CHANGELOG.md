@@ -12,6 +12,12 @@ release gives it its version.
   it checks the memory's length: an error says where the memory is, and no kernel runs.
 - Breaks: kernite-cuda's `holds` takes where the memory lent for each parameter is, and `Why` of kernite and of
   kernite-cuda has `Aligned`.
+- An x86 kernel takes a slice or an array of a type its module declares aligned, `#[repr(C, align(32))] pub struct
+  F8(pub [f32; 8]);`, and a safe kernel moves its elements with `vmovaps`, as Rust keeps each at a multiple of 32.
+  Rust is asked, where a kernel takes the type, whether it lays the type out as kernite read it.
+- A safe x86 kernel reaches an element of more than 8 bytes by an index that `lea`, `shl` or `imul` makes a multiple
+  of the element's number, and a scale that divides the element's bytes.
+- Breaks: kernite-lang's `ItemKind` has `Struct`, and kernite-build's `NativeOut` has `params`.
 
 ## 0.8.1 (2026-11-30)
 

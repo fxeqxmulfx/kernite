@@ -5374,6 +5374,53 @@ fn a_crate_of_kernels_may_not_forbid_clippys_too_many_arguments() -> Result {
     Ok(())
 }
 
+/// A crate that forbids `unsafe_code` has kernels of slices and arrays of an aligned type, a struct of the module that
+/// aligns an array of numbers, and calls them as it calls any function: the code the macro writes for one is no
+/// `unsafe` of the crate's, and the kernel's docs have a `# Safety` of its CPU features alone, as any safe kernel's.
+#[test]
+fn a_kernel_of_an_aligned_type_is_no_unsafe_fn_and_a_crate_that_forbids_unsafe_calls_it() -> Result {
+    builds_quietly("aligned")?;
+    let docs = documents_quietly("aligned")?.join("cpu");
+    for f in ["scale", "second"] {
+        let page = fs::read_to_string(docs.join(format!("fn.{f}.html")))?;
+        assert!(page.contains(">Safety</h2>") && !page.contains("unsafe fn"), "the docs of `{f}`");
+    }
+    Ok(())
+}
+
+/// What Rust and kernite say of a struct that is no aligned type, where a kernel takes it: kernite says what is wrong
+/// with a struct, or that the module has none of the name, at the type in the kernel's parameters, and Rust says of one
+/// that it lays out other than the `#[repr(..)]`s written on it say, as `cfg_attr` makes it, or another that a `use` or
+/// a `cfg` gives the name, where a kernel takes it.
+#[test]
+fn a_struct_that_is_no_aligned_type_is_refused_where_a_kernel_takes_it() -> Result {
+    let hint = "an aligned type is a tuple struct of one array of Rust's numbers and an alignment: \
+                `#[repr(C, align(32))] pub struct F8(pub [f32; 8]);`";
+    let numbers = "a slice by reference holds Rust's numbers, `u8` to `u64`, `i8` to `i64`, `usize`, `isize`, `f32` \
+                   and `f64`, or an aligned type of the module, \
+                   `#[repr(C, align(32))] pub struct F8(pub [f32; 8]);`";
+    let lines = [
+        format!(
+            "src/lib.rs:53:38: error: `Plain` has no `repr(align(..))`, which says what its address is a multiple of: \
+             {hint}"
+        ),
+        format!("src/lib.rs:60:43: error: {numbers}; not `Nowhere`"),
+        format!("src/lib.rs:67:40: error: {numbers}; not `Beside`"),
+        "src/lib.rs:32:39: error[E0308]: mismatched types: expected an array with a size of 8, found one with a size \
+         of 4"
+            .to_string(),
+        "src/lib.rs:39:40: error[E0308]: mismatched types: expected an array with a size of 8, found one with a size \
+         of 4"
+            .to_string(),
+        "src/lib.rs:46:38: error[E0080]: evaluation panicked: `Cfg` is not laid out as kernite reads the module's \
+         struct `Cfg`: aligned to 16 or its array's alignment, the greater, and as many bytes as its array, rounded up \
+         to that: evaluation of `cpu::cfg::_` failed here"
+            .to_string(),
+        "error: could not compile `aligned_refused` (lib) due to 6 previous errors".to_string(),
+    ];
+    refuses("aligned_refused", &lines.each_ref().map(String::as_str))
+}
+
 /// Rust's `improper_ctypes_definitions` is the other lint a crate of kernels may not forbid, where a kernel takes a
 /// slice: the function the macro writes for it allows it, so Rust refuses the crate at the module's attribute.
 #[test]

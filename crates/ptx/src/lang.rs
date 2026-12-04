@@ -1828,7 +1828,8 @@ impl Target for Kernel {
             "f64" => Ty::F64,
             _ => {
                 return Err(format!(
-                    "a GPU kernel takes pointers, integers and the floats `f16`, `bf16`, `f32` and `f64`, not `{ty}`"
+                    "a GPU kernel takes pointers, integers and the floats `f16`, `bf16`, `f32` and `f64`, not `{}`",
+                    kernite_lang::as_written(ty)
                 ));
             }
         };

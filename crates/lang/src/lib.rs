@@ -125,12 +125,14 @@ use std::fmt;
 
 pub use ast::{
     BinOp, Block, Const, Cooperative, Directive, Expr, Fn, Generic, Instances, Item, ItemKind, Module, Param, Ret,
-    Static, Stmt, Type, UnOp,
+    Shape, Static, Stmt, Struct, Type, UnOp,
 };
 pub use eval::{Memory, Mention, Named, Run, constant, instance, instances, instructions, kernel, memory, param_types};
 pub use parse::{module, read};
 pub use target::{Fault, Guard, Mem, Operand, Target};
-pub use token::{Delim, Span, Tree, array_ref, lex, never_raw, pointer, read_type, text, unquote, unraw};
+pub use token::{
+    Delim, Span, Tree, aligned_elem, array_ref, as_written, lex, never_raw, pointer, read_type, text, unquote, unraw,
+};
 pub use unicode::nfc;
 pub use value::{IntTy, Value, with_article};
 
