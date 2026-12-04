@@ -360,9 +360,10 @@ impl<T: Plain> Buffer<T> {
     /// them at once, and does not wait for work that reaches them, which fails with `CUDA_ERROR_ILLEGAL_ADDRESS (700)`,
     /// as does each call after it. No pointer to them, from `ptr()` or `at()`, is used again.
     ///
-    /// The zeros that [`grow`](Buffer::grow) writes to the elements it gains, and the work of [`zero`](Buffer::zero),
-    /// [`Cuda::copy`] and [`copy_from`](Buffer::copy_from), are such work until the GPU has done it: each returns
-    /// before then, and [`Cuda::sync`] waits for them.
+    /// The zeros that [`grow`](Buffer::grow) writes to the elements it gains, and the work of [`write`](Buffer::write),
+    /// of the buffer or of a part of it, [`zero`](Buffer::zero), [`Cuda::copy`], [`copy_from`](Buffer::copy_from),
+    /// [`Cuda::copy_at`], [`Cuda::zero_at`] and [`Cuda::write_at`], are such work until the GPU has done it: each may
+    /// return before then, `write` once the driver has read what it copies, and [`Cuda::sync`] waits for them.
     pub unsafe fn shrink(&mut self, len: usize) -> Result<(), Error> {
         let reservation = self.reserved("cuMemUnmap", "shrink")?;
         if len > self.len {
@@ -433,7 +434,10 @@ impl<T: Plain> Buffer<T> {
     /// No work that is queued or running on the GPU, on any stream, reaches a granule that moves, but the work the
     /// current stream was given before the call, and the host reaches none: the driver unmaps each at once, and does
     /// not wait for work that reaches it, which fails with `CUDA_ERROR_ILLEGAL_ADDRESS (700)`, as does each call after
-    /// it. The granules that move are those the buffer has between its split and the first granule at `at` or past it.
+    /// it. What a [`write`](Buffer::write) or [`Cuda::write_at`] copies is the null stream's work, which may still run
+    /// when the call returns: where the current stream is a stream apart, the move does not wait for it, and
+    /// [`Cuda::sync`] does. The granules that move are those the buffer has between its split and the first granule at
+    /// `at` or past it.
     pub unsafe fn move_split(&mut self, at: usize) -> Result<(), Error> {
         let reservation = self.reserved("cuMemMap", "move its split")?;
         let (granule, granules) = (reservation.granule, reservation.span / reservation.granule);

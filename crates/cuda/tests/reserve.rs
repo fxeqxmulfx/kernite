@@ -224,10 +224,12 @@ fn a_shrink_leaves_what_the_buffer_keeps_as_it_was_and_the_elements_it_grows_int
     cache.grow(FAR)?;
     let (at, words) = (cache.ptr().addr(), words(FAR, 3));
     cache.write(&words)?;
-    // The buffer keeps the first granule and ten words of the second, and gives back the 18 granules after them.
+    // The buffer keeps the first granule and ten words of the second, and gives back the 18 granules after them. The
+    // words that `write` copies may still be on their way when it returns, and the unmap would not wait for them.
     let kept = WORDS + 10;
-    // SAFETY: no work is queued or running: `write` came after the zeros of the growth, and returned when its words
-    // were on the GPU; nothing else reaches the buffer.
+    cuda.sync()?;
+    // SAFETY: the sync waited for what `write` copied, and for the zeros of the growth before it, so no work is queued
+    // or running, and nothing else reaches the buffer.
     unsafe { cache.shrink(kept) }?;
     assert_eq!((cache.len(), cache.ptr().addr()), (kept, at));
     assert_eq!(cache.read()?, words[..kept], "what the buffer keeps changed");
@@ -321,8 +323,8 @@ fn a_split_moves_granules_with_what_they_hold_and_a_kernel_and_the_host_reach_th
     let (at, words) = (cache.ptr().addr(), words(3 * WORDS, 5));
     cache.write(&words)?;
     // The split is that of whole granules: the third granule goes to the host's memory, with what it holds.
-    // SAFETY: no work is queued or running: `write` came after the zeros of the growth, and returned when its words
-    // were on the GPU; nothing else reaches the buffer.
+    // SAFETY: no work is queued or running but the zeros of the growth and what `write` copies, both the null stream's,
+    // which is current, and which the move waits for; nothing else reaches the buffer.
     if let Err(e) = unsafe { cache.move_split(WORDS + 1) } {
         assert_eq!(e.to_string(), NO_HOST);
         eprintln!("the GPU cannot: skipped. {e}");
@@ -349,6 +351,27 @@ fn a_split_moves_granules_with_what_they_hold_and_a_kernel_and_the_host_reach_th
     // buffer.
     unsafe { cache.move_split(4 * WORDS) }?;
     assert_eq!((cache.split(), cache.read()?), (4 * WORDS, all));
+    Ok(())
+}
+
+#[test]
+fn a_split_moved_on_a_stream_apart_after_a_sync_holds_what_write_copied() -> Result {
+    let Some((_alone, cuda, _)) = setup()? else { return Ok(()) };
+    let apart = cuda.stream_apart(false)?;
+    let mut cache = cuda.reserve::<u32>(2 * WORDS)?;
+    cache.grow(2 * WORDS)?;
+    let words = words(2 * WORDS, 11);
+    cache.write(&words)?;
+    // The move on a stream apart does not wait for the null stream's work, which what `write` copies is: the sync does.
+    cuda.sync()?;
+    // SAFETY: the sync waited for the zeros of the growth and what `write` copied, so no work is queued or running;
+    // the move's own work on the stream apart is the only work there, and nothing else reaches the buffer.
+    if let Err(e) = unsafe { apart.run(|| cache.move_split(WORDS)) } {
+        assert_eq!(e.to_string(), NO_HOST);
+        eprintln!("the GPU cannot: skipped. {e}");
+        return Ok(());
+    }
+    assert_eq!((cache.split(), cache.read()?), (WORDS, words), "what the buffer holds changed as it moved");
     Ok(())
 }
 

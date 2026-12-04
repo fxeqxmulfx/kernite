@@ -796,7 +796,8 @@ impl Cuda {
         Ok(b)
     }
 
-    /// A copy of `data` on the GPU.
+    /// A copy of `data` on the GPU, made as [`Buffer::write`] makes one: the words may not be on the GPU when it
+    /// returns.
     pub fn upload<T: Plain>(&self, data: &[T]) -> Result<Buffer<T>, Error> {
         let mut b = self.uninit(data.len())?;
         b.write(data)?;
@@ -883,8 +884,12 @@ impl<T: Plain> Buffer<T> {
         self.len == 0
     }
 
-    /// Copies `data` to it, after the kernels launched before have run. It is an error if `data`
-    /// has not as many elements: `cuMemcpyHtoD: a buffer of 4 elements written with 2`.
+    /// Copies `data` to it, after the kernels launched before have run, but those of a stream apart. It returns once
+    /// the driver has read `data`, which may change then, and the words may not be on the GPU yet: the driver may still
+    /// copy them there from memory of its own. The copy is the null stream's work, whichever stream is current: what
+    /// the null stream and a blocking stream are given after it sees the words, and so does a `read`. A stream apart
+    /// does not wait for them, nor does [`shrink`](Buffer::shrink): [`Cuda::sync`] waits for them. It is an error if
+    /// `data` has not as many elements: `cuMemcpyHtoD: a buffer of 4 elements written with 2`.
     pub fn write(&mut self, data: &[T]) -> Result<(), Error> {
         same_len("cuMemcpyHtoD", "a buffer", self.len, "written with", data.len())?;
         self.driver.write(self.ptr, data, self.split())
@@ -1435,8 +1440,9 @@ impl<T: Plain> Global<'_, T> {
         self.len == 0
     }
 
-    /// Copies `data` to it, after the kernels launched before have run. It is an error if `data`
-    /// has not as many elements: `cuMemcpyHtoD: a module's memory of 4 elements written with 2`.
+    /// Copies `data` to it as [`Buffer::write`] copies to a buffer: after the kernels launched before have run, but
+    /// those of a stream apart, and the words may not be on the GPU when it returns. It is an error if `data` has not
+    /// as many elements: `cuMemcpyHtoD: a module's memory of 4 elements written with 2`.
     pub fn write(&self, data: &[T]) -> Result<(), Error> {
         same_len("cuMemcpyHtoD", "a module's memory", self.len, "written with", data.len())?;
         self.module.driver.write(self.ptr, data, data.len())

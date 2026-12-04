@@ -511,11 +511,11 @@ impl<T: Plain> Unified<'_, T> {
     ///
     /// # Safety
     ///
-    /// No work of the GPU writes the memory while the slice is held. A launch, a copy, a [`zero`](Unified::zero) and
-    /// the zeros that [`managed`](Cuda::managed) writes return before the GPU has done them: the host knows, as above,
-    /// that each of them that writes the memory is done, and queues none that writes it until it lets the slice go. A
-    /// launcher that writes the memory and is no `unsafe fn` borrows it mutably, which it cannot while this slice
-    /// borrows it.
+    /// No work of the GPU writes the memory while the slice is held. A launch, a copy, [`Cuda::write_at`]'s among them,
+    /// a [`zero`](Unified::zero) and the zeros that [`managed`](Cuda::managed) writes return before the GPU has done
+    /// them: the host knows, as above, that each of them that writes the memory is done, and queues none that writes it
+    /// until it lets the slice go. A launcher that writes the memory and is no `unsafe fn` borrows it mutably, which it
+    /// cannot while this slice borrows it.
     pub unsafe fn host_now(&self) -> &[T] {
         // SAFETY: `ptr` is the address of `len` elements of `T`, which last as long as `self`, and any bits are a `T`,
         // as `Plain` promises. Nothing writes them while the slice is held: the caller's, for the work of the GPU, and
