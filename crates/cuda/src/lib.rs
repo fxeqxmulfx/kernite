@@ -1177,7 +1177,8 @@ impl Module {
     /// for, which `ptxas` cannot lay out in it: the name is that of a `.u64` in the module's constant memory, where its
     /// kernels read the address of the memory this allocates, `bytes` of it at a multiple of `align`, freed with the
     /// module. The memory is zeros, which go to the current stream of the GPU as those of [`alloc`](Cuda::alloc) do,
-    /// after the work that stream was given before, and the call does not wait for them. If the driver will not compile
+    /// after the work that stream was given before, and the call does not wait for them. The GPU's code keeps the lines
+    /// that the PTX names by `.loc`, for Compute Sanitizer and Nsight Compute to show. If the driver will not compile
     /// the PTX, the error's `log` is what its compiler said; and a GPU that has not the memory is an error that names
     /// the variable and its bytes. Panics if an alignment is 0.
     pub fn load(
@@ -1190,14 +1191,16 @@ impl Module {
         let image =
             CString::new(ptx).map_err(|_| Error::new("cuModuleLoadDataEx", "the PTX has a NUL in it".into()))?;
         let mut log = vec![0u8; 1 << 14];
-        // CU_JIT_ERROR_LOG_BUFFER, and CU_JIT_ERROR_LOG_BUFFER_SIZE_BYTES.
-        let mut options: [c_int; 2] = [5, 6];
-        let mut values = [log.as_mut_ptr().cast(), ptr::without_provenance_mut(log.len())];
+        // CU_JIT_ERROR_LOG_BUFFER, CU_JIT_ERROR_LOG_BUFFER_SIZE_BYTES, and CU_JIT_GENERATE_LINE_INFO, without which the
+        // driver's compiler drops the lines of a module of `.version 3.0`.
+        let mut options: [c_int; 3] = [5, 6, 13];
+        let [size, lines] = [log.len(), 1].map(ptr::without_provenance_mut);
+        let mut values = [log.as_mut_ptr().cast(), size, lines];
         let mut module = ptr::null_mut();
         // SAFETY: `image` is a C string, and each option has a value of the kind it takes: the
-        // log a buffer, and its size the buffer's.
+        // log a buffer, its size the buffer's, and the lines a number.
         let loaded = unsafe {
-            (api.load_module)(&mut module, image.as_ptr().cast(), 2, options.as_mut_ptr(), values.as_mut_ptr())
+            (api.load_module)(&mut module, image.as_ptr().cast(), 3, options.as_mut_ptr(), values.as_mut_ptr())
         };
         if let Err(mut e) = api.check("cuModuleLoadDataEx", loaded) {
             e.log = CStr::from_bytes_until_nul(&log).map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
@@ -1471,6 +1474,7 @@ impl<T: Plain> fmt::Debug for Global<'_, T> {
 mod tests {
     use std::cell::RefCell;
     use std::panic::{self, AssertUnwindSafe};
+    use std::slice;
     use std::sync::mpsc;
     use std::time::Duration;
 
@@ -1693,16 +1697,25 @@ mod tests {
         0
     }
 
-    /// The fake driver's `cuModuleLoadDataEx`: the module is 7.
+    thread_local! {
+        /// The options the fake driver was last given to load a module with, each with its value.
+        static OPTIONS: RefCell<Vec<(c_int, usize)>> = const { RefCell::new(vec![]) };
+    }
+
+    /// The fake driver's `cuModuleLoadDataEx`: the module is 7, and [`OPTIONS`] has its options.
     unsafe extern "C" fn load_module(
         module: *mut Handle,
         _: *const c_void,
-        _: c_uint,
-        _: *mut c_int,
-        _: *mut *mut c_void,
+        count: c_uint,
+        options: *mut c_int,
+        values: *mut *mut c_void,
     ) -> CuResult {
-        // SAFETY: the caller gives a place for the module.
-        unsafe { *module = ptr::without_provenance_mut(7) };
+        // SAFETY: the caller gives `count` options and a value for each, and a place for the module.
+        let (options, values) = unsafe {
+            *module = ptr::without_provenance_mut(7);
+            (slice::from_raw_parts(options, count as usize), slice::from_raw_parts(values, count as usize))
+        };
+        OPTIONS.set(options.iter().zip(values).map(|(&option, value)| (option, value.addr())).collect());
         0
     }
 
@@ -2216,6 +2229,16 @@ mod tests {
     fn a_refusal_of_the_driver_is_the_error_of_memory() -> Result {
         let e = gpu_in(13)?.memory().err().ok_or("memory gave Ok")?;
         assert_eq!(e.to_string(), "cuMemGetInfo: CUDA_ERROR_INVALID_CONTEXT (201): invalid device context");
+        Ok(())
+    }
+
+    /// A module is loaded with `CU_JIT_GENERATE_LINE_INFO`, 13, set to 1, beside the log the driver's compiler writes
+    /// its errors to, `CU_JIT_ERROR_LOG_BUFFER`, 5, and its size, 6.
+    #[test]
+    fn a_module_is_loaded_with_its_lines_kept() -> Result {
+        Module::load(&gpu()?, "", &[], &[])?;
+        let options = OPTIONS.take();
+        assert!(matches!(options[..], [(5, log), (6, 16384), (13, 1)] if log != 0), "{options:?}");
         Ok(())
     }
 

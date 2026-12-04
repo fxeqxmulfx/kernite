@@ -3,7 +3,7 @@
 //! names and once by the paths, in the four spellings Rust has, `core::primitive::u64`, `::core::primitive::u64`,
 //! `std::primitive::u64` and `::std::primitive::u64`, and with a name written raw, `r#core::primitive::u64` and
 //! `::core::primitive::r#u64`. Rust builds each without a word, a kernel by a path is called as the same kernel by
-//! its name is, and its listing, or its PTX, is the one of the kernel by its name.
+//! its name is, and its listing, or its PTX but for the lines of Rust it names, is the one of the kernel by its name.
 
 #![deny(warnings)]
 
@@ -203,10 +203,12 @@ mod tests {
         assert_eq!(plain_x86::LISTINGS.len(), 4);
     }
 
-    /// The PTX is the same, but for the module's name, which both mangle into their kernels' names.
+    /// The PTX is the same, but for the module's name, which both mangle into their kernels' names, and for the lines
+    /// of Rust it names, which are each module's.
     #[test]
     fn a_gpu_kernel_typed_by_paths_has_the_ptx_of_the_kernel_typed_by_names() {
-        assert_eq!(paths_gpu::PTX.replace("paths_gpu", "plain_gpu"), plain_gpu::PTX);
+        let unlined = |ptx: &str| ptx.split_inclusive('\n').filter(|l| !l.starts_with("\t.loc ")).collect::<String>();
+        assert_eq!(unlined(&paths_gpu::PTX.replace("paths_gpu", "plain_gpu")), unlined(plain_gpu::PTX));
         assert!(plain_gpu::PTX.contains(".entry"));
     }
 

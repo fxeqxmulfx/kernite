@@ -5,6 +5,7 @@ use kernite_build::{
 };
 use kernite_lang::{Fn, Memory, Value};
 
+use crate::entry;
 use crate::lang::{Callee, Kernel};
 use crate::{Entry, Prototype, Static};
 
@@ -14,13 +15,17 @@ use crate::{Entry, Prototype, Static};
 pub struct Ptx {
     /// The namespaces the module's kernels are in, as [`scope`](crate::scope) writes them.
     scope: String,
+    /// The file, line and column of each span of the module's source, by its number; none for text of no file.
+    places: Vec<(String, u32, u32)>,
 }
 
 impl Ptx {
     /// The machine that names each kernel, function and static by its symbol in `scope`, the
-    /// namespaces [`scope`](crate::scope) writes, taken as it is given: `""` for none.
-    pub fn new(scope: &str) -> Ptx {
-        Ptx { scope: scope.to_string() }
+    /// namespaces [`scope`](crate::scope) writes, taken as it is given: `""` for none. It names
+    /// each instruction's line by `.file` and `.loc`: `places` has the file, line and column of
+    /// each span of the source, by its number; none for text of no file, whose lines are not named.
+    pub fn new(scope: &str, places: Vec<(String, u32, u32)>) -> Ptx {
+        Ptx { scope: scope.to_string(), places }
     }
 }
 
@@ -72,6 +77,7 @@ impl Backend for Ptx {
             Some(Abi::PtxFunc) => Kernel::func(name, symbol),
             _ => Kernel::new(name, symbol),
         };
+        kernel.start = f.span;
         if cooperative {
             kernel.cooperative();
         }
@@ -107,7 +113,7 @@ impl Backend for Ptx {
 
 impl Device for Ptx {
     fn module(&self, code: &[Entry], statics: &[Static]) -> Assembly {
-        crate::module(code, statics)
+        entry::lined(code, statics, &self.places)
     }
 
     fn symbol(&self, code: &Entry) -> String {

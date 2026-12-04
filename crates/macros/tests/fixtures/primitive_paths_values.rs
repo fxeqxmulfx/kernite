@@ -5,7 +5,7 @@
 //! `::core::primitive::r#u32::MAX`; in a const, a static's data, a compile-time argument, the values an instance lists,
 //! and a kernel's operand. Each module here is twice, once by the names and once by the paths. Rust builds each without
 //! a word, a kernel by the paths is called as the same kernel by the names is and gives the same result, and its
-//! listing, or its PTX, is the one of the kernel by the names.
+//! listing, or its PTX but for the lines of Rust it names, is the one of the kernel by the names.
 
 #![deny(warnings)]
 
@@ -156,10 +156,12 @@ mod tests {
         assert_eq!(plain_x86::LISTINGS.len(), 2);
     }
 
-    /// The PTX is the same, but for the module's name, which both mangle into their kernels' names.
+    /// The PTX is the same, but for the module's name, which both mangle into their kernels' names, and for the lines
+    /// of Rust it names, which are each module's.
     #[test]
     fn a_gpu_kernel_with_constants_named_by_paths_has_the_ptx_of_the_kernel_with_them_named_by_names() {
-        assert_eq!(paths_gpu::PTX.replace("paths_gpu", "plain_gpu"), plain_gpu::PTX);
+        let unlined = |ptx: &str| ptx.split_inclusive('\n').filter(|l| !l.starts_with("\t.loc ")).collect::<String>();
+        assert_eq!(unlined(&paths_gpu::PTX.replace("paths_gpu", "plain_gpu")), unlined(plain_gpu::PTX));
         assert!(plain_gpu::PTX.contains(".entry"));
     }
 

@@ -2,16 +2,18 @@
 
 use kernite_build::{Assembly, Kept, Requirement, When};
 use kernite_core::{Item, Program};
+use kernite_lang::Span;
 
 use crate::call::{Returns, formal, passed};
 use crate::needs::Needs;
 use crate::statics::{Memory, Static};
 use crate::ty::Ty;
 
-/// A PTX instruction as it is written, guard, operands and all; the operands of the
-/// [`kernite_core::Inst`] it is the opcode of say what it reads and writes, for the checks.
+/// A PTX instruction as it is written, guard, operands and all, and where the source has what makes it: the
+/// instruction, or the `fn`. The operands of the [`kernite_core::Inst`] it is the opcode of say what it reads and
+/// writes, for the checks.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub struct Op(pub String);
+pub struct Op(pub String, pub(crate) Span);
 
 /// A kernel's parameter: the type it is passed as, and the register it is loaded into.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -37,6 +39,8 @@ impl Param {
 pub struct Entry {
     /// What the source calls it, for messages: `saxpy`, or `tile::<4>` for an instance.
     pub name: String,
+    /// Where its `fn` names it, where the loads of its parameters are.
+    pub(crate) at: Span,
     /// The kernel as a program, for the checks: its name is its symbol in PTX, and each
     /// instruction's opcode is its PTX.
     pub program: Program<Op>,
@@ -106,7 +110,25 @@ impl Entry {
     /// The `.entry` or the `.func`: its parameters, its directives, its registers, the loads of
     /// its parameters and of the addresses of memory outside the module into them, and its body.
     pub fn text(&self) -> String {
+        self.lined(&[], &mut vec![])
+    }
+
+    /// [`Entry::text`], with a `.loc` before each instruction whose file, line or column is not that of the one before:
+    /// `places` has them for each span of the source, by its number, and an instruction it has none for gets no `.loc`.
+    /// A file comes by its number among `files`, from 1, and is put last of them if it is not one.
+    fn lined<'a>(&self, places: &'a [(String, u32, u32)], files: &mut Vec<&'a str>) -> String {
         let name = &self.program.name;
+        let mut last = None;
+        let mut loc = |out: &mut String, at: Span| {
+            let place = places.get(at.0 as usize);
+            let Some((file, line, column)) = place.filter(|&place| last != Some(place)) else { return };
+            let file = files.iter().position(|f| f == file).unwrap_or_else(|| {
+                files.push(file);
+                files.len() - 1
+            });
+            *out += &format!("\t.loc {} {line} {column}\n", file + 1);
+            last = place;
+        };
         let mut out: String = self.report.iter().map(|line| format!("// {line}\n")).collect();
         out += &(self.head() + "\n");
         for directive in &self.directives {
@@ -128,6 +150,7 @@ impl Entry {
         out += "\n";
         for (i, p) in self.params.iter().enumerate() {
             let reg = &p.reg;
+            loc(&mut out, self.at);
             out += &format!("\tld.param.{} %{reg}, [{name}_param_{i}];\n", self.passed(p).name());
             if p.pointer {
                 out += &format!("\tcvta.to.global.u64 %{reg}, %{reg};\n");
@@ -135,13 +158,17 @@ impl Entry {
         }
         for (reg, slot) in &self.outside {
             let Some((reg, _)) = self.regs.get(*reg) else { continue };
+            loc(&mut out, self.at);
             out += &format!("\tld.const.u64 %{reg}, [{slot}];\n\tcvta.to.global.u64 %{reg}, %{reg};\n");
         }
         for item in &self.program.body {
             match item {
                 Item::Label(l) => out += &format!("$L{}:\n", l.0),
                 Item::Note(note) => out += &format!("\t// {note}\n"),
-                Item::Inst(inst) => out += &format!("\t{}\n", inst.op.0),
+                Item::Inst(inst) => {
+                    loc(&mut out, inst.op.1);
+                    out += &format!("\t{}\n", inst.op.0);
+                }
             }
         }
         out + "}\n"
@@ -157,7 +184,12 @@ fn code(i: usize) -> When {
 /// GPU, each the largest of theirs. The part of the pair that what is kept needs is there, and no
 /// other: each thing kept is within the pair, and something kept needs each of its values, but a 0,
 /// which nothing needs. A pair that no entries reach has no part.
-fn headers(entries: &[Entry]) -> Vec<(When, String)> {
+fn headers(entries: &[Entry], files: &[&str]) -> Vec<(When, String)> {
+    // `ptxas` 13.5 reads the characters of a name as they are, up to the next `"`, with no escape, so that `"a\"b"` is
+    // a syntax error, and refuses one past ASCII, as `é`, "Unexpected non-ASCII character encountered": each such is
+    // written `?`, with each that is not printable.
+    let named = |file: &str| file.replace(|c: char| !matches!(c, ' '..='~') || c == '"', "?");
+    let files: String = (1..).zip(files).map(|(i, file)| format!(".file {i} \"{}\"\n", named(file))).collect();
     let needs: Vec<Needs> = entries.iter().map(|e| e.needs).collect();
     let values = |of: fn(&Needs) -> u32| {
         let mut all: Vec<u32> = needs.iter().map(of).chain([0]).collect();
@@ -182,7 +214,8 @@ fn headers(entries: &[Entry]) -> Vec<(When, String)> {
             when.extend((sm > 0).then_some(When::Any(by_sm)));
             let at = Needs { ptx, sm };
             let (version, target) = (at.version(), at.target());
-            let text = format!("// Written by kernite.\n\n.version {version}\n.target {target}\n.address_size 64\n");
+            let text =
+                format!("// Written by kernite.\n\n.version {version}\n.target {target}\n.address_size 64\n{files}");
             parts.push((When::All(when), text));
         }
     }
@@ -199,8 +232,15 @@ fn headers(entries: &[Entry]) -> Vec<(When, String)> {
 /// It is none if a static has a name in PTX that something else kept has. It counts no room:
 /// [`room`](crate::room) does, of `statics` laid out.
 pub fn module(entries: &[Entry], statics: &[Static]) -> Assembly {
+    lined(entries, statics, &[])
+}
+
+/// [`module`], with the lines that `places` gives its instructions, by `.file` and `.loc`.
+pub(crate) fn lined(entries: &[Entry], statics: &[Static], places: &[(String, u32, u32)]) -> Assembly {
+    let mut files = vec![];
+    let texts: Vec<String> = entries.iter().map(|e| e.lined(places, &mut files)).collect();
     let kept = |j: usize| When::Kept(Kept::Static(j));
-    let (mut parts, mut refusals) = (headers(entries), vec![]);
+    let (mut parts, mut refusals) = (headers(entries, &files), vec![]);
     // The names at the module's scope, and those of a kernel's or a function's parameters,
     // which a static's would hide there: PTX's own `WARP_SZ`, and what each name is, and whose.
     let mut names = vec![("WARP_SZ".to_string(), "PTX's own `WARP_SZ`".to_string(), When::always())];
@@ -235,7 +275,7 @@ pub fn module(entries: &[Entry], statics: &[Static]) -> Assembly {
     }
     // A function that a kernel or a function names, if it comes after, is declared before the first
     // of those kept that name it.
-    for (i, e) in entries.iter().enumerate() {
+    for ((i, e), text) in entries.iter().enumerate().zip(texts) {
         for name in &e.calls {
             let first = entries.iter().enumerate().find(|(_, l)| l.program.name == *name);
             let Some((at, callee)) = first.filter(|&(at, _)| at > i) else { continue };
@@ -246,7 +286,7 @@ pub fn module(entries: &[Entry], statics: &[Static]) -> Assembly {
             let when = When::All(vec![code(i), code(at), When::Not(Box::new(When::Any(before)))]);
             parts.push((when, "\n".to_string() + &callee.declaration()));
         }
-        parts.push((code(i), "\n".to_string() + &e.text()));
+        parts.push((code(i), "\n".to_string() + &text));
     }
     Assembly { parts, refusals }
 }

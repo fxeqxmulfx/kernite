@@ -1874,7 +1874,7 @@ comes, that they keep to what they are lent:
   memory, and reads of memory the kernel writes only that part.
 
 What keeps the threads apart is the thread's index among the grid's, `ctaid.x * ntid.x + tid.x`, which `global_index`
-works out in [`examples/my-app`](examples/my-app/src/main.rs), and what keeps it inside the memory is a compare: the
+works out in [`examples/my-app`](examples/my-app/src/gpu.rs), and what keeps it inside the memory is a compare: the
 threads whose index is not below `n` end, `setp.ge.u32(past, i, n); if past { ret(); }`, and kernite knows that a thread
 that goes on has `i < n`, as it does after any `ret`, `exit` or `trap` under an `if`. kernite follows whole numbers: the
 thread's index in its block, the block's in its grid, the sizes of both, the kernel's integers and numbers known now, by
@@ -1892,7 +1892,7 @@ made of it is an error at the address, as for any number kernite does not follow
 
 Memory is at a multiple of the bytes of one of its numbers, as Rust lays it out, and kernite takes it to be at no more.
 So a kernel that loads four floats with one `ld.global.v4.f32`, `scale4` of
-[`examples/my-app`](examples/my-app/src/main.rs), asks the launch for its `x` to be at a multiple of 16 bytes, and one
+[`examples/my-app`](examples/my-app/src/gpu.rs), asks the launch for its `x` to be at a multiple of 16 bytes, and one
 that moves two, `.v2.f32`, for 8; one that moves one number at a time asks for no more than Rust gives. A `Buffer` is at
 a multiple of 256 bytes, as the CUDA guides promise of what the driver allocates. Of a `Buffer<f32>`, the floats from
 the fifth on, `xs.part(4..)`, are at a multiple of 16 bytes, and those from the second, `xs.part(1..)`, 4 bytes past
@@ -1948,7 +1948,7 @@ that does not jump, `unsafe` or not. A kernel with none has no report, and nor h
 passed an address of a pointer of the kernel's has a line, `x: call (%w), peek, (%at): not counted, as kernite does not
 follow a function a kernel calls`, and leaves that pointer not told how many times a byte of it is read, whether the
 function loads from it or gives it back for a load to use. For `saxpy` of
-[`examples/my-app`](examples/my-app/src/main.rs):
+[`examples/my-app`](examples/my-app/src/gpu.rs):
 
 ```
 // A warp of 32 threads moves, in sectors of 32 bytes:
@@ -2048,6 +2048,23 @@ report counts, and takes as given what the report does: an access of no pointer 
 test of `examples/my-app` holds kernels of one module with it: one that reads `q` once and whole; ones that use an
 eighth of what they move, read a byte twice, load at an index they loaded, and jump; one that reads `q` once and `s`
 twice; and `x5whole`, whose `.entry` ends as `whole`'s does.
+
+## A GPU kernel's lines
+
+The PTX of a module of GPU kernels names the line of the kernel's Rust that each instruction comes from, so that Compute
+Sanitizer names the line of a bad access and Nsight Compute shows each line's cost beside its SASS. A `.file` names each
+file the kernels are written in, one unless a macro of another file writes part of one, by the path that `file!()` gives
+there: from the workspace's root, and as `--remap-path-prefix` remaps it, with each `"`, and each character that is not
+printable ASCII, written `?`, as `ptxas` takes no other in a name. Before each instruction whose file, line or column is
+not that of the one before, `.loc FILE LINE COLUMN` says where it is written: at the last word of its name, where
+kernite's errors point, as `f32` of `ld.global.f32`; a guarded one at its own, not at its `if`; a helper's at the
+helper's lines; and the loads of the parameters and the last `ret` at the kernel's name.
+
+`ptxas` writes the same code with them as without. `kernite-cuda` asks the driver's compiler to keep them, by
+`CU_JIT_GENERATE_LINE_INFO`: unasked, it drops them from a module of `.version 3.0`. Compute Sanitizer's memcheck then
+says `in lib.rs:12` after the instruction of a bad access, and `ncu --page source --print-source cuda,sass` shows each
+line of Rust with its SASS, where it runs in the folder the paths start from. `ptx_str` and `x86_str`, whose text is of
+no file, write no lines, and an x86 kernel's listing names none.
 
 ## A graph of calls
 
@@ -2224,9 +2241,11 @@ over them; and `matmul` on the tensor cores, by `cp.async`, `ldmatrix` and `mma`
 an Ampere GPU, `sm_80`; and in another, for Pascal's, `sm_60`, `normalize`, whose threads keep their floats in registers
 while the grid waits for every block's sum, and `diffuse`, which takes any number of steps in one launch, the grid
 waiting between them. One of its functions calls `gcds` at two places of the CPU and on the GPU at once, as a graph,
-with the copies to the GPU and back. Its tests hold each kernel to a scalar reference that does the same float
-operations in the same order, bit for bit, or the tensor cores, which add in an order of their own, to products of
-integers, exact in any order; and its listings to [`snapshots/`](examples/my-app/snapshots/).
+with the copies to the GPU and back. Its GPU modules are in files of their own, `gpu.rs`, `ampere.rs` and `pascal.rs`,
+which `main.rs` takes by `include!`, so that each keeps its path and its PTX names the lines of its own file. Its tests
+hold each kernel to a scalar reference that does the same float operations in the same order, bit for bit, or the tensor
+cores, which add in an order of their own, to products of integers, exact in any order; and its listings to
+[`snapshots/`](examples/my-app/snapshots/).
 
 ```
 cargo run -p my-app

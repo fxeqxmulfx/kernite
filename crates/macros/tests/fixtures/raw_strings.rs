@@ -1,8 +1,8 @@
 //! Raw strings where kernite takes a string: a note's text, `note(r#"say "hi""#)`, and a function's ABI,
 //! `extern r"sysv64"` and `extern r#"ptx-kernel"#`. Rust reads each as a string, an ABI too, and the macro is given it
 //! as written. Rust builds the crate without a word, and the tests find: each module written with raw strings has the
-//! `LISTINGS`, or the PTX, of the one written with plain strings, with each note as its text says, and its kernels run
-//! as theirs do. The tests that need a GPU skip where there is none.
+//! `LISTINGS`, or the PTX but for its lines, of the one written with plain strings, with each note as its text says,
+//! and its kernels run as theirs do. The tests that need a GPU skip where there is none.
 
 /// x86 kernels with the ABI and the notes written plain: one with a note of each kind of text, and one of instances.
 #[kernite_macros::kernels]
@@ -114,9 +114,11 @@ mod tests {
 
     #[test]
     fn a_gpu_module_with_raw_strings_is_the_ptx_of_the_one_with_plain_strings() {
-        // The PTX names the kernel by its module's path, `9plain_gpu` or `7raw_gpu`, and differs in nothing else.
+        // The PTX names the kernel by its module's path, `9plain_gpu` or `7raw_gpu`, and the lines of Rust of its
+        // module, and differs in nothing else.
+        let unlined = |ptx: &str| ptx.split_inclusive('\n').filter(|l| !l.starts_with("\t.loc ")).collect::<String>();
         assert!(plain_gpu::PTX.contains("// one \"more\"\n"), "the note in the PTX:\n{}", plain_gpu::PTX);
-        assert_eq!(raw_gpu::PTX.replace("7raw_gpu", "9plain_gpu"), plain_gpu::PTX);
+        assert_eq!(unlined(&raw_gpu::PTX.replace("7raw_gpu", "9plain_gpu")), unlined(plain_gpu::PTX));
     }
 
     #[test]

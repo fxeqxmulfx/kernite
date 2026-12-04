@@ -132,6 +132,8 @@ pub struct Kernel {
     pub(crate) decls: Vec<(VReg, Span)>,
     /// Where the instruction that `inst` is given next is, as [`Target::inst_at`] tells.
     at: Span,
+    /// Where the `fn` names the kernel.
+    pub(crate) start: Span,
     /// Each instruction of a kernel, by its place in the body, that has a mask of lanes known now
     /// leaving out lane 0 and no guard, with where it is and why it is refused if thread 0 runs it.
     pub(crate) masks: Vec<(usize, Span, String)>,
@@ -260,6 +262,7 @@ impl Kernel {
             directives: vec![],
             decls: vec![],
             at: Span::default(),
+            start: Span::default(),
             masks: vec![],
             leaves: vec![],
             numbers: Numbers::new(),
@@ -314,6 +317,7 @@ impl Kernel {
         let memory = self.memory.into_iter().filter(|m| matches!(m.space, Space::Shared | Space::Local)).collect();
         Entry {
             name: self.name,
+            at: self.start,
             program: self.p,
             params: self.params,
             regs: self.regs,
@@ -498,7 +502,7 @@ impl Kernel {
         }
         let implicit = guard.map(|(pred, _)| Arg { operand: Operand::Reg(pred, W32), access: Access::Read });
         self.p.body.push(Item::Inst(Inst {
-            op: Op(line),
+            op: Op(line, self.at),
             args,
             implicit: implicit.into_iter().collect(),
             flow,
@@ -2088,7 +2092,10 @@ impl Target for Kernel {
                          `exit()`, `trap()` or a call of a function that never returns"
                     ));
                 }
-                _ => self.push("ret;".into(), vec![], None, Flow::Return),
+                _ => {
+                    self.at = self.start;
+                    self.push("ret;".into(), vec![], None, Flow::Return);
+                }
             }
         }
         Ok(())

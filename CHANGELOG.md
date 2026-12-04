@@ -7,6 +7,11 @@ release gives it its version.
 
 ## Unreleased
 
+- A GPU kernel's PTX names the line of its Rust that each instruction comes from, by `.file` and `.loc`, so that Compute
+  Sanitizer names the line of a bad access and Nsight Compute shows each line's cost beside its SASS. `ptxas` writes the
+  same code, and kernite-cuda asks the driver to keep the lines. `ptx_str` and `x86_str`, of text of no file, write
+  none.
+- Breaks: kernite-ptx's `Ptx::new` and kernite's `module` take the place of each span of the source.
 - An x86 kernel writes the last of x86-64-v3: `cpuid`, `rdtsc`, `xgetbv`, `lahf` and `sahf`, the string compares
   `vpcmpestri`, `vpcmpestrm`, `vpcmpistri` and `vpcmpistrm`, and `vmaskmovdqu`, each of its variables in the register it
   names, and the address of `vmaskmovdqu` in `rdi`. `lahf` and `sahf` need `lahfsahf`, which stable Rust cannot check,

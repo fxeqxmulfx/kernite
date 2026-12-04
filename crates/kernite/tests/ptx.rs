@@ -5893,6 +5893,59 @@ fn a_static_of_global_memory_is_outside_where_it_makes_the_module_4_gb() -> Resu
     Ok(())
 }
 
+/// A `.file` names a file with each `"`, and each character that is not printable ASCII, written `?`, and the rest as
+/// they are, a `\` too, as `ptxas` takes them.
+#[test]
+fn a_file_name_is_written_with_what_ptxas_takes_in_a_name() -> Result {
+    let module = kernite::lang::parse(r#"pub unsafe extern "ptx-kernel" fn k() {}"#)?;
+    let places = vec![("é \"q\"\t\\.rs".to_string(), 1, 2); 64];
+    let made = kernite::module(module, None, false, "", places);
+    let ptx = made.device.ok_or("no module for the GPU")?.assembly.text(&|_| true)?;
+    assert!(ptx.contains("\n.file 1 \"? ?q??\\.rs\"\n") && ptx.contains("\t.loc 1 1 2\n"), "{ptx}");
+    if let Some(ptxas) = ptxas() {
+        let run = assembled(&ptxas, &ptx, "sm_86", "file_name", &["--warning-as-error"])?;
+        assert!(run.status.success(), "{}", String::from_utf8_lossy(&run.stderr));
+    } else {
+        eprintln!("no ptxas here: skipped; set PTXAS to run it");
+    }
+    Ok(())
+}
+
+/// A module's lines change nothing of its code: each GPU listing of the examples, which names the lines of its
+/// instructions, and the same without its `.file` and its `.loc`, assemble to the same instructions.
+#[test]
+fn ptxas_writes_the_same_code_with_a_modules_lines_and_without_them() -> Result {
+    let (Some(ptxas), Some(dump)) = (ptxas(), cuobjdump()) else {
+        eprintln!("no ptxas or cuobjdump here: skipped; set PTXAS to run it");
+        return Ok(());
+    };
+    let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
+    let mut listings = vec![];
+    for example in std::fs::read_dir(&examples)? {
+        for file in std::fs::read_dir(example?.path().join("snapshots")).into_iter().flatten() {
+            let path = file?.path();
+            if path.extension().is_some_and(|e| e == "ptx") {
+                listings.push(path);
+            }
+        }
+    }
+    assert!(listings.len() >= 3, "{listings:?}");
+    for (i, listing) in listings.iter().enumerate() {
+        let lined = std::fs::read_to_string(listing)?;
+        assert!(lined.contains("\n.file 1 ") && lined.contains("\n\t.loc 1 "), "{listing:?}");
+        let kept = |line: &&str| !line.starts_with(".file ") && !line.starts_with("\t.loc ");
+        let plain: String = lined.lines().filter(kept).map(|line| format!("{line}\n")).collect();
+        let code = |text: &str, name: String| -> Result<Vec<String>> {
+            let run = assembled(&ptxas, text, "sm_86", &name, &[])?;
+            assert!(run.status.success(), "{listing:?}: {}", String::from_utf8_lossy(&run.stderr));
+            instructions(&dump, &name)
+        };
+        let (with, without) = (code(&lined, format!("lined_{i}"))?, code(&plain, format!("unlined_{i}"))?);
+        assert!(!with.is_empty() && with == without, "{listing:?}");
+    }
+    Ok(())
+}
+
 /// `ptxas` takes the module with a static outside it, and lays out the module's own memory alone: the global memory of
 /// its cubin is `SMALL`, 16 bytes, and not the 6 GB of `BIG`, whose slot is in the constant memory beside `TABLE`.
 #[test]

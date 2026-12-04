@@ -26,6 +26,10 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 
+# What examples/my-app takes by `include!`, which `cargo fmt` does not see: rustfmt formats these by their paths.
+INCLUDED = [f"examples/my-app/src/{name}.rs" for name in ["ampere", "gpu", "once", "pascal"]]
+RUSTFMT = ["rustfmt", "--edition", "2024"]
+
 TARGETS = {}
 
 
@@ -75,6 +79,7 @@ def check():
     # `--config` put before it to `cargo clippy`, which then warns and passes.
     deny = ["--config", 'build.warnings="deny"']
     sh(["cargo", "fmt", "--check"])
+    sh([*RUSTFMT, "--check", *INCLUDED])
     sh(["cargo", "clippy", "-q", "--all-targets", *deny])
     sh(["cargo", "test", "-q", "--all-targets"])
     # Rustdoc checks the error code of a `compile_fail,E0502` doctest only as a nightly build, which `RUSTC_BOOTSTRAP=1`
@@ -89,6 +94,7 @@ def check():
 def fmt():
     """formats every crate"""
     sh(["cargo", "fmt"])
+    sh([*RUSTFMT, *INCLUDED])
 
 
 @target("publish")

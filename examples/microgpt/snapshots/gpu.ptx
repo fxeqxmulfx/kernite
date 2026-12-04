@@ -3,6 +3,7 @@
 .version 3.0
 .target sm_30
 .address_size 64
+.file 1 "examples/microgpt/src/gpu.rs"
 
 // A warp of 32 threads moves, in sectors of 32 bytes:
 //   tokens: ld.global.u32 %tok, [%at]: 1 sector for 4 bytes, an eighth used
@@ -22,6 +23,7 @@
 	.reg .f32 %a, %b;
 	.reg .u64 %x0, %p, %tokens, %at, %at_1, %at_2, %at_3;
 
+	.loc 1 29 39
 	ld.param.u64 %x0, [_ZN7kernite8microgpt3gpu7kernels5embedE_param_0];
 	cvta.to.global.u64 %x0, %x0;
 	ld.param.u64 %p, [_ZN7kernite8microgpt3gpu7kernels5embedE_param_1];
@@ -29,22 +31,39 @@
 	ld.param.u64 %tokens, [_ZN7kernite8microgpt3gpu7kernels5embedE_param_2];
 	cvta.to.global.u64 %tokens, %tokens;
 	ld.param.u32 %t0, [_ZN7kernite8microgpt3gpu7kernels5embedE_param_3];
+	.loc 1 31 13
 	mov.u32 %t, %ctaid.x;
+	.loc 1 32 13
 	add.u32 %t, %t, %t0;
+	.loc 1 33 13
 	mov.u32 %e, %tid.x;
+	.loc 1 35 18
 	mad.wide.u32 %at, %t, 4, %tokens;
+	.loc 1 36 19
 	ld.global.u32 %tok, [%at];
+	.loc 1 38 16
 	mad.lo.u32 %i, %tok, 16, %e;
+	.loc 1 703 18
 	mad.wide.u32 %at_1, %i, 4, %p;
+	.loc 1 704 19
 	ld.global.f32 %a, [%at_1];
+	.loc 1 40 16
 	mad.lo.u32 %i, %t, 16, %e;
+	.loc 1 41 13
 	add.u32 %i, %i, 432;
+	.loc 1 703 18
 	mad.wide.u32 %at_2, %i, 4, %p;
+	.loc 1 704 19
 	ld.global.f32 %b, [%at_2];
+	.loc 1 43 16
 	add.rn.f32 %a, %a, %b;
+	.loc 1 44 16
 	mad.lo.u32 %i, %t, 16, %e;
+	.loc 1 710 18
 	mad.wide.u32 %at_3, %i, 4, %x0;
+	.loc 1 711 19
 	st.global.f32 [%at_3], %a;
+	.loc 1 29 39
 	ret;
 }
 
@@ -96,6 +115,7 @@
 	.reg .f32 %ss, %s;
 	.reg .u64 %y, %r, %x, %xs, %ys, %at;
 
+	.loc 1 50 32
 	ld.param.u64 %y, [_ZN7kernite8microgpt3gpu7kernels7rmsnormE_param_0];
 	cvta.to.global.u64 %y, %y;
 	ld.param.u64 %r, [_ZN7kernite8microgpt3gpu7kernels7rmsnormE_param_1];
@@ -103,81 +123,157 @@
 	ld.param.u64 %x, [_ZN7kernite8microgpt3gpu7kernels7rmsnormE_param_2];
 	cvta.to.global.u64 %x, %x;
 	ld.param.u32 %t0, [_ZN7kernite8microgpt3gpu7kernels7rmsnormE_param_3];
+	.loc 1 52 13
 	mov.u32 %t, %tid.x;
+	.loc 1 53 13
 	add.u32 %t, %t, %t0;
+	.loc 1 55 18
 	mad.wide.u32 %xs, %t, 64, %x;
+	.loc 1 56 18
 	mad.wide.u32 %ys, %t, 64, %y;
+	.loc 1 59 13
 	mov.f32 %ss, 0f00000000;
+	.loc 1 61 23
 	ld.global.f32 %v0, [%xs];
+	.loc 1 62 20
 	fma.rn.f32 %ss, %v0, %v0, %ss;
+	.loc 1 61 23
 	ld.global.f32 %v1, [%xs+4];
+	.loc 1 62 20
 	fma.rn.f32 %ss, %v1, %v1, %ss;
+	.loc 1 61 23
 	ld.global.f32 %v2, [%xs+8];
+	.loc 1 62 20
 	fma.rn.f32 %ss, %v2, %v2, %ss;
+	.loc 1 61 23
 	ld.global.f32 %v3, [%xs+12];
+	.loc 1 62 20
 	fma.rn.f32 %ss, %v3, %v3, %ss;
+	.loc 1 61 23
 	ld.global.f32 %v4, [%xs+16];
+	.loc 1 62 20
 	fma.rn.f32 %ss, %v4, %v4, %ss;
+	.loc 1 61 23
 	ld.global.f32 %v5, [%xs+20];
+	.loc 1 62 20
 	fma.rn.f32 %ss, %v5, %v5, %ss;
+	.loc 1 61 23
 	ld.global.f32 %v6, [%xs+24];
+	.loc 1 62 20
 	fma.rn.f32 %ss, %v6, %v6, %ss;
+	.loc 1 61 23
 	ld.global.f32 %v7, [%xs+28];
+	.loc 1 62 20
 	fma.rn.f32 %ss, %v7, %v7, %ss;
+	.loc 1 61 23
 	ld.global.f32 %v8, [%xs+32];
+	.loc 1 62 20
 	fma.rn.f32 %ss, %v8, %v8, %ss;
+	.loc 1 61 23
 	ld.global.f32 %v9, [%xs+36];
+	.loc 1 62 20
 	fma.rn.f32 %ss, %v9, %v9, %ss;
+	.loc 1 61 23
 	ld.global.f32 %v10, [%xs+40];
+	.loc 1 62 20
 	fma.rn.f32 %ss, %v10, %v10, %ss;
+	.loc 1 61 23
 	ld.global.f32 %v11, [%xs+44];
+	.loc 1 62 20
 	fma.rn.f32 %ss, %v11, %v11, %ss;
+	.loc 1 61 23
 	ld.global.f32 %v12, [%xs+48];
+	.loc 1 62 20
 	fma.rn.f32 %ss, %v12, %v12, %ss;
+	.loc 1 61 23
 	ld.global.f32 %v13, [%xs+52];
+	.loc 1 62 20
 	fma.rn.f32 %ss, %v13, %v13, %ss;
+	.loc 1 61 23
 	ld.global.f32 %v14, [%xs+56];
+	.loc 1 62 20
 	fma.rn.f32 %ss, %v14, %v14, %ss;
+	.loc 1 61 23
 	ld.global.f32 %v15, [%xs+60];
+	.loc 1 62 20
 	fma.rn.f32 %ss, %v15, %v15, %ss;
+	.loc 1 64 16
 	mul.rn.f32 %ss, %ss, 0f3D800000;
+	.loc 1 65 16
 	add.rn.f32 %ss, %ss, 0f3727C5AC;
+	.loc 1 66 17
 	sqrt.rn.f32 %ss, %ss;
+	.loc 1 68 16
 	div.rn.f32 %s, 0f3F800000, %ss;
+	.loc 1 710 18
 	mad.wide.u32 %at, %t, 4, %r;
+	.loc 1 711 19
 	st.global.f32 [%at], %s;
+	.loc 1 71 20
 	mul.rn.f32 %v0, %v0, %s;
+	.loc 1 72 23
 	st.global.f32 [%ys], %v0;
+	.loc 1 71 20
 	mul.rn.f32 %v1, %v1, %s;
+	.loc 1 72 23
 	st.global.f32 [%ys+4], %v1;
+	.loc 1 71 20
 	mul.rn.f32 %v2, %v2, %s;
+	.loc 1 72 23
 	st.global.f32 [%ys+8], %v2;
+	.loc 1 71 20
 	mul.rn.f32 %v3, %v3, %s;
+	.loc 1 72 23
 	st.global.f32 [%ys+12], %v3;
+	.loc 1 71 20
 	mul.rn.f32 %v4, %v4, %s;
+	.loc 1 72 23
 	st.global.f32 [%ys+16], %v4;
+	.loc 1 71 20
 	mul.rn.f32 %v5, %v5, %s;
+	.loc 1 72 23
 	st.global.f32 [%ys+20], %v5;
+	.loc 1 71 20
 	mul.rn.f32 %v6, %v6, %s;
+	.loc 1 72 23
 	st.global.f32 [%ys+24], %v6;
+	.loc 1 71 20
 	mul.rn.f32 %v7, %v7, %s;
+	.loc 1 72 23
 	st.global.f32 [%ys+28], %v7;
+	.loc 1 71 20
 	mul.rn.f32 %v8, %v8, %s;
+	.loc 1 72 23
 	st.global.f32 [%ys+32], %v8;
+	.loc 1 71 20
 	mul.rn.f32 %v9, %v9, %s;
+	.loc 1 72 23
 	st.global.f32 [%ys+36], %v9;
+	.loc 1 71 20
 	mul.rn.f32 %v10, %v10, %s;
+	.loc 1 72 23
 	st.global.f32 [%ys+40], %v10;
+	.loc 1 71 20
 	mul.rn.f32 %v11, %v11, %s;
+	.loc 1 72 23
 	st.global.f32 [%ys+44], %v11;
+	.loc 1 71 20
 	mul.rn.f32 %v12, %v12, %s;
+	.loc 1 72 23
 	st.global.f32 [%ys+48], %v12;
+	.loc 1 71 20
 	mul.rn.f32 %v13, %v13, %s;
+	.loc 1 72 23
 	st.global.f32 [%ys+52], %v13;
+	.loc 1 71 20
 	mul.rn.f32 %v14, %v14, %s;
+	.loc 1 72 23
 	st.global.f32 [%ys+56], %v14;
+	.loc 1 71 20
 	mul.rn.f32 %v15, %v15, %s;
+	.loc 1 72 23
 	st.global.f32 [%ys+60], %v15;
+	.loc 1 50 32
 	ret;
 }
 
@@ -232,6 +328,7 @@
 	.reg .f32 %wi_15;
 	.reg .u64 %y, %x, %w, %xs, %ws, %at;
 
+	.loc 1 77 32
 	ld.param.u64 %y, [_ZN7kernite8microgpt3gpu7kernels3qkvE_param_0];
 	cvta.to.global.u64 %y, %y;
 	ld.param.u64 %x, [_ZN7kernite8microgpt3gpu7kernels3qkvE_param_1];
@@ -239,63 +336,121 @@
 	ld.param.u64 %w, [_ZN7kernite8microgpt3gpu7kernels3qkvE_param_2];
 	cvta.to.global.u64 %w, %w;
 	ld.param.u32 %t0, [_ZN7kernite8microgpt3gpu7kernels3qkvE_param_3];
+	.loc 1 106 13
 	mov.u32 %t, %ctaid.x;
+	.loc 1 107 13
 	add.u32 %t, %t, %t0;
+	.loc 1 108 13
 	mov.u32 %o, %tid.x;
+	.loc 1 110 18
 	mad.wide.u32 %xs, %t, 64, %x;
+	.loc 1 111 18
 	mad.wide.u32 %ws, %o, 4, %w;
+	.loc 1 113 13
 	mov.f32 %acc, 0f00000000;
+	.loc 1 116 23
 	ld.global.f32 %xi, [%xs];
+	.loc 1 117 23
 	ld.global.f32 %wi, [%ws];
+	.loc 1 118 20
 	fma.rn.f32 %acc, %xi, %wi, %acc;
+	.loc 1 116 23
 	ld.global.f32 %xi_1, [%xs+4];
+	.loc 1 117 23
 	ld.global.f32 %wi_1, [%ws+192];
+	.loc 1 118 20
 	fma.rn.f32 %acc, %xi_1, %wi_1, %acc;
+	.loc 1 116 23
 	ld.global.f32 %xi_2, [%xs+8];
+	.loc 1 117 23
 	ld.global.f32 %wi_2, [%ws+384];
+	.loc 1 118 20
 	fma.rn.f32 %acc, %xi_2, %wi_2, %acc;
+	.loc 1 116 23
 	ld.global.f32 %xi_3, [%xs+12];
+	.loc 1 117 23
 	ld.global.f32 %wi_3, [%ws+576];
+	.loc 1 118 20
 	fma.rn.f32 %acc, %xi_3, %wi_3, %acc;
+	.loc 1 116 23
 	ld.global.f32 %xi_4, [%xs+16];
+	.loc 1 117 23
 	ld.global.f32 %wi_4, [%ws+768];
+	.loc 1 118 20
 	fma.rn.f32 %acc, %xi_4, %wi_4, %acc;
+	.loc 1 116 23
 	ld.global.f32 %xi_5, [%xs+20];
+	.loc 1 117 23
 	ld.global.f32 %wi_5, [%ws+960];
+	.loc 1 118 20
 	fma.rn.f32 %acc, %xi_5, %wi_5, %acc;
+	.loc 1 116 23
 	ld.global.f32 %xi_6, [%xs+24];
+	.loc 1 117 23
 	ld.global.f32 %wi_6, [%ws+1152];
+	.loc 1 118 20
 	fma.rn.f32 %acc, %xi_6, %wi_6, %acc;
+	.loc 1 116 23
 	ld.global.f32 %xi_7, [%xs+28];
+	.loc 1 117 23
 	ld.global.f32 %wi_7, [%ws+1344];
+	.loc 1 118 20
 	fma.rn.f32 %acc, %xi_7, %wi_7, %acc;
+	.loc 1 116 23
 	ld.global.f32 %xi_8, [%xs+32];
+	.loc 1 117 23
 	ld.global.f32 %wi_8, [%ws+1536];
+	.loc 1 118 20
 	fma.rn.f32 %acc, %xi_8, %wi_8, %acc;
+	.loc 1 116 23
 	ld.global.f32 %xi_9, [%xs+36];
+	.loc 1 117 23
 	ld.global.f32 %wi_9, [%ws+1728];
+	.loc 1 118 20
 	fma.rn.f32 %acc, %xi_9, %wi_9, %acc;
+	.loc 1 116 23
 	ld.global.f32 %xi_10, [%xs+40];
+	.loc 1 117 23
 	ld.global.f32 %wi_10, [%ws+1920];
+	.loc 1 118 20
 	fma.rn.f32 %acc, %xi_10, %wi_10, %acc;
+	.loc 1 116 23
 	ld.global.f32 %xi_11, [%xs+44];
+	.loc 1 117 23
 	ld.global.f32 %wi_11, [%ws+2112];
+	.loc 1 118 20
 	fma.rn.f32 %acc, %xi_11, %wi_11, %acc;
+	.loc 1 116 23
 	ld.global.f32 %xi_12, [%xs+48];
+	.loc 1 117 23
 	ld.global.f32 %wi_12, [%ws+2304];
+	.loc 1 118 20
 	fma.rn.f32 %acc, %xi_12, %wi_12, %acc;
+	.loc 1 116 23
 	ld.global.f32 %xi_13, [%xs+52];
+	.loc 1 117 23
 	ld.global.f32 %wi_13, [%ws+2496];
+	.loc 1 118 20
 	fma.rn.f32 %acc, %xi_13, %wi_13, %acc;
+	.loc 1 116 23
 	ld.global.f32 %xi_14, [%xs+56];
+	.loc 1 117 23
 	ld.global.f32 %wi_14, [%ws+2688];
+	.loc 1 118 20
 	fma.rn.f32 %acc, %xi_14, %wi_14, %acc;
+	.loc 1 116 23
 	ld.global.f32 %xi_15, [%xs+60];
+	.loc 1 117 23
 	ld.global.f32 %wi_15, [%ws+2880];
+	.loc 1 118 20
 	fma.rn.f32 %acc, %xi_15, %wi_15, %acc;
+	.loc 1 120 16
 	mad.lo.u32 %j, %t, 48, %o;
+	.loc 1 710 18
 	mad.wide.u32 %at, %j, 4, %y;
+	.loc 1 711 19
 	st.global.f32 [%at], %acc;
+	.loc 1 77 32
 	ret;
 }
 
@@ -353,6 +508,7 @@
 	.reg .f32 %wi_15, %r;
 	.reg .u64 %y, %x, %w, %res, %xs, %ws, %at, %at_1;
 
+	.loc 1 82 32
 	ld.param.u64 %y, [_ZN7kernite8microgpt3gpu7kernels2woE_param_0];
 	cvta.to.global.u64 %y, %y;
 	ld.param.u64 %x, [_ZN7kernite8microgpt3gpu7kernels2woE_param_1];
@@ -362,66 +518,127 @@
 	ld.param.u64 %res, [_ZN7kernite8microgpt3gpu7kernels2woE_param_3];
 	cvta.to.global.u64 %res, %res;
 	ld.param.u32 %t0, [_ZN7kernite8microgpt3gpu7kernels2woE_param_4];
+	.loc 1 106 13
 	mov.u32 %t, %ctaid.x;
+	.loc 1 107 13
 	add.u32 %t, %t, %t0;
+	.loc 1 108 13
 	mov.u32 %o, %tid.x;
+	.loc 1 110 18
 	mad.wide.u32 %xs, %t, 64, %x;
+	.loc 1 111 18
 	mad.wide.u32 %ws, %o, 4, %w;
+	.loc 1 113 13
 	mov.f32 %acc, 0f00000000;
+	.loc 1 116 23
 	ld.global.f32 %xi, [%xs];
+	.loc 1 117 23
 	ld.global.f32 %wi, [%ws];
+	.loc 1 118 20
 	fma.rn.f32 %acc, %xi, %wi, %acc;
+	.loc 1 116 23
 	ld.global.f32 %xi_1, [%xs+4];
+	.loc 1 117 23
 	ld.global.f32 %wi_1, [%ws+64];
+	.loc 1 118 20
 	fma.rn.f32 %acc, %xi_1, %wi_1, %acc;
+	.loc 1 116 23
 	ld.global.f32 %xi_2, [%xs+8];
+	.loc 1 117 23
 	ld.global.f32 %wi_2, [%ws+128];
+	.loc 1 118 20
 	fma.rn.f32 %acc, %xi_2, %wi_2, %acc;
+	.loc 1 116 23
 	ld.global.f32 %xi_3, [%xs+12];
+	.loc 1 117 23
 	ld.global.f32 %wi_3, [%ws+192];
+	.loc 1 118 20
 	fma.rn.f32 %acc, %xi_3, %wi_3, %acc;
+	.loc 1 116 23
 	ld.global.f32 %xi_4, [%xs+16];
+	.loc 1 117 23
 	ld.global.f32 %wi_4, [%ws+256];
+	.loc 1 118 20
 	fma.rn.f32 %acc, %xi_4, %wi_4, %acc;
+	.loc 1 116 23
 	ld.global.f32 %xi_5, [%xs+20];
+	.loc 1 117 23
 	ld.global.f32 %wi_5, [%ws+320];
+	.loc 1 118 20
 	fma.rn.f32 %acc, %xi_5, %wi_5, %acc;
+	.loc 1 116 23
 	ld.global.f32 %xi_6, [%xs+24];
+	.loc 1 117 23
 	ld.global.f32 %wi_6, [%ws+384];
+	.loc 1 118 20
 	fma.rn.f32 %acc, %xi_6, %wi_6, %acc;
+	.loc 1 116 23
 	ld.global.f32 %xi_7, [%xs+28];
+	.loc 1 117 23
 	ld.global.f32 %wi_7, [%ws+448];
+	.loc 1 118 20
 	fma.rn.f32 %acc, %xi_7, %wi_7, %acc;
+	.loc 1 116 23
 	ld.global.f32 %xi_8, [%xs+32];
+	.loc 1 117 23
 	ld.global.f32 %wi_8, [%ws+512];
+	.loc 1 118 20
 	fma.rn.f32 %acc, %xi_8, %wi_8, %acc;
+	.loc 1 116 23
 	ld.global.f32 %xi_9, [%xs+36];
+	.loc 1 117 23
 	ld.global.f32 %wi_9, [%ws+576];
+	.loc 1 118 20
 	fma.rn.f32 %acc, %xi_9, %wi_9, %acc;
+	.loc 1 116 23
 	ld.global.f32 %xi_10, [%xs+40];
+	.loc 1 117 23
 	ld.global.f32 %wi_10, [%ws+640];
+	.loc 1 118 20
 	fma.rn.f32 %acc, %xi_10, %wi_10, %acc;
+	.loc 1 116 23
 	ld.global.f32 %xi_11, [%xs+44];
+	.loc 1 117 23
 	ld.global.f32 %wi_11, [%ws+704];
+	.loc 1 118 20
 	fma.rn.f32 %acc, %xi_11, %wi_11, %acc;
+	.loc 1 116 23
 	ld.global.f32 %xi_12, [%xs+48];
+	.loc 1 117 23
 	ld.global.f32 %wi_12, [%ws+768];
+	.loc 1 118 20
 	fma.rn.f32 %acc, %xi_12, %wi_12, %acc;
+	.loc 1 116 23
 	ld.global.f32 %xi_13, [%xs+52];
+	.loc 1 117 23
 	ld.global.f32 %wi_13, [%ws+832];
+	.loc 1 118 20
 	fma.rn.f32 %acc, %xi_13, %wi_13, %acc;
+	.loc 1 116 23
 	ld.global.f32 %xi_14, [%xs+56];
+	.loc 1 117 23
 	ld.global.f32 %wi_14, [%ws+896];
+	.loc 1 118 20
 	fma.rn.f32 %acc, %xi_14, %wi_14, %acc;
+	.loc 1 116 23
 	ld.global.f32 %xi_15, [%xs+60];
+	.loc 1 117 23
 	ld.global.f32 %wi_15, [%ws+960];
+	.loc 1 118 20
 	fma.rn.f32 %acc, %xi_15, %wi_15, %acc;
+	.loc 1 120 16
 	mad.lo.u32 %j, %t, 16, %o;
+	.loc 1 703 18
 	mad.wide.u32 %at, %j, 4, %res;
+	.loc 1 704 19
 	ld.global.f32 %r, [%at];
+	.loc 1 124 20
 	add.rn.f32 %acc, %acc, %r;
+	.loc 1 710 18
 	mad.wide.u32 %at_1, %j, 4, %y;
+	.loc 1 711 19
 	st.global.f32 [%at_1], %acc;
+	.loc 1 82 32
 	ret;
 }
 
@@ -477,6 +694,7 @@
 	.reg .f32 %wi_15;
 	.reg .u64 %y, %x, %w, %xs, %ws, %at;
 
+	.loc 1 87 32
 	ld.param.u64 %y, [_ZN7kernite8microgpt3gpu7kernels3fc1E_param_0];
 	cvta.to.global.u64 %y, %y;
 	ld.param.u64 %x, [_ZN7kernite8microgpt3gpu7kernels3fc1E_param_1];
@@ -484,65 +702,125 @@
 	ld.param.u64 %w, [_ZN7kernite8microgpt3gpu7kernels3fc1E_param_2];
 	cvta.to.global.u64 %w, %w;
 	ld.param.u32 %t0, [_ZN7kernite8microgpt3gpu7kernels3fc1E_param_3];
+	.loc 1 106 13
 	mov.u32 %t, %ctaid.x;
+	.loc 1 107 13
 	add.u32 %t, %t, %t0;
+	.loc 1 108 13
 	mov.u32 %o, %tid.x;
+	.loc 1 110 18
 	mad.wide.u32 %xs, %t, 64, %x;
+	.loc 1 111 18
 	mad.wide.u32 %ws, %o, 4, %w;
+	.loc 1 113 13
 	mov.f32 %acc, 0f00000000;
+	.loc 1 116 23
 	ld.global.f32 %xi, [%xs];
+	.loc 1 117 23
 	ld.global.f32 %wi, [%ws];
+	.loc 1 118 20
 	fma.rn.f32 %acc, %xi, %wi, %acc;
+	.loc 1 116 23
 	ld.global.f32 %xi_1, [%xs+4];
+	.loc 1 117 23
 	ld.global.f32 %wi_1, [%ws+256];
+	.loc 1 118 20
 	fma.rn.f32 %acc, %xi_1, %wi_1, %acc;
+	.loc 1 116 23
 	ld.global.f32 %xi_2, [%xs+8];
+	.loc 1 117 23
 	ld.global.f32 %wi_2, [%ws+512];
+	.loc 1 118 20
 	fma.rn.f32 %acc, %xi_2, %wi_2, %acc;
+	.loc 1 116 23
 	ld.global.f32 %xi_3, [%xs+12];
+	.loc 1 117 23
 	ld.global.f32 %wi_3, [%ws+768];
+	.loc 1 118 20
 	fma.rn.f32 %acc, %xi_3, %wi_3, %acc;
+	.loc 1 116 23
 	ld.global.f32 %xi_4, [%xs+16];
+	.loc 1 117 23
 	ld.global.f32 %wi_4, [%ws+1024];
+	.loc 1 118 20
 	fma.rn.f32 %acc, %xi_4, %wi_4, %acc;
+	.loc 1 116 23
 	ld.global.f32 %xi_5, [%xs+20];
+	.loc 1 117 23
 	ld.global.f32 %wi_5, [%ws+1280];
+	.loc 1 118 20
 	fma.rn.f32 %acc, %xi_5, %wi_5, %acc;
+	.loc 1 116 23
 	ld.global.f32 %xi_6, [%xs+24];
+	.loc 1 117 23
 	ld.global.f32 %wi_6, [%ws+1536];
+	.loc 1 118 20
 	fma.rn.f32 %acc, %xi_6, %wi_6, %acc;
+	.loc 1 116 23
 	ld.global.f32 %xi_7, [%xs+28];
+	.loc 1 117 23
 	ld.global.f32 %wi_7, [%ws+1792];
+	.loc 1 118 20
 	fma.rn.f32 %acc, %xi_7, %wi_7, %acc;
+	.loc 1 116 23
 	ld.global.f32 %xi_8, [%xs+32];
+	.loc 1 117 23
 	ld.global.f32 %wi_8, [%ws+2048];
+	.loc 1 118 20
 	fma.rn.f32 %acc, %xi_8, %wi_8, %acc;
+	.loc 1 116 23
 	ld.global.f32 %xi_9, [%xs+36];
+	.loc 1 117 23
 	ld.global.f32 %wi_9, [%ws+2304];
+	.loc 1 118 20
 	fma.rn.f32 %acc, %xi_9, %wi_9, %acc;
+	.loc 1 116 23
 	ld.global.f32 %xi_10, [%xs+40];
+	.loc 1 117 23
 	ld.global.f32 %wi_10, [%ws+2560];
+	.loc 1 118 20
 	fma.rn.f32 %acc, %xi_10, %wi_10, %acc;
+	.loc 1 116 23
 	ld.global.f32 %xi_11, [%xs+44];
+	.loc 1 117 23
 	ld.global.f32 %wi_11, [%ws+2816];
+	.loc 1 118 20
 	fma.rn.f32 %acc, %xi_11, %wi_11, %acc;
+	.loc 1 116 23
 	ld.global.f32 %xi_12, [%xs+48];
+	.loc 1 117 23
 	ld.global.f32 %wi_12, [%ws+3072];
+	.loc 1 118 20
 	fma.rn.f32 %acc, %xi_12, %wi_12, %acc;
+	.loc 1 116 23
 	ld.global.f32 %xi_13, [%xs+52];
+	.loc 1 117 23
 	ld.global.f32 %wi_13, [%ws+3328];
+	.loc 1 118 20
 	fma.rn.f32 %acc, %xi_13, %wi_13, %acc;
+	.loc 1 116 23
 	ld.global.f32 %xi_14, [%xs+56];
+	.loc 1 117 23
 	ld.global.f32 %wi_14, [%ws+3584];
+	.loc 1 118 20
 	fma.rn.f32 %acc, %xi_14, %wi_14, %acc;
+	.loc 1 116 23
 	ld.global.f32 %xi_15, [%xs+60];
+	.loc 1 117 23
 	ld.global.f32 %wi_15, [%ws+3840];
+	.loc 1 118 20
 	fma.rn.f32 %acc, %xi_15, %wi_15, %acc;
+	.loc 1 120 16
 	mad.lo.u32 %j, %t, 64, %o;
+	.loc 1 128 21
 	setp.gt.f32 %above, %acc, 0f00000000;
+	.loc 1 129 18
 	selp.f32 %acc, %acc, 0f00000000, %above;
+	.loc 1 710 18
 	mad.wide.u32 %at, %j, 4, %y;
+	.loc 1 711 19
 	st.global.f32 [%at], %acc;
+	.loc 1 87 32
 	ret;
 }
 
@@ -708,6 +986,7 @@
 	.reg .f32 %wi_63, %r;
 	.reg .u64 %y, %x, %w, %res, %xs, %ws, %at, %at_1;
 
+	.loc 1 92 32
 	ld.param.u64 %y, [_ZN7kernite8microgpt3gpu7kernels3fc2E_param_0];
 	cvta.to.global.u64 %y, %y;
 	ld.param.u64 %x, [_ZN7kernite8microgpt3gpu7kernels3fc2E_param_1];
@@ -717,210 +996,415 @@
 	ld.param.u64 %res, [_ZN7kernite8microgpt3gpu7kernels3fc2E_param_3];
 	cvta.to.global.u64 %res, %res;
 	ld.param.u32 %t0, [_ZN7kernite8microgpt3gpu7kernels3fc2E_param_4];
+	.loc 1 106 13
 	mov.u32 %t, %ctaid.x;
+	.loc 1 107 13
 	add.u32 %t, %t, %t0;
+	.loc 1 108 13
 	mov.u32 %o, %tid.x;
+	.loc 1 110 18
 	mad.wide.u32 %xs, %t, 256, %x;
+	.loc 1 111 18
 	mad.wide.u32 %ws, %o, 4, %w;
+	.loc 1 113 13
 	mov.f32 %acc, 0f00000000;
+	.loc 1 116 23
 	ld.global.f32 %xi, [%xs];
+	.loc 1 117 23
 	ld.global.f32 %wi, [%ws];
+	.loc 1 118 20
 	fma.rn.f32 %acc, %xi, %wi, %acc;
+	.loc 1 116 23
 	ld.global.f32 %xi_1, [%xs+4];
+	.loc 1 117 23
 	ld.global.f32 %wi_1, [%ws+64];
+	.loc 1 118 20
 	fma.rn.f32 %acc, %xi_1, %wi_1, %acc;
+	.loc 1 116 23
 	ld.global.f32 %xi_2, [%xs+8];
+	.loc 1 117 23
 	ld.global.f32 %wi_2, [%ws+128];
+	.loc 1 118 20
 	fma.rn.f32 %acc, %xi_2, %wi_2, %acc;
+	.loc 1 116 23
 	ld.global.f32 %xi_3, [%xs+12];
+	.loc 1 117 23
 	ld.global.f32 %wi_3, [%ws+192];
+	.loc 1 118 20
 	fma.rn.f32 %acc, %xi_3, %wi_3, %acc;
+	.loc 1 116 23
 	ld.global.f32 %xi_4, [%xs+16];
+	.loc 1 117 23
 	ld.global.f32 %wi_4, [%ws+256];
+	.loc 1 118 20
 	fma.rn.f32 %acc, %xi_4, %wi_4, %acc;
+	.loc 1 116 23
 	ld.global.f32 %xi_5, [%xs+20];
+	.loc 1 117 23
 	ld.global.f32 %wi_5, [%ws+320];
+	.loc 1 118 20
 	fma.rn.f32 %acc, %xi_5, %wi_5, %acc;
+	.loc 1 116 23
 	ld.global.f32 %xi_6, [%xs+24];
+	.loc 1 117 23
 	ld.global.f32 %wi_6, [%ws+384];
+	.loc 1 118 20
 	fma.rn.f32 %acc, %xi_6, %wi_6, %acc;
+	.loc 1 116 23
 	ld.global.f32 %xi_7, [%xs+28];
+	.loc 1 117 23
 	ld.global.f32 %wi_7, [%ws+448];
+	.loc 1 118 20
 	fma.rn.f32 %acc, %xi_7, %wi_7, %acc;
+	.loc 1 116 23
 	ld.global.f32 %xi_8, [%xs+32];
+	.loc 1 117 23
 	ld.global.f32 %wi_8, [%ws+512];
+	.loc 1 118 20
 	fma.rn.f32 %acc, %xi_8, %wi_8, %acc;
+	.loc 1 116 23
 	ld.global.f32 %xi_9, [%xs+36];
+	.loc 1 117 23
 	ld.global.f32 %wi_9, [%ws+576];
+	.loc 1 118 20
 	fma.rn.f32 %acc, %xi_9, %wi_9, %acc;
+	.loc 1 116 23
 	ld.global.f32 %xi_10, [%xs+40];
+	.loc 1 117 23
 	ld.global.f32 %wi_10, [%ws+640];
+	.loc 1 118 20
 	fma.rn.f32 %acc, %xi_10, %wi_10, %acc;
+	.loc 1 116 23
 	ld.global.f32 %xi_11, [%xs+44];
+	.loc 1 117 23
 	ld.global.f32 %wi_11, [%ws+704];
+	.loc 1 118 20
 	fma.rn.f32 %acc, %xi_11, %wi_11, %acc;
+	.loc 1 116 23
 	ld.global.f32 %xi_12, [%xs+48];
+	.loc 1 117 23
 	ld.global.f32 %wi_12, [%ws+768];
+	.loc 1 118 20
 	fma.rn.f32 %acc, %xi_12, %wi_12, %acc;
+	.loc 1 116 23
 	ld.global.f32 %xi_13, [%xs+52];
+	.loc 1 117 23
 	ld.global.f32 %wi_13, [%ws+832];
+	.loc 1 118 20
 	fma.rn.f32 %acc, %xi_13, %wi_13, %acc;
+	.loc 1 116 23
 	ld.global.f32 %xi_14, [%xs+56];
+	.loc 1 117 23
 	ld.global.f32 %wi_14, [%ws+896];
+	.loc 1 118 20
 	fma.rn.f32 %acc, %xi_14, %wi_14, %acc;
+	.loc 1 116 23
 	ld.global.f32 %xi_15, [%xs+60];
+	.loc 1 117 23
 	ld.global.f32 %wi_15, [%ws+960];
+	.loc 1 118 20
 	fma.rn.f32 %acc, %xi_15, %wi_15, %acc;
+	.loc 1 116 23
 	ld.global.f32 %xi_16, [%xs+64];
+	.loc 1 117 23
 	ld.global.f32 %wi_16, [%ws+1024];
+	.loc 1 118 20
 	fma.rn.f32 %acc, %xi_16, %wi_16, %acc;
+	.loc 1 116 23
 	ld.global.f32 %xi_17, [%xs+68];
+	.loc 1 117 23
 	ld.global.f32 %wi_17, [%ws+1088];
+	.loc 1 118 20
 	fma.rn.f32 %acc, %xi_17, %wi_17, %acc;
+	.loc 1 116 23
 	ld.global.f32 %xi_18, [%xs+72];
+	.loc 1 117 23
 	ld.global.f32 %wi_18, [%ws+1152];
+	.loc 1 118 20
 	fma.rn.f32 %acc, %xi_18, %wi_18, %acc;
+	.loc 1 116 23
 	ld.global.f32 %xi_19, [%xs+76];
+	.loc 1 117 23
 	ld.global.f32 %wi_19, [%ws+1216];
+	.loc 1 118 20
 	fma.rn.f32 %acc, %xi_19, %wi_19, %acc;
+	.loc 1 116 23
 	ld.global.f32 %xi_20, [%xs+80];
+	.loc 1 117 23
 	ld.global.f32 %wi_20, [%ws+1280];
+	.loc 1 118 20
 	fma.rn.f32 %acc, %xi_20, %wi_20, %acc;
+	.loc 1 116 23
 	ld.global.f32 %xi_21, [%xs+84];
+	.loc 1 117 23
 	ld.global.f32 %wi_21, [%ws+1344];
+	.loc 1 118 20
 	fma.rn.f32 %acc, %xi_21, %wi_21, %acc;
+	.loc 1 116 23
 	ld.global.f32 %xi_22, [%xs+88];
+	.loc 1 117 23
 	ld.global.f32 %wi_22, [%ws+1408];
+	.loc 1 118 20
 	fma.rn.f32 %acc, %xi_22, %wi_22, %acc;
+	.loc 1 116 23
 	ld.global.f32 %xi_23, [%xs+92];
+	.loc 1 117 23
 	ld.global.f32 %wi_23, [%ws+1472];
+	.loc 1 118 20
 	fma.rn.f32 %acc, %xi_23, %wi_23, %acc;
+	.loc 1 116 23
 	ld.global.f32 %xi_24, [%xs+96];
+	.loc 1 117 23
 	ld.global.f32 %wi_24, [%ws+1536];
+	.loc 1 118 20
 	fma.rn.f32 %acc, %xi_24, %wi_24, %acc;
+	.loc 1 116 23
 	ld.global.f32 %xi_25, [%xs+100];
+	.loc 1 117 23
 	ld.global.f32 %wi_25, [%ws+1600];
+	.loc 1 118 20
 	fma.rn.f32 %acc, %xi_25, %wi_25, %acc;
+	.loc 1 116 23
 	ld.global.f32 %xi_26, [%xs+104];
+	.loc 1 117 23
 	ld.global.f32 %wi_26, [%ws+1664];
+	.loc 1 118 20
 	fma.rn.f32 %acc, %xi_26, %wi_26, %acc;
+	.loc 1 116 23
 	ld.global.f32 %xi_27, [%xs+108];
+	.loc 1 117 23
 	ld.global.f32 %wi_27, [%ws+1728];
+	.loc 1 118 20
 	fma.rn.f32 %acc, %xi_27, %wi_27, %acc;
+	.loc 1 116 23
 	ld.global.f32 %xi_28, [%xs+112];
+	.loc 1 117 23
 	ld.global.f32 %wi_28, [%ws+1792];
+	.loc 1 118 20
 	fma.rn.f32 %acc, %xi_28, %wi_28, %acc;
+	.loc 1 116 23
 	ld.global.f32 %xi_29, [%xs+116];
+	.loc 1 117 23
 	ld.global.f32 %wi_29, [%ws+1856];
+	.loc 1 118 20
 	fma.rn.f32 %acc, %xi_29, %wi_29, %acc;
+	.loc 1 116 23
 	ld.global.f32 %xi_30, [%xs+120];
+	.loc 1 117 23
 	ld.global.f32 %wi_30, [%ws+1920];
+	.loc 1 118 20
 	fma.rn.f32 %acc, %xi_30, %wi_30, %acc;
+	.loc 1 116 23
 	ld.global.f32 %xi_31, [%xs+124];
+	.loc 1 117 23
 	ld.global.f32 %wi_31, [%ws+1984];
+	.loc 1 118 20
 	fma.rn.f32 %acc, %xi_31, %wi_31, %acc;
+	.loc 1 116 23
 	ld.global.f32 %xi_32, [%xs+128];
+	.loc 1 117 23
 	ld.global.f32 %wi_32, [%ws+2048];
+	.loc 1 118 20
 	fma.rn.f32 %acc, %xi_32, %wi_32, %acc;
+	.loc 1 116 23
 	ld.global.f32 %xi_33, [%xs+132];
+	.loc 1 117 23
 	ld.global.f32 %wi_33, [%ws+2112];
+	.loc 1 118 20
 	fma.rn.f32 %acc, %xi_33, %wi_33, %acc;
+	.loc 1 116 23
 	ld.global.f32 %xi_34, [%xs+136];
+	.loc 1 117 23
 	ld.global.f32 %wi_34, [%ws+2176];
+	.loc 1 118 20
 	fma.rn.f32 %acc, %xi_34, %wi_34, %acc;
+	.loc 1 116 23
 	ld.global.f32 %xi_35, [%xs+140];
+	.loc 1 117 23
 	ld.global.f32 %wi_35, [%ws+2240];
+	.loc 1 118 20
 	fma.rn.f32 %acc, %xi_35, %wi_35, %acc;
+	.loc 1 116 23
 	ld.global.f32 %xi_36, [%xs+144];
+	.loc 1 117 23
 	ld.global.f32 %wi_36, [%ws+2304];
+	.loc 1 118 20
 	fma.rn.f32 %acc, %xi_36, %wi_36, %acc;
+	.loc 1 116 23
 	ld.global.f32 %xi_37, [%xs+148];
+	.loc 1 117 23
 	ld.global.f32 %wi_37, [%ws+2368];
+	.loc 1 118 20
 	fma.rn.f32 %acc, %xi_37, %wi_37, %acc;
+	.loc 1 116 23
 	ld.global.f32 %xi_38, [%xs+152];
+	.loc 1 117 23
 	ld.global.f32 %wi_38, [%ws+2432];
+	.loc 1 118 20
 	fma.rn.f32 %acc, %xi_38, %wi_38, %acc;
+	.loc 1 116 23
 	ld.global.f32 %xi_39, [%xs+156];
+	.loc 1 117 23
 	ld.global.f32 %wi_39, [%ws+2496];
+	.loc 1 118 20
 	fma.rn.f32 %acc, %xi_39, %wi_39, %acc;
+	.loc 1 116 23
 	ld.global.f32 %xi_40, [%xs+160];
+	.loc 1 117 23
 	ld.global.f32 %wi_40, [%ws+2560];
+	.loc 1 118 20
 	fma.rn.f32 %acc, %xi_40, %wi_40, %acc;
+	.loc 1 116 23
 	ld.global.f32 %xi_41, [%xs+164];
+	.loc 1 117 23
 	ld.global.f32 %wi_41, [%ws+2624];
+	.loc 1 118 20
 	fma.rn.f32 %acc, %xi_41, %wi_41, %acc;
+	.loc 1 116 23
 	ld.global.f32 %xi_42, [%xs+168];
+	.loc 1 117 23
 	ld.global.f32 %wi_42, [%ws+2688];
+	.loc 1 118 20
 	fma.rn.f32 %acc, %xi_42, %wi_42, %acc;
+	.loc 1 116 23
 	ld.global.f32 %xi_43, [%xs+172];
+	.loc 1 117 23
 	ld.global.f32 %wi_43, [%ws+2752];
+	.loc 1 118 20
 	fma.rn.f32 %acc, %xi_43, %wi_43, %acc;
+	.loc 1 116 23
 	ld.global.f32 %xi_44, [%xs+176];
+	.loc 1 117 23
 	ld.global.f32 %wi_44, [%ws+2816];
+	.loc 1 118 20
 	fma.rn.f32 %acc, %xi_44, %wi_44, %acc;
+	.loc 1 116 23
 	ld.global.f32 %xi_45, [%xs+180];
+	.loc 1 117 23
 	ld.global.f32 %wi_45, [%ws+2880];
+	.loc 1 118 20
 	fma.rn.f32 %acc, %xi_45, %wi_45, %acc;
+	.loc 1 116 23
 	ld.global.f32 %xi_46, [%xs+184];
+	.loc 1 117 23
 	ld.global.f32 %wi_46, [%ws+2944];
+	.loc 1 118 20
 	fma.rn.f32 %acc, %xi_46, %wi_46, %acc;
+	.loc 1 116 23
 	ld.global.f32 %xi_47, [%xs+188];
+	.loc 1 117 23
 	ld.global.f32 %wi_47, [%ws+3008];
+	.loc 1 118 20
 	fma.rn.f32 %acc, %xi_47, %wi_47, %acc;
+	.loc 1 116 23
 	ld.global.f32 %xi_48, [%xs+192];
+	.loc 1 117 23
 	ld.global.f32 %wi_48, [%ws+3072];
+	.loc 1 118 20
 	fma.rn.f32 %acc, %xi_48, %wi_48, %acc;
+	.loc 1 116 23
 	ld.global.f32 %xi_49, [%xs+196];
+	.loc 1 117 23
 	ld.global.f32 %wi_49, [%ws+3136];
+	.loc 1 118 20
 	fma.rn.f32 %acc, %xi_49, %wi_49, %acc;
+	.loc 1 116 23
 	ld.global.f32 %xi_50, [%xs+200];
+	.loc 1 117 23
 	ld.global.f32 %wi_50, [%ws+3200];
+	.loc 1 118 20
 	fma.rn.f32 %acc, %xi_50, %wi_50, %acc;
+	.loc 1 116 23
 	ld.global.f32 %xi_51, [%xs+204];
+	.loc 1 117 23
 	ld.global.f32 %wi_51, [%ws+3264];
+	.loc 1 118 20
 	fma.rn.f32 %acc, %xi_51, %wi_51, %acc;
+	.loc 1 116 23
 	ld.global.f32 %xi_52, [%xs+208];
+	.loc 1 117 23
 	ld.global.f32 %wi_52, [%ws+3328];
+	.loc 1 118 20
 	fma.rn.f32 %acc, %xi_52, %wi_52, %acc;
+	.loc 1 116 23
 	ld.global.f32 %xi_53, [%xs+212];
+	.loc 1 117 23
 	ld.global.f32 %wi_53, [%ws+3392];
+	.loc 1 118 20
 	fma.rn.f32 %acc, %xi_53, %wi_53, %acc;
+	.loc 1 116 23
 	ld.global.f32 %xi_54, [%xs+216];
+	.loc 1 117 23
 	ld.global.f32 %wi_54, [%ws+3456];
+	.loc 1 118 20
 	fma.rn.f32 %acc, %xi_54, %wi_54, %acc;
+	.loc 1 116 23
 	ld.global.f32 %xi_55, [%xs+220];
+	.loc 1 117 23
 	ld.global.f32 %wi_55, [%ws+3520];
+	.loc 1 118 20
 	fma.rn.f32 %acc, %xi_55, %wi_55, %acc;
+	.loc 1 116 23
 	ld.global.f32 %xi_56, [%xs+224];
+	.loc 1 117 23
 	ld.global.f32 %wi_56, [%ws+3584];
+	.loc 1 118 20
 	fma.rn.f32 %acc, %xi_56, %wi_56, %acc;
+	.loc 1 116 23
 	ld.global.f32 %xi_57, [%xs+228];
+	.loc 1 117 23
 	ld.global.f32 %wi_57, [%ws+3648];
+	.loc 1 118 20
 	fma.rn.f32 %acc, %xi_57, %wi_57, %acc;
+	.loc 1 116 23
 	ld.global.f32 %xi_58, [%xs+232];
+	.loc 1 117 23
 	ld.global.f32 %wi_58, [%ws+3712];
+	.loc 1 118 20
 	fma.rn.f32 %acc, %xi_58, %wi_58, %acc;
+	.loc 1 116 23
 	ld.global.f32 %xi_59, [%xs+236];
+	.loc 1 117 23
 	ld.global.f32 %wi_59, [%ws+3776];
+	.loc 1 118 20
 	fma.rn.f32 %acc, %xi_59, %wi_59, %acc;
+	.loc 1 116 23
 	ld.global.f32 %xi_60, [%xs+240];
+	.loc 1 117 23
 	ld.global.f32 %wi_60, [%ws+3840];
+	.loc 1 118 20
 	fma.rn.f32 %acc, %xi_60, %wi_60, %acc;
+	.loc 1 116 23
 	ld.global.f32 %xi_61, [%xs+244];
+	.loc 1 117 23
 	ld.global.f32 %wi_61, [%ws+3904];
+	.loc 1 118 20
 	fma.rn.f32 %acc, %xi_61, %wi_61, %acc;
+	.loc 1 116 23
 	ld.global.f32 %xi_62, [%xs+248];
+	.loc 1 117 23
 	ld.global.f32 %wi_62, [%ws+3968];
+	.loc 1 118 20
 	fma.rn.f32 %acc, %xi_62, %wi_62, %acc;
+	.loc 1 116 23
 	ld.global.f32 %xi_63, [%xs+252];
+	.loc 1 117 23
 	ld.global.f32 %wi_63, [%ws+4032];
+	.loc 1 118 20
 	fma.rn.f32 %acc, %xi_63, %wi_63, %acc;
+	.loc 1 120 16
 	mad.lo.u32 %j, %t, 16, %o;
+	.loc 1 703 18
 	mad.wide.u32 %at, %j, 4, %res;
+	.loc 1 704 19
 	ld.global.f32 %r, [%at];
+	.loc 1 124 20
 	add.rn.f32 %acc, %acc, %r;
+	.loc 1 710 18
 	mad.wide.u32 %at_1, %j, 4, %y;
+	.loc 1 711 19
 	st.global.f32 [%at_1], %acc;
+	.loc 1 92 32
 	ret;
 }
 
@@ -975,6 +1459,7 @@
 	.reg .f32 %wi_15;
 	.reg .u64 %y, %x, %w, %xs, %ws, %at;
 
+	.loc 1 97 32
 	ld.param.u64 %y, [_ZN7kernite8microgpt3gpu7kernels2lmE_param_0];
 	cvta.to.global.u64 %y, %y;
 	ld.param.u64 %x, [_ZN7kernite8microgpt3gpu7kernels2lmE_param_1];
@@ -982,63 +1467,121 @@
 	ld.param.u64 %w, [_ZN7kernite8microgpt3gpu7kernels2lmE_param_2];
 	cvta.to.global.u64 %w, %w;
 	ld.param.u32 %t0, [_ZN7kernite8microgpt3gpu7kernels2lmE_param_3];
+	.loc 1 106 13
 	mov.u32 %t, %ctaid.x;
+	.loc 1 107 13
 	add.u32 %t, %t, %t0;
+	.loc 1 108 13
 	mov.u32 %o, %tid.x;
+	.loc 1 110 18
 	mad.wide.u32 %xs, %t, 64, %x;
+	.loc 1 111 18
 	mad.wide.u32 %ws, %o, 4, %w;
+	.loc 1 113 13
 	mov.f32 %acc, 0f00000000;
+	.loc 1 116 23
 	ld.global.f32 %xi, [%xs];
+	.loc 1 117 23
 	ld.global.f32 %wi, [%ws];
+	.loc 1 118 20
 	fma.rn.f32 %acc, %xi, %wi, %acc;
+	.loc 1 116 23
 	ld.global.f32 %xi_1, [%xs+4];
+	.loc 1 117 23
 	ld.global.f32 %wi_1, [%ws+128];
+	.loc 1 118 20
 	fma.rn.f32 %acc, %xi_1, %wi_1, %acc;
+	.loc 1 116 23
 	ld.global.f32 %xi_2, [%xs+8];
+	.loc 1 117 23
 	ld.global.f32 %wi_2, [%ws+256];
+	.loc 1 118 20
 	fma.rn.f32 %acc, %xi_2, %wi_2, %acc;
+	.loc 1 116 23
 	ld.global.f32 %xi_3, [%xs+12];
+	.loc 1 117 23
 	ld.global.f32 %wi_3, [%ws+384];
+	.loc 1 118 20
 	fma.rn.f32 %acc, %xi_3, %wi_3, %acc;
+	.loc 1 116 23
 	ld.global.f32 %xi_4, [%xs+16];
+	.loc 1 117 23
 	ld.global.f32 %wi_4, [%ws+512];
+	.loc 1 118 20
 	fma.rn.f32 %acc, %xi_4, %wi_4, %acc;
+	.loc 1 116 23
 	ld.global.f32 %xi_5, [%xs+20];
+	.loc 1 117 23
 	ld.global.f32 %wi_5, [%ws+640];
+	.loc 1 118 20
 	fma.rn.f32 %acc, %xi_5, %wi_5, %acc;
+	.loc 1 116 23
 	ld.global.f32 %xi_6, [%xs+24];
+	.loc 1 117 23
 	ld.global.f32 %wi_6, [%ws+768];
+	.loc 1 118 20
 	fma.rn.f32 %acc, %xi_6, %wi_6, %acc;
+	.loc 1 116 23
 	ld.global.f32 %xi_7, [%xs+28];
+	.loc 1 117 23
 	ld.global.f32 %wi_7, [%ws+896];
+	.loc 1 118 20
 	fma.rn.f32 %acc, %xi_7, %wi_7, %acc;
+	.loc 1 116 23
 	ld.global.f32 %xi_8, [%xs+32];
+	.loc 1 117 23
 	ld.global.f32 %wi_8, [%ws+1024];
+	.loc 1 118 20
 	fma.rn.f32 %acc, %xi_8, %wi_8, %acc;
+	.loc 1 116 23
 	ld.global.f32 %xi_9, [%xs+36];
+	.loc 1 117 23
 	ld.global.f32 %wi_9, [%ws+1152];
+	.loc 1 118 20
 	fma.rn.f32 %acc, %xi_9, %wi_9, %acc;
+	.loc 1 116 23
 	ld.global.f32 %xi_10, [%xs+40];
+	.loc 1 117 23
 	ld.global.f32 %wi_10, [%ws+1280];
+	.loc 1 118 20
 	fma.rn.f32 %acc, %xi_10, %wi_10, %acc;
+	.loc 1 116 23
 	ld.global.f32 %xi_11, [%xs+44];
+	.loc 1 117 23
 	ld.global.f32 %wi_11, [%ws+1408];
+	.loc 1 118 20
 	fma.rn.f32 %acc, %xi_11, %wi_11, %acc;
+	.loc 1 116 23
 	ld.global.f32 %xi_12, [%xs+48];
+	.loc 1 117 23
 	ld.global.f32 %wi_12, [%ws+1536];
+	.loc 1 118 20
 	fma.rn.f32 %acc, %xi_12, %wi_12, %acc;
+	.loc 1 116 23
 	ld.global.f32 %xi_13, [%xs+52];
+	.loc 1 117 23
 	ld.global.f32 %wi_13, [%ws+1664];
+	.loc 1 118 20
 	fma.rn.f32 %acc, %xi_13, %wi_13, %acc;
+	.loc 1 116 23
 	ld.global.f32 %xi_14, [%xs+56];
+	.loc 1 117 23
 	ld.global.f32 %wi_14, [%ws+1792];
+	.loc 1 118 20
 	fma.rn.f32 %acc, %xi_14, %wi_14, %acc;
+	.loc 1 116 23
 	ld.global.f32 %xi_15, [%xs+60];
+	.loc 1 117 23
 	ld.global.f32 %wi_15, [%ws+1920];
+	.loc 1 118 20
 	fma.rn.f32 %acc, %xi_15, %wi_15, %acc;
+	.loc 1 120 16
 	mad.lo.u32 %j, %t, 32, %o;
+	.loc 1 710 18
 	mad.wide.u32 %at, %j, 4, %y;
+	.loc 1 711 19
 	st.global.f32 [%at], %acc;
+	.loc 1 97 32
 	ret;
 }
 
@@ -1060,6 +1603,7 @@
 	.reg .u64 %att, %aw, %qkv, %qs, %w0, %ks, %vs, %ws;
 	.reg .u64 %outs;
 
+	.loc 1 138 39
 	ld.param.u64 %att, [_ZN7kernite8microgpt3gpu7kernels9attentionE_param_0];
 	cvta.to.global.u64 %att, %att;
 	ld.param.u64 %aw, [_ZN7kernite8microgpt3gpu7kernels9attentionE_param_1];
@@ -1067,110 +1611,195 @@
 	ld.param.u64 %qkv, [_ZN7kernite8microgpt3gpu7kernels9attentionE_param_2];
 	cvta.to.global.u64 %qkv, %qkv;
 	ld.param.u32 %t0, [_ZN7kernite8microgpt3gpu7kernels9attentionE_param_3];
+	.loc 1 140 13
 	mov.u32 %t, %ctaid.x;
+	.loc 1 141 13
 	add.u32 %t, %t, %t0;
+	.loc 1 142 13
 	mov.u32 %h, %tid.x;
+	.loc 1 144 16
 	mul.lo.u32 %i, %h, 4;
+	.loc 1 145 16
 	mad.lo.u32 %i, %t, 48, %i;
+	.loc 1 146 18
 	mad.wide.u32 %qs, %i, 4, %qkv;
+	.loc 1 149 23
 	ld.global.f32 %q0, [%qs];
 	ld.global.f32 %q1, [%qs+4];
 	ld.global.f32 %q2, [%qs+8];
 	ld.global.f32 %q3, [%qs+12];
+	.loc 1 151 16
 	mad.lo.u32 %i, %t, 4, %h;
+	.loc 1 152 16
 	mul.lo.u32 %i, %i, 16;
+	.loc 1 153 18
 	mad.wide.u32 %w0, %i, 4, %aw;
 	// the logits, and the largest
+	.loc 1 158 13
 	mov.f32 %m, 0fFF800000;
+	.loc 1 159 16
 	mad.lo.u32 %i, %h, 4, 16;
+	.loc 1 160 18
 	mad.wide.u32 %ks, %i, 4, %qkv;
+	.loc 1 161 13
 	mov.u64 %ws, %w0;
+	.loc 1 162 13
 	mov.u32 %s, 0;
 $L0:
+	.loc 1 165 13
 	mov.f32 %l, 0f00000000;
+	.loc 1 168 23
 	ld.global.f32 %k, [%ks];
+	.loc 1 169 20
 	fma.rn.f32 %l, %q0, %k, %l;
+	.loc 1 168 23
 	ld.global.f32 %k_1, [%ks+4];
+	.loc 1 169 20
 	fma.rn.f32 %l, %q1, %k_1, %l;
+	.loc 1 168 23
 	ld.global.f32 %k_2, [%ks+8];
+	.loc 1 169 20
 	fma.rn.f32 %l, %q2, %k_2, %l;
+	.loc 1 168 23
 	ld.global.f32 %k_3, [%ks+12];
+	.loc 1 169 20
 	fma.rn.f32 %l, %q3, %k_3, %l;
+	.loc 1 171 16
 	mul.rn.f32 %l, %l, 0f3F000000;
+	.loc 1 172 19
 	st.global.f32 [%ws], %l;
+	.loc 1 173 17
 	setp.gt.f32 %above, %l, %m;
+	.loc 1 175 17
 	@%above mov.f32 %m, %l;
+	.loc 1 177 13
 	add.u64 %ks, %ks, 192;
+	.loc 1 178 13
 	add.u64 %ws, %ws, 4;
+	.loc 1 179 13
 	add.u32 %s, %s, 1;
+	.loc 1 180 17
 	setp.le.u32 %again, %s, %t;
+	.loc 1 182 13
 	@%again bra $L0;
 	// their exponentials, and the sum
+	.loc 1 187 13
 	mov.f32 %total, 0f00000000;
+	.loc 1 188 13
 	mov.u64 %ws, %w0;
+	.loc 1 189 13
 	mov.u32 %s, 0;
 $L1:
+	.loc 1 192 19
 	ld.global.f32 %x, [%ws];
+	.loc 1 193 16
 	sub.rn.f32 %x, %x, %m;
+	.loc 1 288 17
 	setp.gt.f32 %above_1, %x, 0fC2AE0000;
+	.loc 1 290 17
 	@!%above_1 mov.f32 %x, 0fC2AE0000;
+	.loc 1 293 16
 	mul.rn.f32 %k_4, %x, 0f3FB8AA3B;
+	.loc 1 294 21
 	cvt.rni.f32.f32 %k_4, %k_4;
+	.loc 1 295 13
 	neg.f32 %nk, %k_4;
+	.loc 1 296 16
 	fma.rn.f32 %x, %nk, 0f3F318000, %x;
+	.loc 1 297 16
 	fma.rn.f32 %x, %nk, 0fB95E8083, %x;
+	.loc 1 298 13
 	mov.f32 %p, 0f3AB60B61;
+	.loc 1 300 20
 	fma.rn.f32 %p, %p, %x, 0f3C088889;
 	fma.rn.f32 %p, %p, %x, 0f3D2AAAAB;
 	fma.rn.f32 %p, %p, %x, 0f3E2AAAAB;
 	fma.rn.f32 %p, %p, %x, 0f3F000000;
 	fma.rn.f32 %p, %p, %x, 0f3F800000;
 	fma.rn.f32 %p, %p, %x, 0f3F800000;
+	.loc 1 303 21
 	cvt.rni.s32.f32 %bits, %k_4;
+	.loc 1 304 13
 	add.s32 %bits, %bits, 127;
+	.loc 1 305 13
 	shl.b32 %bits, %bits, 23;
+	.loc 1 306 13
 	mov.b32 %two, %bits;
+	.loc 1 307 16
 	mul.rn.f32 %x, %p, %two;
+	.loc 1 195 19
 	st.global.f32 [%ws], %x;
+	.loc 1 196 16
 	add.rn.f32 %total, %total, %x;
+	.loc 1 197 13
 	add.u64 %ws, %ws, 4;
+	.loc 1 198 13
 	add.u32 %s, %s, 1;
+	.loc 1 199 17
 	setp.le.u32 %again, %s, %t;
+	.loc 1 201 13
 	@%again bra $L1;
 	// the weights, and the values they weigh
+	.loc 1 206 16
 	div.rn.f32 %inv, 0f3F800000, %total;
+	.loc 1 209 17
 	mov.f32 %out0, 0f00000000;
 	mov.f32 %out1, 0f00000000;
 	mov.f32 %out2, 0f00000000;
 	mov.f32 %out3, 0f00000000;
+	.loc 1 211 16
 	mad.lo.u32 %i, %h, 4, 32;
+	.loc 1 212 18
 	mad.wide.u32 %vs, %i, 4, %qkv;
+	.loc 1 213 13
 	mov.u64 %ws, %w0;
+	.loc 1 214 13
 	mov.u32 %s, 0;
 $L2:
+	.loc 1 217 19
 	ld.global.f32 %ww, [%ws];
+	.loc 1 218 16
 	mul.rn.f32 %ww, %ww, %inv;
+	.loc 1 219 19
 	st.global.f32 [%ws], %ww;
+	.loc 1 222 23
 	ld.global.f32 %v, [%vs];
+	.loc 1 223 20
 	fma.rn.f32 %out0, %ww, %v, %out0;
+	.loc 1 222 23
 	ld.global.f32 %v_1, [%vs+4];
+	.loc 1 223 20
 	fma.rn.f32 %out1, %ww, %v_1, %out1;
+	.loc 1 222 23
 	ld.global.f32 %v_2, [%vs+8];
+	.loc 1 223 20
 	fma.rn.f32 %out2, %ww, %v_2, %out2;
+	.loc 1 222 23
 	ld.global.f32 %v_3, [%vs+12];
+	.loc 1 223 20
 	fma.rn.f32 %out3, %ww, %v_3, %out3;
+	.loc 1 225 13
 	add.u64 %vs, %vs, 192;
+	.loc 1 226 13
 	add.u64 %ws, %ws, 4;
+	.loc 1 227 13
 	add.u32 %s, %s, 1;
+	.loc 1 228 17
 	setp.le.u32 %again, %s, %t;
+	.loc 1 230 13
 	@%again bra $L2;
+	.loc 1 233 16
 	mul.lo.u32 %i, %h, 4;
+	.loc 1 234 16
 	mad.lo.u32 %i, %t, 16, %i;
+	.loc 1 235 18
 	mad.wide.u32 %outs, %i, 4, %att;
+	.loc 1 237 23
 	st.global.f32 [%outs], %out0;
 	st.global.f32 [%outs+4], %out1;
 	st.global.f32 [%outs+8], %out2;
 	st.global.f32 [%outs+12], %out3;
+	.loc 1 138 39
 	ret;
 }
 
@@ -1274,757 +1903,1362 @@ $L2:
 	.reg .f32 %p_26, %two_26, %inv, %z;
 	.reg .u64 %probs, %logits, %ls, %ps;
 
+	.loc 1 243 32
 	ld.param.u64 %probs, [_ZN7kernite8microgpt3gpu7kernels7softmaxE_param_0];
 	cvta.to.global.u64 %probs, %probs;
 	ld.param.u64 %logits, [_ZN7kernite8microgpt3gpu7kernels7softmaxE_param_1];
 	cvta.to.global.u64 %logits, %logits;
 	ld.param.f32 %inv_temp, [_ZN7kernite8microgpt3gpu7kernels7softmaxE_param_2];
 	ld.param.u32 %t0, [_ZN7kernite8microgpt3gpu7kernels7softmaxE_param_3];
+	.loc 1 245 13
 	mov.u32 %t, %tid.x;
+	.loc 1 246 13
 	add.u32 %t, %t, %t0;
+	.loc 1 248 18
 	mad.wide.u32 %ls, %t, 128, %logits;
+	.loc 1 249 18
 	mad.wide.u32 %ps, %t, 128, %probs;
 	// scaled, and the largest
+	.loc 1 253 13
 	mov.f32 %m, 0fFF800000;
+	.loc 1 256 23
 	ld.global.f32 %p0, [%ls];
+	.loc 1 257 20
 	mul.rn.f32 %p0, %p0, %inv_temp;
+	.loc 1 258 21
 	setp.gt.f32 %above, %p0, %m;
+	.loc 1 260 21
 	@%above mov.f32 %m, %p0;
+	.loc 1 256 23
 	ld.global.f32 %p1, [%ls+4];
+	.loc 1 257 20
 	mul.rn.f32 %p1, %p1, %inv_temp;
+	.loc 1 258 21
 	setp.gt.f32 %above_1, %p1, %m;
+	.loc 1 260 21
 	@%above_1 mov.f32 %m, %p1;
+	.loc 1 256 23
 	ld.global.f32 %p2, [%ls+8];
+	.loc 1 257 20
 	mul.rn.f32 %p2, %p2, %inv_temp;
+	.loc 1 258 21
 	setp.gt.f32 %above_2, %p2, %m;
+	.loc 1 260 21
 	@%above_2 mov.f32 %m, %p2;
+	.loc 1 256 23
 	ld.global.f32 %p3, [%ls+12];
+	.loc 1 257 20
 	mul.rn.f32 %p3, %p3, %inv_temp;
+	.loc 1 258 21
 	setp.gt.f32 %above_3, %p3, %m;
+	.loc 1 260 21
 	@%above_3 mov.f32 %m, %p3;
+	.loc 1 256 23
 	ld.global.f32 %p4, [%ls+16];
+	.loc 1 257 20
 	mul.rn.f32 %p4, %p4, %inv_temp;
+	.loc 1 258 21
 	setp.gt.f32 %above_4, %p4, %m;
+	.loc 1 260 21
 	@%above_4 mov.f32 %m, %p4;
+	.loc 1 256 23
 	ld.global.f32 %p5, [%ls+20];
+	.loc 1 257 20
 	mul.rn.f32 %p5, %p5, %inv_temp;
+	.loc 1 258 21
 	setp.gt.f32 %above_5, %p5, %m;
+	.loc 1 260 21
 	@%above_5 mov.f32 %m, %p5;
+	.loc 1 256 23
 	ld.global.f32 %p6, [%ls+24];
+	.loc 1 257 20
 	mul.rn.f32 %p6, %p6, %inv_temp;
+	.loc 1 258 21
 	setp.gt.f32 %above_6, %p6, %m;
+	.loc 1 260 21
 	@%above_6 mov.f32 %m, %p6;
+	.loc 1 256 23
 	ld.global.f32 %p7, [%ls+28];
+	.loc 1 257 20
 	mul.rn.f32 %p7, %p7, %inv_temp;
+	.loc 1 258 21
 	setp.gt.f32 %above_7, %p7, %m;
+	.loc 1 260 21
 	@%above_7 mov.f32 %m, %p7;
+	.loc 1 256 23
 	ld.global.f32 %p8, [%ls+32];
+	.loc 1 257 20
 	mul.rn.f32 %p8, %p8, %inv_temp;
+	.loc 1 258 21
 	setp.gt.f32 %above_8, %p8, %m;
+	.loc 1 260 21
 	@%above_8 mov.f32 %m, %p8;
+	.loc 1 256 23
 	ld.global.f32 %p9, [%ls+36];
+	.loc 1 257 20
 	mul.rn.f32 %p9, %p9, %inv_temp;
+	.loc 1 258 21
 	setp.gt.f32 %above_9, %p9, %m;
+	.loc 1 260 21
 	@%above_9 mov.f32 %m, %p9;
+	.loc 1 256 23
 	ld.global.f32 %p10, [%ls+40];
+	.loc 1 257 20
 	mul.rn.f32 %p10, %p10, %inv_temp;
+	.loc 1 258 21
 	setp.gt.f32 %above_10, %p10, %m;
+	.loc 1 260 21
 	@%above_10 mov.f32 %m, %p10;
+	.loc 1 256 23
 	ld.global.f32 %p11, [%ls+44];
+	.loc 1 257 20
 	mul.rn.f32 %p11, %p11, %inv_temp;
+	.loc 1 258 21
 	setp.gt.f32 %above_11, %p11, %m;
+	.loc 1 260 21
 	@%above_11 mov.f32 %m, %p11;
+	.loc 1 256 23
 	ld.global.f32 %p12, [%ls+48];
+	.loc 1 257 20
 	mul.rn.f32 %p12, %p12, %inv_temp;
+	.loc 1 258 21
 	setp.gt.f32 %above_12, %p12, %m;
+	.loc 1 260 21
 	@%above_12 mov.f32 %m, %p12;
+	.loc 1 256 23
 	ld.global.f32 %p13, [%ls+52];
+	.loc 1 257 20
 	mul.rn.f32 %p13, %p13, %inv_temp;
+	.loc 1 258 21
 	setp.gt.f32 %above_13, %p13, %m;
+	.loc 1 260 21
 	@%above_13 mov.f32 %m, %p13;
+	.loc 1 256 23
 	ld.global.f32 %p14, [%ls+56];
+	.loc 1 257 20
 	mul.rn.f32 %p14, %p14, %inv_temp;
+	.loc 1 258 21
 	setp.gt.f32 %above_14, %p14, %m;
+	.loc 1 260 21
 	@%above_14 mov.f32 %m, %p14;
+	.loc 1 256 23
 	ld.global.f32 %p15, [%ls+60];
+	.loc 1 257 20
 	mul.rn.f32 %p15, %p15, %inv_temp;
+	.loc 1 258 21
 	setp.gt.f32 %above_15, %p15, %m;
+	.loc 1 260 21
 	@%above_15 mov.f32 %m, %p15;
+	.loc 1 256 23
 	ld.global.f32 %p16, [%ls+64];
+	.loc 1 257 20
 	mul.rn.f32 %p16, %p16, %inv_temp;
+	.loc 1 258 21
 	setp.gt.f32 %above_16, %p16, %m;
+	.loc 1 260 21
 	@%above_16 mov.f32 %m, %p16;
+	.loc 1 256 23
 	ld.global.f32 %p17, [%ls+68];
+	.loc 1 257 20
 	mul.rn.f32 %p17, %p17, %inv_temp;
+	.loc 1 258 21
 	setp.gt.f32 %above_17, %p17, %m;
+	.loc 1 260 21
 	@%above_17 mov.f32 %m, %p17;
+	.loc 1 256 23
 	ld.global.f32 %p18, [%ls+72];
+	.loc 1 257 20
 	mul.rn.f32 %p18, %p18, %inv_temp;
+	.loc 1 258 21
 	setp.gt.f32 %above_18, %p18, %m;
+	.loc 1 260 21
 	@%above_18 mov.f32 %m, %p18;
+	.loc 1 256 23
 	ld.global.f32 %p19, [%ls+76];
+	.loc 1 257 20
 	mul.rn.f32 %p19, %p19, %inv_temp;
+	.loc 1 258 21
 	setp.gt.f32 %above_19, %p19, %m;
+	.loc 1 260 21
 	@%above_19 mov.f32 %m, %p19;
+	.loc 1 256 23
 	ld.global.f32 %p20, [%ls+80];
+	.loc 1 257 20
 	mul.rn.f32 %p20, %p20, %inv_temp;
+	.loc 1 258 21
 	setp.gt.f32 %above_20, %p20, %m;
+	.loc 1 260 21
 	@%above_20 mov.f32 %m, %p20;
+	.loc 1 256 23
 	ld.global.f32 %p21, [%ls+84];
+	.loc 1 257 20
 	mul.rn.f32 %p21, %p21, %inv_temp;
+	.loc 1 258 21
 	setp.gt.f32 %above_21, %p21, %m;
+	.loc 1 260 21
 	@%above_21 mov.f32 %m, %p21;
+	.loc 1 256 23
 	ld.global.f32 %p22, [%ls+88];
+	.loc 1 257 20
 	mul.rn.f32 %p22, %p22, %inv_temp;
+	.loc 1 258 21
 	setp.gt.f32 %above_22, %p22, %m;
+	.loc 1 260 21
 	@%above_22 mov.f32 %m, %p22;
+	.loc 1 256 23
 	ld.global.f32 %p23, [%ls+92];
+	.loc 1 257 20
 	mul.rn.f32 %p23, %p23, %inv_temp;
+	.loc 1 258 21
 	setp.gt.f32 %above_23, %p23, %m;
+	.loc 1 260 21
 	@%above_23 mov.f32 %m, %p23;
+	.loc 1 256 23
 	ld.global.f32 %p24, [%ls+96];
+	.loc 1 257 20
 	mul.rn.f32 %p24, %p24, %inv_temp;
+	.loc 1 258 21
 	setp.gt.f32 %above_24, %p24, %m;
+	.loc 1 260 21
 	@%above_24 mov.f32 %m, %p24;
+	.loc 1 256 23
 	ld.global.f32 %p25, [%ls+100];
+	.loc 1 257 20
 	mul.rn.f32 %p25, %p25, %inv_temp;
+	.loc 1 258 21
 	setp.gt.f32 %above_25, %p25, %m;
+	.loc 1 260 21
 	@%above_25 mov.f32 %m, %p25;
+	.loc 1 256 23
 	ld.global.f32 %p26, [%ls+104];
+	.loc 1 257 20
 	mul.rn.f32 %p26, %p26, %inv_temp;
+	.loc 1 258 21
 	setp.gt.f32 %above_26, %p26, %m;
+	.loc 1 260 21
 	@%above_26 mov.f32 %m, %p26;
 	// the exponentials, and their sum
+	.loc 1 265 13
 	mov.f32 %total, 0f00000000;
+	.loc 1 267 20
 	sub.rn.f32 %p0, %p0, %m;
+	.loc 1 288 17
 	setp.gt.f32 %above_27, %p0, 0fC2AE0000;
+	.loc 1 290 17
 	@!%above_27 mov.f32 %p0, 0fC2AE0000;
+	.loc 1 293 16
 	mul.rn.f32 %k, %p0, 0f3FB8AA3B;
+	.loc 1 294 21
 	cvt.rni.f32.f32 %k, %k;
+	.loc 1 295 13
 	neg.f32 %nk, %k;
+	.loc 1 296 16
 	fma.rn.f32 %p0, %nk, 0f3F318000, %p0;
+	.loc 1 297 16
 	fma.rn.f32 %p0, %nk, 0fB95E8083, %p0;
+	.loc 1 298 13
 	mov.f32 %p, 0f3AB60B61;
+	.loc 1 300 20
 	fma.rn.f32 %p, %p, %p0, 0f3C088889;
 	fma.rn.f32 %p, %p, %p0, 0f3D2AAAAB;
 	fma.rn.f32 %p, %p, %p0, 0f3E2AAAAB;
 	fma.rn.f32 %p, %p, %p0, 0f3F000000;
 	fma.rn.f32 %p, %p, %p0, 0f3F800000;
 	fma.rn.f32 %p, %p, %p0, 0f3F800000;
+	.loc 1 303 21
 	cvt.rni.s32.f32 %bits, %k;
+	.loc 1 304 13
 	add.s32 %bits, %bits, 127;
+	.loc 1 305 13
 	shl.b32 %bits, %bits, 23;
+	.loc 1 306 13
 	mov.b32 %two, %bits;
+	.loc 1 307 16
 	mul.rn.f32 %p0, %p, %two;
+	.loc 1 269 20
 	add.rn.f32 %total, %total, %p0;
+	.loc 1 267 20
 	sub.rn.f32 %p1, %p1, %m;
+	.loc 1 288 17
 	setp.gt.f32 %above_28, %p1, 0fC2AE0000;
+	.loc 1 290 17
 	@!%above_28 mov.f32 %p1, 0fC2AE0000;
+	.loc 1 293 16
 	mul.rn.f32 %k_1, %p1, 0f3FB8AA3B;
+	.loc 1 294 21
 	cvt.rni.f32.f32 %k_1, %k_1;
+	.loc 1 295 13
 	neg.f32 %nk_1, %k_1;
+	.loc 1 296 16
 	fma.rn.f32 %p1, %nk_1, 0f3F318000, %p1;
+	.loc 1 297 16
 	fma.rn.f32 %p1, %nk_1, 0fB95E8083, %p1;
+	.loc 1 298 13
 	mov.f32 %p_1, 0f3AB60B61;
+	.loc 1 300 20
 	fma.rn.f32 %p_1, %p_1, %p1, 0f3C088889;
 	fma.rn.f32 %p_1, %p_1, %p1, 0f3D2AAAAB;
 	fma.rn.f32 %p_1, %p_1, %p1, 0f3E2AAAAB;
 	fma.rn.f32 %p_1, %p_1, %p1, 0f3F000000;
 	fma.rn.f32 %p_1, %p_1, %p1, 0f3F800000;
 	fma.rn.f32 %p_1, %p_1, %p1, 0f3F800000;
+	.loc 1 303 21
 	cvt.rni.s32.f32 %bits_1, %k_1;
+	.loc 1 304 13
 	add.s32 %bits_1, %bits_1, 127;
+	.loc 1 305 13
 	shl.b32 %bits_1, %bits_1, 23;
+	.loc 1 306 13
 	mov.b32 %two_1, %bits_1;
+	.loc 1 307 16
 	mul.rn.f32 %p1, %p_1, %two_1;
+	.loc 1 269 20
 	add.rn.f32 %total, %total, %p1;
+	.loc 1 267 20
 	sub.rn.f32 %p2, %p2, %m;
+	.loc 1 288 17
 	setp.gt.f32 %above_29, %p2, 0fC2AE0000;
+	.loc 1 290 17
 	@!%above_29 mov.f32 %p2, 0fC2AE0000;
+	.loc 1 293 16
 	mul.rn.f32 %k_2, %p2, 0f3FB8AA3B;
+	.loc 1 294 21
 	cvt.rni.f32.f32 %k_2, %k_2;
+	.loc 1 295 13
 	neg.f32 %nk_2, %k_2;
+	.loc 1 296 16
 	fma.rn.f32 %p2, %nk_2, 0f3F318000, %p2;
+	.loc 1 297 16
 	fma.rn.f32 %p2, %nk_2, 0fB95E8083, %p2;
+	.loc 1 298 13
 	mov.f32 %p_2, 0f3AB60B61;
+	.loc 1 300 20
 	fma.rn.f32 %p_2, %p_2, %p2, 0f3C088889;
 	fma.rn.f32 %p_2, %p_2, %p2, 0f3D2AAAAB;
 	fma.rn.f32 %p_2, %p_2, %p2, 0f3E2AAAAB;
 	fma.rn.f32 %p_2, %p_2, %p2, 0f3F000000;
 	fma.rn.f32 %p_2, %p_2, %p2, 0f3F800000;
 	fma.rn.f32 %p_2, %p_2, %p2, 0f3F800000;
+	.loc 1 303 21
 	cvt.rni.s32.f32 %bits_2, %k_2;
+	.loc 1 304 13
 	add.s32 %bits_2, %bits_2, 127;
+	.loc 1 305 13
 	shl.b32 %bits_2, %bits_2, 23;
+	.loc 1 306 13
 	mov.b32 %two_2, %bits_2;
+	.loc 1 307 16
 	mul.rn.f32 %p2, %p_2, %two_2;
+	.loc 1 269 20
 	add.rn.f32 %total, %total, %p2;
+	.loc 1 267 20
 	sub.rn.f32 %p3, %p3, %m;
+	.loc 1 288 17
 	setp.gt.f32 %above_30, %p3, 0fC2AE0000;
+	.loc 1 290 17
 	@!%above_30 mov.f32 %p3, 0fC2AE0000;
+	.loc 1 293 16
 	mul.rn.f32 %k_3, %p3, 0f3FB8AA3B;
+	.loc 1 294 21
 	cvt.rni.f32.f32 %k_3, %k_3;
+	.loc 1 295 13
 	neg.f32 %nk_3, %k_3;
+	.loc 1 296 16
 	fma.rn.f32 %p3, %nk_3, 0f3F318000, %p3;
+	.loc 1 297 16
 	fma.rn.f32 %p3, %nk_3, 0fB95E8083, %p3;
+	.loc 1 298 13
 	mov.f32 %p_3, 0f3AB60B61;
+	.loc 1 300 20
 	fma.rn.f32 %p_3, %p_3, %p3, 0f3C088889;
 	fma.rn.f32 %p_3, %p_3, %p3, 0f3D2AAAAB;
 	fma.rn.f32 %p_3, %p_3, %p3, 0f3E2AAAAB;
 	fma.rn.f32 %p_3, %p_3, %p3, 0f3F000000;
 	fma.rn.f32 %p_3, %p_3, %p3, 0f3F800000;
 	fma.rn.f32 %p_3, %p_3, %p3, 0f3F800000;
+	.loc 1 303 21
 	cvt.rni.s32.f32 %bits_3, %k_3;
+	.loc 1 304 13
 	add.s32 %bits_3, %bits_3, 127;
+	.loc 1 305 13
 	shl.b32 %bits_3, %bits_3, 23;
+	.loc 1 306 13
 	mov.b32 %two_3, %bits_3;
+	.loc 1 307 16
 	mul.rn.f32 %p3, %p_3, %two_3;
+	.loc 1 269 20
 	add.rn.f32 %total, %total, %p3;
+	.loc 1 267 20
 	sub.rn.f32 %p4, %p4, %m;
+	.loc 1 288 17
 	setp.gt.f32 %above_31, %p4, 0fC2AE0000;
+	.loc 1 290 17
 	@!%above_31 mov.f32 %p4, 0fC2AE0000;
+	.loc 1 293 16
 	mul.rn.f32 %k_4, %p4, 0f3FB8AA3B;
+	.loc 1 294 21
 	cvt.rni.f32.f32 %k_4, %k_4;
+	.loc 1 295 13
 	neg.f32 %nk_4, %k_4;
+	.loc 1 296 16
 	fma.rn.f32 %p4, %nk_4, 0f3F318000, %p4;
+	.loc 1 297 16
 	fma.rn.f32 %p4, %nk_4, 0fB95E8083, %p4;
+	.loc 1 298 13
 	mov.f32 %p_4, 0f3AB60B61;
+	.loc 1 300 20
 	fma.rn.f32 %p_4, %p_4, %p4, 0f3C088889;
 	fma.rn.f32 %p_4, %p_4, %p4, 0f3D2AAAAB;
 	fma.rn.f32 %p_4, %p_4, %p4, 0f3E2AAAAB;
 	fma.rn.f32 %p_4, %p_4, %p4, 0f3F000000;
 	fma.rn.f32 %p_4, %p_4, %p4, 0f3F800000;
 	fma.rn.f32 %p_4, %p_4, %p4, 0f3F800000;
+	.loc 1 303 21
 	cvt.rni.s32.f32 %bits_4, %k_4;
+	.loc 1 304 13
 	add.s32 %bits_4, %bits_4, 127;
+	.loc 1 305 13
 	shl.b32 %bits_4, %bits_4, 23;
+	.loc 1 306 13
 	mov.b32 %two_4, %bits_4;
+	.loc 1 307 16
 	mul.rn.f32 %p4, %p_4, %two_4;
+	.loc 1 269 20
 	add.rn.f32 %total, %total, %p4;
+	.loc 1 267 20
 	sub.rn.f32 %p5, %p5, %m;
+	.loc 1 288 17
 	setp.gt.f32 %above_32, %p5, 0fC2AE0000;
+	.loc 1 290 17
 	@!%above_32 mov.f32 %p5, 0fC2AE0000;
+	.loc 1 293 16
 	mul.rn.f32 %k_5, %p5, 0f3FB8AA3B;
+	.loc 1 294 21
 	cvt.rni.f32.f32 %k_5, %k_5;
+	.loc 1 295 13
 	neg.f32 %nk_5, %k_5;
+	.loc 1 296 16
 	fma.rn.f32 %p5, %nk_5, 0f3F318000, %p5;
+	.loc 1 297 16
 	fma.rn.f32 %p5, %nk_5, 0fB95E8083, %p5;
+	.loc 1 298 13
 	mov.f32 %p_5, 0f3AB60B61;
+	.loc 1 300 20
 	fma.rn.f32 %p_5, %p_5, %p5, 0f3C088889;
 	fma.rn.f32 %p_5, %p_5, %p5, 0f3D2AAAAB;
 	fma.rn.f32 %p_5, %p_5, %p5, 0f3E2AAAAB;
 	fma.rn.f32 %p_5, %p_5, %p5, 0f3F000000;
 	fma.rn.f32 %p_5, %p_5, %p5, 0f3F800000;
 	fma.rn.f32 %p_5, %p_5, %p5, 0f3F800000;
+	.loc 1 303 21
 	cvt.rni.s32.f32 %bits_5, %k_5;
+	.loc 1 304 13
 	add.s32 %bits_5, %bits_5, 127;
+	.loc 1 305 13
 	shl.b32 %bits_5, %bits_5, 23;
+	.loc 1 306 13
 	mov.b32 %two_5, %bits_5;
+	.loc 1 307 16
 	mul.rn.f32 %p5, %p_5, %two_5;
+	.loc 1 269 20
 	add.rn.f32 %total, %total, %p5;
+	.loc 1 267 20
 	sub.rn.f32 %p6, %p6, %m;
+	.loc 1 288 17
 	setp.gt.f32 %above_33, %p6, 0fC2AE0000;
+	.loc 1 290 17
 	@!%above_33 mov.f32 %p6, 0fC2AE0000;
+	.loc 1 293 16
 	mul.rn.f32 %k_6, %p6, 0f3FB8AA3B;
+	.loc 1 294 21
 	cvt.rni.f32.f32 %k_6, %k_6;
+	.loc 1 295 13
 	neg.f32 %nk_6, %k_6;
+	.loc 1 296 16
 	fma.rn.f32 %p6, %nk_6, 0f3F318000, %p6;
+	.loc 1 297 16
 	fma.rn.f32 %p6, %nk_6, 0fB95E8083, %p6;
+	.loc 1 298 13
 	mov.f32 %p_6, 0f3AB60B61;
+	.loc 1 300 20
 	fma.rn.f32 %p_6, %p_6, %p6, 0f3C088889;
 	fma.rn.f32 %p_6, %p_6, %p6, 0f3D2AAAAB;
 	fma.rn.f32 %p_6, %p_6, %p6, 0f3E2AAAAB;
 	fma.rn.f32 %p_6, %p_6, %p6, 0f3F000000;
 	fma.rn.f32 %p_6, %p_6, %p6, 0f3F800000;
 	fma.rn.f32 %p_6, %p_6, %p6, 0f3F800000;
+	.loc 1 303 21
 	cvt.rni.s32.f32 %bits_6, %k_6;
+	.loc 1 304 13
 	add.s32 %bits_6, %bits_6, 127;
+	.loc 1 305 13
 	shl.b32 %bits_6, %bits_6, 23;
+	.loc 1 306 13
 	mov.b32 %two_6, %bits_6;
+	.loc 1 307 16
 	mul.rn.f32 %p6, %p_6, %two_6;
+	.loc 1 269 20
 	add.rn.f32 %total, %total, %p6;
+	.loc 1 267 20
 	sub.rn.f32 %p7, %p7, %m;
+	.loc 1 288 17
 	setp.gt.f32 %above_34, %p7, 0fC2AE0000;
+	.loc 1 290 17
 	@!%above_34 mov.f32 %p7, 0fC2AE0000;
+	.loc 1 293 16
 	mul.rn.f32 %k_7, %p7, 0f3FB8AA3B;
+	.loc 1 294 21
 	cvt.rni.f32.f32 %k_7, %k_7;
+	.loc 1 295 13
 	neg.f32 %nk_7, %k_7;
+	.loc 1 296 16
 	fma.rn.f32 %p7, %nk_7, 0f3F318000, %p7;
+	.loc 1 297 16
 	fma.rn.f32 %p7, %nk_7, 0fB95E8083, %p7;
+	.loc 1 298 13
 	mov.f32 %p_7, 0f3AB60B61;
+	.loc 1 300 20
 	fma.rn.f32 %p_7, %p_7, %p7, 0f3C088889;
 	fma.rn.f32 %p_7, %p_7, %p7, 0f3D2AAAAB;
 	fma.rn.f32 %p_7, %p_7, %p7, 0f3E2AAAAB;
 	fma.rn.f32 %p_7, %p_7, %p7, 0f3F000000;
 	fma.rn.f32 %p_7, %p_7, %p7, 0f3F800000;
 	fma.rn.f32 %p_7, %p_7, %p7, 0f3F800000;
+	.loc 1 303 21
 	cvt.rni.s32.f32 %bits_7, %k_7;
+	.loc 1 304 13
 	add.s32 %bits_7, %bits_7, 127;
+	.loc 1 305 13
 	shl.b32 %bits_7, %bits_7, 23;
+	.loc 1 306 13
 	mov.b32 %two_7, %bits_7;
+	.loc 1 307 16
 	mul.rn.f32 %p7, %p_7, %two_7;
+	.loc 1 269 20
 	add.rn.f32 %total, %total, %p7;
+	.loc 1 267 20
 	sub.rn.f32 %p8, %p8, %m;
+	.loc 1 288 17
 	setp.gt.f32 %above_35, %p8, 0fC2AE0000;
+	.loc 1 290 17
 	@!%above_35 mov.f32 %p8, 0fC2AE0000;
+	.loc 1 293 16
 	mul.rn.f32 %k_8, %p8, 0f3FB8AA3B;
+	.loc 1 294 21
 	cvt.rni.f32.f32 %k_8, %k_8;
+	.loc 1 295 13
 	neg.f32 %nk_8, %k_8;
+	.loc 1 296 16
 	fma.rn.f32 %p8, %nk_8, 0f3F318000, %p8;
+	.loc 1 297 16
 	fma.rn.f32 %p8, %nk_8, 0fB95E8083, %p8;
+	.loc 1 298 13
 	mov.f32 %p_8, 0f3AB60B61;
+	.loc 1 300 20
 	fma.rn.f32 %p_8, %p_8, %p8, 0f3C088889;
 	fma.rn.f32 %p_8, %p_8, %p8, 0f3D2AAAAB;
 	fma.rn.f32 %p_8, %p_8, %p8, 0f3E2AAAAB;
 	fma.rn.f32 %p_8, %p_8, %p8, 0f3F000000;
 	fma.rn.f32 %p_8, %p_8, %p8, 0f3F800000;
 	fma.rn.f32 %p_8, %p_8, %p8, 0f3F800000;
+	.loc 1 303 21
 	cvt.rni.s32.f32 %bits_8, %k_8;
+	.loc 1 304 13
 	add.s32 %bits_8, %bits_8, 127;
+	.loc 1 305 13
 	shl.b32 %bits_8, %bits_8, 23;
+	.loc 1 306 13
 	mov.b32 %two_8, %bits_8;
+	.loc 1 307 16
 	mul.rn.f32 %p8, %p_8, %two_8;
+	.loc 1 269 20
 	add.rn.f32 %total, %total, %p8;
+	.loc 1 267 20
 	sub.rn.f32 %p9, %p9, %m;
+	.loc 1 288 17
 	setp.gt.f32 %above_36, %p9, 0fC2AE0000;
+	.loc 1 290 17
 	@!%above_36 mov.f32 %p9, 0fC2AE0000;
+	.loc 1 293 16
 	mul.rn.f32 %k_9, %p9, 0f3FB8AA3B;
+	.loc 1 294 21
 	cvt.rni.f32.f32 %k_9, %k_9;
+	.loc 1 295 13
 	neg.f32 %nk_9, %k_9;
+	.loc 1 296 16
 	fma.rn.f32 %p9, %nk_9, 0f3F318000, %p9;
+	.loc 1 297 16
 	fma.rn.f32 %p9, %nk_9, 0fB95E8083, %p9;
+	.loc 1 298 13
 	mov.f32 %p_9, 0f3AB60B61;
+	.loc 1 300 20
 	fma.rn.f32 %p_9, %p_9, %p9, 0f3C088889;
 	fma.rn.f32 %p_9, %p_9, %p9, 0f3D2AAAAB;
 	fma.rn.f32 %p_9, %p_9, %p9, 0f3E2AAAAB;
 	fma.rn.f32 %p_9, %p_9, %p9, 0f3F000000;
 	fma.rn.f32 %p_9, %p_9, %p9, 0f3F800000;
 	fma.rn.f32 %p_9, %p_9, %p9, 0f3F800000;
+	.loc 1 303 21
 	cvt.rni.s32.f32 %bits_9, %k_9;
+	.loc 1 304 13
 	add.s32 %bits_9, %bits_9, 127;
+	.loc 1 305 13
 	shl.b32 %bits_9, %bits_9, 23;
+	.loc 1 306 13
 	mov.b32 %two_9, %bits_9;
+	.loc 1 307 16
 	mul.rn.f32 %p9, %p_9, %two_9;
+	.loc 1 269 20
 	add.rn.f32 %total, %total, %p9;
+	.loc 1 267 20
 	sub.rn.f32 %p10, %p10, %m;
+	.loc 1 288 17
 	setp.gt.f32 %above_37, %p10, 0fC2AE0000;
+	.loc 1 290 17
 	@!%above_37 mov.f32 %p10, 0fC2AE0000;
+	.loc 1 293 16
 	mul.rn.f32 %k_10, %p10, 0f3FB8AA3B;
+	.loc 1 294 21
 	cvt.rni.f32.f32 %k_10, %k_10;
+	.loc 1 295 13
 	neg.f32 %nk_10, %k_10;
+	.loc 1 296 16
 	fma.rn.f32 %p10, %nk_10, 0f3F318000, %p10;
+	.loc 1 297 16
 	fma.rn.f32 %p10, %nk_10, 0fB95E8083, %p10;
+	.loc 1 298 13
 	mov.f32 %p_10, 0f3AB60B61;
+	.loc 1 300 20
 	fma.rn.f32 %p_10, %p_10, %p10, 0f3C088889;
 	fma.rn.f32 %p_10, %p_10, %p10, 0f3D2AAAAB;
 	fma.rn.f32 %p_10, %p_10, %p10, 0f3E2AAAAB;
 	fma.rn.f32 %p_10, %p_10, %p10, 0f3F000000;
 	fma.rn.f32 %p_10, %p_10, %p10, 0f3F800000;
 	fma.rn.f32 %p_10, %p_10, %p10, 0f3F800000;
+	.loc 1 303 21
 	cvt.rni.s32.f32 %bits_10, %k_10;
+	.loc 1 304 13
 	add.s32 %bits_10, %bits_10, 127;
+	.loc 1 305 13
 	shl.b32 %bits_10, %bits_10, 23;
+	.loc 1 306 13
 	mov.b32 %two_10, %bits_10;
+	.loc 1 307 16
 	mul.rn.f32 %p10, %p_10, %two_10;
+	.loc 1 269 20
 	add.rn.f32 %total, %total, %p10;
+	.loc 1 267 20
 	sub.rn.f32 %p11, %p11, %m;
+	.loc 1 288 17
 	setp.gt.f32 %above_38, %p11, 0fC2AE0000;
+	.loc 1 290 17
 	@!%above_38 mov.f32 %p11, 0fC2AE0000;
+	.loc 1 293 16
 	mul.rn.f32 %k_11, %p11, 0f3FB8AA3B;
+	.loc 1 294 21
 	cvt.rni.f32.f32 %k_11, %k_11;
+	.loc 1 295 13
 	neg.f32 %nk_11, %k_11;
+	.loc 1 296 16
 	fma.rn.f32 %p11, %nk_11, 0f3F318000, %p11;
+	.loc 1 297 16
 	fma.rn.f32 %p11, %nk_11, 0fB95E8083, %p11;
+	.loc 1 298 13
 	mov.f32 %p_11, 0f3AB60B61;
+	.loc 1 300 20
 	fma.rn.f32 %p_11, %p_11, %p11, 0f3C088889;
 	fma.rn.f32 %p_11, %p_11, %p11, 0f3D2AAAAB;
 	fma.rn.f32 %p_11, %p_11, %p11, 0f3E2AAAAB;
 	fma.rn.f32 %p_11, %p_11, %p11, 0f3F000000;
 	fma.rn.f32 %p_11, %p_11, %p11, 0f3F800000;
 	fma.rn.f32 %p_11, %p_11, %p11, 0f3F800000;
+	.loc 1 303 21
 	cvt.rni.s32.f32 %bits_11, %k_11;
+	.loc 1 304 13
 	add.s32 %bits_11, %bits_11, 127;
+	.loc 1 305 13
 	shl.b32 %bits_11, %bits_11, 23;
+	.loc 1 306 13
 	mov.b32 %two_11, %bits_11;
+	.loc 1 307 16
 	mul.rn.f32 %p11, %p_11, %two_11;
+	.loc 1 269 20
 	add.rn.f32 %total, %total, %p11;
+	.loc 1 267 20
 	sub.rn.f32 %p12, %p12, %m;
+	.loc 1 288 17
 	setp.gt.f32 %above_39, %p12, 0fC2AE0000;
+	.loc 1 290 17
 	@!%above_39 mov.f32 %p12, 0fC2AE0000;
+	.loc 1 293 16
 	mul.rn.f32 %k_12, %p12, 0f3FB8AA3B;
+	.loc 1 294 21
 	cvt.rni.f32.f32 %k_12, %k_12;
+	.loc 1 295 13
 	neg.f32 %nk_12, %k_12;
+	.loc 1 296 16
 	fma.rn.f32 %p12, %nk_12, 0f3F318000, %p12;
+	.loc 1 297 16
 	fma.rn.f32 %p12, %nk_12, 0fB95E8083, %p12;
+	.loc 1 298 13
 	mov.f32 %p_12, 0f3AB60B61;
+	.loc 1 300 20
 	fma.rn.f32 %p_12, %p_12, %p12, 0f3C088889;
 	fma.rn.f32 %p_12, %p_12, %p12, 0f3D2AAAAB;
 	fma.rn.f32 %p_12, %p_12, %p12, 0f3E2AAAAB;
 	fma.rn.f32 %p_12, %p_12, %p12, 0f3F000000;
 	fma.rn.f32 %p_12, %p_12, %p12, 0f3F800000;
 	fma.rn.f32 %p_12, %p_12, %p12, 0f3F800000;
+	.loc 1 303 21
 	cvt.rni.s32.f32 %bits_12, %k_12;
+	.loc 1 304 13
 	add.s32 %bits_12, %bits_12, 127;
+	.loc 1 305 13
 	shl.b32 %bits_12, %bits_12, 23;
+	.loc 1 306 13
 	mov.b32 %two_12, %bits_12;
+	.loc 1 307 16
 	mul.rn.f32 %p12, %p_12, %two_12;
+	.loc 1 269 20
 	add.rn.f32 %total, %total, %p12;
+	.loc 1 267 20
 	sub.rn.f32 %p13, %p13, %m;
+	.loc 1 288 17
 	setp.gt.f32 %above_40, %p13, 0fC2AE0000;
+	.loc 1 290 17
 	@!%above_40 mov.f32 %p13, 0fC2AE0000;
+	.loc 1 293 16
 	mul.rn.f32 %k_13, %p13, 0f3FB8AA3B;
+	.loc 1 294 21
 	cvt.rni.f32.f32 %k_13, %k_13;
+	.loc 1 295 13
 	neg.f32 %nk_13, %k_13;
+	.loc 1 296 16
 	fma.rn.f32 %p13, %nk_13, 0f3F318000, %p13;
+	.loc 1 297 16
 	fma.rn.f32 %p13, %nk_13, 0fB95E8083, %p13;
+	.loc 1 298 13
 	mov.f32 %p_13, 0f3AB60B61;
+	.loc 1 300 20
 	fma.rn.f32 %p_13, %p_13, %p13, 0f3C088889;
 	fma.rn.f32 %p_13, %p_13, %p13, 0f3D2AAAAB;
 	fma.rn.f32 %p_13, %p_13, %p13, 0f3E2AAAAB;
 	fma.rn.f32 %p_13, %p_13, %p13, 0f3F000000;
 	fma.rn.f32 %p_13, %p_13, %p13, 0f3F800000;
 	fma.rn.f32 %p_13, %p_13, %p13, 0f3F800000;
+	.loc 1 303 21
 	cvt.rni.s32.f32 %bits_13, %k_13;
+	.loc 1 304 13
 	add.s32 %bits_13, %bits_13, 127;
+	.loc 1 305 13
 	shl.b32 %bits_13, %bits_13, 23;
+	.loc 1 306 13
 	mov.b32 %two_13, %bits_13;
+	.loc 1 307 16
 	mul.rn.f32 %p13, %p_13, %two_13;
+	.loc 1 269 20
 	add.rn.f32 %total, %total, %p13;
+	.loc 1 267 20
 	sub.rn.f32 %p14, %p14, %m;
+	.loc 1 288 17
 	setp.gt.f32 %above_41, %p14, 0fC2AE0000;
+	.loc 1 290 17
 	@!%above_41 mov.f32 %p14, 0fC2AE0000;
+	.loc 1 293 16
 	mul.rn.f32 %k_14, %p14, 0f3FB8AA3B;
+	.loc 1 294 21
 	cvt.rni.f32.f32 %k_14, %k_14;
+	.loc 1 295 13
 	neg.f32 %nk_14, %k_14;
+	.loc 1 296 16
 	fma.rn.f32 %p14, %nk_14, 0f3F318000, %p14;
+	.loc 1 297 16
 	fma.rn.f32 %p14, %nk_14, 0fB95E8083, %p14;
+	.loc 1 298 13
 	mov.f32 %p_14, 0f3AB60B61;
+	.loc 1 300 20
 	fma.rn.f32 %p_14, %p_14, %p14, 0f3C088889;
 	fma.rn.f32 %p_14, %p_14, %p14, 0f3D2AAAAB;
 	fma.rn.f32 %p_14, %p_14, %p14, 0f3E2AAAAB;
 	fma.rn.f32 %p_14, %p_14, %p14, 0f3F000000;
 	fma.rn.f32 %p_14, %p_14, %p14, 0f3F800000;
 	fma.rn.f32 %p_14, %p_14, %p14, 0f3F800000;
+	.loc 1 303 21
 	cvt.rni.s32.f32 %bits_14, %k_14;
+	.loc 1 304 13
 	add.s32 %bits_14, %bits_14, 127;
+	.loc 1 305 13
 	shl.b32 %bits_14, %bits_14, 23;
+	.loc 1 306 13
 	mov.b32 %two_14, %bits_14;
+	.loc 1 307 16
 	mul.rn.f32 %p14, %p_14, %two_14;
+	.loc 1 269 20
 	add.rn.f32 %total, %total, %p14;
+	.loc 1 267 20
 	sub.rn.f32 %p15, %p15, %m;
+	.loc 1 288 17
 	setp.gt.f32 %above_42, %p15, 0fC2AE0000;
+	.loc 1 290 17
 	@!%above_42 mov.f32 %p15, 0fC2AE0000;
+	.loc 1 293 16
 	mul.rn.f32 %k_15, %p15, 0f3FB8AA3B;
+	.loc 1 294 21
 	cvt.rni.f32.f32 %k_15, %k_15;
+	.loc 1 295 13
 	neg.f32 %nk_15, %k_15;
+	.loc 1 296 16
 	fma.rn.f32 %p15, %nk_15, 0f3F318000, %p15;
+	.loc 1 297 16
 	fma.rn.f32 %p15, %nk_15, 0fB95E8083, %p15;
+	.loc 1 298 13
 	mov.f32 %p_15, 0f3AB60B61;
+	.loc 1 300 20
 	fma.rn.f32 %p_15, %p_15, %p15, 0f3C088889;
 	fma.rn.f32 %p_15, %p_15, %p15, 0f3D2AAAAB;
 	fma.rn.f32 %p_15, %p_15, %p15, 0f3E2AAAAB;
 	fma.rn.f32 %p_15, %p_15, %p15, 0f3F000000;
 	fma.rn.f32 %p_15, %p_15, %p15, 0f3F800000;
 	fma.rn.f32 %p_15, %p_15, %p15, 0f3F800000;
+	.loc 1 303 21
 	cvt.rni.s32.f32 %bits_15, %k_15;
+	.loc 1 304 13
 	add.s32 %bits_15, %bits_15, 127;
+	.loc 1 305 13
 	shl.b32 %bits_15, %bits_15, 23;
+	.loc 1 306 13
 	mov.b32 %two_15, %bits_15;
+	.loc 1 307 16
 	mul.rn.f32 %p15, %p_15, %two_15;
+	.loc 1 269 20
 	add.rn.f32 %total, %total, %p15;
+	.loc 1 267 20
 	sub.rn.f32 %p16, %p16, %m;
+	.loc 1 288 17
 	setp.gt.f32 %above_43, %p16, 0fC2AE0000;
+	.loc 1 290 17
 	@!%above_43 mov.f32 %p16, 0fC2AE0000;
+	.loc 1 293 16
 	mul.rn.f32 %k_16, %p16, 0f3FB8AA3B;
+	.loc 1 294 21
 	cvt.rni.f32.f32 %k_16, %k_16;
+	.loc 1 295 13
 	neg.f32 %nk_16, %k_16;
+	.loc 1 296 16
 	fma.rn.f32 %p16, %nk_16, 0f3F318000, %p16;
+	.loc 1 297 16
 	fma.rn.f32 %p16, %nk_16, 0fB95E8083, %p16;
+	.loc 1 298 13
 	mov.f32 %p_16, 0f3AB60B61;
+	.loc 1 300 20
 	fma.rn.f32 %p_16, %p_16, %p16, 0f3C088889;
 	fma.rn.f32 %p_16, %p_16, %p16, 0f3D2AAAAB;
 	fma.rn.f32 %p_16, %p_16, %p16, 0f3E2AAAAB;
 	fma.rn.f32 %p_16, %p_16, %p16, 0f3F000000;
 	fma.rn.f32 %p_16, %p_16, %p16, 0f3F800000;
 	fma.rn.f32 %p_16, %p_16, %p16, 0f3F800000;
+	.loc 1 303 21
 	cvt.rni.s32.f32 %bits_16, %k_16;
+	.loc 1 304 13
 	add.s32 %bits_16, %bits_16, 127;
+	.loc 1 305 13
 	shl.b32 %bits_16, %bits_16, 23;
+	.loc 1 306 13
 	mov.b32 %two_16, %bits_16;
+	.loc 1 307 16
 	mul.rn.f32 %p16, %p_16, %two_16;
+	.loc 1 269 20
 	add.rn.f32 %total, %total, %p16;
+	.loc 1 267 20
 	sub.rn.f32 %p17, %p17, %m;
+	.loc 1 288 17
 	setp.gt.f32 %above_44, %p17, 0fC2AE0000;
+	.loc 1 290 17
 	@!%above_44 mov.f32 %p17, 0fC2AE0000;
+	.loc 1 293 16
 	mul.rn.f32 %k_17, %p17, 0f3FB8AA3B;
+	.loc 1 294 21
 	cvt.rni.f32.f32 %k_17, %k_17;
+	.loc 1 295 13
 	neg.f32 %nk_17, %k_17;
+	.loc 1 296 16
 	fma.rn.f32 %p17, %nk_17, 0f3F318000, %p17;
+	.loc 1 297 16
 	fma.rn.f32 %p17, %nk_17, 0fB95E8083, %p17;
+	.loc 1 298 13
 	mov.f32 %p_17, 0f3AB60B61;
+	.loc 1 300 20
 	fma.rn.f32 %p_17, %p_17, %p17, 0f3C088889;
 	fma.rn.f32 %p_17, %p_17, %p17, 0f3D2AAAAB;
 	fma.rn.f32 %p_17, %p_17, %p17, 0f3E2AAAAB;
 	fma.rn.f32 %p_17, %p_17, %p17, 0f3F000000;
 	fma.rn.f32 %p_17, %p_17, %p17, 0f3F800000;
 	fma.rn.f32 %p_17, %p_17, %p17, 0f3F800000;
+	.loc 1 303 21
 	cvt.rni.s32.f32 %bits_17, %k_17;
+	.loc 1 304 13
 	add.s32 %bits_17, %bits_17, 127;
+	.loc 1 305 13
 	shl.b32 %bits_17, %bits_17, 23;
+	.loc 1 306 13
 	mov.b32 %two_17, %bits_17;
+	.loc 1 307 16
 	mul.rn.f32 %p17, %p_17, %two_17;
+	.loc 1 269 20
 	add.rn.f32 %total, %total, %p17;
+	.loc 1 267 20
 	sub.rn.f32 %p18, %p18, %m;
+	.loc 1 288 17
 	setp.gt.f32 %above_45, %p18, 0fC2AE0000;
+	.loc 1 290 17
 	@!%above_45 mov.f32 %p18, 0fC2AE0000;
+	.loc 1 293 16
 	mul.rn.f32 %k_18, %p18, 0f3FB8AA3B;
+	.loc 1 294 21
 	cvt.rni.f32.f32 %k_18, %k_18;
+	.loc 1 295 13
 	neg.f32 %nk_18, %k_18;
+	.loc 1 296 16
 	fma.rn.f32 %p18, %nk_18, 0f3F318000, %p18;
+	.loc 1 297 16
 	fma.rn.f32 %p18, %nk_18, 0fB95E8083, %p18;
+	.loc 1 298 13
 	mov.f32 %p_18, 0f3AB60B61;
+	.loc 1 300 20
 	fma.rn.f32 %p_18, %p_18, %p18, 0f3C088889;
 	fma.rn.f32 %p_18, %p_18, %p18, 0f3D2AAAAB;
 	fma.rn.f32 %p_18, %p_18, %p18, 0f3E2AAAAB;
 	fma.rn.f32 %p_18, %p_18, %p18, 0f3F000000;
 	fma.rn.f32 %p_18, %p_18, %p18, 0f3F800000;
 	fma.rn.f32 %p_18, %p_18, %p18, 0f3F800000;
+	.loc 1 303 21
 	cvt.rni.s32.f32 %bits_18, %k_18;
+	.loc 1 304 13
 	add.s32 %bits_18, %bits_18, 127;
+	.loc 1 305 13
 	shl.b32 %bits_18, %bits_18, 23;
+	.loc 1 306 13
 	mov.b32 %two_18, %bits_18;
+	.loc 1 307 16
 	mul.rn.f32 %p18, %p_18, %two_18;
+	.loc 1 269 20
 	add.rn.f32 %total, %total, %p18;
+	.loc 1 267 20
 	sub.rn.f32 %p19, %p19, %m;
+	.loc 1 288 17
 	setp.gt.f32 %above_46, %p19, 0fC2AE0000;
+	.loc 1 290 17
 	@!%above_46 mov.f32 %p19, 0fC2AE0000;
+	.loc 1 293 16
 	mul.rn.f32 %k_19, %p19, 0f3FB8AA3B;
+	.loc 1 294 21
 	cvt.rni.f32.f32 %k_19, %k_19;
+	.loc 1 295 13
 	neg.f32 %nk_19, %k_19;
+	.loc 1 296 16
 	fma.rn.f32 %p19, %nk_19, 0f3F318000, %p19;
+	.loc 1 297 16
 	fma.rn.f32 %p19, %nk_19, 0fB95E8083, %p19;
+	.loc 1 298 13
 	mov.f32 %p_19, 0f3AB60B61;
+	.loc 1 300 20
 	fma.rn.f32 %p_19, %p_19, %p19, 0f3C088889;
 	fma.rn.f32 %p_19, %p_19, %p19, 0f3D2AAAAB;
 	fma.rn.f32 %p_19, %p_19, %p19, 0f3E2AAAAB;
 	fma.rn.f32 %p_19, %p_19, %p19, 0f3F000000;
 	fma.rn.f32 %p_19, %p_19, %p19, 0f3F800000;
 	fma.rn.f32 %p_19, %p_19, %p19, 0f3F800000;
+	.loc 1 303 21
 	cvt.rni.s32.f32 %bits_19, %k_19;
+	.loc 1 304 13
 	add.s32 %bits_19, %bits_19, 127;
+	.loc 1 305 13
 	shl.b32 %bits_19, %bits_19, 23;
+	.loc 1 306 13
 	mov.b32 %two_19, %bits_19;
+	.loc 1 307 16
 	mul.rn.f32 %p19, %p_19, %two_19;
+	.loc 1 269 20
 	add.rn.f32 %total, %total, %p19;
+	.loc 1 267 20
 	sub.rn.f32 %p20, %p20, %m;
+	.loc 1 288 17
 	setp.gt.f32 %above_47, %p20, 0fC2AE0000;
+	.loc 1 290 17
 	@!%above_47 mov.f32 %p20, 0fC2AE0000;
+	.loc 1 293 16
 	mul.rn.f32 %k_20, %p20, 0f3FB8AA3B;
+	.loc 1 294 21
 	cvt.rni.f32.f32 %k_20, %k_20;
+	.loc 1 295 13
 	neg.f32 %nk_20, %k_20;
+	.loc 1 296 16
 	fma.rn.f32 %p20, %nk_20, 0f3F318000, %p20;
+	.loc 1 297 16
 	fma.rn.f32 %p20, %nk_20, 0fB95E8083, %p20;
+	.loc 1 298 13
 	mov.f32 %p_20, 0f3AB60B61;
+	.loc 1 300 20
 	fma.rn.f32 %p_20, %p_20, %p20, 0f3C088889;
 	fma.rn.f32 %p_20, %p_20, %p20, 0f3D2AAAAB;
 	fma.rn.f32 %p_20, %p_20, %p20, 0f3E2AAAAB;
 	fma.rn.f32 %p_20, %p_20, %p20, 0f3F000000;
 	fma.rn.f32 %p_20, %p_20, %p20, 0f3F800000;
 	fma.rn.f32 %p_20, %p_20, %p20, 0f3F800000;
+	.loc 1 303 21
 	cvt.rni.s32.f32 %bits_20, %k_20;
+	.loc 1 304 13
 	add.s32 %bits_20, %bits_20, 127;
+	.loc 1 305 13
 	shl.b32 %bits_20, %bits_20, 23;
+	.loc 1 306 13
 	mov.b32 %two_20, %bits_20;
+	.loc 1 307 16
 	mul.rn.f32 %p20, %p_20, %two_20;
+	.loc 1 269 20
 	add.rn.f32 %total, %total, %p20;
+	.loc 1 267 20
 	sub.rn.f32 %p21, %p21, %m;
+	.loc 1 288 17
 	setp.gt.f32 %above_48, %p21, 0fC2AE0000;
+	.loc 1 290 17
 	@!%above_48 mov.f32 %p21, 0fC2AE0000;
+	.loc 1 293 16
 	mul.rn.f32 %k_21, %p21, 0f3FB8AA3B;
+	.loc 1 294 21
 	cvt.rni.f32.f32 %k_21, %k_21;
+	.loc 1 295 13
 	neg.f32 %nk_21, %k_21;
+	.loc 1 296 16
 	fma.rn.f32 %p21, %nk_21, 0f3F318000, %p21;
+	.loc 1 297 16
 	fma.rn.f32 %p21, %nk_21, 0fB95E8083, %p21;
+	.loc 1 298 13
 	mov.f32 %p_21, 0f3AB60B61;
+	.loc 1 300 20
 	fma.rn.f32 %p_21, %p_21, %p21, 0f3C088889;
 	fma.rn.f32 %p_21, %p_21, %p21, 0f3D2AAAAB;
 	fma.rn.f32 %p_21, %p_21, %p21, 0f3E2AAAAB;
 	fma.rn.f32 %p_21, %p_21, %p21, 0f3F000000;
 	fma.rn.f32 %p_21, %p_21, %p21, 0f3F800000;
 	fma.rn.f32 %p_21, %p_21, %p21, 0f3F800000;
+	.loc 1 303 21
 	cvt.rni.s32.f32 %bits_21, %k_21;
+	.loc 1 304 13
 	add.s32 %bits_21, %bits_21, 127;
+	.loc 1 305 13
 	shl.b32 %bits_21, %bits_21, 23;
+	.loc 1 306 13
 	mov.b32 %two_21, %bits_21;
+	.loc 1 307 16
 	mul.rn.f32 %p21, %p_21, %two_21;
+	.loc 1 269 20
 	add.rn.f32 %total, %total, %p21;
+	.loc 1 267 20
 	sub.rn.f32 %p22, %p22, %m;
+	.loc 1 288 17
 	setp.gt.f32 %above_49, %p22, 0fC2AE0000;
+	.loc 1 290 17
 	@!%above_49 mov.f32 %p22, 0fC2AE0000;
+	.loc 1 293 16
 	mul.rn.f32 %k_22, %p22, 0f3FB8AA3B;
+	.loc 1 294 21
 	cvt.rni.f32.f32 %k_22, %k_22;
+	.loc 1 295 13
 	neg.f32 %nk_22, %k_22;
+	.loc 1 296 16
 	fma.rn.f32 %p22, %nk_22, 0f3F318000, %p22;
+	.loc 1 297 16
 	fma.rn.f32 %p22, %nk_22, 0fB95E8083, %p22;
+	.loc 1 298 13
 	mov.f32 %p_22, 0f3AB60B61;
+	.loc 1 300 20
 	fma.rn.f32 %p_22, %p_22, %p22, 0f3C088889;
 	fma.rn.f32 %p_22, %p_22, %p22, 0f3D2AAAAB;
 	fma.rn.f32 %p_22, %p_22, %p22, 0f3E2AAAAB;
 	fma.rn.f32 %p_22, %p_22, %p22, 0f3F000000;
 	fma.rn.f32 %p_22, %p_22, %p22, 0f3F800000;
 	fma.rn.f32 %p_22, %p_22, %p22, 0f3F800000;
+	.loc 1 303 21
 	cvt.rni.s32.f32 %bits_22, %k_22;
+	.loc 1 304 13
 	add.s32 %bits_22, %bits_22, 127;
+	.loc 1 305 13
 	shl.b32 %bits_22, %bits_22, 23;
+	.loc 1 306 13
 	mov.b32 %two_22, %bits_22;
+	.loc 1 307 16
 	mul.rn.f32 %p22, %p_22, %two_22;
+	.loc 1 269 20
 	add.rn.f32 %total, %total, %p22;
+	.loc 1 267 20
 	sub.rn.f32 %p23, %p23, %m;
+	.loc 1 288 17
 	setp.gt.f32 %above_50, %p23, 0fC2AE0000;
+	.loc 1 290 17
 	@!%above_50 mov.f32 %p23, 0fC2AE0000;
+	.loc 1 293 16
 	mul.rn.f32 %k_23, %p23, 0f3FB8AA3B;
+	.loc 1 294 21
 	cvt.rni.f32.f32 %k_23, %k_23;
+	.loc 1 295 13
 	neg.f32 %nk_23, %k_23;
+	.loc 1 296 16
 	fma.rn.f32 %p23, %nk_23, 0f3F318000, %p23;
+	.loc 1 297 16
 	fma.rn.f32 %p23, %nk_23, 0fB95E8083, %p23;
+	.loc 1 298 13
 	mov.f32 %p_23, 0f3AB60B61;
+	.loc 1 300 20
 	fma.rn.f32 %p_23, %p_23, %p23, 0f3C088889;
 	fma.rn.f32 %p_23, %p_23, %p23, 0f3D2AAAAB;
 	fma.rn.f32 %p_23, %p_23, %p23, 0f3E2AAAAB;
 	fma.rn.f32 %p_23, %p_23, %p23, 0f3F000000;
 	fma.rn.f32 %p_23, %p_23, %p23, 0f3F800000;
 	fma.rn.f32 %p_23, %p_23, %p23, 0f3F800000;
+	.loc 1 303 21
 	cvt.rni.s32.f32 %bits_23, %k_23;
+	.loc 1 304 13
 	add.s32 %bits_23, %bits_23, 127;
+	.loc 1 305 13
 	shl.b32 %bits_23, %bits_23, 23;
+	.loc 1 306 13
 	mov.b32 %two_23, %bits_23;
+	.loc 1 307 16
 	mul.rn.f32 %p23, %p_23, %two_23;
+	.loc 1 269 20
 	add.rn.f32 %total, %total, %p23;
+	.loc 1 267 20
 	sub.rn.f32 %p24, %p24, %m;
+	.loc 1 288 17
 	setp.gt.f32 %above_51, %p24, 0fC2AE0000;
+	.loc 1 290 17
 	@!%above_51 mov.f32 %p24, 0fC2AE0000;
+	.loc 1 293 16
 	mul.rn.f32 %k_24, %p24, 0f3FB8AA3B;
+	.loc 1 294 21
 	cvt.rni.f32.f32 %k_24, %k_24;
+	.loc 1 295 13
 	neg.f32 %nk_24, %k_24;
+	.loc 1 296 16
 	fma.rn.f32 %p24, %nk_24, 0f3F318000, %p24;
+	.loc 1 297 16
 	fma.rn.f32 %p24, %nk_24, 0fB95E8083, %p24;
+	.loc 1 298 13
 	mov.f32 %p_24, 0f3AB60B61;
+	.loc 1 300 20
 	fma.rn.f32 %p_24, %p_24, %p24, 0f3C088889;
 	fma.rn.f32 %p_24, %p_24, %p24, 0f3D2AAAAB;
 	fma.rn.f32 %p_24, %p_24, %p24, 0f3E2AAAAB;
 	fma.rn.f32 %p_24, %p_24, %p24, 0f3F000000;
 	fma.rn.f32 %p_24, %p_24, %p24, 0f3F800000;
 	fma.rn.f32 %p_24, %p_24, %p24, 0f3F800000;
+	.loc 1 303 21
 	cvt.rni.s32.f32 %bits_24, %k_24;
+	.loc 1 304 13
 	add.s32 %bits_24, %bits_24, 127;
+	.loc 1 305 13
 	shl.b32 %bits_24, %bits_24, 23;
+	.loc 1 306 13
 	mov.b32 %two_24, %bits_24;
+	.loc 1 307 16
 	mul.rn.f32 %p24, %p_24, %two_24;
+	.loc 1 269 20
 	add.rn.f32 %total, %total, %p24;
+	.loc 1 267 20
 	sub.rn.f32 %p25, %p25, %m;
+	.loc 1 288 17
 	setp.gt.f32 %above_52, %p25, 0fC2AE0000;
+	.loc 1 290 17
 	@!%above_52 mov.f32 %p25, 0fC2AE0000;
+	.loc 1 293 16
 	mul.rn.f32 %k_25, %p25, 0f3FB8AA3B;
+	.loc 1 294 21
 	cvt.rni.f32.f32 %k_25, %k_25;
+	.loc 1 295 13
 	neg.f32 %nk_25, %k_25;
+	.loc 1 296 16
 	fma.rn.f32 %p25, %nk_25, 0f3F318000, %p25;
+	.loc 1 297 16
 	fma.rn.f32 %p25, %nk_25, 0fB95E8083, %p25;
+	.loc 1 298 13
 	mov.f32 %p_25, 0f3AB60B61;
+	.loc 1 300 20
 	fma.rn.f32 %p_25, %p_25, %p25, 0f3C088889;
 	fma.rn.f32 %p_25, %p_25, %p25, 0f3D2AAAAB;
 	fma.rn.f32 %p_25, %p_25, %p25, 0f3E2AAAAB;
 	fma.rn.f32 %p_25, %p_25, %p25, 0f3F000000;
 	fma.rn.f32 %p_25, %p_25, %p25, 0f3F800000;
 	fma.rn.f32 %p_25, %p_25, %p25, 0f3F800000;
+	.loc 1 303 21
 	cvt.rni.s32.f32 %bits_25, %k_25;
+	.loc 1 304 13
 	add.s32 %bits_25, %bits_25, 127;
+	.loc 1 305 13
 	shl.b32 %bits_25, %bits_25, 23;
+	.loc 1 306 13
 	mov.b32 %two_25, %bits_25;
+	.loc 1 307 16
 	mul.rn.f32 %p25, %p_25, %two_25;
+	.loc 1 269 20
 	add.rn.f32 %total, %total, %p25;
+	.loc 1 267 20
 	sub.rn.f32 %p26, %p26, %m;
+	.loc 1 288 17
 	setp.gt.f32 %above_53, %p26, 0fC2AE0000;
+	.loc 1 290 17
 	@!%above_53 mov.f32 %p26, 0fC2AE0000;
+	.loc 1 293 16
 	mul.rn.f32 %k_26, %p26, 0f3FB8AA3B;
+	.loc 1 294 21
 	cvt.rni.f32.f32 %k_26, %k_26;
+	.loc 1 295 13
 	neg.f32 %nk_26, %k_26;
+	.loc 1 296 16
 	fma.rn.f32 %p26, %nk_26, 0f3F318000, %p26;
+	.loc 1 297 16
 	fma.rn.f32 %p26, %nk_26, 0fB95E8083, %p26;
+	.loc 1 298 13
 	mov.f32 %p_26, 0f3AB60B61;
+	.loc 1 300 20
 	fma.rn.f32 %p_26, %p_26, %p26, 0f3C088889;
 	fma.rn.f32 %p_26, %p_26, %p26, 0f3D2AAAAB;
 	fma.rn.f32 %p_26, %p_26, %p26, 0f3E2AAAAB;
 	fma.rn.f32 %p_26, %p_26, %p26, 0f3F000000;
 	fma.rn.f32 %p_26, %p_26, %p26, 0f3F800000;
 	fma.rn.f32 %p_26, %p_26, %p26, 0f3F800000;
+	.loc 1 303 21
 	cvt.rni.s32.f32 %bits_26, %k_26;
+	.loc 1 304 13
 	add.s32 %bits_26, %bits_26, 127;
+	.loc 1 305 13
 	shl.b32 %bits_26, %bits_26, 23;
+	.loc 1 306 13
 	mov.b32 %two_26, %bits_26;
+	.loc 1 307 16
 	mul.rn.f32 %p26, %p_26, %two_26;
+	.loc 1 269 20
 	add.rn.f32 %total, %total, %p26;
 	// each divided by it, past V zero
+	.loc 1 273 16
 	div.rn.f32 %inv, 0f3F800000, %total;
+	.loc 1 275 20
 	mul.rn.f32 %p0, %p0, %inv;
+	.loc 1 276 23
 	st.global.f32 [%ps], %p0;
+	.loc 1 275 20
 	mul.rn.f32 %p1, %p1, %inv;
+	.loc 1 276 23
 	st.global.f32 [%ps+4], %p1;
+	.loc 1 275 20
 	mul.rn.f32 %p2, %p2, %inv;
+	.loc 1 276 23
 	st.global.f32 [%ps+8], %p2;
+	.loc 1 275 20
 	mul.rn.f32 %p3, %p3, %inv;
+	.loc 1 276 23
 	st.global.f32 [%ps+12], %p3;
+	.loc 1 275 20
 	mul.rn.f32 %p4, %p4, %inv;
+	.loc 1 276 23
 	st.global.f32 [%ps+16], %p4;
+	.loc 1 275 20
 	mul.rn.f32 %p5, %p5, %inv;
+	.loc 1 276 23
 	st.global.f32 [%ps+20], %p5;
+	.loc 1 275 20
 	mul.rn.f32 %p6, %p6, %inv;
+	.loc 1 276 23
 	st.global.f32 [%ps+24], %p6;
+	.loc 1 275 20
 	mul.rn.f32 %p7, %p7, %inv;
+	.loc 1 276 23
 	st.global.f32 [%ps+28], %p7;
+	.loc 1 275 20
 	mul.rn.f32 %p8, %p8, %inv;
+	.loc 1 276 23
 	st.global.f32 [%ps+32], %p8;
+	.loc 1 275 20
 	mul.rn.f32 %p9, %p9, %inv;
+	.loc 1 276 23
 	st.global.f32 [%ps+36], %p9;
+	.loc 1 275 20
 	mul.rn.f32 %p10, %p10, %inv;
+	.loc 1 276 23
 	st.global.f32 [%ps+40], %p10;
+	.loc 1 275 20
 	mul.rn.f32 %p11, %p11, %inv;
+	.loc 1 276 23
 	st.global.f32 [%ps+44], %p11;
+	.loc 1 275 20
 	mul.rn.f32 %p12, %p12, %inv;
+	.loc 1 276 23
 	st.global.f32 [%ps+48], %p12;
+	.loc 1 275 20
 	mul.rn.f32 %p13, %p13, %inv;
+	.loc 1 276 23
 	st.global.f32 [%ps+52], %p13;
+	.loc 1 275 20
 	mul.rn.f32 %p14, %p14, %inv;
+	.loc 1 276 23
 	st.global.f32 [%ps+56], %p14;
+	.loc 1 275 20
 	mul.rn.f32 %p15, %p15, %inv;
+	.loc 1 276 23
 	st.global.f32 [%ps+60], %p15;
+	.loc 1 275 20
 	mul.rn.f32 %p16, %p16, %inv;
+	.loc 1 276 23
 	st.global.f32 [%ps+64], %p16;
+	.loc 1 275 20
 	mul.rn.f32 %p17, %p17, %inv;
+	.loc 1 276 23
 	st.global.f32 [%ps+68], %p17;
+	.loc 1 275 20
 	mul.rn.f32 %p18, %p18, %inv;
+	.loc 1 276 23
 	st.global.f32 [%ps+72], %p18;
+	.loc 1 275 20
 	mul.rn.f32 %p19, %p19, %inv;
+	.loc 1 276 23
 	st.global.f32 [%ps+76], %p19;
+	.loc 1 275 20
 	mul.rn.f32 %p20, %p20, %inv;
+	.loc 1 276 23
 	st.global.f32 [%ps+80], %p20;
+	.loc 1 275 20
 	mul.rn.f32 %p21, %p21, %inv;
+	.loc 1 276 23
 	st.global.f32 [%ps+84], %p21;
+	.loc 1 275 20
 	mul.rn.f32 %p22, %p22, %inv;
+	.loc 1 276 23
 	st.global.f32 [%ps+88], %p22;
+	.loc 1 275 20
 	mul.rn.f32 %p23, %p23, %inv;
+	.loc 1 276 23
 	st.global.f32 [%ps+92], %p23;
+	.loc 1 275 20
 	mul.rn.f32 %p24, %p24, %inv;
+	.loc 1 276 23
 	st.global.f32 [%ps+96], %p24;
+	.loc 1 275 20
 	mul.rn.f32 %p25, %p25, %inv;
+	.loc 1 276 23
 	st.global.f32 [%ps+100], %p25;
+	.loc 1 275 20
 	mul.rn.f32 %p26, %p26, %inv;
+	.loc 1 276 23
 	st.global.f32 [%ps+104], %p26;
+	.loc 1 278 13
 	mov.f32 %z, 0f00000000;
+	.loc 1 280 23
 	st.global.f32 [%ps+108], %z;
 	st.global.f32 [%ps+112], %z;
 	st.global.f32 [%ps+116], %z;
 	st.global.f32 [%ps+120], %z;
 	st.global.f32 [%ps+124], %z;
+	.loc 1 243 32
 	ret;
 }
 
@@ -2046,6 +3280,7 @@ $L2:
 	.reg .f32 %inv_n, %p, %y;
 	.reg .u64 %d, %probs, %targets, %at, %at_1, %at_2;
 
+	.loc 1 312 32
 	ld.param.u64 %d, [_ZN7kernite8microgpt3gpu7kernels4xentE_param_0];
 	cvta.to.global.u64 %d, %d;
 	ld.param.u64 %probs, [_ZN7kernite8microgpt3gpu7kernels4xentE_param_1];
@@ -2053,19 +3288,33 @@ $L2:
 	ld.param.u64 %targets, [_ZN7kernite8microgpt3gpu7kernels4xentE_param_2];
 	cvta.to.global.u64 %targets, %targets;
 	ld.param.f32 %inv_n, [_ZN7kernite8microgpt3gpu7kernels4xentE_param_3];
+	.loc 1 314 13
 	mov.u32 %t, %ctaid.x;
+	.loc 1 315 13
 	mov.u32 %j, %tid.x;
+	.loc 1 317 18
 	mad.wide.u32 %at, %t, 4, %targets;
+	.loc 1 318 19
 	ld.global.u32 %target, [%at];
+	.loc 1 320 17
 	setp.eq.u32 %hit, %j, %target;
+	.loc 1 322 14
 	selp.f32 %y, 0f3F800000, 0f00000000, %hit;
+	.loc 1 323 16
 	mad.lo.u32 %i, %t, 32, %j;
+	.loc 1 703 18
 	mad.wide.u32 %at_1, %i, 4, %probs;
+	.loc 1 704 19
 	ld.global.f32 %p, [%at_1];
+	.loc 1 325 16
 	sub.rn.f32 %p, %p, %y;
+	.loc 1 326 16
 	mul.rn.f32 %p, %p, %inv_n;
+	.loc 1 710 18
 	mad.wide.u32 %at_2, %i, 4, %d;
+	.loc 1 711 19
 	st.global.f32 [%at_2], %p;
+	.loc 1 312 32
 	ret;
 }
 
@@ -2193,165 +3442,320 @@ $L2:
 	.reg .f32 %wi_47;
 	.reg .u64 %dx, %dy, %w, %at_1, %dys, %ws, %at_2;
 
+	.loc 1 331 32
 	ld.param.u64 %dx, [_ZN7kernite8microgpt3gpu7kernels9qkv_bwd_xE_param_0];
 	cvta.to.global.u64 %dx, %dx;
 	ld.param.u64 %dy, [_ZN7kernite8microgpt3gpu7kernels9qkv_bwd_xE_param_1];
 	cvta.to.global.u64 %dy, %dy;
 	ld.param.u64 %w, [_ZN7kernite8microgpt3gpu7kernels9qkv_bwd_xE_param_2];
 	cvta.to.global.u64 %w, %w;
+	.loc 1 359 13
 	mov.u32 %t, %ctaid.x;
+	.loc 1 360 13
 	mov.u32 %i, %tid.x;
+	.loc 1 361 16
 	mad.lo.u32 %at, %t, 16, %i;
+	.loc 1 703 18
 	mad.wide.u32 %at_1, %at, 4, %dx;
+	.loc 1 704 19
 	ld.global.f32 %acc, [%at_1];
+	.loc 1 365 18
 	mad.wide.u32 %dys, %t, 192, %dy;
+	.loc 1 366 18
 	mad.wide.u32 %ws, %i, 192, %w;
+	.loc 1 369 23
 	ld.global.f32 %g, [%dys];
+	.loc 1 370 23
 	ld.global.f32 %wi, [%ws];
+	.loc 1 371 20
 	fma.rn.f32 %acc, %g, %wi, %acc;
+	.loc 1 369 23
 	ld.global.f32 %g_1, [%dys+4];
+	.loc 1 370 23
 	ld.global.f32 %wi_1, [%ws+4];
+	.loc 1 371 20
 	fma.rn.f32 %acc, %g_1, %wi_1, %acc;
+	.loc 1 369 23
 	ld.global.f32 %g_2, [%dys+8];
+	.loc 1 370 23
 	ld.global.f32 %wi_2, [%ws+8];
+	.loc 1 371 20
 	fma.rn.f32 %acc, %g_2, %wi_2, %acc;
+	.loc 1 369 23
 	ld.global.f32 %g_3, [%dys+12];
+	.loc 1 370 23
 	ld.global.f32 %wi_3, [%ws+12];
+	.loc 1 371 20
 	fma.rn.f32 %acc, %g_3, %wi_3, %acc;
+	.loc 1 369 23
 	ld.global.f32 %g_4, [%dys+16];
+	.loc 1 370 23
 	ld.global.f32 %wi_4, [%ws+16];
+	.loc 1 371 20
 	fma.rn.f32 %acc, %g_4, %wi_4, %acc;
+	.loc 1 369 23
 	ld.global.f32 %g_5, [%dys+20];
+	.loc 1 370 23
 	ld.global.f32 %wi_5, [%ws+20];
+	.loc 1 371 20
 	fma.rn.f32 %acc, %g_5, %wi_5, %acc;
+	.loc 1 369 23
 	ld.global.f32 %g_6, [%dys+24];
+	.loc 1 370 23
 	ld.global.f32 %wi_6, [%ws+24];
+	.loc 1 371 20
 	fma.rn.f32 %acc, %g_6, %wi_6, %acc;
+	.loc 1 369 23
 	ld.global.f32 %g_7, [%dys+28];
+	.loc 1 370 23
 	ld.global.f32 %wi_7, [%ws+28];
+	.loc 1 371 20
 	fma.rn.f32 %acc, %g_7, %wi_7, %acc;
+	.loc 1 369 23
 	ld.global.f32 %g_8, [%dys+32];
+	.loc 1 370 23
 	ld.global.f32 %wi_8, [%ws+32];
+	.loc 1 371 20
 	fma.rn.f32 %acc, %g_8, %wi_8, %acc;
+	.loc 1 369 23
 	ld.global.f32 %g_9, [%dys+36];
+	.loc 1 370 23
 	ld.global.f32 %wi_9, [%ws+36];
+	.loc 1 371 20
 	fma.rn.f32 %acc, %g_9, %wi_9, %acc;
+	.loc 1 369 23
 	ld.global.f32 %g_10, [%dys+40];
+	.loc 1 370 23
 	ld.global.f32 %wi_10, [%ws+40];
+	.loc 1 371 20
 	fma.rn.f32 %acc, %g_10, %wi_10, %acc;
+	.loc 1 369 23
 	ld.global.f32 %g_11, [%dys+44];
+	.loc 1 370 23
 	ld.global.f32 %wi_11, [%ws+44];
+	.loc 1 371 20
 	fma.rn.f32 %acc, %g_11, %wi_11, %acc;
+	.loc 1 369 23
 	ld.global.f32 %g_12, [%dys+48];
+	.loc 1 370 23
 	ld.global.f32 %wi_12, [%ws+48];
+	.loc 1 371 20
 	fma.rn.f32 %acc, %g_12, %wi_12, %acc;
+	.loc 1 369 23
 	ld.global.f32 %g_13, [%dys+52];
+	.loc 1 370 23
 	ld.global.f32 %wi_13, [%ws+52];
+	.loc 1 371 20
 	fma.rn.f32 %acc, %g_13, %wi_13, %acc;
+	.loc 1 369 23
 	ld.global.f32 %g_14, [%dys+56];
+	.loc 1 370 23
 	ld.global.f32 %wi_14, [%ws+56];
+	.loc 1 371 20
 	fma.rn.f32 %acc, %g_14, %wi_14, %acc;
+	.loc 1 369 23
 	ld.global.f32 %g_15, [%dys+60];
+	.loc 1 370 23
 	ld.global.f32 %wi_15, [%ws+60];
+	.loc 1 371 20
 	fma.rn.f32 %acc, %g_15, %wi_15, %acc;
+	.loc 1 369 23
 	ld.global.f32 %g_16, [%dys+64];
+	.loc 1 370 23
 	ld.global.f32 %wi_16, [%ws+64];
+	.loc 1 371 20
 	fma.rn.f32 %acc, %g_16, %wi_16, %acc;
+	.loc 1 369 23
 	ld.global.f32 %g_17, [%dys+68];
+	.loc 1 370 23
 	ld.global.f32 %wi_17, [%ws+68];
+	.loc 1 371 20
 	fma.rn.f32 %acc, %g_17, %wi_17, %acc;
+	.loc 1 369 23
 	ld.global.f32 %g_18, [%dys+72];
+	.loc 1 370 23
 	ld.global.f32 %wi_18, [%ws+72];
+	.loc 1 371 20
 	fma.rn.f32 %acc, %g_18, %wi_18, %acc;
+	.loc 1 369 23
 	ld.global.f32 %g_19, [%dys+76];
+	.loc 1 370 23
 	ld.global.f32 %wi_19, [%ws+76];
+	.loc 1 371 20
 	fma.rn.f32 %acc, %g_19, %wi_19, %acc;
+	.loc 1 369 23
 	ld.global.f32 %g_20, [%dys+80];
+	.loc 1 370 23
 	ld.global.f32 %wi_20, [%ws+80];
+	.loc 1 371 20
 	fma.rn.f32 %acc, %g_20, %wi_20, %acc;
+	.loc 1 369 23
 	ld.global.f32 %g_21, [%dys+84];
+	.loc 1 370 23
 	ld.global.f32 %wi_21, [%ws+84];
+	.loc 1 371 20
 	fma.rn.f32 %acc, %g_21, %wi_21, %acc;
+	.loc 1 369 23
 	ld.global.f32 %g_22, [%dys+88];
+	.loc 1 370 23
 	ld.global.f32 %wi_22, [%ws+88];
+	.loc 1 371 20
 	fma.rn.f32 %acc, %g_22, %wi_22, %acc;
+	.loc 1 369 23
 	ld.global.f32 %g_23, [%dys+92];
+	.loc 1 370 23
 	ld.global.f32 %wi_23, [%ws+92];
+	.loc 1 371 20
 	fma.rn.f32 %acc, %g_23, %wi_23, %acc;
+	.loc 1 369 23
 	ld.global.f32 %g_24, [%dys+96];
+	.loc 1 370 23
 	ld.global.f32 %wi_24, [%ws+96];
+	.loc 1 371 20
 	fma.rn.f32 %acc, %g_24, %wi_24, %acc;
+	.loc 1 369 23
 	ld.global.f32 %g_25, [%dys+100];
+	.loc 1 370 23
 	ld.global.f32 %wi_25, [%ws+100];
+	.loc 1 371 20
 	fma.rn.f32 %acc, %g_25, %wi_25, %acc;
+	.loc 1 369 23
 	ld.global.f32 %g_26, [%dys+104];
+	.loc 1 370 23
 	ld.global.f32 %wi_26, [%ws+104];
+	.loc 1 371 20
 	fma.rn.f32 %acc, %g_26, %wi_26, %acc;
+	.loc 1 369 23
 	ld.global.f32 %g_27, [%dys+108];
+	.loc 1 370 23
 	ld.global.f32 %wi_27, [%ws+108];
+	.loc 1 371 20
 	fma.rn.f32 %acc, %g_27, %wi_27, %acc;
+	.loc 1 369 23
 	ld.global.f32 %g_28, [%dys+112];
+	.loc 1 370 23
 	ld.global.f32 %wi_28, [%ws+112];
+	.loc 1 371 20
 	fma.rn.f32 %acc, %g_28, %wi_28, %acc;
+	.loc 1 369 23
 	ld.global.f32 %g_29, [%dys+116];
+	.loc 1 370 23
 	ld.global.f32 %wi_29, [%ws+116];
+	.loc 1 371 20
 	fma.rn.f32 %acc, %g_29, %wi_29, %acc;
+	.loc 1 369 23
 	ld.global.f32 %g_30, [%dys+120];
+	.loc 1 370 23
 	ld.global.f32 %wi_30, [%ws+120];
+	.loc 1 371 20
 	fma.rn.f32 %acc, %g_30, %wi_30, %acc;
+	.loc 1 369 23
 	ld.global.f32 %g_31, [%dys+124];
+	.loc 1 370 23
 	ld.global.f32 %wi_31, [%ws+124];
+	.loc 1 371 20
 	fma.rn.f32 %acc, %g_31, %wi_31, %acc;
+	.loc 1 369 23
 	ld.global.f32 %g_32, [%dys+128];
+	.loc 1 370 23
 	ld.global.f32 %wi_32, [%ws+128];
+	.loc 1 371 20
 	fma.rn.f32 %acc, %g_32, %wi_32, %acc;
+	.loc 1 369 23
 	ld.global.f32 %g_33, [%dys+132];
+	.loc 1 370 23
 	ld.global.f32 %wi_33, [%ws+132];
+	.loc 1 371 20
 	fma.rn.f32 %acc, %g_33, %wi_33, %acc;
+	.loc 1 369 23
 	ld.global.f32 %g_34, [%dys+136];
+	.loc 1 370 23
 	ld.global.f32 %wi_34, [%ws+136];
+	.loc 1 371 20
 	fma.rn.f32 %acc, %g_34, %wi_34, %acc;
+	.loc 1 369 23
 	ld.global.f32 %g_35, [%dys+140];
+	.loc 1 370 23
 	ld.global.f32 %wi_35, [%ws+140];
+	.loc 1 371 20
 	fma.rn.f32 %acc, %g_35, %wi_35, %acc;
+	.loc 1 369 23
 	ld.global.f32 %g_36, [%dys+144];
+	.loc 1 370 23
 	ld.global.f32 %wi_36, [%ws+144];
+	.loc 1 371 20
 	fma.rn.f32 %acc, %g_36, %wi_36, %acc;
+	.loc 1 369 23
 	ld.global.f32 %g_37, [%dys+148];
+	.loc 1 370 23
 	ld.global.f32 %wi_37, [%ws+148];
+	.loc 1 371 20
 	fma.rn.f32 %acc, %g_37, %wi_37, %acc;
+	.loc 1 369 23
 	ld.global.f32 %g_38, [%dys+152];
+	.loc 1 370 23
 	ld.global.f32 %wi_38, [%ws+152];
+	.loc 1 371 20
 	fma.rn.f32 %acc, %g_38, %wi_38, %acc;
+	.loc 1 369 23
 	ld.global.f32 %g_39, [%dys+156];
+	.loc 1 370 23
 	ld.global.f32 %wi_39, [%ws+156];
+	.loc 1 371 20
 	fma.rn.f32 %acc, %g_39, %wi_39, %acc;
+	.loc 1 369 23
 	ld.global.f32 %g_40, [%dys+160];
+	.loc 1 370 23
 	ld.global.f32 %wi_40, [%ws+160];
+	.loc 1 371 20
 	fma.rn.f32 %acc, %g_40, %wi_40, %acc;
+	.loc 1 369 23
 	ld.global.f32 %g_41, [%dys+164];
+	.loc 1 370 23
 	ld.global.f32 %wi_41, [%ws+164];
+	.loc 1 371 20
 	fma.rn.f32 %acc, %g_41, %wi_41, %acc;
+	.loc 1 369 23
 	ld.global.f32 %g_42, [%dys+168];
+	.loc 1 370 23
 	ld.global.f32 %wi_42, [%ws+168];
+	.loc 1 371 20
 	fma.rn.f32 %acc, %g_42, %wi_42, %acc;
+	.loc 1 369 23
 	ld.global.f32 %g_43, [%dys+172];
+	.loc 1 370 23
 	ld.global.f32 %wi_43, [%ws+172];
+	.loc 1 371 20
 	fma.rn.f32 %acc, %g_43, %wi_43, %acc;
+	.loc 1 369 23
 	ld.global.f32 %g_44, [%dys+176];
+	.loc 1 370 23
 	ld.global.f32 %wi_44, [%ws+176];
+	.loc 1 371 20
 	fma.rn.f32 %acc, %g_44, %wi_44, %acc;
+	.loc 1 369 23
 	ld.global.f32 %g_45, [%dys+180];
+	.loc 1 370 23
 	ld.global.f32 %wi_45, [%ws+180];
+	.loc 1 371 20
 	fma.rn.f32 %acc, %g_45, %wi_45, %acc;
+	.loc 1 369 23
 	ld.global.f32 %g_46, [%dys+184];
+	.loc 1 370 23
 	ld.global.f32 %wi_46, [%ws+184];
+	.loc 1 371 20
 	fma.rn.f32 %acc, %g_46, %wi_46, %acc;
+	.loc 1 369 23
 	ld.global.f32 %g_47, [%dys+188];
+	.loc 1 370 23
 	ld.global.f32 %wi_47, [%ws+188];
+	.loc 1 371 20
 	fma.rn.f32 %acc, %g_47, %wi_47, %acc;
+	.loc 1 710 18
 	mad.wide.u32 %at_2, %at, 4, %dx;
+	.loc 1 711 19
 	st.global.f32 [%at_2], %acc;
+	.loc 1 331 32
 	ret;
 }
 
@@ -2407,69 +3811,128 @@ $L2:
 	.reg .f32 %wi_15;
 	.reg .u64 %dx, %dy, %w, %at_1, %dys, %ws, %at_2;
 
+	.loc 1 336 32
 	ld.param.u64 %dx, [_ZN7kernite8microgpt3gpu7kernels8wo_bwd_xE_param_0];
 	cvta.to.global.u64 %dx, %dx;
 	ld.param.u64 %dy, [_ZN7kernite8microgpt3gpu7kernels8wo_bwd_xE_param_1];
 	cvta.to.global.u64 %dy, %dy;
 	ld.param.u64 %w, [_ZN7kernite8microgpt3gpu7kernels8wo_bwd_xE_param_2];
 	cvta.to.global.u64 %w, %w;
+	.loc 1 359 13
 	mov.u32 %t, %ctaid.x;
+	.loc 1 360 13
 	mov.u32 %i, %tid.x;
+	.loc 1 361 16
 	mad.lo.u32 %at, %t, 16, %i;
+	.loc 1 703 18
 	mad.wide.u32 %at_1, %at, 4, %dx;
+	.loc 1 704 19
 	ld.global.f32 %acc, [%at_1];
+	.loc 1 365 18
 	mad.wide.u32 %dys, %t, 64, %dy;
+	.loc 1 366 18
 	mad.wide.u32 %ws, %i, 64, %w;
+	.loc 1 369 23
 	ld.global.f32 %g, [%dys];
+	.loc 1 370 23
 	ld.global.f32 %wi, [%ws];
+	.loc 1 371 20
 	fma.rn.f32 %acc, %g, %wi, %acc;
+	.loc 1 369 23
 	ld.global.f32 %g_1, [%dys+4];
+	.loc 1 370 23
 	ld.global.f32 %wi_1, [%ws+4];
+	.loc 1 371 20
 	fma.rn.f32 %acc, %g_1, %wi_1, %acc;
+	.loc 1 369 23
 	ld.global.f32 %g_2, [%dys+8];
+	.loc 1 370 23
 	ld.global.f32 %wi_2, [%ws+8];
+	.loc 1 371 20
 	fma.rn.f32 %acc, %g_2, %wi_2, %acc;
+	.loc 1 369 23
 	ld.global.f32 %g_3, [%dys+12];
+	.loc 1 370 23
 	ld.global.f32 %wi_3, [%ws+12];
+	.loc 1 371 20
 	fma.rn.f32 %acc, %g_3, %wi_3, %acc;
+	.loc 1 369 23
 	ld.global.f32 %g_4, [%dys+16];
+	.loc 1 370 23
 	ld.global.f32 %wi_4, [%ws+16];
+	.loc 1 371 20
 	fma.rn.f32 %acc, %g_4, %wi_4, %acc;
+	.loc 1 369 23
 	ld.global.f32 %g_5, [%dys+20];
+	.loc 1 370 23
 	ld.global.f32 %wi_5, [%ws+20];
+	.loc 1 371 20
 	fma.rn.f32 %acc, %g_5, %wi_5, %acc;
+	.loc 1 369 23
 	ld.global.f32 %g_6, [%dys+24];
+	.loc 1 370 23
 	ld.global.f32 %wi_6, [%ws+24];
+	.loc 1 371 20
 	fma.rn.f32 %acc, %g_6, %wi_6, %acc;
+	.loc 1 369 23
 	ld.global.f32 %g_7, [%dys+28];
+	.loc 1 370 23
 	ld.global.f32 %wi_7, [%ws+28];
+	.loc 1 371 20
 	fma.rn.f32 %acc, %g_7, %wi_7, %acc;
+	.loc 1 369 23
 	ld.global.f32 %g_8, [%dys+32];
+	.loc 1 370 23
 	ld.global.f32 %wi_8, [%ws+32];
+	.loc 1 371 20
 	fma.rn.f32 %acc, %g_8, %wi_8, %acc;
+	.loc 1 369 23
 	ld.global.f32 %g_9, [%dys+36];
+	.loc 1 370 23
 	ld.global.f32 %wi_9, [%ws+36];
+	.loc 1 371 20
 	fma.rn.f32 %acc, %g_9, %wi_9, %acc;
+	.loc 1 369 23
 	ld.global.f32 %g_10, [%dys+40];
+	.loc 1 370 23
 	ld.global.f32 %wi_10, [%ws+40];
+	.loc 1 371 20
 	fma.rn.f32 %acc, %g_10, %wi_10, %acc;
+	.loc 1 369 23
 	ld.global.f32 %g_11, [%dys+44];
+	.loc 1 370 23
 	ld.global.f32 %wi_11, [%ws+44];
+	.loc 1 371 20
 	fma.rn.f32 %acc, %g_11, %wi_11, %acc;
+	.loc 1 369 23
 	ld.global.f32 %g_12, [%dys+48];
+	.loc 1 370 23
 	ld.global.f32 %wi_12, [%ws+48];
+	.loc 1 371 20
 	fma.rn.f32 %acc, %g_12, %wi_12, %acc;
+	.loc 1 369 23
 	ld.global.f32 %g_13, [%dys+52];
+	.loc 1 370 23
 	ld.global.f32 %wi_13, [%ws+52];
+	.loc 1 371 20
 	fma.rn.f32 %acc, %g_13, %wi_13, %acc;
+	.loc 1 369 23
 	ld.global.f32 %g_14, [%dys+56];
+	.loc 1 370 23
 	ld.global.f32 %wi_14, [%ws+56];
+	.loc 1 371 20
 	fma.rn.f32 %acc, %g_14, %wi_14, %acc;
+	.loc 1 369 23
 	ld.global.f32 %g_15, [%dys+60];
+	.loc 1 370 23
 	ld.global.f32 %wi_15, [%ws+60];
+	.loc 1 371 20
 	fma.rn.f32 %acc, %g_15, %wi_15, %acc;
+	.loc 1 710 18
 	mad.wide.u32 %at_2, %at, 4, %dx;
+	.loc 1 711 19
 	st.global.f32 [%at_2], %acc;
+	.loc 1 336 32
 	ret;
 }
 
@@ -2633,213 +4096,416 @@ $L2:
 	.reg .f32 %wi_63;
 	.reg .u64 %dx, %dy, %w, %at_1, %dys, %ws, %at_2;
 
+	.loc 1 341 32
 	ld.param.u64 %dx, [_ZN7kernite8microgpt3gpu7kernels9fc1_bwd_xE_param_0];
 	cvta.to.global.u64 %dx, %dx;
 	ld.param.u64 %dy, [_ZN7kernite8microgpt3gpu7kernels9fc1_bwd_xE_param_1];
 	cvta.to.global.u64 %dy, %dy;
 	ld.param.u64 %w, [_ZN7kernite8microgpt3gpu7kernels9fc1_bwd_xE_param_2];
 	cvta.to.global.u64 %w, %w;
+	.loc 1 359 13
 	mov.u32 %t, %ctaid.x;
+	.loc 1 360 13
 	mov.u32 %i, %tid.x;
+	.loc 1 361 16
 	mad.lo.u32 %at, %t, 16, %i;
+	.loc 1 703 18
 	mad.wide.u32 %at_1, %at, 4, %dx;
+	.loc 1 704 19
 	ld.global.f32 %acc, [%at_1];
+	.loc 1 365 18
 	mad.wide.u32 %dys, %t, 256, %dy;
+	.loc 1 366 18
 	mad.wide.u32 %ws, %i, 256, %w;
+	.loc 1 369 23
 	ld.global.f32 %g, [%dys];
+	.loc 1 370 23
 	ld.global.f32 %wi, [%ws];
+	.loc 1 371 20
 	fma.rn.f32 %acc, %g, %wi, %acc;
+	.loc 1 369 23
 	ld.global.f32 %g_1, [%dys+4];
+	.loc 1 370 23
 	ld.global.f32 %wi_1, [%ws+4];
+	.loc 1 371 20
 	fma.rn.f32 %acc, %g_1, %wi_1, %acc;
+	.loc 1 369 23
 	ld.global.f32 %g_2, [%dys+8];
+	.loc 1 370 23
 	ld.global.f32 %wi_2, [%ws+8];
+	.loc 1 371 20
 	fma.rn.f32 %acc, %g_2, %wi_2, %acc;
+	.loc 1 369 23
 	ld.global.f32 %g_3, [%dys+12];
+	.loc 1 370 23
 	ld.global.f32 %wi_3, [%ws+12];
+	.loc 1 371 20
 	fma.rn.f32 %acc, %g_3, %wi_3, %acc;
+	.loc 1 369 23
 	ld.global.f32 %g_4, [%dys+16];
+	.loc 1 370 23
 	ld.global.f32 %wi_4, [%ws+16];
+	.loc 1 371 20
 	fma.rn.f32 %acc, %g_4, %wi_4, %acc;
+	.loc 1 369 23
 	ld.global.f32 %g_5, [%dys+20];
+	.loc 1 370 23
 	ld.global.f32 %wi_5, [%ws+20];
+	.loc 1 371 20
 	fma.rn.f32 %acc, %g_5, %wi_5, %acc;
+	.loc 1 369 23
 	ld.global.f32 %g_6, [%dys+24];
+	.loc 1 370 23
 	ld.global.f32 %wi_6, [%ws+24];
+	.loc 1 371 20
 	fma.rn.f32 %acc, %g_6, %wi_6, %acc;
+	.loc 1 369 23
 	ld.global.f32 %g_7, [%dys+28];
+	.loc 1 370 23
 	ld.global.f32 %wi_7, [%ws+28];
+	.loc 1 371 20
 	fma.rn.f32 %acc, %g_7, %wi_7, %acc;
+	.loc 1 369 23
 	ld.global.f32 %g_8, [%dys+32];
+	.loc 1 370 23
 	ld.global.f32 %wi_8, [%ws+32];
+	.loc 1 371 20
 	fma.rn.f32 %acc, %g_8, %wi_8, %acc;
+	.loc 1 369 23
 	ld.global.f32 %g_9, [%dys+36];
+	.loc 1 370 23
 	ld.global.f32 %wi_9, [%ws+36];
+	.loc 1 371 20
 	fma.rn.f32 %acc, %g_9, %wi_9, %acc;
+	.loc 1 369 23
 	ld.global.f32 %g_10, [%dys+40];
+	.loc 1 370 23
 	ld.global.f32 %wi_10, [%ws+40];
+	.loc 1 371 20
 	fma.rn.f32 %acc, %g_10, %wi_10, %acc;
+	.loc 1 369 23
 	ld.global.f32 %g_11, [%dys+44];
+	.loc 1 370 23
 	ld.global.f32 %wi_11, [%ws+44];
+	.loc 1 371 20
 	fma.rn.f32 %acc, %g_11, %wi_11, %acc;
+	.loc 1 369 23
 	ld.global.f32 %g_12, [%dys+48];
+	.loc 1 370 23
 	ld.global.f32 %wi_12, [%ws+48];
+	.loc 1 371 20
 	fma.rn.f32 %acc, %g_12, %wi_12, %acc;
+	.loc 1 369 23
 	ld.global.f32 %g_13, [%dys+52];
+	.loc 1 370 23
 	ld.global.f32 %wi_13, [%ws+52];
+	.loc 1 371 20
 	fma.rn.f32 %acc, %g_13, %wi_13, %acc;
+	.loc 1 369 23
 	ld.global.f32 %g_14, [%dys+56];
+	.loc 1 370 23
 	ld.global.f32 %wi_14, [%ws+56];
+	.loc 1 371 20
 	fma.rn.f32 %acc, %g_14, %wi_14, %acc;
+	.loc 1 369 23
 	ld.global.f32 %g_15, [%dys+60];
+	.loc 1 370 23
 	ld.global.f32 %wi_15, [%ws+60];
+	.loc 1 371 20
 	fma.rn.f32 %acc, %g_15, %wi_15, %acc;
+	.loc 1 369 23
 	ld.global.f32 %g_16, [%dys+64];
+	.loc 1 370 23
 	ld.global.f32 %wi_16, [%ws+64];
+	.loc 1 371 20
 	fma.rn.f32 %acc, %g_16, %wi_16, %acc;
+	.loc 1 369 23
 	ld.global.f32 %g_17, [%dys+68];
+	.loc 1 370 23
 	ld.global.f32 %wi_17, [%ws+68];
+	.loc 1 371 20
 	fma.rn.f32 %acc, %g_17, %wi_17, %acc;
+	.loc 1 369 23
 	ld.global.f32 %g_18, [%dys+72];
+	.loc 1 370 23
 	ld.global.f32 %wi_18, [%ws+72];
+	.loc 1 371 20
 	fma.rn.f32 %acc, %g_18, %wi_18, %acc;
+	.loc 1 369 23
 	ld.global.f32 %g_19, [%dys+76];
+	.loc 1 370 23
 	ld.global.f32 %wi_19, [%ws+76];
+	.loc 1 371 20
 	fma.rn.f32 %acc, %g_19, %wi_19, %acc;
+	.loc 1 369 23
 	ld.global.f32 %g_20, [%dys+80];
+	.loc 1 370 23
 	ld.global.f32 %wi_20, [%ws+80];
+	.loc 1 371 20
 	fma.rn.f32 %acc, %g_20, %wi_20, %acc;
+	.loc 1 369 23
 	ld.global.f32 %g_21, [%dys+84];
+	.loc 1 370 23
 	ld.global.f32 %wi_21, [%ws+84];
+	.loc 1 371 20
 	fma.rn.f32 %acc, %g_21, %wi_21, %acc;
+	.loc 1 369 23
 	ld.global.f32 %g_22, [%dys+88];
+	.loc 1 370 23
 	ld.global.f32 %wi_22, [%ws+88];
+	.loc 1 371 20
 	fma.rn.f32 %acc, %g_22, %wi_22, %acc;
+	.loc 1 369 23
 	ld.global.f32 %g_23, [%dys+92];
+	.loc 1 370 23
 	ld.global.f32 %wi_23, [%ws+92];
+	.loc 1 371 20
 	fma.rn.f32 %acc, %g_23, %wi_23, %acc;
+	.loc 1 369 23
 	ld.global.f32 %g_24, [%dys+96];
+	.loc 1 370 23
 	ld.global.f32 %wi_24, [%ws+96];
+	.loc 1 371 20
 	fma.rn.f32 %acc, %g_24, %wi_24, %acc;
+	.loc 1 369 23
 	ld.global.f32 %g_25, [%dys+100];
+	.loc 1 370 23
 	ld.global.f32 %wi_25, [%ws+100];
+	.loc 1 371 20
 	fma.rn.f32 %acc, %g_25, %wi_25, %acc;
+	.loc 1 369 23
 	ld.global.f32 %g_26, [%dys+104];
+	.loc 1 370 23
 	ld.global.f32 %wi_26, [%ws+104];
+	.loc 1 371 20
 	fma.rn.f32 %acc, %g_26, %wi_26, %acc;
+	.loc 1 369 23
 	ld.global.f32 %g_27, [%dys+108];
+	.loc 1 370 23
 	ld.global.f32 %wi_27, [%ws+108];
+	.loc 1 371 20
 	fma.rn.f32 %acc, %g_27, %wi_27, %acc;
+	.loc 1 369 23
 	ld.global.f32 %g_28, [%dys+112];
+	.loc 1 370 23
 	ld.global.f32 %wi_28, [%ws+112];
+	.loc 1 371 20
 	fma.rn.f32 %acc, %g_28, %wi_28, %acc;
+	.loc 1 369 23
 	ld.global.f32 %g_29, [%dys+116];
+	.loc 1 370 23
 	ld.global.f32 %wi_29, [%ws+116];
+	.loc 1 371 20
 	fma.rn.f32 %acc, %g_29, %wi_29, %acc;
+	.loc 1 369 23
 	ld.global.f32 %g_30, [%dys+120];
+	.loc 1 370 23
 	ld.global.f32 %wi_30, [%ws+120];
+	.loc 1 371 20
 	fma.rn.f32 %acc, %g_30, %wi_30, %acc;
+	.loc 1 369 23
 	ld.global.f32 %g_31, [%dys+124];
+	.loc 1 370 23
 	ld.global.f32 %wi_31, [%ws+124];
+	.loc 1 371 20
 	fma.rn.f32 %acc, %g_31, %wi_31, %acc;
+	.loc 1 369 23
 	ld.global.f32 %g_32, [%dys+128];
+	.loc 1 370 23
 	ld.global.f32 %wi_32, [%ws+128];
+	.loc 1 371 20
 	fma.rn.f32 %acc, %g_32, %wi_32, %acc;
+	.loc 1 369 23
 	ld.global.f32 %g_33, [%dys+132];
+	.loc 1 370 23
 	ld.global.f32 %wi_33, [%ws+132];
+	.loc 1 371 20
 	fma.rn.f32 %acc, %g_33, %wi_33, %acc;
+	.loc 1 369 23
 	ld.global.f32 %g_34, [%dys+136];
+	.loc 1 370 23
 	ld.global.f32 %wi_34, [%ws+136];
+	.loc 1 371 20
 	fma.rn.f32 %acc, %g_34, %wi_34, %acc;
+	.loc 1 369 23
 	ld.global.f32 %g_35, [%dys+140];
+	.loc 1 370 23
 	ld.global.f32 %wi_35, [%ws+140];
+	.loc 1 371 20
 	fma.rn.f32 %acc, %g_35, %wi_35, %acc;
+	.loc 1 369 23
 	ld.global.f32 %g_36, [%dys+144];
+	.loc 1 370 23
 	ld.global.f32 %wi_36, [%ws+144];
+	.loc 1 371 20
 	fma.rn.f32 %acc, %g_36, %wi_36, %acc;
+	.loc 1 369 23
 	ld.global.f32 %g_37, [%dys+148];
+	.loc 1 370 23
 	ld.global.f32 %wi_37, [%ws+148];
+	.loc 1 371 20
 	fma.rn.f32 %acc, %g_37, %wi_37, %acc;
+	.loc 1 369 23
 	ld.global.f32 %g_38, [%dys+152];
+	.loc 1 370 23
 	ld.global.f32 %wi_38, [%ws+152];
+	.loc 1 371 20
 	fma.rn.f32 %acc, %g_38, %wi_38, %acc;
+	.loc 1 369 23
 	ld.global.f32 %g_39, [%dys+156];
+	.loc 1 370 23
 	ld.global.f32 %wi_39, [%ws+156];
+	.loc 1 371 20
 	fma.rn.f32 %acc, %g_39, %wi_39, %acc;
+	.loc 1 369 23
 	ld.global.f32 %g_40, [%dys+160];
+	.loc 1 370 23
 	ld.global.f32 %wi_40, [%ws+160];
+	.loc 1 371 20
 	fma.rn.f32 %acc, %g_40, %wi_40, %acc;
+	.loc 1 369 23
 	ld.global.f32 %g_41, [%dys+164];
+	.loc 1 370 23
 	ld.global.f32 %wi_41, [%ws+164];
+	.loc 1 371 20
 	fma.rn.f32 %acc, %g_41, %wi_41, %acc;
+	.loc 1 369 23
 	ld.global.f32 %g_42, [%dys+168];
+	.loc 1 370 23
 	ld.global.f32 %wi_42, [%ws+168];
+	.loc 1 371 20
 	fma.rn.f32 %acc, %g_42, %wi_42, %acc;
+	.loc 1 369 23
 	ld.global.f32 %g_43, [%dys+172];
+	.loc 1 370 23
 	ld.global.f32 %wi_43, [%ws+172];
+	.loc 1 371 20
 	fma.rn.f32 %acc, %g_43, %wi_43, %acc;
+	.loc 1 369 23
 	ld.global.f32 %g_44, [%dys+176];
+	.loc 1 370 23
 	ld.global.f32 %wi_44, [%ws+176];
+	.loc 1 371 20
 	fma.rn.f32 %acc, %g_44, %wi_44, %acc;
+	.loc 1 369 23
 	ld.global.f32 %g_45, [%dys+180];
+	.loc 1 370 23
 	ld.global.f32 %wi_45, [%ws+180];
+	.loc 1 371 20
 	fma.rn.f32 %acc, %g_45, %wi_45, %acc;
+	.loc 1 369 23
 	ld.global.f32 %g_46, [%dys+184];
+	.loc 1 370 23
 	ld.global.f32 %wi_46, [%ws+184];
+	.loc 1 371 20
 	fma.rn.f32 %acc, %g_46, %wi_46, %acc;
+	.loc 1 369 23
 	ld.global.f32 %g_47, [%dys+188];
+	.loc 1 370 23
 	ld.global.f32 %wi_47, [%ws+188];
+	.loc 1 371 20
 	fma.rn.f32 %acc, %g_47, %wi_47, %acc;
+	.loc 1 369 23
 	ld.global.f32 %g_48, [%dys+192];
+	.loc 1 370 23
 	ld.global.f32 %wi_48, [%ws+192];
+	.loc 1 371 20
 	fma.rn.f32 %acc, %g_48, %wi_48, %acc;
+	.loc 1 369 23
 	ld.global.f32 %g_49, [%dys+196];
+	.loc 1 370 23
 	ld.global.f32 %wi_49, [%ws+196];
+	.loc 1 371 20
 	fma.rn.f32 %acc, %g_49, %wi_49, %acc;
+	.loc 1 369 23
 	ld.global.f32 %g_50, [%dys+200];
+	.loc 1 370 23
 	ld.global.f32 %wi_50, [%ws+200];
+	.loc 1 371 20
 	fma.rn.f32 %acc, %g_50, %wi_50, %acc;
+	.loc 1 369 23
 	ld.global.f32 %g_51, [%dys+204];
+	.loc 1 370 23
 	ld.global.f32 %wi_51, [%ws+204];
+	.loc 1 371 20
 	fma.rn.f32 %acc, %g_51, %wi_51, %acc;
+	.loc 1 369 23
 	ld.global.f32 %g_52, [%dys+208];
+	.loc 1 370 23
 	ld.global.f32 %wi_52, [%ws+208];
+	.loc 1 371 20
 	fma.rn.f32 %acc, %g_52, %wi_52, %acc;
+	.loc 1 369 23
 	ld.global.f32 %g_53, [%dys+212];
+	.loc 1 370 23
 	ld.global.f32 %wi_53, [%ws+212];
+	.loc 1 371 20
 	fma.rn.f32 %acc, %g_53, %wi_53, %acc;
+	.loc 1 369 23
 	ld.global.f32 %g_54, [%dys+216];
+	.loc 1 370 23
 	ld.global.f32 %wi_54, [%ws+216];
+	.loc 1 371 20
 	fma.rn.f32 %acc, %g_54, %wi_54, %acc;
+	.loc 1 369 23
 	ld.global.f32 %g_55, [%dys+220];
+	.loc 1 370 23
 	ld.global.f32 %wi_55, [%ws+220];
+	.loc 1 371 20
 	fma.rn.f32 %acc, %g_55, %wi_55, %acc;
+	.loc 1 369 23
 	ld.global.f32 %g_56, [%dys+224];
+	.loc 1 370 23
 	ld.global.f32 %wi_56, [%ws+224];
+	.loc 1 371 20
 	fma.rn.f32 %acc, %g_56, %wi_56, %acc;
+	.loc 1 369 23
 	ld.global.f32 %g_57, [%dys+228];
+	.loc 1 370 23
 	ld.global.f32 %wi_57, [%ws+228];
+	.loc 1 371 20
 	fma.rn.f32 %acc, %g_57, %wi_57, %acc;
+	.loc 1 369 23
 	ld.global.f32 %g_58, [%dys+232];
+	.loc 1 370 23
 	ld.global.f32 %wi_58, [%ws+232];
+	.loc 1 371 20
 	fma.rn.f32 %acc, %g_58, %wi_58, %acc;
+	.loc 1 369 23
 	ld.global.f32 %g_59, [%dys+236];
+	.loc 1 370 23
 	ld.global.f32 %wi_59, [%ws+236];
+	.loc 1 371 20
 	fma.rn.f32 %acc, %g_59, %wi_59, %acc;
+	.loc 1 369 23
 	ld.global.f32 %g_60, [%dys+240];
+	.loc 1 370 23
 	ld.global.f32 %wi_60, [%ws+240];
+	.loc 1 371 20
 	fma.rn.f32 %acc, %g_60, %wi_60, %acc;
+	.loc 1 369 23
 	ld.global.f32 %g_61, [%dys+244];
+	.loc 1 370 23
 	ld.global.f32 %wi_61, [%ws+244];
+	.loc 1 371 20
 	fma.rn.f32 %acc, %g_61, %wi_61, %acc;
+	.loc 1 369 23
 	ld.global.f32 %g_62, [%dys+248];
+	.loc 1 370 23
 	ld.global.f32 %wi_62, [%ws+248];
+	.loc 1 371 20
 	fma.rn.f32 %acc, %g_62, %wi_62, %acc;
+	.loc 1 369 23
 	ld.global.f32 %g_63, [%dys+252];
+	.loc 1 370 23
 	ld.global.f32 %wi_63, [%ws+252];
+	.loc 1 371 20
 	fma.rn.f32 %acc, %g_63, %wi_63, %acc;
+	.loc 1 710 18
 	mad.wide.u32 %at_2, %at, 4, %dx;
+	.loc 1 711 19
 	st.global.f32 [%at_2], %acc;
+	.loc 1 341 32
 	ret;
 }
 
@@ -2895,69 +4561,128 @@ $L2:
 	.reg .f32 %wi_15;
 	.reg .u64 %dx, %dy, %w, %at_1, %dys, %ws, %at_2;
 
+	.loc 1 346 32
 	ld.param.u64 %dx, [_ZN7kernite8microgpt3gpu7kernels9fc2_bwd_xE_param_0];
 	cvta.to.global.u64 %dx, %dx;
 	ld.param.u64 %dy, [_ZN7kernite8microgpt3gpu7kernels9fc2_bwd_xE_param_1];
 	cvta.to.global.u64 %dy, %dy;
 	ld.param.u64 %w, [_ZN7kernite8microgpt3gpu7kernels9fc2_bwd_xE_param_2];
 	cvta.to.global.u64 %w, %w;
+	.loc 1 359 13
 	mov.u32 %t, %ctaid.x;
+	.loc 1 360 13
 	mov.u32 %i, %tid.x;
+	.loc 1 361 16
 	mad.lo.u32 %at, %t, 64, %i;
+	.loc 1 703 18
 	mad.wide.u32 %at_1, %at, 4, %dx;
+	.loc 1 704 19
 	ld.global.f32 %acc, [%at_1];
+	.loc 1 365 18
 	mad.wide.u32 %dys, %t, 64, %dy;
+	.loc 1 366 18
 	mad.wide.u32 %ws, %i, 64, %w;
+	.loc 1 369 23
 	ld.global.f32 %g, [%dys];
+	.loc 1 370 23
 	ld.global.f32 %wi, [%ws];
+	.loc 1 371 20
 	fma.rn.f32 %acc, %g, %wi, %acc;
+	.loc 1 369 23
 	ld.global.f32 %g_1, [%dys+4];
+	.loc 1 370 23
 	ld.global.f32 %wi_1, [%ws+4];
+	.loc 1 371 20
 	fma.rn.f32 %acc, %g_1, %wi_1, %acc;
+	.loc 1 369 23
 	ld.global.f32 %g_2, [%dys+8];
+	.loc 1 370 23
 	ld.global.f32 %wi_2, [%ws+8];
+	.loc 1 371 20
 	fma.rn.f32 %acc, %g_2, %wi_2, %acc;
+	.loc 1 369 23
 	ld.global.f32 %g_3, [%dys+12];
+	.loc 1 370 23
 	ld.global.f32 %wi_3, [%ws+12];
+	.loc 1 371 20
 	fma.rn.f32 %acc, %g_3, %wi_3, %acc;
+	.loc 1 369 23
 	ld.global.f32 %g_4, [%dys+16];
+	.loc 1 370 23
 	ld.global.f32 %wi_4, [%ws+16];
+	.loc 1 371 20
 	fma.rn.f32 %acc, %g_4, %wi_4, %acc;
+	.loc 1 369 23
 	ld.global.f32 %g_5, [%dys+20];
+	.loc 1 370 23
 	ld.global.f32 %wi_5, [%ws+20];
+	.loc 1 371 20
 	fma.rn.f32 %acc, %g_5, %wi_5, %acc;
+	.loc 1 369 23
 	ld.global.f32 %g_6, [%dys+24];
+	.loc 1 370 23
 	ld.global.f32 %wi_6, [%ws+24];
+	.loc 1 371 20
 	fma.rn.f32 %acc, %g_6, %wi_6, %acc;
+	.loc 1 369 23
 	ld.global.f32 %g_7, [%dys+28];
+	.loc 1 370 23
 	ld.global.f32 %wi_7, [%ws+28];
+	.loc 1 371 20
 	fma.rn.f32 %acc, %g_7, %wi_7, %acc;
+	.loc 1 369 23
 	ld.global.f32 %g_8, [%dys+32];
+	.loc 1 370 23
 	ld.global.f32 %wi_8, [%ws+32];
+	.loc 1 371 20
 	fma.rn.f32 %acc, %g_8, %wi_8, %acc;
+	.loc 1 369 23
 	ld.global.f32 %g_9, [%dys+36];
+	.loc 1 370 23
 	ld.global.f32 %wi_9, [%ws+36];
+	.loc 1 371 20
 	fma.rn.f32 %acc, %g_9, %wi_9, %acc;
+	.loc 1 369 23
 	ld.global.f32 %g_10, [%dys+40];
+	.loc 1 370 23
 	ld.global.f32 %wi_10, [%ws+40];
+	.loc 1 371 20
 	fma.rn.f32 %acc, %g_10, %wi_10, %acc;
+	.loc 1 369 23
 	ld.global.f32 %g_11, [%dys+44];
+	.loc 1 370 23
 	ld.global.f32 %wi_11, [%ws+44];
+	.loc 1 371 20
 	fma.rn.f32 %acc, %g_11, %wi_11, %acc;
+	.loc 1 369 23
 	ld.global.f32 %g_12, [%dys+48];
+	.loc 1 370 23
 	ld.global.f32 %wi_12, [%ws+48];
+	.loc 1 371 20
 	fma.rn.f32 %acc, %g_12, %wi_12, %acc;
+	.loc 1 369 23
 	ld.global.f32 %g_13, [%dys+52];
+	.loc 1 370 23
 	ld.global.f32 %wi_13, [%ws+52];
+	.loc 1 371 20
 	fma.rn.f32 %acc, %g_13, %wi_13, %acc;
+	.loc 1 369 23
 	ld.global.f32 %g_14, [%dys+56];
+	.loc 1 370 23
 	ld.global.f32 %wi_14, [%ws+56];
+	.loc 1 371 20
 	fma.rn.f32 %acc, %g_14, %wi_14, %acc;
+	.loc 1 369 23
 	ld.global.f32 %g_15, [%dys+60];
+	.loc 1 370 23
 	ld.global.f32 %wi_15, [%ws+60];
+	.loc 1 371 20
 	fma.rn.f32 %acc, %g_15, %wi_15, %acc;
+	.loc 1 710 18
 	mad.wide.u32 %at_2, %at, 4, %dx;
+	.loc 1 711 19
 	st.global.f32 [%at_2], %acc;
+	.loc 1 346 32
 	ret;
 }
 
@@ -3049,117 +4774,224 @@ $L2:
 	.reg .f32 %wi_31;
 	.reg .u64 %dx, %dy, %w, %at_1, %dys, %ws, %at_2;
 
+	.loc 1 351 32
 	ld.param.u64 %dx, [_ZN7kernite8microgpt3gpu7kernels8lm_bwd_xE_param_0];
 	cvta.to.global.u64 %dx, %dx;
 	ld.param.u64 %dy, [_ZN7kernite8microgpt3gpu7kernels8lm_bwd_xE_param_1];
 	cvta.to.global.u64 %dy, %dy;
 	ld.param.u64 %w, [_ZN7kernite8microgpt3gpu7kernels8lm_bwd_xE_param_2];
 	cvta.to.global.u64 %w, %w;
+	.loc 1 359 13
 	mov.u32 %t, %ctaid.x;
+	.loc 1 360 13
 	mov.u32 %i, %tid.x;
+	.loc 1 361 16
 	mad.lo.u32 %at, %t, 16, %i;
+	.loc 1 703 18
 	mad.wide.u32 %at_1, %at, 4, %dx;
+	.loc 1 704 19
 	ld.global.f32 %acc, [%at_1];
+	.loc 1 365 18
 	mad.wide.u32 %dys, %t, 128, %dy;
+	.loc 1 366 18
 	mad.wide.u32 %ws, %i, 128, %w;
+	.loc 1 369 23
 	ld.global.f32 %g, [%dys];
+	.loc 1 370 23
 	ld.global.f32 %wi, [%ws];
+	.loc 1 371 20
 	fma.rn.f32 %acc, %g, %wi, %acc;
+	.loc 1 369 23
 	ld.global.f32 %g_1, [%dys+4];
+	.loc 1 370 23
 	ld.global.f32 %wi_1, [%ws+4];
+	.loc 1 371 20
 	fma.rn.f32 %acc, %g_1, %wi_1, %acc;
+	.loc 1 369 23
 	ld.global.f32 %g_2, [%dys+8];
+	.loc 1 370 23
 	ld.global.f32 %wi_2, [%ws+8];
+	.loc 1 371 20
 	fma.rn.f32 %acc, %g_2, %wi_2, %acc;
+	.loc 1 369 23
 	ld.global.f32 %g_3, [%dys+12];
+	.loc 1 370 23
 	ld.global.f32 %wi_3, [%ws+12];
+	.loc 1 371 20
 	fma.rn.f32 %acc, %g_3, %wi_3, %acc;
+	.loc 1 369 23
 	ld.global.f32 %g_4, [%dys+16];
+	.loc 1 370 23
 	ld.global.f32 %wi_4, [%ws+16];
+	.loc 1 371 20
 	fma.rn.f32 %acc, %g_4, %wi_4, %acc;
+	.loc 1 369 23
 	ld.global.f32 %g_5, [%dys+20];
+	.loc 1 370 23
 	ld.global.f32 %wi_5, [%ws+20];
+	.loc 1 371 20
 	fma.rn.f32 %acc, %g_5, %wi_5, %acc;
+	.loc 1 369 23
 	ld.global.f32 %g_6, [%dys+24];
+	.loc 1 370 23
 	ld.global.f32 %wi_6, [%ws+24];
+	.loc 1 371 20
 	fma.rn.f32 %acc, %g_6, %wi_6, %acc;
+	.loc 1 369 23
 	ld.global.f32 %g_7, [%dys+28];
+	.loc 1 370 23
 	ld.global.f32 %wi_7, [%ws+28];
+	.loc 1 371 20
 	fma.rn.f32 %acc, %g_7, %wi_7, %acc;
+	.loc 1 369 23
 	ld.global.f32 %g_8, [%dys+32];
+	.loc 1 370 23
 	ld.global.f32 %wi_8, [%ws+32];
+	.loc 1 371 20
 	fma.rn.f32 %acc, %g_8, %wi_8, %acc;
+	.loc 1 369 23
 	ld.global.f32 %g_9, [%dys+36];
+	.loc 1 370 23
 	ld.global.f32 %wi_9, [%ws+36];
+	.loc 1 371 20
 	fma.rn.f32 %acc, %g_9, %wi_9, %acc;
+	.loc 1 369 23
 	ld.global.f32 %g_10, [%dys+40];
+	.loc 1 370 23
 	ld.global.f32 %wi_10, [%ws+40];
+	.loc 1 371 20
 	fma.rn.f32 %acc, %g_10, %wi_10, %acc;
+	.loc 1 369 23
 	ld.global.f32 %g_11, [%dys+44];
+	.loc 1 370 23
 	ld.global.f32 %wi_11, [%ws+44];
+	.loc 1 371 20
 	fma.rn.f32 %acc, %g_11, %wi_11, %acc;
+	.loc 1 369 23
 	ld.global.f32 %g_12, [%dys+48];
+	.loc 1 370 23
 	ld.global.f32 %wi_12, [%ws+48];
+	.loc 1 371 20
 	fma.rn.f32 %acc, %g_12, %wi_12, %acc;
+	.loc 1 369 23
 	ld.global.f32 %g_13, [%dys+52];
+	.loc 1 370 23
 	ld.global.f32 %wi_13, [%ws+52];
+	.loc 1 371 20
 	fma.rn.f32 %acc, %g_13, %wi_13, %acc;
+	.loc 1 369 23
 	ld.global.f32 %g_14, [%dys+56];
+	.loc 1 370 23
 	ld.global.f32 %wi_14, [%ws+56];
+	.loc 1 371 20
 	fma.rn.f32 %acc, %g_14, %wi_14, %acc;
+	.loc 1 369 23
 	ld.global.f32 %g_15, [%dys+60];
+	.loc 1 370 23
 	ld.global.f32 %wi_15, [%ws+60];
+	.loc 1 371 20
 	fma.rn.f32 %acc, %g_15, %wi_15, %acc;
+	.loc 1 369 23
 	ld.global.f32 %g_16, [%dys+64];
+	.loc 1 370 23
 	ld.global.f32 %wi_16, [%ws+64];
+	.loc 1 371 20
 	fma.rn.f32 %acc, %g_16, %wi_16, %acc;
+	.loc 1 369 23
 	ld.global.f32 %g_17, [%dys+68];
+	.loc 1 370 23
 	ld.global.f32 %wi_17, [%ws+68];
+	.loc 1 371 20
 	fma.rn.f32 %acc, %g_17, %wi_17, %acc;
+	.loc 1 369 23
 	ld.global.f32 %g_18, [%dys+72];
+	.loc 1 370 23
 	ld.global.f32 %wi_18, [%ws+72];
+	.loc 1 371 20
 	fma.rn.f32 %acc, %g_18, %wi_18, %acc;
+	.loc 1 369 23
 	ld.global.f32 %g_19, [%dys+76];
+	.loc 1 370 23
 	ld.global.f32 %wi_19, [%ws+76];
+	.loc 1 371 20
 	fma.rn.f32 %acc, %g_19, %wi_19, %acc;
+	.loc 1 369 23
 	ld.global.f32 %g_20, [%dys+80];
+	.loc 1 370 23
 	ld.global.f32 %wi_20, [%ws+80];
+	.loc 1 371 20
 	fma.rn.f32 %acc, %g_20, %wi_20, %acc;
+	.loc 1 369 23
 	ld.global.f32 %g_21, [%dys+84];
+	.loc 1 370 23
 	ld.global.f32 %wi_21, [%ws+84];
+	.loc 1 371 20
 	fma.rn.f32 %acc, %g_21, %wi_21, %acc;
+	.loc 1 369 23
 	ld.global.f32 %g_22, [%dys+88];
+	.loc 1 370 23
 	ld.global.f32 %wi_22, [%ws+88];
+	.loc 1 371 20
 	fma.rn.f32 %acc, %g_22, %wi_22, %acc;
+	.loc 1 369 23
 	ld.global.f32 %g_23, [%dys+92];
+	.loc 1 370 23
 	ld.global.f32 %wi_23, [%ws+92];
+	.loc 1 371 20
 	fma.rn.f32 %acc, %g_23, %wi_23, %acc;
+	.loc 1 369 23
 	ld.global.f32 %g_24, [%dys+96];
+	.loc 1 370 23
 	ld.global.f32 %wi_24, [%ws+96];
+	.loc 1 371 20
 	fma.rn.f32 %acc, %g_24, %wi_24, %acc;
+	.loc 1 369 23
 	ld.global.f32 %g_25, [%dys+100];
+	.loc 1 370 23
 	ld.global.f32 %wi_25, [%ws+100];
+	.loc 1 371 20
 	fma.rn.f32 %acc, %g_25, %wi_25, %acc;
+	.loc 1 369 23
 	ld.global.f32 %g_26, [%dys+104];
+	.loc 1 370 23
 	ld.global.f32 %wi_26, [%ws+104];
+	.loc 1 371 20
 	fma.rn.f32 %acc, %g_26, %wi_26, %acc;
+	.loc 1 369 23
 	ld.global.f32 %g_27, [%dys+108];
+	.loc 1 370 23
 	ld.global.f32 %wi_27, [%ws+108];
+	.loc 1 371 20
 	fma.rn.f32 %acc, %g_27, %wi_27, %acc;
+	.loc 1 369 23
 	ld.global.f32 %g_28, [%dys+112];
+	.loc 1 370 23
 	ld.global.f32 %wi_28, [%ws+112];
+	.loc 1 371 20
 	fma.rn.f32 %acc, %g_28, %wi_28, %acc;
+	.loc 1 369 23
 	ld.global.f32 %g_29, [%dys+116];
+	.loc 1 370 23
 	ld.global.f32 %wi_29, [%ws+116];
+	.loc 1 371 20
 	fma.rn.f32 %acc, %g_29, %wi_29, %acc;
+	.loc 1 369 23
 	ld.global.f32 %g_30, [%dys+120];
+	.loc 1 370 23
 	ld.global.f32 %wi_30, [%ws+120];
+	.loc 1 371 20
 	fma.rn.f32 %acc, %g_30, %wi_30, %acc;
+	.loc 1 369 23
 	ld.global.f32 %g_31, [%dys+124];
+	.loc 1 370 23
 	ld.global.f32 %wi_31, [%ws+124];
+	.loc 1 371 20
 	fma.rn.f32 %acc, %g_31, %wi_31, %acc;
+	.loc 1 710 18
 	mad.wide.u32 %at_2, %at, 4, %dx;
+	.loc 1 711 19
 	st.global.f32 [%at_2], %acc;
+	.loc 1 351 32
 	ret;
 }
 
@@ -3176,6 +5008,7 @@ $L2:
 	.reg .f32 %acc, %xt, %dyt;
 	.reg .u64 %g, %x, %dy, %at_1, %xs, %dys, %at_2;
 
+	.loc 1 377 39
 	ld.param.u64 %g, [_ZN7kernite8microgpt3gpu7kernels9qkv_bwd_wE_param_0];
 	cvta.to.global.u64 %g, %g;
 	ld.param.u64 %x, [_ZN7kernite8microgpt3gpu7kernels9qkv_bwd_wE_param_1];
@@ -3183,28 +5016,49 @@ $L2:
 	ld.param.u64 %dy, [_ZN7kernite8microgpt3gpu7kernels9qkv_bwd_wE_param_2];
 	cvta.to.global.u64 %dy, %dy;
 	ld.param.u32 %n, [_ZN7kernite8microgpt3gpu7kernels9qkv_bwd_wE_param_3];
+	.loc 1 406 13
 	mov.u32 %i, %ctaid.x;
+	.loc 1 407 13
 	mov.u32 %o, %tid.x;
+	.loc 1 408 16
 	mad.lo.u32 %at, %i, 48, %o;
+	.loc 1 703 18
 	mad.wide.u32 %at_1, %at, 4, %g;
+	.loc 1 704 19
 	ld.global.f32 %acc, [%at_1];
+	.loc 1 412 18
 	mad.wide.u32 %xs, %i, 4, %x;
+	.loc 1 413 18
 	mad.wide.u32 %dys, %o, 4, %dy;
+	.loc 1 415 17
 	setp.eq.u32 %again, %n, 0;
+	.loc 1 417 13
 	@%again bra $L1;
+	.loc 1 419 13
 	mov.u32 %t, 0;
 $L0:
+	.loc 1 422 19
 	ld.global.f32 %xt, [%xs];
+	.loc 1 423 19
 	ld.global.f32 %dyt, [%dys];
+	.loc 1 424 16
 	fma.rn.f32 %acc, %xt, %dyt, %acc;
+	.loc 1 425 13
 	add.u64 %xs, %xs, 64;
+	.loc 1 426 13
 	add.u64 %dys, %dys, 192;
+	.loc 1 427 13
 	add.u32 %t, %t, 1;
+	.loc 1 428 17
 	setp.lt.u32 %again, %t, %n;
+	.loc 1 430 13
 	@%again bra $L0;
 $L1:
+	.loc 1 710 18
 	mad.wide.u32 %at_2, %at, 4, %g;
+	.loc 1 711 19
 	st.global.f32 [%at_2], %acc;
+	.loc 1 377 39
 	ret;
 }
 
@@ -3221,6 +5075,7 @@ $L1:
 	.reg .f32 %acc, %xt, %dyt;
 	.reg .u64 %g, %x, %dy, %at_1, %xs, %dys, %at_2;
 
+	.loc 1 382 39
 	ld.param.u64 %g, [_ZN7kernite8microgpt3gpu7kernels8wo_bwd_wE_param_0];
 	cvta.to.global.u64 %g, %g;
 	ld.param.u64 %x, [_ZN7kernite8microgpt3gpu7kernels8wo_bwd_wE_param_1];
@@ -3228,28 +5083,49 @@ $L1:
 	ld.param.u64 %dy, [_ZN7kernite8microgpt3gpu7kernels8wo_bwd_wE_param_2];
 	cvta.to.global.u64 %dy, %dy;
 	ld.param.u32 %n, [_ZN7kernite8microgpt3gpu7kernels8wo_bwd_wE_param_3];
+	.loc 1 406 13
 	mov.u32 %i, %ctaid.x;
+	.loc 1 407 13
 	mov.u32 %o, %tid.x;
+	.loc 1 408 16
 	mad.lo.u32 %at, %i, 16, %o;
+	.loc 1 703 18
 	mad.wide.u32 %at_1, %at, 4, %g;
+	.loc 1 704 19
 	ld.global.f32 %acc, [%at_1];
+	.loc 1 412 18
 	mad.wide.u32 %xs, %i, 4, %x;
+	.loc 1 413 18
 	mad.wide.u32 %dys, %o, 4, %dy;
+	.loc 1 415 17
 	setp.eq.u32 %again, %n, 0;
+	.loc 1 417 13
 	@%again bra $L1;
+	.loc 1 419 13
 	mov.u32 %t, 0;
 $L0:
+	.loc 1 422 19
 	ld.global.f32 %xt, [%xs];
+	.loc 1 423 19
 	ld.global.f32 %dyt, [%dys];
+	.loc 1 424 16
 	fma.rn.f32 %acc, %xt, %dyt, %acc;
+	.loc 1 425 13
 	add.u64 %xs, %xs, 64;
+	.loc 1 426 13
 	add.u64 %dys, %dys, 64;
+	.loc 1 427 13
 	add.u32 %t, %t, 1;
+	.loc 1 428 17
 	setp.lt.u32 %again, %t, %n;
+	.loc 1 430 13
 	@%again bra $L0;
 $L1:
+	.loc 1 710 18
 	mad.wide.u32 %at_2, %at, 4, %g;
+	.loc 1 711 19
 	st.global.f32 [%at_2], %acc;
+	.loc 1 382 39
 	ret;
 }
 
@@ -3266,6 +5142,7 @@ $L1:
 	.reg .f32 %acc, %xt, %dyt;
 	.reg .u64 %g, %x, %dy, %at_1, %xs, %dys, %at_2;
 
+	.loc 1 387 39
 	ld.param.u64 %g, [_ZN7kernite8microgpt3gpu7kernels9fc1_bwd_wE_param_0];
 	cvta.to.global.u64 %g, %g;
 	ld.param.u64 %x, [_ZN7kernite8microgpt3gpu7kernels9fc1_bwd_wE_param_1];
@@ -3273,28 +5150,49 @@ $L1:
 	ld.param.u64 %dy, [_ZN7kernite8microgpt3gpu7kernels9fc1_bwd_wE_param_2];
 	cvta.to.global.u64 %dy, %dy;
 	ld.param.u32 %n, [_ZN7kernite8microgpt3gpu7kernels9fc1_bwd_wE_param_3];
+	.loc 1 406 13
 	mov.u32 %i, %ctaid.x;
+	.loc 1 407 13
 	mov.u32 %o, %tid.x;
+	.loc 1 408 16
 	mad.lo.u32 %at, %i, 64, %o;
+	.loc 1 703 18
 	mad.wide.u32 %at_1, %at, 4, %g;
+	.loc 1 704 19
 	ld.global.f32 %acc, [%at_1];
+	.loc 1 412 18
 	mad.wide.u32 %xs, %i, 4, %x;
+	.loc 1 413 18
 	mad.wide.u32 %dys, %o, 4, %dy;
+	.loc 1 415 17
 	setp.eq.u32 %again, %n, 0;
+	.loc 1 417 13
 	@%again bra $L1;
+	.loc 1 419 13
 	mov.u32 %t, 0;
 $L0:
+	.loc 1 422 19
 	ld.global.f32 %xt, [%xs];
+	.loc 1 423 19
 	ld.global.f32 %dyt, [%dys];
+	.loc 1 424 16
 	fma.rn.f32 %acc, %xt, %dyt, %acc;
+	.loc 1 425 13
 	add.u64 %xs, %xs, 64;
+	.loc 1 426 13
 	add.u64 %dys, %dys, 256;
+	.loc 1 427 13
 	add.u32 %t, %t, 1;
+	.loc 1 428 17
 	setp.lt.u32 %again, %t, %n;
+	.loc 1 430 13
 	@%again bra $L0;
 $L1:
+	.loc 1 710 18
 	mad.wide.u32 %at_2, %at, 4, %g;
+	.loc 1 711 19
 	st.global.f32 [%at_2], %acc;
+	.loc 1 387 39
 	ret;
 }
 
@@ -3311,6 +5209,7 @@ $L1:
 	.reg .f32 %acc, %xt, %dyt;
 	.reg .u64 %g, %x, %dy, %at_1, %xs, %dys, %at_2;
 
+	.loc 1 392 39
 	ld.param.u64 %g, [_ZN7kernite8microgpt3gpu7kernels9fc2_bwd_wE_param_0];
 	cvta.to.global.u64 %g, %g;
 	ld.param.u64 %x, [_ZN7kernite8microgpt3gpu7kernels9fc2_bwd_wE_param_1];
@@ -3318,28 +5217,49 @@ $L1:
 	ld.param.u64 %dy, [_ZN7kernite8microgpt3gpu7kernels9fc2_bwd_wE_param_2];
 	cvta.to.global.u64 %dy, %dy;
 	ld.param.u32 %n, [_ZN7kernite8microgpt3gpu7kernels9fc2_bwd_wE_param_3];
+	.loc 1 406 13
 	mov.u32 %i, %ctaid.x;
+	.loc 1 407 13
 	mov.u32 %o, %tid.x;
+	.loc 1 408 16
 	mad.lo.u32 %at, %i, 16, %o;
+	.loc 1 703 18
 	mad.wide.u32 %at_1, %at, 4, %g;
+	.loc 1 704 19
 	ld.global.f32 %acc, [%at_1];
+	.loc 1 412 18
 	mad.wide.u32 %xs, %i, 4, %x;
+	.loc 1 413 18
 	mad.wide.u32 %dys, %o, 4, %dy;
+	.loc 1 415 17
 	setp.eq.u32 %again, %n, 0;
+	.loc 1 417 13
 	@%again bra $L1;
+	.loc 1 419 13
 	mov.u32 %t, 0;
 $L0:
+	.loc 1 422 19
 	ld.global.f32 %xt, [%xs];
+	.loc 1 423 19
 	ld.global.f32 %dyt, [%dys];
+	.loc 1 424 16
 	fma.rn.f32 %acc, %xt, %dyt, %acc;
+	.loc 1 425 13
 	add.u64 %xs, %xs, 256;
+	.loc 1 426 13
 	add.u64 %dys, %dys, 64;
+	.loc 1 427 13
 	add.u32 %t, %t, 1;
+	.loc 1 428 17
 	setp.lt.u32 %again, %t, %n;
+	.loc 1 430 13
 	@%again bra $L0;
 $L1:
+	.loc 1 710 18
 	mad.wide.u32 %at_2, %at, 4, %g;
+	.loc 1 711 19
 	st.global.f32 [%at_2], %acc;
+	.loc 1 392 39
 	ret;
 }
 
@@ -3356,6 +5276,7 @@ $L1:
 	.reg .f32 %acc, %xt, %dyt;
 	.reg .u64 %g, %x, %dy, %at_1, %xs, %dys, %at_2;
 
+	.loc 1 397 39
 	ld.param.u64 %g, [_ZN7kernite8microgpt3gpu7kernels8lm_bwd_wE_param_0];
 	cvta.to.global.u64 %g, %g;
 	ld.param.u64 %x, [_ZN7kernite8microgpt3gpu7kernels8lm_bwd_wE_param_1];
@@ -3363,28 +5284,49 @@ $L1:
 	ld.param.u64 %dy, [_ZN7kernite8microgpt3gpu7kernels8lm_bwd_wE_param_2];
 	cvta.to.global.u64 %dy, %dy;
 	ld.param.u32 %n, [_ZN7kernite8microgpt3gpu7kernels8lm_bwd_wE_param_3];
+	.loc 1 406 13
 	mov.u32 %i, %ctaid.x;
+	.loc 1 407 13
 	mov.u32 %o, %tid.x;
+	.loc 1 408 16
 	mad.lo.u32 %at, %i, 32, %o;
+	.loc 1 703 18
 	mad.wide.u32 %at_1, %at, 4, %g;
+	.loc 1 704 19
 	ld.global.f32 %acc, [%at_1];
+	.loc 1 412 18
 	mad.wide.u32 %xs, %i, 4, %x;
+	.loc 1 413 18
 	mad.wide.u32 %dys, %o, 4, %dy;
+	.loc 1 415 17
 	setp.eq.u32 %again, %n, 0;
+	.loc 1 417 13
 	@%again bra $L1;
+	.loc 1 419 13
 	mov.u32 %t, 0;
 $L0:
+	.loc 1 422 19
 	ld.global.f32 %xt, [%xs];
+	.loc 1 423 19
 	ld.global.f32 %dyt, [%dys];
+	.loc 1 424 16
 	fma.rn.f32 %acc, %xt, %dyt, %acc;
+	.loc 1 425 13
 	add.u64 %xs, %xs, 64;
+	.loc 1 426 13
 	add.u64 %dys, %dys, 128;
+	.loc 1 427 13
 	add.u32 %t, %t, 1;
+	.loc 1 428 17
 	setp.lt.u32 %again, %t, %n;
+	.loc 1 430 13
 	@%again bra $L0;
 $L1:
+	.loc 1 710 18
 	mad.wide.u32 %at_2, %at, 4, %g;
+	.loc 1 711 19
 	st.global.f32 [%at_2], %acc;
+	.loc 1 397 39
 	ret;
 }
 
@@ -3402,19 +5344,30 @@ $L1:
 	.reg .f32 %x, %z;
 	.reg .u64 %dh, %h, %at, %at_1;
 
+	.loc 1 437 32
 	ld.param.u64 %dh, [_ZN7kernite8microgpt3gpu7kernels8relu_bwdE_param_0];
 	cvta.to.global.u64 %dh, %dh;
 	ld.param.u64 %h, [_ZN7kernite8microgpt3gpu7kernels8relu_bwdE_param_1];
 	cvta.to.global.u64 %h, %h;
+	.loc 1 439 13
 	mov.u32 %t, %ctaid.x;
+	.loc 1 440 13
 	mov.u32 %j, %tid.x;
+	.loc 1 441 16
 	mad.lo.u32 %i, %t, 64, %j;
+	.loc 1 703 18
 	mad.wide.u32 %at, %i, 4, %h;
+	.loc 1 704 19
 	ld.global.f32 %x, [%at];
+	.loc 1 445 17
 	setp.gt.f32 %above, %x, 0f00000000;
+	.loc 1 447 18
 	mad.wide.u32 %at_1, %i, 4, %dh;
+	.loc 1 448 13
 	mov.f32 %z, 0f00000000;
+	.loc 1 450 23
 	@!%above st.global.f32 [%at_1], %z;
+	.loc 1 437 32
 	ret;
 }
 
@@ -3505,6 +5458,7 @@ $L1:
 	.reg .f32 %d_12, %d_13, %d_14, %d_15;
 	.reg .u64 %dx, %dy, %x, %r, %dxs, %dys, %xs, %at;
 
+	.loc 1 456 32
 	ld.param.u64 %dx, [_ZN7kernite8microgpt3gpu7kernels11rmsnorm_bwdE_param_0];
 	cvta.to.global.u64 %dx, %dx;
 	ld.param.u64 %dy, [_ZN7kernite8microgpt3gpu7kernels11rmsnorm_bwdE_param_1];
@@ -3513,148 +5467,289 @@ $L1:
 	cvta.to.global.u64 %x, %x;
 	ld.param.u64 %r, [_ZN7kernite8microgpt3gpu7kernels11rmsnorm_bwdE_param_3];
 	cvta.to.global.u64 %r, %r;
+	.loc 1 458 13
 	mov.u32 %t, %tid.x;
+	.loc 1 460 18
 	mad.wide.u32 %dxs, %t, 64, %dx;
+	.loc 1 461 18
 	mad.wide.u32 %dys, %t, 64, %dy;
+	.loc 1 462 18
 	mad.wide.u32 %xs, %t, 64, %x;
+	.loc 1 466 13
 	mov.f32 %dot, 0f00000000;
+	.loc 1 468 23
 	ld.global.f32 %g0, [%dys];
+	.loc 1 469 23
 	ld.global.f32 %xe0, [%xs];
+	.loc 1 470 20
 	fma.rn.f32 %dot, %g0, %xe0, %dot;
+	.loc 1 468 23
 	ld.global.f32 %g1, [%dys+4];
+	.loc 1 469 23
 	ld.global.f32 %xe1, [%xs+4];
+	.loc 1 470 20
 	fma.rn.f32 %dot, %g1, %xe1, %dot;
+	.loc 1 468 23
 	ld.global.f32 %g2, [%dys+8];
+	.loc 1 469 23
 	ld.global.f32 %xe2, [%xs+8];
+	.loc 1 470 20
 	fma.rn.f32 %dot, %g2, %xe2, %dot;
+	.loc 1 468 23
 	ld.global.f32 %g3, [%dys+12];
+	.loc 1 469 23
 	ld.global.f32 %xe3, [%xs+12];
+	.loc 1 470 20
 	fma.rn.f32 %dot, %g3, %xe3, %dot;
+	.loc 1 468 23
 	ld.global.f32 %g4, [%dys+16];
+	.loc 1 469 23
 	ld.global.f32 %xe4, [%xs+16];
+	.loc 1 470 20
 	fma.rn.f32 %dot, %g4, %xe4, %dot;
+	.loc 1 468 23
 	ld.global.f32 %g5, [%dys+20];
+	.loc 1 469 23
 	ld.global.f32 %xe5, [%xs+20];
+	.loc 1 470 20
 	fma.rn.f32 %dot, %g5, %xe5, %dot;
+	.loc 1 468 23
 	ld.global.f32 %g6, [%dys+24];
+	.loc 1 469 23
 	ld.global.f32 %xe6, [%xs+24];
+	.loc 1 470 20
 	fma.rn.f32 %dot, %g6, %xe6, %dot;
+	.loc 1 468 23
 	ld.global.f32 %g7, [%dys+28];
+	.loc 1 469 23
 	ld.global.f32 %xe7, [%xs+28];
+	.loc 1 470 20
 	fma.rn.f32 %dot, %g7, %xe7, %dot;
+	.loc 1 468 23
 	ld.global.f32 %g8, [%dys+32];
+	.loc 1 469 23
 	ld.global.f32 %xe8, [%xs+32];
+	.loc 1 470 20
 	fma.rn.f32 %dot, %g8, %xe8, %dot;
+	.loc 1 468 23
 	ld.global.f32 %g9, [%dys+36];
+	.loc 1 469 23
 	ld.global.f32 %xe9, [%xs+36];
+	.loc 1 470 20
 	fma.rn.f32 %dot, %g9, %xe9, %dot;
+	.loc 1 468 23
 	ld.global.f32 %g10, [%dys+40];
+	.loc 1 469 23
 	ld.global.f32 %xe10, [%xs+40];
+	.loc 1 470 20
 	fma.rn.f32 %dot, %g10, %xe10, %dot;
+	.loc 1 468 23
 	ld.global.f32 %g11, [%dys+44];
+	.loc 1 469 23
 	ld.global.f32 %xe11, [%xs+44];
+	.loc 1 470 20
 	fma.rn.f32 %dot, %g11, %xe11, %dot;
+	.loc 1 468 23
 	ld.global.f32 %g12, [%dys+48];
+	.loc 1 469 23
 	ld.global.f32 %xe12, [%xs+48];
+	.loc 1 470 20
 	fma.rn.f32 %dot, %g12, %xe12, %dot;
+	.loc 1 468 23
 	ld.global.f32 %g13, [%dys+52];
+	.loc 1 469 23
 	ld.global.f32 %xe13, [%xs+52];
+	.loc 1 470 20
 	fma.rn.f32 %dot, %g13, %xe13, %dot;
+	.loc 1 468 23
 	ld.global.f32 %g14, [%dys+56];
+	.loc 1 469 23
 	ld.global.f32 %xe14, [%xs+56];
+	.loc 1 470 20
 	fma.rn.f32 %dot, %g14, %xe14, %dot;
+	.loc 1 468 23
 	ld.global.f32 %g15, [%dys+60];
+	.loc 1 469 23
 	ld.global.f32 %xe15, [%xs+60];
+	.loc 1 470 20
 	fma.rn.f32 %dot, %g15, %xe15, %dot;
 	// c = dot r^3 / E
+	.loc 1 703 18
 	mad.wide.u32 %at, %t, 4, %r;
+	.loc 1 704 19
 	ld.global.f32 %s, [%at];
+	.loc 1 475 16
 	mul.rn.f32 %c, %s, %s;
+	.loc 1 476 16
 	mul.rn.f32 %c, %c, %s;
+	.loc 1 477 16
 	mul.rn.f32 %c, %dot, %c;
+	.loc 1 478 16
 	mul.rn.f32 %c, %c, 0f3D800000;
+	.loc 1 479 13
 	neg.f32 %nc, %c;
 	// dx += dy r - c x
+	.loc 1 483 20
 	mul.rn.f32 %g0, %g0, %s;
+	.loc 1 484 20
 	fma.rn.f32 %g0, %nc, %xe0, %g0;
+	.loc 1 485 23
 	ld.global.f32 %d, [%dxs];
+	.loc 1 486 20
 	add.rn.f32 %d, %d, %g0;
+	.loc 1 487 23
 	st.global.f32 [%dxs], %d;
+	.loc 1 483 20
 	mul.rn.f32 %g1, %g1, %s;
+	.loc 1 484 20
 	fma.rn.f32 %g1, %nc, %xe1, %g1;
+	.loc 1 485 23
 	ld.global.f32 %d_1, [%dxs+4];
+	.loc 1 486 20
 	add.rn.f32 %d_1, %d_1, %g1;
+	.loc 1 487 23
 	st.global.f32 [%dxs+4], %d_1;
+	.loc 1 483 20
 	mul.rn.f32 %g2, %g2, %s;
+	.loc 1 484 20
 	fma.rn.f32 %g2, %nc, %xe2, %g2;
+	.loc 1 485 23
 	ld.global.f32 %d_2, [%dxs+8];
+	.loc 1 486 20
 	add.rn.f32 %d_2, %d_2, %g2;
+	.loc 1 487 23
 	st.global.f32 [%dxs+8], %d_2;
+	.loc 1 483 20
 	mul.rn.f32 %g3, %g3, %s;
+	.loc 1 484 20
 	fma.rn.f32 %g3, %nc, %xe3, %g3;
+	.loc 1 485 23
 	ld.global.f32 %d_3, [%dxs+12];
+	.loc 1 486 20
 	add.rn.f32 %d_3, %d_3, %g3;
+	.loc 1 487 23
 	st.global.f32 [%dxs+12], %d_3;
+	.loc 1 483 20
 	mul.rn.f32 %g4, %g4, %s;
+	.loc 1 484 20
 	fma.rn.f32 %g4, %nc, %xe4, %g4;
+	.loc 1 485 23
 	ld.global.f32 %d_4, [%dxs+16];
+	.loc 1 486 20
 	add.rn.f32 %d_4, %d_4, %g4;
+	.loc 1 487 23
 	st.global.f32 [%dxs+16], %d_4;
+	.loc 1 483 20
 	mul.rn.f32 %g5, %g5, %s;
+	.loc 1 484 20
 	fma.rn.f32 %g5, %nc, %xe5, %g5;
+	.loc 1 485 23
 	ld.global.f32 %d_5, [%dxs+20];
+	.loc 1 486 20
 	add.rn.f32 %d_5, %d_5, %g5;
+	.loc 1 487 23
 	st.global.f32 [%dxs+20], %d_5;
+	.loc 1 483 20
 	mul.rn.f32 %g6, %g6, %s;
+	.loc 1 484 20
 	fma.rn.f32 %g6, %nc, %xe6, %g6;
+	.loc 1 485 23
 	ld.global.f32 %d_6, [%dxs+24];
+	.loc 1 486 20
 	add.rn.f32 %d_6, %d_6, %g6;
+	.loc 1 487 23
 	st.global.f32 [%dxs+24], %d_6;
+	.loc 1 483 20
 	mul.rn.f32 %g7, %g7, %s;
+	.loc 1 484 20
 	fma.rn.f32 %g7, %nc, %xe7, %g7;
+	.loc 1 485 23
 	ld.global.f32 %d_7, [%dxs+28];
+	.loc 1 486 20
 	add.rn.f32 %d_7, %d_7, %g7;
+	.loc 1 487 23
 	st.global.f32 [%dxs+28], %d_7;
+	.loc 1 483 20
 	mul.rn.f32 %g8, %g8, %s;
+	.loc 1 484 20
 	fma.rn.f32 %g8, %nc, %xe8, %g8;
+	.loc 1 485 23
 	ld.global.f32 %d_8, [%dxs+32];
+	.loc 1 486 20
 	add.rn.f32 %d_8, %d_8, %g8;
+	.loc 1 487 23
 	st.global.f32 [%dxs+32], %d_8;
+	.loc 1 483 20
 	mul.rn.f32 %g9, %g9, %s;
+	.loc 1 484 20
 	fma.rn.f32 %g9, %nc, %xe9, %g9;
+	.loc 1 485 23
 	ld.global.f32 %d_9, [%dxs+36];
+	.loc 1 486 20
 	add.rn.f32 %d_9, %d_9, %g9;
+	.loc 1 487 23
 	st.global.f32 [%dxs+36], %d_9;
+	.loc 1 483 20
 	mul.rn.f32 %g10, %g10, %s;
+	.loc 1 484 20
 	fma.rn.f32 %g10, %nc, %xe10, %g10;
+	.loc 1 485 23
 	ld.global.f32 %d_10, [%dxs+40];
+	.loc 1 486 20
 	add.rn.f32 %d_10, %d_10, %g10;
+	.loc 1 487 23
 	st.global.f32 [%dxs+40], %d_10;
+	.loc 1 483 20
 	mul.rn.f32 %g11, %g11, %s;
+	.loc 1 484 20
 	fma.rn.f32 %g11, %nc, %xe11, %g11;
+	.loc 1 485 23
 	ld.global.f32 %d_11, [%dxs+44];
+	.loc 1 486 20
 	add.rn.f32 %d_11, %d_11, %g11;
+	.loc 1 487 23
 	st.global.f32 [%dxs+44], %d_11;
+	.loc 1 483 20
 	mul.rn.f32 %g12, %g12, %s;
+	.loc 1 484 20
 	fma.rn.f32 %g12, %nc, %xe12, %g12;
+	.loc 1 485 23
 	ld.global.f32 %d_12, [%dxs+48];
+	.loc 1 486 20
 	add.rn.f32 %d_12, %d_12, %g12;
+	.loc 1 487 23
 	st.global.f32 [%dxs+48], %d_12;
+	.loc 1 483 20
 	mul.rn.f32 %g13, %g13, %s;
+	.loc 1 484 20
 	fma.rn.f32 %g13, %nc, %xe13, %g13;
+	.loc 1 485 23
 	ld.global.f32 %d_13, [%dxs+52];
+	.loc 1 486 20
 	add.rn.f32 %d_13, %d_13, %g13;
+	.loc 1 487 23
 	st.global.f32 [%dxs+52], %d_13;
+	.loc 1 483 20
 	mul.rn.f32 %g14, %g14, %s;
+	.loc 1 484 20
 	fma.rn.f32 %g14, %nc, %xe14, %g14;
+	.loc 1 485 23
 	ld.global.f32 %d_14, [%dxs+56];
+	.loc 1 486 20
 	add.rn.f32 %d_14, %d_14, %g14;
+	.loc 1 487 23
 	st.global.f32 [%dxs+56], %d_14;
+	.loc 1 483 20
 	mul.rn.f32 %g15, %g15, %s;
+	.loc 1 484 20
 	fma.rn.f32 %g15, %nc, %xe15, %g15;
+	.loc 1 485 23
 	ld.global.f32 %d_15, [%dxs+60];
+	.loc 1 486 20
 	add.rn.f32 %d_15, %d_15, %g15;
+	.loc 1 487 23
 	st.global.f32 [%dxs+60], %d_15;
+	.loc 1 456 32
 	ret;
 }
 
@@ -3677,6 +5772,7 @@ $L1:
 	.reg .u64 %dqkv, %qkv, %aw, %datt, %qs, %w0, %ds, %ks;
 	.reg .u64 %vs, %dks, %ws, %dqs;
 
+	.loc 1 494 39
 	ld.param.u64 %dqkv, [_ZN7kernite8microgpt3gpu7kernels13attention_bwdE_param_0];
 	cvta.to.global.u64 %dqkv, %dqkv;
 	ld.param.u64 %qkv, [_ZN7kernite8microgpt3gpu7kernels13attention_bwdE_param_1];
@@ -3686,127 +5782,237 @@ $L1:
 	ld.param.u64 %datt, [_ZN7kernite8microgpt3gpu7kernels13attention_bwdE_param_3];
 	cvta.to.global.u64 %datt, %datt;
 	ld.param.u32 %n, [_ZN7kernite8microgpt3gpu7kernels13attention_bwdE_param_4];
+	.loc 1 502 13
 	mov.u32 %h, %tid.x;
+	.loc 1 504 17
 	setp.eq.u32 %again, %n, 0;
+	.loc 1 506 13
 	@%again ret;
+	.loc 1 508 13
 	mov.u32 %t, 0;
 $L0:
 	// the query, its weights, and the output's gradient
+	.loc 1 512 16
 	mul.lo.u32 %i, %h, 4;
+	.loc 1 513 16
 	mad.lo.u32 %i, %t, 48, %i;
+	.loc 1 514 18
 	mad.wide.u32 %qs, %i, 4, %qkv;
+	.loc 1 515 16
 	mad.lo.u32 %i, %t, 4, %h;
+	.loc 1 516 16
 	mul.lo.u32 %i, %i, 16;
+	.loc 1 517 18
 	mad.wide.u32 %w0, %i, 4, %aw;
+	.loc 1 518 16
 	mul.lo.u32 %i, %h, 4;
+	.loc 1 519 16
 	mad.lo.u32 %i, %t, 16, %i;
+	.loc 1 520 18
 	mad.wide.u32 %ds, %i, 4, %datt;
+	.loc 1 524 23
 	ld.global.f32 %q0, [%qs];
+	.loc 1 525 23
 	ld.global.f32 %dout0, [%ds];
+	.loc 1 524 23
 	ld.global.f32 %q1, [%qs+4];
+	.loc 1 525 23
 	ld.global.f32 %dout1, [%ds+4];
+	.loc 1 524 23
 	ld.global.f32 %q2, [%qs+8];
+	.loc 1 525 23
 	ld.global.f32 %dout2, [%ds+8];
+	.loc 1 524 23
 	ld.global.f32 %q3, [%qs+12];
+	.loc 1 525 23
 	ld.global.f32 %dout3, [%ds+12];
 	// the sum of the weights by their gradients
+	.loc 1 531 13
 	mov.f32 %sum, 0f00000000;
+	.loc 1 532 16
 	mad.lo.u32 %i, %h, 4, 32;
+	.loc 1 533 18
 	mad.wide.u32 %vs, %i, 4, %qkv;
+	.loc 1 534 13
 	mov.u64 %ws, %w0;
+	.loc 1 535 13
 	mov.u32 %s, 0;
 $L1:
+	.loc 1 604 13
 	mov.f32 %dw, 0f00000000;
+	.loc 1 607 23
 	ld.global.f32 %x, [%vs];
+	.loc 1 608 20
 	fma.rn.f32 %dw, %dout0, %x, %dw;
+	.loc 1 607 23
 	ld.global.f32 %x_1, [%vs+4];
+	.loc 1 608 20
 	fma.rn.f32 %dw, %dout1, %x_1, %dw;
+	.loc 1 607 23
 	ld.global.f32 %x_2, [%vs+8];
+	.loc 1 608 20
 	fma.rn.f32 %dw, %dout2, %x_2, %dw;
+	.loc 1 607 23
 	ld.global.f32 %x_3, [%vs+12];
+	.loc 1 608 20
 	fma.rn.f32 %dw, %dout3, %x_3, %dw;
+	.loc 1 538 19
 	ld.global.f32 %w, [%ws];
+	.loc 1 539 16
 	fma.rn.f32 %sum, %w, %dw, %sum;
+	.loc 1 540 13
 	add.u64 %vs, %vs, 192;
+	.loc 1 541 13
 	add.u64 %ws, %ws, 4;
+	.loc 1 542 13
 	add.u32 %s, %s, 1;
+	.loc 1 543 17
 	setp.le.u32 %again, %s, %t;
+	.loc 1 545 13
 	@%again bra $L1;
 	// the query's gradient, and the keys' and values'
+	.loc 1 551 17
 	mov.f32 %dq0, 0f00000000;
 	mov.f32 %dq1, 0f00000000;
 	mov.f32 %dq2, 0f00000000;
 	mov.f32 %dq3, 0f00000000;
+	.loc 1 553 16
 	mad.lo.u32 %i, %h, 4, 16;
+	.loc 1 554 18
 	mad.wide.u32 %ks, %i, 4, %qkv;
+	.loc 1 555 18
 	mad.wide.u32 %dks, %i, 4, %dqkv;
+	.loc 1 556 16
 	mad.lo.u32 %i, %h, 4, 32;
+	.loc 1 557 18
 	mad.wide.u32 %vs, %i, 4, %qkv;
+	.loc 1 558 13
 	mov.u64 %ws, %w0;
+	.loc 1 559 13
 	mov.u32 %s, 0;
 $L2:
+	.loc 1 604 13
 	mov.f32 %dw, 0f00000000;
+	.loc 1 607 23
 	ld.global.f32 %x_4, [%vs];
+	.loc 1 608 20
 	fma.rn.f32 %dw, %dout0, %x_4, %dw;
+	.loc 1 607 23
 	ld.global.f32 %x_5, [%vs+4];
+	.loc 1 608 20
 	fma.rn.f32 %dw, %dout1, %x_5, %dw;
+	.loc 1 607 23
 	ld.global.f32 %x_6, [%vs+8];
+	.loc 1 608 20
 	fma.rn.f32 %dw, %dout2, %x_6, %dw;
+	.loc 1 607 23
 	ld.global.f32 %x_7, [%vs+12];
+	.loc 1 608 20
 	fma.rn.f32 %dw, %dout3, %x_7, %dw;
+	.loc 1 563 16
 	sub.rn.f32 %dw, %dw, %sum;
+	.loc 1 564 19
 	ld.global.f32 %w, [%ws];
+	.loc 1 565 16
 	mul.rn.f32 %g, %w, %dw;
+	.loc 1 566 16
 	mul.rn.f32 %g, %g, 0f3F000000;
+	.loc 1 569 23
 	ld.global.f32 %k, [%ks];
+	.loc 1 570 20
 	fma.rn.f32 %dq0, %g, %k, %dq0;
+	.loc 1 571 23
 	ld.global.f32 %dk, [%dks];
+	.loc 1 572 20
 	fma.rn.f32 %dk, %g, %q0, %dk;
+	.loc 1 573 23
 	st.global.f32 [%dks], %dk;
+	.loc 1 574 23
 	ld.global.f32 %dv, [%dks+64];
+	.loc 1 575 20
 	fma.rn.f32 %dv, %w, %dout0, %dv;
+	.loc 1 576 23
 	st.global.f32 [%dks+64], %dv;
+	.loc 1 569 23
 	ld.global.f32 %k_1, [%ks+4];
+	.loc 1 570 20
 	fma.rn.f32 %dq1, %g, %k_1, %dq1;
+	.loc 1 571 23
 	ld.global.f32 %dk_1, [%dks+4];
+	.loc 1 572 20
 	fma.rn.f32 %dk_1, %g, %q1, %dk_1;
+	.loc 1 573 23
 	st.global.f32 [%dks+4], %dk_1;
+	.loc 1 574 23
 	ld.global.f32 %dv_1, [%dks+68];
+	.loc 1 575 20
 	fma.rn.f32 %dv_1, %w, %dout1, %dv_1;
+	.loc 1 576 23
 	st.global.f32 [%dks+68], %dv_1;
+	.loc 1 569 23
 	ld.global.f32 %k_2, [%ks+8];
+	.loc 1 570 20
 	fma.rn.f32 %dq2, %g, %k_2, %dq2;
+	.loc 1 571 23
 	ld.global.f32 %dk_2, [%dks+8];
+	.loc 1 572 20
 	fma.rn.f32 %dk_2, %g, %q2, %dk_2;
+	.loc 1 573 23
 	st.global.f32 [%dks+8], %dk_2;
+	.loc 1 574 23
 	ld.global.f32 %dv_2, [%dks+72];
+	.loc 1 575 20
 	fma.rn.f32 %dv_2, %w, %dout2, %dv_2;
+	.loc 1 576 23
 	st.global.f32 [%dks+72], %dv_2;
+	.loc 1 569 23
 	ld.global.f32 %k_3, [%ks+12];
+	.loc 1 570 20
 	fma.rn.f32 %dq3, %g, %k_3, %dq3;
+	.loc 1 571 23
 	ld.global.f32 %dk_3, [%dks+12];
+	.loc 1 572 20
 	fma.rn.f32 %dk_3, %g, %q3, %dk_3;
+	.loc 1 573 23
 	st.global.f32 [%dks+12], %dk_3;
+	.loc 1 574 23
 	ld.global.f32 %dv_3, [%dks+76];
+	.loc 1 575 20
 	fma.rn.f32 %dv_3, %w, %dout3, %dv_3;
+	.loc 1 576 23
 	st.global.f32 [%dks+76], %dv_3;
+	.loc 1 578 13
 	add.u64 %ks, %ks, 192;
+	.loc 1 579 13
 	add.u64 %vs, %vs, 192;
+	.loc 1 580 13
 	add.u64 %dks, %dks, 192;
+	.loc 1 581 13
 	add.u64 %ws, %ws, 4;
+	.loc 1 582 13
 	add.u32 %s, %s, 1;
+	.loc 1 583 17
 	setp.le.u32 %again, %s, %t;
+	.loc 1 585 13
 	@%again bra $L2;
+	.loc 1 588 16
 	mul.lo.u32 %i, %h, 4;
+	.loc 1 589 16
 	mad.lo.u32 %i, %t, 48, %i;
+	.loc 1 590 18
 	mad.wide.u32 %dqs, %i, 4, %dqkv;
+	.loc 1 592 23
 	st.global.f32 [%dqs], %dq0;
 	st.global.f32 [%dqs+4], %dq1;
 	st.global.f32 [%dqs+8], %dq2;
 	st.global.f32 [%dqs+12], %dq3;
+	.loc 1 594 13
 	add.u32 %t, %t, 1;
+	.loc 1 595 17
 	setp.lt.u32 %again, %t, %n;
+	.loc 1 597 13
 	@%again bra $L0;
+	.loc 1 494 39
 	ret;
 }
 
@@ -3824,6 +6030,7 @@ $L2:
 	.reg .u64 %g, %dx0, %tokens, %at, %at_1, %at_2, %at_3, %at_4;
 	.reg .u64 %at_5;
 
+	.loc 1 615 39
 	ld.param.u64 %g, [_ZN7kernite8microgpt3gpu7kernels9embed_bwdE_param_0];
 	cvta.to.global.u64 %g, %g;
 	ld.param.u64 %dx0, [_ZN7kernite8microgpt3gpu7kernels9embed_bwdE_param_1];
@@ -3831,32 +6038,58 @@ $L2:
 	ld.param.u64 %tokens, [_ZN7kernite8microgpt3gpu7kernels9embed_bwdE_param_2];
 	cvta.to.global.u64 %tokens, %tokens;
 	ld.param.u32 %n, [_ZN7kernite8microgpt3gpu7kernels9embed_bwdE_param_3];
+	.loc 1 617 13
 	mov.u32 %e, %tid.x;
+	.loc 1 619 17
 	setp.eq.u32 %again, %n, 0;
+	.loc 1 621 13
 	@%again ret;
+	.loc 1 623 13
 	mov.u32 %t, 0;
 $L0:
+	.loc 1 626 18
 	mad.wide.u32 %at, %t, 4, %tokens;
+	.loc 1 627 19
 	ld.global.u32 %tok, [%at];
+	.loc 1 629 16
 	mad.lo.u32 %i, %t, 16, %e;
+	.loc 1 703 18
 	mad.wide.u32 %at_1, %i, 4, %dx0;
+	.loc 1 704 19
 	ld.global.f32 %d, [%at_1];
+	.loc 1 631 16
 	mad.lo.u32 %i, %tok, 16, %e;
+	.loc 1 703 18
 	mad.wide.u32 %at_2, %i, 4, %g;
+	.loc 1 704 19
 	ld.global.f32 %x, [%at_2];
+	.loc 1 633 16
 	add.rn.f32 %x, %x, %d;
+	.loc 1 710 18
 	mad.wide.u32 %at_3, %i, 4, %g;
+	.loc 1 711 19
 	st.global.f32 [%at_3], %x;
+	.loc 1 635 16
 	mad.lo.u32 %i, %t, 16, %e;
+	.loc 1 636 13
 	add.u32 %i, %i, 432;
+	.loc 1 703 18
 	mad.wide.u32 %at_4, %i, 4, %g;
+	.loc 1 704 19
 	ld.global.f32 %x, [%at_4];
+	.loc 1 638 16
 	add.rn.f32 %x, %x, %d;
+	.loc 1 710 18
 	mad.wide.u32 %at_5, %i, 4, %g;
+	.loc 1 711 19
 	st.global.f32 [%at_5], %x;
+	.loc 1 640 13
 	add.u32 %t, %t, 1;
+	.loc 1 641 17
 	setp.lt.u32 %again, %t, %n;
+	.loc 1 643 13
 	@%again bra $L0;
+	.loc 1 615 39
 	ret;
 }
 
@@ -3896,6 +6129,7 @@ $L0:
 	.reg .u64 %p, %g, %m, %v, %at, %at_1, %at_2, %at_3;
 	.reg .u64 %at_4, %at_5, %at_6, %at_7;
 
+	.loc 1 649 32
 	ld.param.u64 %p, [_ZN7kernite8microgpt3gpu7kernels4adamE_param_0];
 	cvta.to.global.u64 %p, %p;
 	ld.param.u64 %g, [_ZN7kernite8microgpt3gpu7kernels4adamE_param_1];
@@ -3913,42 +6147,78 @@ $L0:
 	ld.param.f32 %bc1, [_ZN7kernite8microgpt3gpu7kernels4adamE_param_10];
 	ld.param.f32 %bc2, [_ZN7kernite8microgpt3gpu7kernels4adamE_param_11];
 	ld.param.f32 %eps, [_ZN7kernite8microgpt3gpu7kernels4adamE_param_12];
+	.loc 1 665 13
 	mov.u32 %block, %ctaid.x;
+	.loc 1 666 13
 	mov.u32 %size, %ntid.x;
+	.loc 1 667 13
 	mov.u32 %i, %tid.x;
+	.loc 1 668 16
 	mad.lo.u32 %i, %block, %size, %i;
+	.loc 1 670 17
 	setp.ge.u32 %past, %i, %n;
+	.loc 1 672 13
 	@%past ret;
+	.loc 1 703 18
 	mad.wide.u32 %at, %i, 4, %g;
+	.loc 1 704 19
 	ld.global.f32 %gi, [%at];
+	.loc 1 703 18
 	mad.wide.u32 %at_1, %i, 4, %m;
+	.loc 1 704 19
 	ld.global.f32 %mi, [%at_1];
+	.loc 1 703 18
 	mad.wide.u32 %at_2, %i, 4, %v;
+	.loc 1 704 19
 	ld.global.f32 %vi, [%at_2];
 	// m = b1 m + (1 - b1) g; v = b2 v + (1 - b2) g^2
+	.loc 1 679 16
 	mul.rn.f32 %x, %mi, %b1;
+	.loc 1 680 16
 	fma.rn.f32 %mi, %ob1, %gi, %x;
+	.loc 1 710 18
 	mad.wide.u32 %at_3, %i, 4, %m;
+	.loc 1 711 19
 	st.global.f32 [%at_3], %mi;
+	.loc 1 682 16
 	mul.rn.f32 %gi, %gi, %gi;
+	.loc 1 683 16
 	mul.rn.f32 %x, %vi, %b2;
+	.loc 1 684 16
 	fma.rn.f32 %vi, %ob2, %gi, %x;
+	.loc 1 710 18
 	mad.wide.u32 %at_4, %i, 4, %v;
+	.loc 1 711 19
 	st.global.f32 [%at_4], %vi;
 	// p -= lr m^ / (sqrt(v^) + eps)
+	.loc 1 687 16
 	mul.rn.f32 %mi, %mi, %bc1;
+	.loc 1 688 16
 	mul.rn.f32 %vi, %vi, %bc2;
+	.loc 1 689 17
 	sqrt.rn.f32 %vi, %vi;
+	.loc 1 690 16
 	add.rn.f32 %vi, %vi, %eps;
+	.loc 1 691 16
 	mul.rn.f32 %mi, %lr, %mi;
+	.loc 1 692 16
 	div.rn.f32 %mi, %mi, %vi;
+	.loc 1 703 18
 	mad.wide.u32 %at_5, %i, 4, %p;
+	.loc 1 704 19
 	ld.global.f32 %pi, [%at_5];
+	.loc 1 694 16
 	sub.rn.f32 %pi, %pi, %mi;
+	.loc 1 710 18
 	mad.wide.u32 %at_6, %i, 4, %p;
+	.loc 1 711 19
 	st.global.f32 [%at_6], %pi;
+	.loc 1 696 13
 	mov.f32 %x, 0f00000000;
+	.loc 1 710 18
 	mad.wide.u32 %at_7, %i, 4, %g;
+	.loc 1 711 19
 	st.global.f32 [%at_7], %x;
+	.loc 1 649 32
 	ret;
 }
