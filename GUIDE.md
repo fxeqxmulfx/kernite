@@ -525,37 +525,59 @@ The x86 target knows every instruction of x86-64-v3 and ADX, in each form `llvm-
 `vaddps` and not `addps`, and AVX's, AVX2's, FMA's, F16C's, BMI1's, BMI2's, LZCNT's, POPCNT's and MOVBE's; and ADX's
 `adcx` and `adox`, which are past x86-64-v3 and need the CPU feature `adx`: `adcx` adds with the carry flag and writes
 it alone, and `adox` the overflow flag, so that a kernel runs two carry chains at once. It leaves out the stack's, which
-is the frame's, the strings', `loop`, x87's, MMX's and the system's; and it does not yet write most of those that take
-registers of their own, as `mul` takes `rax` and `rdx` and `shl` may take `cl`, which it names as such. It writes
-`cmpxchg` and `lock.cmpxchg`, which compare with `al`, `ax`, `eax` or `rax`, and `cmpxchg8b` and `cmpxchg16b`, with
-`lock.` too, which compare memory of 8 or 16 bytes with `edx:eax` or `rdx:rax` and, where they are equal, store
-`ecx:ebx` or `rcx:rbx` there. A kernel gives the variable for each register an instruction names as its last operands,
-each a gpr of the width of the others, `lock.cmpxchg([p], new, old)`; for a pair, the high half first, as Intel writes
-it, `lock.cmpxchg16b([p], new_hi, new_lo, old_hi, old_lo)`. kernite places each in its register as it places a call's
-argument, with a move to the register before the instruction, and one back after it for each register the instruction
-writes, each left out where the variable is in the register already; neither changes the flags, so a `jne` may follow.
-Where the compare finds the operands unequal, the instruction writes what the memory held to the registers it compared
-with, so `old` holds it after: a `cmpxchg8b` that finds them unequal clears the upper halves of the gprs it loads, as a
-32-bit write does, and one that finds them equal keeps them. An instruction that would write one variable twice is an
-error: `cmpxchg(g, h, g)`, which writes the first operand and the accumulator, and `cmpxchg8b([p], c, b, g, g)`, which
-writes `edx` and `eax`. `cmpxchg16b` faults unless its memory is at a multiple of 16, which kernite checks where it can,
-as it checks `vmovaps`: a safe kernel's `cmpxchg16b` reaches a slice or an array of a type aligned to 16, or memory the
-module or the kernel declares so, and a kernel that reaches other memory by it, through a pointer say, is an
-`unsafe fn`. It needs the CPU feature `cmpxchg16b`; the `# Safety` of a kernel that is an `unsafe fn` and may run it
-says that its memory must be so. A gpr is `g`, or `g.r32`, `g.r16` or `g.r8`, and a write to `r16` or `r8` keeps the
-rest of it, as x86 does. Memory is as much as the other operands say, or, where an instruction's forms differ by that
-alone, as Intel's word before the brackets says, `movzx(g.r32, byte[x])`, which kernite checks wherever it is given. An
-address is a base gpr, an index gpr times 1, 2, 4 or 8, and a number, `[x + i * 4 + 8]`. The base may be left out,
-`[i * 4 + 8]`, and x86 writes it so, with a 32-bit displacement. A gpr that comes twice has its scales added, so
-`[x + x * 3]` is `[x * 4]`. A gpr whose scales come to 0 is left out, so `[x + i * N]` is `[x]` where the const `N` is
-0. With no base, a gpr times 3, 5 or 9 is that gpr added to itself times 2, 4 or 8, as x86 has it: `[i * 5]` is
-`[i + i * 4]`. Any other scale is an error, `[x + i * 3]` or `[i * 6]`. A gather, `vpgatherdd(v, [x + i * 4], mask)`,
-has a vector of indices in `i`, and its base may be left out too, `[i * 4]`. It takes its result, indices and mask in
-three registers, as x86 faults otherwise. The listing's header and the function's `# Safety` name the CPU features a
-kernel needs, `# needs: avx, fma`, which nothing checks for when it runs; and a kernel that loads MXCSR stores the
-caller's first and loads it back before it returns, as SysV says. Where `llvm-mc` and GNU `as` are installed, a test
-hands them every form, with each integer the least the form takes and the most: `llvm-mc` must take it, and GNU `as`
-must take it at the feature kernite says it needs, without a warning, and refuse it at the features before.
+is the frame's, the strings', `loop`, x87's, MMX's and the system's; and it does not yet write some of those with
+registers of their own, as `cpuid` writes `eax`, `ebx`, `ecx` and `edx`, nor `vzeroupper`, which clears every vector.
+
+Some instructions name registers of their own, which a kernel does not: it gives a variable for each, after the
+instruction's other operands, the high half of a pair first, as Intel writes it, and kernite places each variable in its
+register:
+
+- `mulx(hi, lo, b, a)` multiplies `b` by `a`, in `edx` or `rdx`, into `hi:lo`.
+- `mul(b, hi, lo)`, and `imul` of one operand, multiply `lo`, in the accumulator, by `b` into `hi:lo`; at 8 bits
+  `mul(b, x.r16)` multiplies the low byte of `x` into `x.r16`.
+- `div(b, hi, lo)` and `idiv` divide `hi:lo` by `b`, and write the quotient to `lo` and the remainder to `hi`; at 8 bits
+  `div(b, x.r16)` divides `x.r16`, and writes the quotient to its low byte and the remainder to the byte above.
+- `cbw(x.r16)`, `cwde(x.r32)` and `cdqe(x)` widen a signed number in the accumulator; `cwd(d.r16, x.r16)`,
+  `cdq(d.r32, x.r32)` and `cqo(d, x)` write the sign of `x` to each bit of `d`.
+- A shift or a rotation by a count in a gpr gives it in its r8: `shl(x, n.r8)`, `shld(x, y, n.r8)`. kernite places it in
+  `rcx`, and the listing names it, `cl`. The count is cut to its low 5 bits, 6 at 64 bits, and one of 0 changes no flag.
+- `cmpxchg` and `lock.cmpxchg` compare with `al`, `ax`, `eax` or `rax`, and `cmpxchg8b` and `cmpxchg16b`, with `lock.`
+  too, compare memory of 8 or 16 bytes with `edx:eax` or `rdx:rax` and, where they are equal, store `ecx:ebx` or
+  `rcx:rbx` there, each a gpr of the width of the others: `lock.cmpxchg([p], new, old)`,
+  `lock.cmpxchg16b([p], new_hi, new_lo, old_hi, old_lo)`.
+
+A gpr is `g`, or `g.r32`, `g.r16` or `g.r8`, and a write to `r16` or `r8` keeps the rest of it, as x86 does. kernite
+places each of those variables as it places a call's argument, with a move to the register before the instruction where
+it reads it, and one back after it where it writes it, each left out where the variable is in the register already; no
+move changes the flags, so a `jne` may follow. What an instruction leaves undefined, the flags after `mul` and `div`
+say, its doc says, which an editor shows. `div` and `idiv` stop the process with SIGFPE where the divisor is 0 or the
+quotient does not fit, as `ud2` stops it with SIGILL, so a safe kernel may have them.
+
+Where the compare of a `cmpxchg` finds the operands unequal, the instruction writes what the memory held to the
+registers it compared with, so `old` holds it after: a `cmpxchg8b` that finds them unequal clears the upper halves of
+the gprs it loads, as a 32-bit write does, and one that finds them equal keeps them. An instruction that would write one
+variable twice is an error: `cmpxchg(g, h, g)`, which writes the first operand and the accumulator,
+`cmpxchg8b([p], c, b, g, g)`, which writes `edx` and `eax`, and `mul(b, g, g)`. `mulx(h, h, b, a)`, whose two written
+operands are not registers of its own, writes the high half to `h`.
+
+`cmpxchg16b` faults unless its memory is at a multiple of 16, which kernite checks where it can, as it checks `vmovaps`:
+a safe kernel's `cmpxchg16b` reaches a slice or an array of a type aligned to 16, or memory the module or the kernel
+declares so, and a kernel that reaches other memory by it, through a pointer say, is an `unsafe fn`. It needs the CPU
+feature `cmpxchg16b`; the `# Safety` of a kernel that is an `unsafe fn` and may run it says that its memory must be so.
+
+Memory is as much as the other operands say, or, where an instruction's forms differ by that alone, as Intel's word
+before the brackets says, `movzx(g.r32, byte[x])`, which kernite checks wherever it is given. An address is a base gpr,
+an index gpr times 1, 2, 4 or 8, and a number, `[x + i * 4 + 8]`. The base may be left out, `[i * 4 + 8]`, and x86
+writes it so, with a 32-bit displacement. A gpr that comes twice has its scales added, so `[x + x * 3]` is `[x * 4]`. A
+gpr whose scales come to 0 is left out, so `[x + i * N]` is `[x]` where the const `N` is 0. With no base, a gpr times 3,
+5 or 9 is that gpr added to itself times 2, 4 or 8, as x86 has it: `[i * 5]` is `[i + i * 4]`. Any other scale is an
+error, `[x + i * 3]` or `[i * 6]`. A gather, `vpgatherdd(v, [x + i * 4], mask)`, has a vector of indices in `i`, and its
+base may be left out too, `[i * 4]`. It takes its result, indices and mask in three registers, as x86 faults otherwise.
+The listing's header and the function's `# Safety` name the CPU features a kernel needs, `# needs: avx, fma`, which
+nothing checks for when it runs; and a kernel that loads MXCSR stores the caller's first and loads it back before it
+returns, as SysV says. Where `llvm-mc` and GNU `as` are installed, a test hands them every form, with each integer the
+least the form takes and the most: `llvm-mc` must take it, and GNU `as` must take it at the feature kernite says it
+needs, without a warning, and refuse it at the features before.
 
 An address's numbers are of 64 bits, signed, on x86 and on a GPU, where the address is worked out the same. One that
 they do not hold is an error, "this address overflows", at the operator that leaves them:

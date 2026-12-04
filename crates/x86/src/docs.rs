@@ -56,19 +56,54 @@ dec : Subtracts 1 from its operand, and sets the flags but the carry flag.
 neg : Negates its operand as a signed number, and sets the flags.
 not : Flips each bit of its operand; it sets no flag.
 imul : Multiplies two signed numbers, the first operand and the second, or the second and an integer, and writes the
-    low half of the product to the first. It sets the carry and overflow flags if the product does not fit.
+    low half of the product to the first. It sets the carry and overflow flags if the product does not fit. Of one
+    operand it multiplies `al`, `ax`, `eax` or `rax` by it into `ax` or into the pair `dx:ax`, `edx:eax` or
+    `rdx:rax`, the high half first, sets those two flags if the high half is not the sign of the low, and leaves the
+    others undefined.
+mul : Multiplies `al`, `ax`, `eax` or `rax` by its operand, unsigned: the product of 8 bits goes to `ax`, and of more
+    to the pair `dx:ax`, `edx:eax` or `rdx:rax`, the high half first. It sets the carry and overflow flags if the high
+    half is not 0, and leaves the others undefined.
+div : Divides `ax`, or the pair `dx:ax`, `edx:eax` or `rdx:rax`, by its operand, unsigned, and writes the quotient to
+    `al`, `ax`, `eax` or `rax` and the remainder to `ah`, `dx`, `edx` or `rdx`. It leaves every flag undefined. A
+    divisor of 0, and a quotient that does not fit, stop the process with SIGFPE.
+idiv : Divides `ax`, or the pair `dx:ax`, `edx:eax` or `rdx:rax`, by its operand, as signed numbers, towards 0, and
+    writes the quotient to `al`, `ax`, `eax` or `rax` and the remainder, of the dividend's sign, to `ah`, `dx`, `edx`
+    or `rdx`. It leaves every flag undefined. A divisor of 0, and a quotient that does not fit, as of the least number
+    by -1, stop the process with SIGFPE.
+cbw : Writes to `ax` the signed number that `al` holds: `ah` gets the sign bit of `al` in each of its bits.
+cwde : Writes to `eax` the signed number that `ax` holds, and clears the upper half of the gpr.
+cdqe : Writes to `rax` the signed number that `eax` holds.
+cwd : Writes to `dx` the sign bit of `ax` in each of its bits, so that `dx:ax` holds the number `ax` does.
+cdq : Writes to `edx` the sign bit of `eax` in each of its bits, so that `edx:eax` holds the number `eax` does, and
+    clears the upper half of the gpr.
+cqo : Writes to `rdx` the sign bit of `rax` in each of its bits, so that `rdx:rax` holds the number `rax` does.
 shl sal : Shifts its operand left, by 1 or by a count, and fills it with zeros; the carry flag is the last bit
-    shifted out.
+    shifted out. A count is cut to its low 5 bits, 6 at 64, and 0 leaves the flags as they were. A count of the
+    operand's bits or more, of 8 or 16 bits, leaves the carry flag undefined, and one past 1 the overflow flag.
 shr : Shifts its operand right, by 1 or by a count, and fills it with zeros; the carry flag is the last bit shifted
-    out.
+    out. A count is cut to its low 5 bits, 6 at 64, and 0 leaves the flags as they were. A count of the operand's bits
+    or more, of 8 or 16 bits, leaves the carry flag undefined, and one past 1 the overflow flag.
 sar : Shifts its operand right, by 1 or by a count, and fills it with copies of its sign bit; the carry flag is the
-    last bit shifted out.
-rol : Rotates its operand left, by 1 or by a count: the bits that go out at the left come in at the right.
-ror : Rotates its operand right, by 1 or by a count: the bits that go out at the right come in at the left.
-rcl : Rotates its operand left, by 1 or by a count, through the carry flag, which is one more bit of it.
-rcr : Rotates its operand right, by 1 or by a count, through the carry flag, which is one more bit of it.
-shld : Shifts the first operand left by a count, and fills it from the high bits of the second.
-shrd : Shifts the first operand right by a count, and fills it from the low bits of the second.
+    last bit shifted out. A count is cut to its low 5 bits, 6 at 64, and 0 leaves the flags as they were. A count past
+    1 leaves the overflow flag undefined.
+rol : Rotates its operand left, by 1 or by a count: the bits that go out at the left come in at the right. A count is
+    cut to its low 5 bits, 6 at 64, and 0 leaves the flags as they were; one past 1 leaves the overflow flag
+    undefined.
+ror : Rotates its operand right, by 1 or by a count: the bits that go out at the right come in at the left. A count is
+    cut to its low 5 bits, 6 at 64, and 0 leaves the flags as they were; one past 1 leaves the overflow flag
+    undefined.
+rcl : Rotates its operand left, by 1 or by a count, through the carry flag, which is one more bit of it. A count is
+    cut to its low 5 bits, 6 at 64, and 0 leaves the flags as they were; one past 1 leaves the overflow flag
+    undefined.
+rcr : Rotates its operand right, by 1 or by a count, through the carry flag, which is one more bit of it. A count is
+    cut to its low 5 bits, 6 at 64, and 0 leaves the flags as they were; one past 1 leaves the overflow flag
+    undefined.
+shld : Shifts the first operand left by a count, and fills it from the high bits of the second. A count is cut to its
+    low 5 bits, 6 at 64, and one of 0 leaves the flags as they were; one past 16, of 16 bits, leaves the result and the
+    flags undefined, and one past 1 the overflow flag.
+shrd : Shifts the first operand right by a count, and fills it from the low bits of the second. A count is cut to its
+    low 5 bits, 6 at 64, and one of 0 leaves the flags as they were; one past 16, of 16 bits, leaves the result and the
+    flags undefined, and one past 1 the overflow flag.
 bt : Copies the bit of the first operand at the index of the second to the carry flag. Memory and an index in a
     register reach past the operand, into the bytes before it or after it: the index is signed.
 btc : Copies the bit at the index to the carry flag as `bt` does, and flips it.
@@ -101,6 +136,8 @@ sarx : Shifts the second operand right by the third into the first, and fills it
     sets no flag.
 shlx : Shifts the second operand left by the third into the first, and fills it with zeros; it sets no flag.
 shrx : Shifts the second operand right by the third into the first, and fills it with zeros; it sets no flag.
+mulx : Multiplies the third operand by the fourth, `edx` or `rdx`, unsigned, and writes the high half of the product
+    to the first and the low half to the second; where the two are one gpr, it holds the high half. It sets no flag.
 nop : Does nothing. It may name a gpr or memory, which it does not read: that only makes the instruction longer.
 pause : Hints that the CPU waits in a loop for another to write memory, so that it spends less power and slows the
     other thread of its core less.
@@ -897,6 +934,10 @@ fn meaning(kind: Kind) -> Option<&'static str> {
             "A register's own name, `rax` or `ecx`, is a register the instruction names, which the listing does not \
              name: a kernel gives a gpr of that width in its place, and kernite places that in the register."
         }
+        Kind::Cl => {
+            "`cl` is a gpr's r8 that holds the count, which the listing names: a kernel gives a gpr's r8 in its place, \
+             and kernite places that in `rcx`."
+        }
         Kind::Aligned(_) => "`aN` is `mN` at an address that is a multiple of its size.",
         Kind::Addr => "`m` is an address, which the instruction reaches no memory at.",
         Kind::Vsib(..) => {
@@ -1018,7 +1059,7 @@ mod tests {
             let doc = of(name).ok_or_else(|| format!("`{name}` has no doc"))?;
             assert!(doc.contains(&format!("{name}(")) && doc.contains("Intel's SDM, volume 2: "), "`{name}`: {doc}");
         }
-        for name in ["vaddpz", "ret", "mul", "label", ""] {
+        for name in ["vaddpz", "ret", "cpuid", "label", ""] {
             assert_eq!(of(name), None, "`{name}`");
         }
         Ok(())

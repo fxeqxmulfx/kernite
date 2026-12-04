@@ -20,15 +20,15 @@
 //!
 //! An instruction is called by the name the assembler knows it by, `vaddps(v, v, w)`, SSE's as
 //! AVX writes them, and `lock.` before it is the lock prefix: `lock.xadd([p], g)`. [`forms`]
-//! says which instructions kernite knows. One takes the operands of each form
-//! `llvm-mc` takes it in, but those of registers of its own, as `shl` by `cl` and `mul` into
-//! `rdx:rax`, which come later. Memory is as big as the instruction's other operands make it, as
-//! `vmovups(v, [p])` loads the 32 bytes of a ymm; where they leave that open, Intel's word before
-//! the brackets says how much: `movzx(g.r32, byte[p])`, `add(dword[p], 1)`, with `byte`, `word`,
-//! `dword`, `qword`, `xmmword` or `ymmword`. Memory holding data known now, `[[1u16; 4]]`, is as
-//! big as its data there. A gather reads memory at a vector of indices, as in
-//! `vpgatherdd(v, [p + i * 4], mask)` or, with no base, `[i * 4]`, and faults unless its result,
-//! its indices and its mask are three registers.
+//! says which instructions kernite knows. One takes the operands of each form `llvm-mc` takes
+//! it in, and where a form names a register of its own, as `shl` by `cl` and `mul` into
+//! `rdx:rax` do, a variable that kernite places there. Memory is as big as the instruction's
+//! other operands make it, as `vmovups(v, [p])` loads the 32 bytes of a ymm; where they leave
+//! that open, Intel's word before the brackets says how much: `movzx(g.r32, byte[p])`,
+//! `add(dword[p], 1)`, with `byte`, `word`, `dword`, `qword`, `xmmword` or `ymmword`. Memory
+//! holding data known now, `[[1u16; 4]]`, is as big as its data there. A gather reads memory
+//! at a vector of indices, as in `vpgatherdd(v, [p + i * 4], mask)` or, with no base,
+//! `[i * 4]`, and faults unless its result, its indices and its mask are three registers.
 //!
 //! A form needs the CPU features it is of past x86-64's own: AVX for every vector instruction,
 //! AVX2 for integers in a ymm, and FMA, F16C, BMI1, BMI2, LZCNT, POPCNT, MOVBE, ADX,
@@ -124,7 +124,7 @@ use std::borrow::Cow;
 use kernite_build::taken;
 use kernite_compile::Spill;
 use kernite_core::Access::{self, Ignored, Read, ReadWrite, Write};
-use kernite_core::Width::{self, W32, W64, W128, W256};
+use kernite_core::Width::{self, W8, W32, W64, W128, W256};
 use kernite_core::{
     Arg, Base, Class, Clobber, ConstId, Flow, FuncId, Imm, Inst, Item, Label, Mem, Operand, PReg, Program, RegInfo,
     Signature, Slot, SlotId, StaticId, VReg,
@@ -136,7 +136,7 @@ use crate::bytes;
 use crate::forms::{self, Form, Kind, Miss, Shape};
 use crate::op::Op;
 use crate::operand::{constant_align, ymm};
-use crate::sysv::{CALL_CLOBBERS, FLOAT_PARAMS, FLOAT_RESULT, INT_PARAMS, INT_RESULT, PAGE, RAX, SysV};
+use crate::sysv::{CALL_CLOBBERS, FLOAT_PARAMS, FLOAT_RESULT, INT_PARAMS, INT_RESULT, PAGE, RAX, RCX, SysV};
 use crate::{order, widths};
 
 /// The operands of an instruction.
@@ -1604,6 +1604,10 @@ impl Kernel {
                         back.extend(give);
                         continue;
                     }
+                    if spec.kind == Kind::Cl {
+                        out.push(self.place(reg, RCX, W8, Read).0);
+                        continue;
+                    }
                     // A write to a gpr's r16 or r8 keeps the rest of it, which it so reads.
                     if access == Write && matches!(view, View::R16 | View::R8) {
                         access = ReadWrite;
@@ -1685,13 +1689,17 @@ impl Kernel {
     /// what the instruction leaves in the register, if it writes it.
     ///
     /// Kernite places `reg` as it places a call's argument and result: in a variable of its own pinned to the register,
-    /// which a move before the instruction fills. The moves are of the whole gpr, as a call's are, so that the
-    /// instruction changes what it writes of `reg` and no more.
+    /// which a move before the instruction fills, unless the instruction writes it whole and reads none of it. The
+    /// moves are of the whole gpr, as a call's are, so that the instruction changes what it writes of `reg` and no
+    /// more: a write of `r16` or `r8` keeps the rest of it, which it so reads.
     fn place(&mut self, reg: VReg, to: PReg, w: Width, access: Access) -> (Arg<VReg>, Option<Inst<Op, VReg>>) {
         let held = self.p.var_name(reg).to_string();
         let pinned = self.new_var(Class::Gpr, &held);
         self.p.pinned.push((pinned, to));
-        self.p.body.push(Item::Inst(SysV.copy(pinned, reg, W64)));
+        let access = if access == Write && w < W32 { ReadWrite } else { access };
+        if access != Write {
+            self.p.body.push(Item::Inst(SysV.copy(pinned, reg, W64)));
+        }
         (Arg { operand: Operand::Reg(pinned, w), access }, (access != Read).then(|| SysV.copy(reg, pinned, W64)))
     }
 
@@ -2074,6 +2082,11 @@ struct Region<'a> {
     ty: Option<&'a str>,
 }
 
+/// Whether `name` takes a count in `cl`.
+fn shifts_by_cl(name: &str) -> bool {
+    forms::of(name).is_some_and(|forms| forms.iter().any(|f| f.operands.iter().any(|s| s.kind == Kind::Cl)))
+}
+
 /// What a refusal calls an operand of `kind` that an instruction writes: `rax`, the accumulator; another register the
 /// instruction names, by its name; or else the first operand.
 fn written(kind: Kind) -> String {
@@ -2191,12 +2204,7 @@ fn vector_index(m: &kernite_lang::Mem<Var>) -> Option<Width> {
 /// Why no form of `name` fits `args`, which are `shapes` to the forms, those of `grid` being
 /// the grid's values by their names.
 fn missed(name: &str, args: &[Given<Var>], grid: &[(usize, String)], miss: Miss) -> Fault {
-    let later = forms::LATER_FORMS.iter().find(|&&(n, count, _)| n == name && count == args.len());
     match miss {
-        Miss::Count(_) if let Some((_, count, why)) = later => {
-            let n = if *count == 1 { "1 operand".to_string() } else { format!("{count} operands") };
-            Fault::new(format!("kernite does not yet write `{name}` of {n}, which {why}"))
-        }
         Miss::Count(counts) => {
             let n = match counts.as_slice() {
                 [0] => "no operands".to_string(),
@@ -2451,13 +2459,10 @@ impl Target for Kernel {
                         format!("`{name}` takes no memory as an operand: {lea}`[{held}]` is what it holds"),
                     ));
                 }
-                Given::Special(s) if s == "cl" && forms::BY_CL.contains(&name) => {
+                Given::Special(s) if s == "cl" && shifts_by_cl(name) => {
                     return Err(Fault::at(
                         i,
-                        format!(
-                            "kernite does not yet write `{name}` by `cl`, a register of its own: shift by a number, or \
-                             by a gpr with `shlx`, `shrx` or `sarx`"
-                        ),
+                        format!("kernite places the count in `cl`: give it in a gpr's r8, as in `{name}(x, n.r8)`"),
                     ));
                 }
                 Given::Special(s) => return Err(Fault::at(i, format!("`{s}` is not defined"))),

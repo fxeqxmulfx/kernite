@@ -9,8 +9,9 @@
 /// memory but the arrays and slices they are given and their own frames, each element of a slice
 /// below its length by a compare of the kernel's own. Each other kernel reads what its pointers
 /// point at, or names the module's memory, or runs on a grid, so it is `unsafe`; all but
-/// `histogram` and `add_pairs`, which take integers, need AVX, `dot` FMA as well, and `count_bytes`, `normalize`,
-/// `scale` and `scale_counted` AVX2. `add_pairs` needs ADX, which x86-64-v3 has not.
+/// `histogram`, `add_pairs`, `product_by_mulx` and `product_by_mul`, which take integers, need AVX, `dot` FMA as well,
+/// and `count_bytes`, `normalize`, `scale` and `scale_counted` AVX2. `add_pairs` needs ADX, which x86-64-v3 has not,
+/// and `product_by_mulx` BMI2.
 #[kernite_macros::kernels]
 mod kernels {
     /// The sum of the eight floats at `xs`.
@@ -607,6 +608,90 @@ mod kernels {
         mov([sums + 72], overflow);
     }
 
+    /// The product of the two numbers of 256 bits at `x`, `a` and then `b`, four words each, the least first, as eight
+    /// words at `out`: a row of `a` times each word of `b` by `mulx`, which multiplies by `rdx` and changes no flag, so
+    /// that a chain of `adc` adds the highs of a row to the lows after them, and another the row to the sum of the rows
+    /// before. It is `unsafe`, for it takes pointers, and it needs the CPU feature `bmi2`.
+    pub unsafe extern "sysv64" fn product_by_mulx(x: *const [u64; 8], out: *mut [u64; 8]) {
+        let r: [gpr; 8];
+        let low: [gpr; 4];
+        let high: [gpr; 3];
+        let word: gpr;
+        mov(word, [x + 32]);
+        mulx(r[1], r[0], [x], word);
+        mulx(r[2], low[0], [x + 8], word);
+        add(r[1], low[0]);
+        mulx(r[3], low[1], [x + 16], word);
+        adc(r[2], low[1]);
+        mulx(r[4], low[2], [x + 24], word);
+        adc(r[3], low[2]);
+        adc(r[4], 0);
+        mov([out], r[0]);
+        for i in 1..4 {
+            mov(word, [x + 32 + 8 * i]);
+            mulx(high[0], low[0], [x], word);
+            mulx(high[1], low[1], [x + 8], word);
+            add(low[1], high[0]);
+            mulx(high[2], low[2], [x + 16], word);
+            adc(low[2], high[1]);
+            mulx(r[i + 4], low[3], [x + 24], word);
+            adc(low[3], high[2]);
+            adc(r[i + 4], 0);
+            add(r[i], low[0]);
+            adc(r[i + 1], low[1]);
+            adc(r[i + 2], low[2]);
+            adc(r[i + 3], low[3]);
+            adc(r[i + 4], 0);
+            mov([out + 8 * i], r[i]);
+        }
+        for i in 4..8 {
+            mov([out + 8 * i], r[i]);
+        }
+    }
+
+    /// `product_by_mulx` by `mul`, which multiplies `rax` into `rdx:rax` and changes the flags, so that each product of
+    /// two words is added in a chain of its own. It needs no CPU feature.
+    pub unsafe extern "sysv64" fn product_by_mul(x: *const [u64; 8], out: *mut [u64; 8]) {
+        let r: [gpr; 8];
+        let high: [gpr; 4];
+        let (word, low): (gpr, gpr);
+        mov(word, [x + 32]);
+        mov(r[0], [x]);
+        mul(word, r[1], r[0]);
+        for j in 1..4 {
+            mov(low, [x + 8 * j]);
+            mul(word, r[j + 1], low);
+            add(r[j], low);
+            adc(r[j + 1], 0);
+        }
+        mov([out], r[0]);
+        for i in 1..4 {
+            mov(word, [x + 32 + 8 * i]);
+            mov(low, [x]);
+            mul(word, high[0], low);
+            add(r[i], low);
+            adc(high[0], 0);
+            for j in 1..3 {
+                mov(low, [x + 8 * j]);
+                mul(word, high[j], low);
+                add(low, high[j - 1]);
+                adc(high[j], 0);
+                add(r[i + j], low);
+                adc(high[j], 0);
+            }
+            mov(low, [x + 24]);
+            mul(word, r[i + 4], low);
+            add(low, high[2]);
+            adc(r[i + 4], 0);
+            add(r[i + 3], low);
+            adc(r[i + 4], 0);
+            mov([out + 8 * i], r[i]);
+        }
+        for i in 4..8 {
+            mov([out + 8 * i], r[i]);
+        }
+    }
+
     /// Returns the sum of `v`'s lanes, as `add_lanes` adds them.
     fn ret_sum(v: ymm) {
         let sum: ymm;
@@ -1179,6 +1264,24 @@ fn scales() {
     println!("and half of those, by a pointer and a count: {:?}", xs.each_ref().map(|x| x.0));
 }
 
+/// The product of the two numbers of 256 bits `a` and `b`, four words each, the least first: by `mulx` where the cpu
+/// has BMI2, and else by `mul`.
+fn product(a: &[u64; 4], b: &[u64; 4]) -> [u64; 8] {
+    let mut x = [0; 8];
+    for (to, from) in x.iter_mut().zip(a.iter().chain(b)) {
+        *to = *from;
+    }
+    let mut out = [0; 8];
+    if is_x86_feature_detected!("bmi2") {
+        // SAFETY: eight words behind each pointer, which do not overlap, and the cpu has BMI2.
+        unsafe { kernels::product_by_mulx(&x, &mut out) };
+    } else {
+        // SAFETY: eight words behind each pointer, which do not overlap.
+        unsafe { kernels::product_by_mul(&x, &mut out) };
+    }
+    out
+}
+
 /// `a + b` and `c + d`, each a sum of two numbers of 256 bits, four words each, the least first, with the carry out in
 /// a fifth word: two carry chains at once, as ADX has them. An error on a cpu that has no ADX.
 fn add_pairs(a: &[u64; 4], b: &[u64; 4], c: &[u64; 4], d: &[u64; 4]) -> Run<[[u64; 5]; 2]> {
@@ -1543,6 +1646,7 @@ fn main() -> Run {
         Ok([wide, small]) => println!("(2^256 - 1) + 1 is {wide:?}, and (1, 2, 3, 4) + (5, 6, 7, 8) is {small:?}"),
         Err(e) => println!("add_pairs failed: {e}"),
     }
+    println!("(2^256 - 1) squared is {:?}", product(&[u64::MAX; 4], &[u64::MAX; 4]));
     let mut counts = [0; 256];
     count_bytes(b"hello, world", &mut counts)?;
     let count = |byte: u8| counts.get(usize::from(byte)).ok_or("a count for each byte");
@@ -3475,6 +3579,49 @@ mod tests {
         Ok(())
     }
 
+    /// The product of `a` and `b`, the first and the last four words of `x`, a word of `b` at a time.
+    fn product_of(x: &[u64; 8]) -> [u64; 8] {
+        let (a, b) = x.split_at(4);
+        let mut r = [0u64; 8];
+        for (i, &b) in b.iter().enumerate() {
+            let mut carry = 0u128;
+            for (r, &a) in r.iter_mut().skip(i).zip(a) {
+                let t = u128::from(a) * u128::from(b) + u128::from(*r) + carry;
+                *r = t as u64;
+                carry = t >> 64;
+            }
+            if let Some(r) = r.get_mut(i + 4) {
+                *r = carry as u64;
+            }
+        }
+        r
+    }
+
+    /// `product_by_mulx` and `product_by_mul` give the product that `u128`s give, word by word, of 200 000 pairs of
+    /// numbers of 256 bits, a quarter of their words 0 and a quarter 2^64 - 1.
+    #[test]
+    fn products_are_their_reference_bit_for_bit() {
+        let bmi2 = is_x86_feature_detected!("bmi2");
+        if !bmi2 {
+            eprintln!("this cpu lacks BMI2: `product_by_mulx` skipped");
+        }
+        let all = carried(8 * 200_000, 37);
+        assert!(all.contains(&0) && all.contains(&u64::MAX));
+        for x in all.as_chunks::<8>().0 {
+            let want = product_of(x);
+            let mut got = [9; 8];
+            // SAFETY: eight words behind each pointer, which do not overlap.
+            unsafe { kernels::product_by_mul(x, &mut got) };
+            assert_eq!(got, want, "by mul, of {x:?}");
+            if bmi2 {
+                let mut got = [9; 8];
+                // SAFETY: as above, on a cpu with BMI2.
+                unsafe { kernels::product_by_mulx(x, &mut got) };
+                assert_eq!(got, want, "by mulx, of {x:?}");
+            }
+        }
+    }
+
     /// Kernels for the tests alone: what `adcx` and `adox` read and write of the flags, and chains of them that hold
     /// more words than there are registers.
     #[kernite_macros::kernels]
@@ -3639,6 +3786,758 @@ mod tests {
             }
             want.extend(second);
             assert_eq!(got.to_vec(), want, "{case:?}");
+        }
+        Ok(())
+    }
+
+    /// A module of one kernel that multiplies by `$op`, `mul` or `imul` of one operand, at 8, 16, 32 and 64 bits, from
+    /// a register and then from memory: for each, the accumulator is `x[3 * w]`, `rdx` `x[3 * w + 1]` and the source
+    /// `x[3 * w + 2]`, and the accumulator, `rdx` and the carry and overflow flags after it go to `out`, three words,
+    /// the flags a byte of the third each.
+    macro_rules! multiplying {
+        ($module:ident, $op:ident) => {
+            #[kernite_macros::kernels]
+            mod $module {
+                pub unsafe extern "sysv64" fn all(x: *const u64, out: *mut u64) {
+                    for i in 0..8 {
+                        let (a, d, b): (gpr, gpr, gpr);
+                        mov(a, [x + 24 * (i / 2)]);
+                        mov(d, [x + 24 * (i / 2) + 8]);
+                        mov(b, [x + 24 * (i / 2) + 16]);
+                        if i == 0 {
+                            $op(b.r8, a.r16);
+                        } else if i == 1 {
+                            $op(byte[x + 16], a.r16);
+                        } else if i == 2 {
+                            $op(b.r16, d.r16, a.r16);
+                        } else if i == 3 {
+                            $op(word[x + 40], d.r16, a.r16);
+                        } else if i == 4 {
+                            $op(b.r32, d.r32, a.r32);
+                        } else if i == 5 {
+                            $op(dword[x + 64], d.r32, a.r32);
+                        } else if i == 6 {
+                            $op(b, d, a);
+                        } else {
+                            $op(qword[x + 88], d, a);
+                        }
+                        setc([out + 24 * i + 16]);
+                        seto([out + 24 * i + 17]);
+                        mov([out + 24 * i], a);
+                        mov([out + 24 * i + 8], d);
+                    }
+                }
+            }
+        };
+    }
+
+    multiplying!(unsigned_products, mul);
+    multiplying!(signed_products, imul);
+
+    /// `multiplying` for `div` and `idiv`, whose flags are undefined: the accumulator and `rdx`, two words.
+    macro_rules! dividing {
+        ($module:ident, $op:ident) => {
+            #[kernite_macros::kernels]
+            mod $module {
+                pub unsafe extern "sysv64" fn all(x: *const u64, out: *mut u64) {
+                    for i in 0..8 {
+                        let (a, d, b): (gpr, gpr, gpr);
+                        mov(a, [x + 24 * (i / 2)]);
+                        mov(d, [x + 24 * (i / 2) + 8]);
+                        mov(b, [x + 24 * (i / 2) + 16]);
+                        if i == 0 {
+                            $op(b.r8, a.r16);
+                        } else if i == 1 {
+                            $op(byte[x + 16], a.r16);
+                        } else if i == 2 {
+                            $op(b.r16, d.r16, a.r16);
+                        } else if i == 3 {
+                            $op(word[x + 40], d.r16, a.r16);
+                        } else if i == 4 {
+                            $op(b.r32, d.r32, a.r32);
+                        } else if i == 5 {
+                            $op(dword[x + 64], d.r32, a.r32);
+                        } else if i == 6 {
+                            $op(b, d, a);
+                        } else {
+                            $op(qword[x + 88], d, a);
+                        }
+                        mov([out + 16 * i], a);
+                        mov([out + 16 * i + 8], d);
+                    }
+                }
+            }
+        };
+    }
+
+    dividing!(unsigned_quotients, div);
+    dividing!(signed_quotients, idiv);
+
+    /// A module of one kernel that sets the flags by `cmp(p, q)`, runs `$op` on `x` at 8, 16, 32 and 64 bits by the
+    /// count `n`, and writes what each leaves and the flags after it, two words at `out`: the carry, overflow, zero,
+    /// sign and parity flags a byte each of the second.
+    macro_rules! shifting {
+        ($module:ident, $op:ident) => {
+            #[kernite_macros::kernels]
+            mod $module {
+                pub unsafe extern "sysv64" fn all(x: u64, n: u64, p: u64, q: u64, out: *mut u64) {
+                    for w in 0..4 {
+                        let a: gpr;
+                        mov(a, x);
+                        cmp(p, q);
+                        if w == 0 {
+                            $op(a.r8, n.r8);
+                        } else if w == 1 {
+                            $op(a.r16, n.r8);
+                        } else if w == 2 {
+                            $op(a.r32, n.r8);
+                        } else {
+                            $op(a, n.r8);
+                        }
+                        setc([out + 16 * w + 8]);
+                        seto([out + 16 * w + 9]);
+                        setz([out + 16 * w + 10]);
+                        sets([out + 16 * w + 11]);
+                        setp([out + 16 * w + 12]);
+                        mov([out + 16 * w], a);
+                    }
+                }
+            }
+        };
+    }
+
+    shifting!(by_shl, shl);
+    shifting!(by_sal, sal);
+    shifting!(by_shr, shr);
+    shifting!(by_sar, sar);
+    shifting!(by_rol, rol);
+    shifting!(by_ror, ror);
+    shifting!(by_rcl, rcl);
+    shifting!(by_rcr, rcr);
+
+    /// `shifting` for `shld` and `shrd`, which fill from `y`: of 16, 32 and 64 bits.
+    macro_rules! shifting_two {
+        ($module:ident, $op:ident) => {
+            #[kernite_macros::kernels]
+            mod $module {
+                pub unsafe extern "sysv64" fn all(x: u64, y: u64, n: u64, p: u64, q: u64, out: *mut u64) {
+                    for w in 0..3 {
+                        let a: gpr;
+                        mov(a, x);
+                        cmp(p, q);
+                        if w == 0 {
+                            $op(a.r16, y.r16, n.r8);
+                        } else if w == 1 {
+                            $op(a.r32, y.r32, n.r8);
+                        } else {
+                            $op(a, y, n.r8);
+                        }
+                        setc([out + 16 * w + 8]);
+                        seto([out + 16 * w + 9]);
+                        setz([out + 16 * w + 10]);
+                        sets([out + 16 * w + 11]);
+                        setp([out + 16 * w + 12]);
+                        mov([out + 16 * w], a);
+                    }
+                }
+            }
+        };
+    }
+
+    shifting_two!(by_shld, shld);
+    shifting_two!(by_shrd, shrd);
+
+    /// Kernels for the tests alone: the instructions that name registers of their own and take no count.
+    #[kernite_macros::kernels]
+    mod widening {
+        /// Sets the flags by `cmp(p, q)` and runs each of `cbw` to `cqo` on the accumulator `x[0]` with `rdx` `x[1]`:
+        /// the accumulator, `rdx` and the flags after each, three words at `out`.
+        pub unsafe extern "sysv64" fn widened(x: *const u64, p: u64, q: u64, out: *mut u64) {
+            for i in 0..6 {
+                let (a, d): (gpr, gpr);
+                mov(a, [x]);
+                mov(d, [x + 8]);
+                cmp(p, q);
+                if i == 0 {
+                    cbw(a.r16);
+                } else if i == 1 {
+                    cwde(a.r32);
+                } else if i == 2 {
+                    cdqe(a);
+                } else if i == 3 {
+                    cwd(d.r16, a.r16);
+                } else if i == 4 {
+                    cdq(d.r32, a.r32);
+                } else {
+                    cqo(d, a);
+                }
+                setc([out + 24 * i + 16]);
+                seto([out + 24 * i + 17]);
+                setz([out + 24 * i + 18]);
+                sets([out + 24 * i + 19]);
+                setp([out + 24 * i + 20]);
+                mov([out + 24 * i], a);
+                mov([out + 24 * i + 8], d);
+            }
+        }
+
+        /// Sets the flags by `cmp(p, q)` and multiplies `x[0]` by `x[1]` by `mulx`, of 32 and then of 64 bits: by a
+        /// gpr, by memory, and into one gpr; the high half, the low, the multiplier after it and the flags, four words
+        /// at `out` each.
+        pub unsafe extern "sysv64" fn extended(x: *const u64, p: u64, q: u64, out: *mut u64) {
+            for i in 0..6 {
+                let (b, m, h, l): (gpr, gpr, gpr, gpr);
+                mov(b, [x]);
+                mov(m, [x + 8]);
+                mov(l, 0);
+                cmp(p, q);
+                if i == 0 {
+                    mulx(h.r32, l.r32, b.r32, m.r32);
+                } else if i == 1 {
+                    mulx(h.r32, l.r32, dword[x], m.r32);
+                } else if i == 2 {
+                    mulx(h.r32, h.r32, b.r32, m.r32);
+                } else if i == 3 {
+                    mulx(h, l, b, m);
+                } else if i == 4 {
+                    mulx(h, l, qword[x], m);
+                } else {
+                    mulx(h, h, b, m);
+                }
+                setc([out + 32 * i + 24]);
+                seto([out + 32 * i + 25]);
+                setz([out + 32 * i + 26]);
+                sets([out + 32 * i + 27]);
+                setp([out + 32 * i + 28]);
+                mov([out + 32 * i], h);
+                mov([out + 32 * i + 8], l);
+                mov([out + 32 * i + 16], m);
+            }
+        }
+
+        /// What each instruction leaves with more values held across it than there are registers, a call among them:
+        /// `c` and `d` came in `rdx` and `rcx`, `x` holds ten words, the second not 0, and `out` takes twenty-eight.
+        pub unsafe extern "sysv64" fn held(x: *const u64, c: u64, d: u64, out: *mut u64) {
+            let v: [gpr; 10];
+            for i in 0..10 {
+                mov(v[i], [x + 8 * i]);
+            }
+            call(v[0], next, v[0]);
+            let (hi, lo, p): (gpr, gpr, gpr);
+            // A product of two that came in `rdx` and `rcx`, and a square of one variable.
+            mov(lo, d);
+            mul(c, hi, lo);
+            mov([out], hi);
+            mov([out + 8], lo);
+            mov(lo, v[2]);
+            imul(lo, hi, lo);
+            mov([out + 16], hi);
+            mov([out + 24], lo);
+            // Quotients, one of a variable by itself.
+            mov(hi, 0);
+            mov(lo, d);
+            div(v[1], hi, lo);
+            mov([out + 32], hi);
+            mov([out + 40], lo);
+            mov(hi, 0);
+            mov(lo, v[1]);
+            div(lo, hi, lo);
+            mov([out + 48], hi);
+            mov([out + 56], lo);
+            mov(lo, c);
+            cqo(hi, lo);
+            idiv(v[1], hi, lo);
+            mov([out + 64], hi);
+            mov([out + 72], lo);
+            // Counts: one that came in `rcx`, and one that is what it shifts.
+            mov(lo, c);
+            shl(lo, d.r8);
+            mov([out + 80], lo);
+            mov(lo, v[3]);
+            shr(lo, lo.r8);
+            mov([out + 88], lo);
+            mov(lo, v[4]);
+            shld(lo, lo, lo.r8);
+            mov([out + 96], lo);
+            mov(lo, v[5]);
+            shrd(lo, c, d.r8);
+            mov([out + 104], lo);
+            mov(lo, v[6]);
+            ror(lo, c.r8);
+            mov([out + 112], lo);
+            // Memory whose address is in a register the instruction writes.
+            lea(p, [x + 56]);
+            mov(lo, c);
+            mul(qword[p], p, lo);
+            mov([out + 120], p);
+            mov([out + 128], lo);
+            lea(p, [x + 64]);
+            mov(lo, d);
+            mul(qword[p], hi, lo);
+            mov([out + 136], hi);
+            mov([out + 144], lo);
+            lea(p, [x + 72]);
+            imul(qword[p], hi, p);
+            mov([out + 152], hi);
+            mov([out + 160], p);
+            // `cbw` to `cqo`, and `mulx` of one variable twice.
+            mov(lo, v[7]);
+            cwde(lo.r32);
+            cdq(hi.r32, lo.r32);
+            mov([out + 168], hi);
+            mov([out + 176], lo);
+            mulx(hi, lo, v[8], v[8]);
+            mov([out + 184], hi);
+            mov([out + 192], lo);
+            mulx(hi, hi, v[9], d);
+            mov([out + 200], hi);
+            // What the kernel held across them, after another call.
+            call(v[0], next, v[0]);
+            mov(lo, v[0]);
+            for i in 1..10 {
+                lea(lo, [lo + v[i] * 2]);
+            }
+            mov([out + 208], lo);
+            add(c, d);
+            mov([out + 216], c);
+        }
+
+        extern "sysv64" fn next(x: u64) -> u64 {
+            add(x, 1);
+            ret(x);
+        }
+    }
+
+    /// Kernels that divide where x86 may fault, each safe.
+    #[kernite_macros::kernels]
+    mod faulting {
+        /// The quotient of `high:low` by `by`.
+        pub extern "sysv64" fn quotient(high: u64, low: u64, by: u64) -> u64 {
+            let (h, q): (gpr, gpr);
+            mov(h, high);
+            mov(q, low);
+            div(by, h, q);
+            ret(q);
+        }
+
+        /// The quotient of `low`, signed, by `by`.
+        pub extern "sysv64" fn signed_quotient(low: u64, by: u64) -> u64 {
+            let (h, q): (gpr, gpr);
+            mov(q, low);
+            cqo(h, q);
+            idiv(by, h, q);
+            ret(q);
+        }
+    }
+
+    /// The low `bits` of a word.
+    fn low(x: u64, bits: u32) -> u64 {
+        x & (u64::MAX >> (64 - bits))
+    }
+
+    /// The signed number the low `bits` of a word hold.
+    fn signed(x: u64, bits: u32) -> i128 {
+        i128::from(((x << (64 - bits)) as i64) >> (64 - bits))
+    }
+
+    /// What a gpr that held `old` holds after an instruction writes `new` to its low `bits`: 8 and 16 keep the rest of
+    /// it, and 32 clear it.
+    fn written(old: u64, new: u64, bits: u32) -> u64 {
+        if bits < 32 { old & !low(u64::MAX, bits) | low(new, bits) } else { low(new, bits) }
+    }
+
+    /// Words with the bits of each width's edges set and clear, and `n` more.
+    fn edges(n: usize, seed: u32) -> Vec<u64> {
+        let mut words = vec![0, 1, 2, 3, u64::MAX];
+        for bits in [8, 16, 32, 64] {
+            let sign = 1u64 << (bits - 1);
+            words.extend([sign, sign - 1, sign + 1, low(u64::MAX, bits), low(u64::MAX, bits) - 1]);
+        }
+        words.extend(carried(n, seed));
+        words
+    }
+
+    /// The carry, overflow, zero, sign and parity flags, a byte each from the lowest, as the kernels store them.
+    fn bytes(flags: [bool; 5]) -> u64 {
+        let [c, o, z, s, p] = flags.map(u8::from);
+        u64::from_le_bytes([c, o, z, s, p, 0, 0, 0])
+    }
+
+    /// The flags `cmp(p, q)` sets.
+    fn compared(p: u64, q: u64) -> u64 {
+        let difference = p.wrapping_sub(q);
+        bytes([
+            p < q,
+            (p as i64).overflowing_sub(q as i64).1,
+            difference == 0,
+            (difference as i64) < 0,
+            (difference as u8).count_ones().is_multiple_of(2),
+        ])
+    }
+
+    /// `mul` and `imul` of one operand give, at each width and from a register or memory, the double-width product in
+    /// the registers they name, with the carry and overflow flags set where the high half is not the low's.
+    #[test]
+    fn products_of_one_operand_are_as_the_manual_says() {
+        let words = edges(60, 41);
+        for (i, &seed) in words.iter().enumerate() {
+            let x: Vec<u64> = (0..12).map(|j| words[(i * 7 + j * 11 + (seed % 13) as usize) % words.len()]).collect();
+            for (kernel, is_signed) in
+                [(unsigned_products::all as unsafe extern "sysv64" fn(_, _), false), (signed_products::all, true)]
+            {
+                let mut got = [0; 24];
+                // SAFETY: `x` has the twelve words the kernel reads and `got` the twenty-four it writes.
+                unsafe { kernel(x.as_ptr(), got.as_mut_ptr()) };
+                for (case, got) in got.as_chunks::<3>().0.iter().enumerate() {
+                    // Each width from a register and then from memory.
+                    let (bits, width) = (8 << (case / 2), &x[case / 2 * 3..]);
+                    let (a, d, b) = (width[0], width[1], width[2]);
+                    let product = if is_signed {
+                        (signed(a, bits) * signed(b, bits)) as u128
+                    } else {
+                        u128::from(low(a, bits)) * u128::from(low(b, bits))
+                    };
+                    let (lo, hi) = (low(product as u64, bits), low((product >> bits) as u64, bits));
+                    let sign = if is_signed && signed(lo, bits) < 0 { low(u64::MAX, bits) } else { 0 };
+                    let flags = bytes([hi != sign, hi != sign, false, false, false]);
+                    let want = if bits == 8 {
+                        [written(a, product as u64, 16), d, flags]
+                    } else {
+                        [written(a, lo, bits), written(d, hi, bits), flags]
+                    };
+                    assert_eq!(*got, want, "case {case} signed {is_signed} of {a:#x}, {d:#x} and {b:#x}");
+                }
+            }
+        }
+    }
+
+    /// `div` and `idiv` give, at each width and from a register or memory, the quotient and the remainder of the pair
+    /// in the registers they name, for dividends whose quotient fits.
+    #[test]
+    fn quotients_are_as_the_manual_says() {
+        let words = edges(2000, 43);
+        for is_signed in [false, true] {
+            let kernel: unsafe extern "sysv64" fn(*const u64, *mut u64) =
+                if is_signed { signed_quotients::all } else { unsigned_quotients::all };
+            for case in words.as_chunks::<3>().0 {
+                // For each width, a divisor, a quotient and a remainder, and the pair they make.
+                let mut x = [0u64; 12];
+                let mut want = [[0u64; 2]; 4];
+                for (w, (x, want)) in x.as_chunks_mut::<3>().0.iter_mut().zip(&mut want).enumerate() {
+                    let bits = 8 << w;
+                    let (mut b, q) = (low(case[0], bits), low(case[1], bits));
+                    if b == 0 {
+                        b = 1;
+                    }
+                    let r = low(case[2], bits) % (if is_signed { signed(b, bits).unsigned_abs() as u64 } else { b });
+                    let (n, r) = if is_signed {
+                        let product = signed(q, bits) * signed(b, bits);
+                        let r = if product < 0 { -i128::from(r) } else { i128::from(r) };
+                        ((product + r) as u128, r as u64)
+                    } else {
+                        (u128::from(q) * u128::from(b) + u128::from(r), r)
+                    };
+                    let (lo, hi) = (low(n as u64, bits), low((n >> bits) as u64, bits));
+                    // Bits past the width, which the instruction reads none of.
+                    let junk = !low(u64::MAX, bits) & case[2].rotate_left(17);
+                    let (a, d) = if bits == 8 {
+                        (low(n as u64, 16) | !0xffff & case[1].rotate_left(23), case[0])
+                    } else {
+                        (lo | junk, hi | junk)
+                    };
+                    *x = [a, d, b | junk];
+                    *want = if bits == 8 {
+                        [written(a, low(q, 8) | low(r, 8) << 8, 16), d]
+                    } else {
+                        [written(a, q, bits), written(d, r, bits)]
+                    };
+                }
+                let mut got = [9; 16];
+                // SAFETY: `x` has the twelve words the kernel reads and `got` the sixteen it writes; each divisor is
+                // not 0 and each quotient fits.
+                unsafe { kernel(x.as_ptr(), got.as_mut_ptr()) };
+                for (i, got) in got.as_chunks::<2>().0.iter().enumerate() {
+                    assert_eq!(*got, want[i / 2], "case {i} signed {is_signed} of {x:x?}");
+                }
+            }
+        }
+    }
+
+    /// `cbw` to `cqo` write the sign of the accumulator, of 8 and 16 bits keeping the rest of a gpr and of 32 clearing
+    /// it, and change no flag.
+    #[test]
+    fn widenings_are_as_the_manual_says() {
+        let words = edges(100, 47);
+        for (i, &a) in words.iter().enumerate() {
+            let x = [a, words[(i + 13) % words.len()]];
+            let (p, q) = (words[(i + 5) % words.len()], words[(i + 7) % words.len()]);
+            let mut got = [0; 18];
+            // SAFETY: `x` has the two words the kernel reads and `got` the eighteen it writes.
+            unsafe { widening::widened(x.as_ptr(), p, q, got.as_mut_ptr()) };
+            let [a, d] = x;
+            let negative = |bits| signed(a, bits) < 0;
+            let all = |bits| if negative(bits) { u64::MAX } else { 0 };
+            let want = [
+                [written(a, signed(a, 8) as u64, 16), d],
+                [written(a, signed(a, 16) as u64, 32), d],
+                [signed(a, 32) as u64, d],
+                [a, written(d, all(16), 16)],
+                [a, written(d, all(32), 32)],
+                [a, all(64)],
+            ];
+            for (got, [a_after, d_after]) in got.as_chunks::<3>().0.iter().zip(want) {
+                assert_eq!(*got, [a_after, d_after, compared(p, q)], "of {a:#x} and {d:#x}");
+            }
+        }
+    }
+
+    /// `mulx` writes the high half of the product to its first operand and the low to its second, the high one where
+    /// the two are one gpr, of 32 bits clearing the upper halves, and changes no flag.
+    #[test]
+    fn mulx_gives_both_halves_and_changes_no_flag() {
+        if !is_x86_feature_detected!("bmi2") {
+            eprintln!("this cpu lacks BMI2: skipped");
+            return;
+        }
+        let words = edges(100, 53);
+        for (i, &b) in words.iter().enumerate() {
+            for &m in words.iter().skip(i % 5).step_by(7) {
+                let x = [b, m];
+                let (p, q) = (words[(i + 5) % words.len()], m);
+                let mut got = [0; 24];
+                // SAFETY: the cpu has BMI2, `x` has the two words the kernel reads and `got` the twenty-four it writes.
+                unsafe { widening::extended(x.as_ptr(), p, q, got.as_mut_ptr()) };
+                for (case, got) in got.as_chunks::<4>().0.iter().enumerate() {
+                    let bits = if case < 3 { 32 } else { 64 };
+                    let product = u128::from(low(b, bits)) * u128::from(low(m, bits));
+                    let (lo, hi) = (low(product as u64, bits), low((product >> bits) as u64, bits));
+                    let lo = if case % 3 == 2 { 0 } else { lo };
+                    assert_eq!(*got, [hi, lo, m, compared(p, q)], "case {case} of {b:#x} and {m:#x}");
+                }
+            }
+        }
+    }
+
+    /// What a shift or a rotation `op` of `bits` leaves of a gpr that held `x`, filled from `y` where it is `shld` or
+    /// `shrd`, by the count in the low byte of `n`, after the flags `before`: the gpr, the flags, and which of them the
+    /// manual defines. `None` where it leaves the result undefined.
+    fn shifted(op: &str, bits: u32, x: u64, y: u64, n: u64, before: u64) -> Option<(u64, u64, u64)> {
+        let count = (n & if bits == 64 { 63 } else { 31 }) as u32;
+        let (a, b) = (low(x, bits), low(y, bits));
+        if count == 0 {
+            return Some((written(x, a, bits), before, bytes([true; 5]) * 0xff));
+        }
+        let top = |v: u64| v >> (bits - 1) & 1;
+        let bit = |v: u64, i: u32| v >> i & 1;
+        let carry = before & 1;
+        // The zero, sign and parity flags of `before`.
+        let kept = before & !0xffff;
+        // The result, the carry and overflow flags, whether the manual defines the carry, and whether it sets the
+        // other three.
+        let (r, cf, of, defined, sets) = match op {
+            "shl" | "sal" => {
+                let r = if count >= bits { 0 } else { low(a << count, bits) };
+                let cf = if count < bits { bit(a, bits - count) } else { 0 };
+                (r, cf, top(r) ^ cf, count < bits, true)
+            }
+            "shr" => {
+                let r = if count >= bits { 0 } else { a >> count };
+                let cf = if count < bits { bit(a, count - 1) } else { 0 };
+                (r, cf, top(a), count < bits, true)
+            }
+            "sar" => {
+                let s = signed(a, bits);
+                (low((s >> count) as u64, bits), (s >> (count - 1)) as u64 & 1, 0, true, true)
+            }
+            "rol" | "ror" => {
+                let k = count % bits;
+                let k = if op == "rol" || k == 0 { k } else { bits - k };
+                let r = if k == 0 { a } else { low(a << k | a >> (bits - k), bits) };
+                if op == "rol" {
+                    (r, r & 1, top(r) ^ (r & 1), true, false)
+                } else {
+                    (r, top(r), top(r) ^ bit(r, bits - 2), true, false)
+                }
+            }
+            "rcl" | "rcr" => {
+                let (v, size) = (u128::from(carry) << bits | u128::from(a), bits + 1);
+                let k = count % size;
+                let k = if op == "rcl" { k } else { (size - k) % size };
+                let v = (v << k | v >> (size - k)) & ((1 << size) - 1);
+                let (r, cf) = (low(v as u64, bits), (v >> bits) as u64);
+                (r, cf, if op == "rcl" { top(r) ^ cf } else { carry ^ top(a) }, true, false)
+            }
+            _ => {
+                if count > bits {
+                    return None;
+                }
+                let (r, cf) = if op == "shld" {
+                    let joined = u128::from(a) << bits | u128::from(b);
+                    (low((joined >> (bits - count)) as u64, bits), bit(a, bits - count))
+                } else {
+                    let joined = u128::from(b) << bits | u128::from(a);
+                    (low((joined >> count) as u64, bits), bit(a, count - 1))
+                };
+                (r, cf, top(r) ^ top(a), true, true)
+            }
+        };
+        let of_the_result = bytes([false, false, r == 0, top(r) == 1, (r as u8).count_ones().is_multiple_of(2)]);
+        let rest = if sets { of_the_result } else { kept };
+        let flags = cf | of << 8 | rest;
+        let mask = bytes([defined, count == 1, true, true, true]) * 0xff;
+        Some((written(x, r, bits), flags, mask))
+    }
+
+    /// Counts to shift by: each that cuts to a count at, before and past each width, with bits set past `cl`.
+    fn counts() -> Vec<u64> {
+        let near = [23, 31, 32, 33, 34, 47, 48, 63, 64, 65, 66, 127, 128, 255];
+        let cut: Vec<u64> = (0..=18).chain(near).collect();
+        let past = cut.iter().map(|n| n | 0xdead_beef_0000_5500);
+        cut.iter().copied().chain(past).collect()
+    }
+
+    /// Each shift and rotation by `cl` leaves what the manual says at each width: its count cut to 5 bits, 6 at 64, one
+    /// of 0 changing no flag, 8 and 16 bits keeping the rest of a gpr and 32 clearing it; with the flags it defines.
+    #[test]
+    fn shifts_by_cl_are_as_the_manual_says() -> Result {
+        type By = unsafe extern "sysv64" fn(u64, u64, u64, u64, *mut u64);
+        let ops: [(&str, By); 8] = [
+            ("shl", by_shl::all),
+            ("sal", by_sal::all),
+            ("shr", by_shr::all),
+            ("sar", by_sar::all),
+            ("rol", by_rol::all),
+            ("ror", by_ror::all),
+            ("rcl", by_rcl::all),
+            ("rcr", by_rcr::all),
+        ];
+        let words = edges(20, 59);
+        for (op, kernel) in ops {
+            for (i, &x) in words.iter().enumerate() {
+                for n in counts() {
+                    let (p, q) = (words[(i + 3) % words.len()], words[(i + n as usize) % words.len()]);
+                    let mut got = [0; 8];
+                    // SAFETY: `got` has the eight words the kernel writes.
+                    unsafe { kernel(x, n, p, q, got.as_mut_ptr()) };
+                    for (w, got) in got.as_chunks::<2>().0.iter().enumerate() {
+                        let (r, flags, mask) = shifted(op, 8 << w, x, 0, n, compared(p, q)).ok_or("left undefined")?;
+                        assert_eq!(
+                            [got[0], got[1] & mask],
+                            [r, flags & mask],
+                            "{op} of {x:#x} by {n:#x} at {} bits after cmp of {p:#x} and {q:#x}",
+                            8 << w
+                        );
+                    }
+                }
+            }
+        }
+        type Two = unsafe extern "sysv64" fn(u64, u64, u64, u64, u64, *mut u64);
+        for (op, kernel) in [("shld", by_shld::all as Two), ("shrd", by_shrd::all)] {
+            for (i, &x) in words.iter().enumerate() {
+                for n in counts() {
+                    let y = words[(i * 3 + 1) % words.len()];
+                    let (p, q) = (words[(i + 3) % words.len()], words[(i + n as usize) % words.len()]);
+                    let mut got = [0; 6];
+                    // SAFETY: `got` has the six words the kernel writes.
+                    unsafe { kernel(x, y, n, p, q, got.as_mut_ptr()) };
+                    for (w, got) in got.as_chunks::<2>().0.iter().enumerate() {
+                        let Some((r, flags, mask)) = shifted(op, 16 << w, x, y, n, compared(p, q)) else { continue };
+                        assert_eq!(
+                            [got[0], got[1] & mask],
+                            [r, flags & mask],
+                            "{op} of {x:#x} and {y:#x} by {n:#x} at {} bits after cmp of {p:#x} and {q:#x}",
+                            16 << w
+                        );
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Each instruction gives the same with more values held across it than there are registers, parameters that came
+    /// in `rdx` and `rcx`, calls among them, one variable as two of its operands, and memory whose address is in a
+    /// register it writes.
+    #[test]
+    fn what_stays_across_them_keeps_its_value() -> Result {
+        if !is_x86_feature_detected!("bmi2") {
+            eprintln!("this cpu lacks BMI2: skipped");
+            return Ok(());
+        }
+        let (_, listing) = widening::LISTINGS.iter().find(|(name, _)| *name == "held").ok_or("no listing of `held`")?;
+        assert!(listing.contains("mov qword ptr [rsp"), "no spill:\n{listing}");
+        let words = edges(14 * 4000, 61);
+        for case in words.as_chunks::<12>().0 {
+            let mut x: [u64; 10] = case[..10].try_into()?;
+            let (c, d) = (case[10], case[11]);
+            if x[1] == 0 || x[1] == u64::MAX {
+                x[1] = 7;
+            }
+            let mut got = [9; 28];
+            // SAFETY: the cpu has BMI2, `x` has the ten words the kernel reads and `got` the twenty-eight it writes;
+            // `x[1]` is not 0 and not -1.
+            unsafe { widening::held(x.as_ptr(), c, d, got.as_mut_ptr()) };
+            let mut v = x;
+            v[0] = v[0].wrapping_add(1);
+            let product = |a: u64, b: u64| u128::from(a) * u128::from(b);
+            let signed_product = |a: u64, b: u64| (signed(a, 64) * signed(b, 64)) as u128;
+            let halves = |p: u128| [(p >> 64) as u64, p as u64];
+            let quotient = |n: u128, b: u64| [(n % u128::from(b)) as u64, (n / u128::from(b)) as u64];
+            let (n, by) = (signed(c, 64), signed(v[1], 64));
+            let cut = |count: u64| (count & 63) as u32;
+            let moved = |op, x, y, count| shifted(op, 64, x, y, count, 0).map(|(r, ..)| r).unwrap_or_default();
+            let mut want = Vec::new();
+            want.extend(halves(product(c, d)));
+            want.extend(halves(signed_product(v[2], v[2])));
+            want.extend(quotient(u128::from(d), v[1]));
+            want.extend(quotient(u128::from(v[1]), v[1]));
+            want.extend([(n % by) as u64, (n / by) as u64]);
+            want.push(c << cut(d));
+            want.push(v[3] >> cut(v[3]));
+            want.push(moved("shld", v[4], v[4], v[4]));
+            want.push(moved("shrd", v[5], c, d));
+            want.push(v[6].rotate_right(cut(c)));
+            want.extend(halves(product(c, v[7])));
+            want.extend(halves(product(d, v[8])));
+            // The address of the tenth word, times it.
+            want.extend(halves(signed_product(x.as_ptr().wrapping_add(9) as u64, v[9])));
+            // `cdq` of what `cwde` leaves: the sign of its low 32 bits, in 32.
+            let widened = written(v[7], signed(v[7], 16) as u64, 32);
+            want.extend([if signed(widened, 32) < 0 { 0xffff_ffff } else { 0 }, widened]);
+            want.extend(halves(product(v[8], v[8])));
+            want.push(halves(product(v[9], d))[0]);
+            v[0] = v[0].wrapping_add(1);
+            want.push(v.iter().skip(1).fold(v[0], |sum, &v| sum.wrapping_add(v.wrapping_mul(2))));
+            want.push(c.wrapping_add(d));
+            assert_eq!(got.to_vec(), want, "{x:x?}, {c:#x}, {d:#x}");
+        }
+        Ok(())
+    }
+
+    /// What names the division a run of a test makes, in a process of its own.
+    const DIVIDES: &str = "KERNITE_MY_APP_DIVIDES";
+
+    /// `div` by 0, `div` whose quotient does not fit and `idiv` of the least number by -1 stop the process with SIGFPE,
+    /// in kernels that are safe.
+    #[test]
+    fn a_division_that_faults_stops_the_process_with_sigfpe() -> Result {
+        if let Ok(which) = std::env::var(DIVIDES) {
+            let got = match which.as_str() {
+                "zero" => faulting::quotient(0, 1, 0),
+                "large" => faulting::quotient(1, 0, 1),
+                _ => faulting::signed_quotient(1 << 63, u64::MAX),
+            };
+            return Err(format!("the division gave {got}").into());
+        }
+        assert_eq!(faulting::quotient(1, 0, 2), 1 << 63);
+        assert_eq!(faulting::signed_quotient(7u64.wrapping_neg(), 2), 3u64.wrapping_neg());
+        for which in ["zero", "large", "least"] {
+            let out = std::process::Command::new(std::env::current_exe()?)
+                .args(["--exact", "tests::a_division_that_faults_stops_the_process_with_sigfpe", "--test-threads=1"])
+                .env(DIVIDES, which)
+                .output()?;
+            let text = String::from_utf8_lossy(&out.stdout);
+            assert_eq!(std::os::unix::process::ExitStatusExt::signal(&out.status), Some(8), "{which}: {text}");
         }
         Ok(())
     }

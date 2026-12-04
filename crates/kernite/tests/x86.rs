@@ -1113,13 +1113,10 @@ fn a_wrong_operand_is_named_by_what_the_instruction_wants() -> Result {
         ("let v: ymm; addps(v.xmm, v.xmm);", "2:13: kernite writes `addps` as AVX does: `vaddps`"),
         ("vzeroupper();", "2:1: kernite does not yet write `vzeroupper`, which clears the upper half of every vector"),
         ("pcmpestri(x, x, 0);", "2:1: kernite writes `pcmpestri` as AVX does: `vpcmpestri`"),
-        ("mul(x);", "2:1: kernite does not yet write `mul`, which multiplies `rax` into `rdx:rax`"),
-        ("imul(x);", "2:1: kernite does not yet write `imul` of 1 operand, which multiplies `rax` into `rdx:rax`"),
-        ("shld(x, x);", "2:1: kernite does not yet write `shld` of 2 operands, which shifts by `cl`"),
         (
-            "shl(x, cl);",
-            "2:8: kernite does not yet write `shl` by `cl`, a register of its own: shift by a number, or by a gpr with \
-             `shlx`, `shrx` or `sarx`",
+            "cpuid();",
+            "2:1: kernite does not yet write `cpuid`, which reads `eax` and `ecx`, and writes them, `ebx` and \
+                     `edx`",
         ),
     ];
     for (body, want) in cases {
@@ -5019,6 +5016,11 @@ fn call(name: &str, form: &Form, most: bool, float: Option<usize>) -> Result<Str
         };
         args.push(match spec.kind {
             Kind::Vec(w) if float == Some(i) => if w.bytes() == 32 { "f.ymm" } else { "f" }.into(),
+            Kind::Cl => {
+                body += &format!("let g{i}: gpr; zero(g{i});\n");
+                after += &format!("\n{test}(g{i}, g{i});");
+                format!("g{i}.r8")
+            }
             Kind::Gpr(w) | Kind::Fixed(_, w) => {
                 body += &format!("let g{i}: gpr; zero(g{i});\n");
                 after += &format!("\n{test}(g{i}, g{i});");
@@ -5830,5 +5832,107 @@ pub unsafe extern \"sysv64\" fn kept(x: f32) -> ! { vmovaps(x, x); ud2(); }";
     ud2
 ";
     assert_eq!(kernite::x86_str(src, "kept")?.to_string(), want);
+    Ok(())
+}
+
+/// Each instruction that names registers of its own takes a variable for each after its other operands, the high half
+/// of a pair first, and the listing names its registers where x86's syntax does: `cl` alone, and none else.
+#[test]
+fn instructions_with_registers_of_their_own_take_a_variable_for_each() -> Result<(), String> {
+    let cases = [
+        ("mulx(a, b, c, d)", "mulx rax, rcx, rsi"),
+        ("mulx(a.r32, b.r32, dword[x], d.r32)", "mulx eax, ecx, dword ptr [rdi]"),
+        ("mul(c.r8, a.r16)", "mul dl"),
+        ("mul(c.r16, d.r16, a.r16)", "mul si"),
+        ("mul(c.r32, d.r32, a.r32)", "mul esi"),
+        ("mul(c, d, a)", "mul rsi"),
+        ("imul(qword[x], d, a)", "imul qword ptr [rdi]"),
+        ("div(c.r8, a.r16)", "div dl"),
+        ("div(c.r16, d.r16, a.r16)", "div si"),
+        ("idiv(c.r32, d.r32, a.r32)", "idiv esi"),
+        ("idiv(byte[x], a.r16)", "idiv byte ptr [rdi]"),
+        ("cbw(a.r16)", "cbw"),
+        ("cwde(a.r32)", "cwde"),
+        ("cdqe(a)", "cdqe"),
+        ("cwd(d.r16, a.r16)", "cwd"),
+        ("cdq(d.r32, a.r32)", "cdq"),
+        ("cqo(d, a)", "cqo"),
+        ("shl(a, c.r8)", "shl rax, cl"),
+        ("rcr(byte[x], c.r8)", "rcr byte ptr [rdi], cl"),
+        ("shld(a.r16, b.r16, c.r8)", "shld ax, dx, cl"),
+        ("shrd(qword[x], b, c.r8)", "shrd qword ptr [rdi], rdx, cl"),
+    ];
+    for (call, want) in cases {
+        let body = format!(
+            "let (a, b, c, d): (gpr, gpr, gpr, gpr); mov(a, [x]); mov(b, [x + 8]); mov(c, [x + 16]); \
+             mov(d, [x + 24]); {call}; mov([x], a); mov([x + 8], b); mov([x + 16], c); mov([x + 24], d);"
+        );
+        let code = calling("x: *mut u64", "", &body)?;
+        let name = call.split('(').next().unwrap_or_default();
+        let line = code.lines().find(|l| l.split(' ').next() == Some(name)).ok_or_else(|| code.clone())?;
+        assert_eq!(line, want, "{call}\n{code}");
+    }
+    Ok(())
+}
+
+/// A count that is in `rcx` already is not moved there, nor is the number `cqo` widens where it is in `rax`, as what a
+/// call gives back is; and what an instruction writes whole is not loaded into its register first.
+#[test]
+fn a_variable_in_the_register_an_instruction_names_is_not_moved() -> Result<(), String> {
+    let code = calling("x: u64, y: u64, z: u64, n: u64", " -> u64", "shl(x, n.r8); ret(x);")?;
+    assert_eq!(code, "shl rdi, cl\nmov rax, rdi\nret");
+    let code = calling("x: u64, y: u64", " -> u64", "let h: gpr; mulx(h, x, x, y); add(x, h); ret(x);")?;
+    assert_eq!(code, "mov rdx, rsi\nmulx rax, rdi, rdi\nadd rdi, rax\nmov rax, rdi\nret");
+    let code = calling("x: u64", " -> u64", "call(x, gcd, (x, x)); let d: gpr; cqo(d, x); add(x, d); ret(x);")?;
+    // What the call gives back is in `rax`, where `cqo` reads it.
+    let want = "sub rsp, 8\nmov rsi, rdi\ncall {f0}\nmov rdi, rax\ncqo\nadd rdi, rdx\nmov rax, rdi\nadd rsp, 8\nret";
+    assert_eq!(code, want);
+    let code = calling("x: u64, y: u64", " -> u64", "let h: gpr; mul(y, h, x); ret(h);")?;
+    assert_eq!(code, "mov rax, rdi\nmul rsi\nmov rax, rdx\nret");
+    // `r8` and `r16` that an instruction writes keep the rest of the gpr, which it so reads.
+    let code = calling("x: u64", " -> u64", "let d: gpr; mov(d, x); cwd(d.r16, x.r16); ret(d);")?;
+    assert_eq!(code, "mov rax, rdi\nmov rdx, rax\ncwd\nmov rax, rdx\nret");
+    Ok(())
+}
+
+/// An instruction with registers of its own takes the operands its forms say, writes each variable once, and takes its
+/// count in a gpr's r8.
+#[test]
+fn instructions_with_registers_of_their_own_refuse_what_no_form_takes() -> Result {
+    let cases = [
+        ("mul(g, g, g);", "2:70: `mul` writes `rdx` and the accumulator: `g` is both"),
+        ("div(h, g, g);", "2:70: `div` writes `rdx` and the accumulator: `g` is both"),
+        ("idiv(h.r32, g.r32, g.r32);", "2:81: `idiv` writes `edx` and the accumulator: `g` is both"),
+        ("mul(g, h);", "2:64: `mul` wants a gpr's r8; this is a gpr"),
+        ("mul(g.r32, h.r32, j);", "2:78: `mul` wants a gpr's r32; this is a gpr"),
+        (
+            "mul(5, g, h);",
+            "2:64: `mul` wants a gpr (whole or as r32 or r16) or memory of 2, 4 or 8 bytes; this is the integer 5",
+        ),
+        ("cbw(g);", "2:64: `cbw` wants a gpr's r16; this is a gpr"),
+        ("cqo(g.r32, h);", "2:66: `cqo` wants a gpr; this is a gpr's r32"),
+        ("mulx(g, h, j);", "2:60: `mulx` takes 4 operands, not 3"),
+        ("imul(g);", "2:60: `imul` takes 2 or 3 operands, not 1"),
+        ("shld(g, g);", "2:60: `shld` takes 3 operands, not 2"),
+        ("mulx(g, h, 5, j);", "2:71: `mulx` wants a gpr or 8 bytes of memory; this is the integer 5"),
+        ("shl(g, h);", "2:67: `shl` wants a gpr's r8; this is a gpr"),
+        ("shl(g, h.r16);", "2:69: `shl` wants a gpr's r8; this is a gpr's r16"),
+        ("shld(g.r8, h.r8, j.r8);", "2:67: `shld` wants a gpr, whole or as r32 or r16; this is a gpr's r8"),
+        ("shl(g, cl);", "2:67: kernite places the count in `cl`: give it in a gpr's r8, as in `shl(x, n.r8)`"),
+    ];
+    for (call, want) in cases {
+        let body = format!("let (g, h, j): (gpr, gpr, gpr); zero(g); zero(h); zero(j); {call}");
+        let got = compile("x: *mut u64", &body).err().ok_or("compile gave Ok")?;
+        assert_eq!(got, want, "{call}");
+    }
+    // One variable that an instruction reads twice, or reads and writes, is one value in each of its registers; and
+    // `mulx` writes the high half where its two written operands are one.
+    for call in ["mul(g, h, g)", "div(g, h, g)", "mulx(g, g, h, j)", "shl(g, g.r8)", "shld(g, g, g.r8)"] {
+        let body = format!("let (g, h, j): (gpr, gpr, gpr); zero(g); zero(h); zero(j); {call};");
+        compile("x: *mut u64", &body)?;
+    }
+    // A safe kernel may divide, which faults where x86 says.
+    let safe = "pub extern \"sysv64\" fn k(a: u64, b: u64) -> u64 { let h: gpr; zero(h); div(b, h, a); ret(a); }";
+    kernite::x86_str(safe, "k")?;
     Ok(())
 }
