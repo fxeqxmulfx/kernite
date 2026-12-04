@@ -4,7 +4,7 @@
 //! kernel runs, and the kernel's code says it. What kernite cannot prove it refuses, at the first instruction or
 //! operand it cannot, and says that the kernel is then an `unsafe fn`, which compiles as it always has.
 
-use kernite::Requirement;
+use kernite::{Requirement, Why};
 
 type Result<T = (), E = Box<dyn std::error::Error + Send + Sync>> = std::result::Result<T, E>;
 
@@ -67,6 +67,14 @@ fn trusted(src: &str) -> String {
     src.replace("pub extern \"ptx-kernel\"", "pub unsafe extern \"ptx-kernel\"")
 }
 
+/// A module of kernel `k`, with no `unsafe`, whose threads each have an index `i` below `n`, which `access` uses as the
+/// address `at` of `scale` bytes from the thread before it, from the pointer `y` to `ptr`s.
+fn vector(ptr: &str, scale: u32, access: &[&str]) -> String {
+    let at = format!("mad.wide.u32(at, i, {scale}, y);");
+    let lines: Vec<&str> = BELOW_N.iter().copied().chain(["let at: u64;", &at]).chain(access.iter().copied()).collect();
+    module("", &kernel(&format!("y: *mut {ptr}, n: u32"), &lines))
+}
+
 /// What the error of a kernel that does `what`, which kernite cannot prove safe, says.
 fn cannot(what: &str) -> String {
     format!("{what}, and kernite cannot prove that this is safe, so a kernel that does is an `unsafe fn`")
@@ -83,7 +91,10 @@ fn show(r: &Requirement) -> String {
             std::iter::once(factor.to_string()).chain(each).collect::<Vec<_>>().join("*")
         })
         .collect();
-    format!("{} >= 0 ({:?})", terms.join(" + "), r.why)
+    match r.why {
+        Why::Aligned(..) => format!("{:?}", r.why),
+        why => format!("{} >= 0 ({why:?})", terms.join(" + ")),
+    }
 }
 
 /// What a launch of kernel `name` of `src` must hold, or the error where kernite cannot prove the kernel safe.
@@ -170,12 +181,6 @@ fn what_kernite_cannot_prove_safe_is_refused_unless_the_kernel_is_unsafe() -> Re
     let generic = ["let at: u64;", "mad.wide.u32(at, i, 4, y);", "st.f32([at], 1.0);"];
     let moved = ["let at: u64;", "mov.u64(at, 0);", "let v: f32;", "ld.global.f32(v, [at]);"];
     let skewed = ["let at: u64;", "mad.wide.u32(at, i, 4, y);", "st.global.f32([at + 2], 1.0);"];
-    let wide = [
-        "let at: u64;",
-        "mad.wide.u32(at, i, 4, y);",
-        "let (a, b, c, d): (f32, f32, f32, f32);",
-        "ld.global.v4.f32((a, b, c, d), [at]);",
-    ];
     let part_load = ["let at: u64;", "mad.wide.u32(at, i, 4, x);", "let h: u16;", "ld.global.u16(h, [at + 2]);"];
     let byte_load = ["let at: u64;", "mad.wide.u32(at, i, 4, x);", "let h: u16;", "ld.global.u8(h, [at + 1]);"];
     let part_store =
@@ -207,6 +212,9 @@ fn what_kernite_cannot_prove_safe_is_refused_unless_the_kernel_is_unsafe() -> Re
         "st.global.f32([at], 1.0);",
     ];
     let not_only = "at an address that is not only its thread's";
+    let not_16 = "reaches an address that is not a multiple of 16 bytes from its pointer";
+    let floats = "let (a, b, c, d): (f32, f32, f32, f32);";
+    let ones = ["mov.f32(a, 1.0);", "mov.f32(b, 1.0);", "mov.f32(c, 1.0);", "mov.f32(d, 1.0);"];
     let no_compare = "reaches an element at an index that no compare keeps below the memory's length";
     let cases = [
         // A thread writes an element that is not its own.
@@ -417,12 +425,87 @@ fn what_kernite_cannot_prove_safe_is_refused_unless_the_kernel_is_unsafe() -> Re
             "[at - 4]",
             cannot("`st.global.f32` reaches memory before it starts, or past where it ends, whatever the launch is"),
         ),
-        case(
-            "",
-            "y: *mut f32, n: u32",
-            &below_n(&wide),
+        // What no launch can mend of a vector: its address is not at a multiple of its bytes, whether by what the
+        // kernel adds, `+ 4`, or by a thread's step that is less than what it moves, which is a part of the thread's
+        // that holds fewer bytes than it moves; or it stores past its thread's part. Of each width of `u8` and `f64`
+        // as of `f32`, the address's multiple says.
+        (
+            vector("f32", 16, &[floats, "ld.global.v4.f32((a, b, c, d), [at + 4]);"]),
+            "[at + 4]",
+            cannot(&format!("`ld.global.v4.f32` {not_16}")),
+        ),
+        (
+            vector("f32", 8, &[floats, "ld.global.v4.f32((a, b, c, d), [at]);"]),
             "[at]);",
-            cannot("`ld.global.v4.f32` reaches 16 bytes at once, more than the 4 of what its pointer is to"),
+            cannot(&format!("`ld.global.v4.f32` {not_16}")),
+        ),
+        (
+            vector(
+                "f32",
+                16,
+                &[floats, ones[0], ones[1], ones[2], ones[3], "st.global.v4.f32([at + 16], (a, b, c, d));"],
+            ),
+            "[at + 16]",
+            cannot(&format!("`st.global.v4.f32` writes {not_only}")),
+        ),
+        (
+            vector("f32", 8, &["let (a, b): (f32, f32);", "ld.global.v2.f32((a, b), [at + 4]);"]),
+            "[at + 4]",
+            cannot("`ld.global.v2.f32` reaches an address that is not a multiple of 8 bytes from its pointer"),
+        ),
+        (
+            vector("u8", 1, &["let (a, b): (u8, u8);", "ld.global.v2.u8((a, b), [at]);"]),
+            "[at]);",
+            cannot("`ld.global.v2.u8` reaches an address that is not a multiple of 2 bytes from its pointer"),
+        ),
+        (
+            vector("u8", 2, &["let (a, b, c, d): (u8, u8, u8, u8);", "ld.global.v4.u8((a, b, c, d), [at]);"]),
+            "[at]);",
+            cannot("`ld.global.v4.u8` reaches an address that is not a multiple of 4 bytes from its pointer"),
+        ),
+        (
+            vector("f64", 8, &["let (a, b): (f64, f64);", "ld.global.v2.f64((a, b), [at]);"]),
+            "[at]);",
+            cannot("`ld.global.v2.f64` reaches an address that is not a multiple of 16 bytes from its pointer"),
+        ),
+        // More bytes by one access than an element has, which the host may store whole, by its atomics, while the
+        // kernel runs: a vector of scalars of 4 bytes through a pointer to bytes or to halves, and a scalar of 8 bytes
+        // through a pointer to bytes or to words.
+        (
+            vector("u8", 16, &["let (a, b, c, d): (u32, u32, u32, u32);", "ld.global.v4.u32((a, b, c, d), [at]);"]),
+            "[at]);",
+            cannot("`ld.global.v4.u32` reaches 4 bytes by one access, more than the 1 of what its pointer is to"),
+        ),
+        (
+            vector("f16", 16, &["let (a, b, c, d): (u32, u32, u32, u32);", "ld.global.v4.u32((a, b, c, d), [at]);"]),
+            "[at]);",
+            cannot("`ld.global.v4.u32` reaches 4 bytes by one access, more than the 2 of what its pointer is to"),
+        ),
+        (
+            vector(
+                "u8",
+                16,
+                &[
+                    "let (a, b, c, d): (u32, u32, u32, u32);",
+                    "mov.u32(a, 1);",
+                    "mov.u32(b, 1);",
+                    "mov.u32(c, 1);",
+                    "mov.u32(d, 1);",
+                    "st.global.v4.u32([at], (a, b, c, d));",
+                ],
+            ),
+            "[at], (a",
+            cannot("`st.global.v4.u32` reaches 4 bytes by one access, more than the 1 of what its pointer is to"),
+        ),
+        (
+            vector("u8", 8, &["let a: u64;", "ld.global.u64(a, [at]);"]),
+            "[at]);",
+            cannot("`ld.global.u64` reaches 8 bytes by one access, more than the 1 of what its pointer is to"),
+        ),
+        (
+            vector("u32", 8, &["let a: u64;", "ld.global.u64(a, [at]);"]),
+            "[at]);",
+            cannot("`ld.global.u64` reaches 8 bytes by one access, more than the 4 of what its pointer is to"),
         ),
         // Part of an element, which the host may store whole, by its atomics, while the kernel runs: a scalar of fewer
         // bytes than the element, loaded or stored; and a vector of such scalars, which PTX takes as an access for
@@ -640,5 +723,133 @@ fn the_proof_follows_the_sums_products_and_shifts_of_a_threads_numbers() -> Resu
         let src = src.replace("ret()", &format!("{end}()"));
         assert_eq!(requires(&src, "k")?, plain, "{end}");
     }
+    Ok(())
+}
+
+/// `scale4`, which scales the floats of `x` into `y` four at a time, with no `unsafe`: a thread for each four, `quads`
+/// of them.
+const SCALE4: &str = r#"pub extern "ptx-kernel" fn scale4(s: f32, x: *const f32, y: *mut f32, quads: u32) {
+    let i: u32;
+    global_index(i);
+    let past: pred;
+    setp.ge.u32(past, i, quads);
+    if past {
+        ret();
+    }
+    let (at_x, at_y): (u64, u64);
+    mad.wide.u32(at_x, i, 16, x);
+    mad.wide.u32(at_y, i, 16, y);
+    let (a, b, c, d): (f32, f32, f32, f32);
+    ld.global.v4.f32((a, b, c, d), [at_x]);
+    mul.rn.f32(a, a, s);
+    mul.rn.f32(b, b, s);
+    mul.rn.f32(c, c, s);
+    mul.rn.f32(d, d, s);
+    st.global.v4.f32([at_y], (a, b, c, d));
+}
+"#;
+
+/// A kernel that moves four of its pointer's numbers at once is proved safe as one that moves one is: its launch holds
+/// that the memory is as long as the threads need, and, for each pointer it moves so, that the memory is at a multiple
+/// of the bytes it moves. The kernel's code is what it is as an `unsafe fn`.
+#[test]
+fn a_vector_of_four_is_safe_if_the_launch_keeps_the_memory_at_a_multiple_of_its_bytes() -> Result {
+    let src = module("", SCALE4);
+    assert_eq!(
+        requires(&src, "scale4")?,
+        [
+            "-4*Param(3) + 1*Len(1) >= 0 (Inside(1))",
+            "-4*Param(3) + 1*Len(2) >= 0 (Inside(2))",
+            "Aligned(1, 16)",
+            "Aligned(2, 16)"
+        ]
+    );
+    assert_eq!(kernite::ptx_str(&src)?, kernite::ptx_str(&trusted(&src))?);
+    Ok(())
+}
+
+/// What a launch holds of a kernel that moves more than one of the numbers its pointer is to at once, as a vector of
+/// them, of any type and in each width the GPU has: the memory is as long as the threads need, and at a multiple of the
+/// bytes it moves; but where it moves one number at a time, the memory is as it is.
+#[test]
+fn a_load_or_store_of_more_than_one_number_asks_the_launch_for_the_memory_at_a_multiple_of_its_bytes() -> Result {
+    let holds = |ptr: &str, scale: u32, access: &[&str]| -> Result<Vec<String>, String> {
+        let mut holds = requires(&vector(ptr, scale, access), "k")?;
+        holds.sort();
+        Ok(holds)
+    };
+    let cases: [(&str, u32, &[&str], &[&str]); 7] = [
+        // Two floats, four floats, two bytes, four bytes and two doubles, each at its own bytes.
+        (
+            "f32",
+            8,
+            &["let (a, b): (f32, f32);", "ld.global.v2.f32((a, b), [at]);"],
+            &["-2*Param(1) + 1*Len(0) >= 0 (Inside(0))", "Aligned(0, 8)"],
+        ),
+        (
+            "f32",
+            16,
+            &[
+                "let (a, b, c, d): (f32, f32, f32, f32);",
+                "mov.f32(a, 1.0);",
+                "mov.f32(b, 1.0);",
+                "mov.f32(c, 1.0);",
+                "mov.f32(d, 1.0);",
+                "st.global.v4.f32([at], (a, b, c, d));",
+            ],
+            &["-4*Param(1) + 1*Len(0) >= 0 (Inside(0))", "Aligned(0, 16)"],
+        ),
+        (
+            "u8",
+            2,
+            &["let (a, b): (u8, u8);", "ld.global.v2.u8((a, b), [at]);"],
+            &["-2*Param(1) + 1*Len(0) >= 0 (Inside(0))", "Aligned(0, 2)"],
+        ),
+        (
+            "u8",
+            4,
+            &["let (a, b, c, d): (u8, u8, u8, u8);", "ld.global.v4.u8((a, b, c, d), [at]);"],
+            &["-4*Param(1) + 1*Len(0) >= 0 (Inside(0))", "Aligned(0, 4)"],
+        ),
+        (
+            "f64",
+            16,
+            &["let (a, b): (f64, f64);", "ld.global.v2.f64((a, b), [at]);"],
+            &["-2*Param(1) + 1*Len(0) >= 0 (Inside(0))", "Aligned(0, 16)"],
+        ),
+        // Two accesses of one pointer, of two and of four floats: the memory is as long as the most needs, and at a
+        // multiple of the most.
+        (
+            "f32",
+            16,
+            &[
+                "let (a, b, c, d): (f32, f32, f32, f32);",
+                "ld.global.v2.f32((a, b), [at]);",
+                "ld.global.v4.f32((a, b, c, d), [at]);",
+            ],
+            &["-4*Param(1) + 1*Len(0) >= 0 (Inside(0))", "Aligned(0, 16)"],
+        ),
+        // And one number at a time, as always: no alignment is asked.
+        ("f32", 4, &["let a: f32;", "ld.global.f32(a, [at]);"], &["-1*Param(1) + 1*Len(0) >= 0 (Inside(0))"]),
+    ];
+    for (ptr, scale, access, want) in cases {
+        assert_eq!(holds(ptr, scale, access)?, want, "{ptr} {access:?}");
+    }
+    Ok(())
+}
+
+/// Four doubles are 256 bits, which the GPUs kernite writes for have no load or store of: PTX's own error, as for a
+/// kernel that is an `unsafe fn`, and not one of the proof's.
+#[test]
+fn four_doubles_at_once_are_refused_as_the_gpus_kernite_writes_for_move_128_bits_at_most() -> Result {
+    let access = ["let (a, b, c, d): (f64, f64, f64, f64);", "ld.global.v4.f64((a, b, c, d), [at]);"];
+    let src = vector("f64", 32, &access);
+    let want = format!(
+        "{}: `ld.global.v4.f64` moves 256 bits at once, which PTX's `ld` does on sm_100 and newer, and kernite writes \
+         PTX for sm_30 to sm_86: a vector of 128 bits at most, as `.v4.b32` or `.v2.b64`",
+        place(&src, "f64((a")?
+    );
+    assert_eq!(requires(&src, "k").err().ok_or("requires gave Ok")?, want);
+    assert_eq!(requires(&trusted(&src), "k").err().ok_or("requires gave Ok")?, want);
     Ok(())
 }

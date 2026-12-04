@@ -350,8 +350,9 @@ fn launcher(f: &Fn, launched: Option<&[Launched]>, top: &[TokenTree], places: To
     if !f.unsafe_fn {
         written += &format!(
             "#[doc = \"\"]\n#[doc = \"{space}The launch is checked first, and is an error that says what does not \
-             hold, with no kernel run: the grid runs its threads along x alone, fewer than 2^32 of them, and the \
-             memory it is lent is as long as the kernel's reads and writes need.\"]\n#[doc = \"\"]\n"
+             hold, with no kernel run: the grid runs its threads along x alone, fewer than 2^32 of them; the \
+             memory it is lent is as long as the kernel's reads and writes need; and it is at a multiple of the \
+             bytes the kernel moves at once, where that is more than one number.\"]\n#[doc = \"\"]\n"
         );
     }
     docs.splice(lead..lead, parse(&written));
@@ -378,8 +379,9 @@ fn launcher(f: &Fn, launched: Option<&[Launched]>, top: &[TokenTree], places: To
     out.extend(top.get(f.head.end + 1..f.params_at).unwrap_or_default().iter().cloned());
     let mut params = hygienic("&self, $__kernite_grid: ::kernite_cuda::Grid, ", launched.is_some());
     // What the body writes of the parameters: the memory lent for each pointer of a safe kernel, the parameters' names,
-    // the number each is, or how many elements the memory has, and the arguments the driver is given.
-    let (mut lends, mut names, mut values, mut args) = (String::new(), vec![], vec![], vec![]);
+    // the number each is, or how many elements the memory has, where that memory is, and the arguments the driver is
+    // given.
+    let (mut lends, mut names, mut values, mut addresses, mut args) = (String::new(), vec![], vec![], vec![], vec![]);
     for (j, Written { head, name, ty }) in written_params(f, top).into_iter().enumerate() {
         params.extend(head);
         names.push(format!("{:?}", lang::unraw(&name.to_string())));
@@ -389,6 +391,7 @@ fn launcher(f: &Fn, launched: Option<&[Launched]>, top: &[TokenTree], places: To
                 // would say an error in the type it points to again, at the call.
                 args.push(format!("(&raw const {name}) as *const ::core::ffi::c_void"));
                 values.push("0".to_string());
+                addresses.push("0".to_string());
                 params.extend(ptr_type(&ty, to));
             }
             Some((kind, to)) => {
@@ -401,6 +404,7 @@ fn launcher(f: &Fn, launched: Option<&[Launched]>, top: &[TokenTree], places: To
                 );
                 args.push(format!("::kernite_cuda::arg(&$__kernite_p{j})"));
                 values.push(format!("$__kernite_n{j} as ::core::primitive::i128"));
+                addresses.push(format!("$__kernite_p{j}.addr()"));
                 params.extend(parse(if as_mut {
                     "&mut impl ::kernite_cuda::MemoryMut<"
                 } else {
@@ -414,6 +418,7 @@ fn launcher(f: &Fn, launched: Option<&[Launched]>, top: &[TokenTree], places: To
                 // A number a condition may be over; a float is none.
                 let integer = number_name(&ty).is_some_and(|n| !n.starts_with('f'));
                 values.push(if integer { format!("{name} as ::core::primitive::i128") } else { "0".to_string() });
+                addresses.push("0".to_string());
                 params.extend(number_type(&ty).or_else(|| half(&ty)).unwrap_or_else(|| refused(&ty)));
             }
         }
@@ -432,10 +437,11 @@ fn launcher(f: &Fn, launched: Option<&[Launched]>, top: &[TokenTree], places: To
             return launch;
         }
         format!(
-            "{lends}::kernite_cuda::holds(&$__kernite_grid, {:?}, &[{}], &[{}], {requires})?; {launch}",
+            "{lends}::kernite_cuda::holds(&$__kernite_grid, {:?}, &[{}], &[{}], &[{}], {requires})?; {launch}",
             f.name,
             names.join(", "),
-            values.join(", ")
+            values.join(", "),
+            addresses.join(", ")
         )
     }));
     out
@@ -536,6 +542,7 @@ fn table(requires: &[Requirement]) -> String {
                 Why::Fits => "Fits".to_string(),
                 Why::Inside(i) => format!("Inside({i})"),
                 Why::Apart(i) => format!("Apart({i})"),
+                Why::Aligned(i, bytes) => format!("Aligned({i}, {bytes})"),
             };
             format!("::kernite_cuda::Requirement {{ terms: &[{}], why: ::kernite_cuda::Why::{why} }}", terms.join(", "))
         })

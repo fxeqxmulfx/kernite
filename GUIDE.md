@@ -1723,8 +1723,10 @@ the same memory twice; the kernel keeps what it is lent until it is done, so tha
 the memory wait for the kernel first. What is left is the kernel's own threads, and kernite proves, as each instruction
 comes, that they keep to what they are lent:
 
-- each load and store is of global memory, of one whole element, at an address worked out from one of the kernel's
-  pointers, at a multiple of the bytes it moves, and inside the memory the launcher lent for it;
+- each load and store is of global memory, of whole elements, one for each of its scalars, at an address worked out from
+  one of the kernel's pointers, at a multiple of the bytes it moves, and inside the memory the launcher lent for it;
+  where it moves more than one of the numbers its pointer is to at once, `ld.global.v4.f32` through a `*const f32`, the
+  launch keeps the memory at a multiple of the bytes it moves;
 - no two threads write one address, and none reads what another may write: each thread writes only its own part of the
   memory, and reads of memory the kernel writes only that part.
 
@@ -1736,13 +1738,25 @@ thread's index in its block, the block's in its grid, the sizes of both, the ker
 `mov`, `add`, `sub`, `mul`, `mad`, `shl` and `cvt` from 32 bits to 64, and the addresses that `mad.wide` and `add` make
 of a pointer and a number. What it cannot know, because the launch gives it, is left as a condition on the launch: that
 the memory lent for a pointer has the elements the kernel reaches, `x.len() >= n` for `saxpy`; that a thread's part of
-the memory it writes holds its bytes; and that no number the kernel works out wraps. The launcher checks each of them,
-and the grid, before the kernel runs. An error says which does not hold, as Rust writes it, with the value of each
-number in it, and no kernel runs: ``cuLaunchKernel: `saxpy` is safe on this launch only if `x.len() >= n`, so that each
-element it reaches of `x` is inside it, and that does not hold: `x.len()` is 999, `n` is 1000``. The proof holds each
-factor of a number in 127 bits and a sign, and does not follow a number that needs a bigger one: the least of
-`-2^126 * ntid.x - 2^126 * tid.x` over a launch is `-2^127 * ntid.x + 2^126`, so an address made of it is an error
-at the address, as for any number kernite does not follow.
+the memory it writes holds its bytes; that the memory lent for a pointer the kernel moves more than one of its numbers
+through at once is at a multiple of the most bytes it moves; and that no number the kernel works out wraps. The launcher
+checks each of them, and the grid, before the kernel runs. An error says which does not hold, as Rust writes it, with
+the value of each number in it, and no kernel runs: ``cuLaunchKernel: `saxpy` is safe on this launch only if
+`x.len() >= n`, so that each element it reaches of `x` is inside it, and that does not hold: `x.len()` is 999, `n` is
+1000``. The proof holds each factor of a number in 127 bits and a sign, and does not follow a number that needs a
+bigger one: the least of `-2^126 * ntid.x - 2^126 * tid.x` over a launch is `-2^127 * ntid.x + 2^126`, so an address
+made of it is an error at the address, as for any number kernite does not follow.
+
+Memory is at a multiple of the bytes of one of its numbers, as Rust lays it out, and kernite takes it to be at no more.
+So a kernel that loads four floats with one `ld.global.v4.f32`, `scale4` of
+[`examples/my-app`](examples/my-app/src/main.rs), asks the launch for its `x` to be at a multiple of 16 bytes, and one
+that moves two, `.v2.f32`, for 8; one that moves one number at a time asks for no more than Rust gives. A `Buffer` is at
+a multiple of 256 bytes, as the CUDA guides promise of what the driver allocates. Of a `Buffer<f32>`, the floats from
+the fifth on, `xs.part(4..)`, are at a multiple of 16 bytes, and those from the second, `xs.part(1..)`, 4 bytes past
+one; a slice the host lends is where the host has it. An error says where the memory is, and no kernel runs:
+``cuLaunchKernel: `scale4` is safe on this launch only if `x` is at a multiple of 16 bytes, so that each load and store
+of `x` is at a multiple of the bytes it moves, and that does not hold: `x` is at 0x7f6e4a000004, 4 bytes past a multiple
+of 16``.
 
 The grid of a safe kernel runs along x alone, with fewer than 2^32 threads, so that `ctaid.x * ntid.x + tid.x` numbers
 each of them apart in 32 bits. A grid with more than one block or thread along y or z is an error before the kernel
@@ -1763,10 +1777,11 @@ A kernel is an `unsafe fn` when it:
 - reaches an element at an index that no compare keeps below the memory's length, or one that a compare keeps below it
   only after the access, or reaches memory before it starts, `[at - 4]`;
 - reaches an address that kernite cannot follow to a pointer of the kernel's, as a number or a loaded word is, one that
-  is not a multiple of the bytes it moves from its pointer, more bytes at once than the type its pointer is to has,
-  `ld.global.v4.f32` through a `*const f32`, or part of an element, `ld.global.u16` through a `*const u32`, as the host
-  may store the whole element by its atomics while the kernel runs; or writes through a `*const` pointer, which is
-  memory lent to be read;
+  is not a multiple of the bytes it moves from its pointer, `ld.global.v4.f32` at `[x + i * 16 + 4]` or at
+  `[x + i * 8]`, where a thread's part holds fewer bytes than it moves, part of an element, `ld.global.u16` through a
+  `*const u32`, or more bytes by one access than the type its pointer is to has, `ld.global.u64` through a `*const u32`,
+  as the host may store each element by its atomics while the kernel runs; or writes through a `*const` pointer, which
+  is memory lent to be read;
 - loads or stores more than plainly, `st.volatile.global.f32`, or reaches memory by a generic address, `st.f32`, which
   may be shared or local memory, or any memory but global;
 - names shared memory, the kernel's own or the launch's, local memory, or a static of the module's, which the threads of

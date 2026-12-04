@@ -234,10 +234,14 @@ pub enum Why {
     Inside(usize),
     /// No two threads write one element of the memory of pointer parameter `i`, and none reads one another writes.
     Apart(usize),
+    /// Each load and store of the memory of pointer parameter `i` is at a multiple of the bytes it moves, the most of
+    /// which is `.1`: the memory is at a multiple of them.
+    Aligned(usize, u64),
 }
 
 /// A condition on a launch of a kernel that is no `unsafe fn`: the sum of its terms is not negative. A term is a factor
-/// and the quantities multiplied by it, none for a number alone.
+/// and the quantities multiplied by it, none for a number alone. One that is `Why::Aligned` has no terms: it says where
+/// the memory is.
 #[derive(Clone, Copy, Debug)]
 pub struct Requirement {
     /// The terms.
@@ -246,12 +250,14 @@ pub struct Requirement {
     pub why: Why,
 }
 
-/// What a launch of `kernel` over `grid` is, for its conditions to be worked out: the names of its parameters, and the
-/// number each is, or how many elements the memory lent for it has; a float is 0.
+/// What a launch of `kernel` over `grid` is, for its conditions to be worked out: the names of its parameters, the
+/// number each is, or how many elements the memory lent for it has, a float being 0, and where that memory is, a
+/// parameter that is no pointer being at 0.
 struct Launch<'a> {
     grid: &'a Grid,
     params: &'a [&'a str],
     values: &'a [i128],
+    addresses: &'a [u64],
 }
 
 impl Launch<'_> {
@@ -276,6 +282,19 @@ impl Launch<'_> {
         }
     }
 
+    /// How far past a multiple of `bytes` the memory lent for pointer parameter `i` is.
+    fn past(&self, i: usize, bytes: u64) -> u64 {
+        self.addresses.get(i).copied().unwrap_or_default().checked_rem(bytes).unwrap_or_default()
+    }
+
+    /// Whether the launch holds the condition `r`.
+    fn holds(&self, r: &Requirement) -> bool {
+        match r.why {
+            Why::Aligned(i, bytes) => self.past(i, bytes) == 0,
+            _ => self.sum(r).is_some_and(|sum| sum >= 0),
+        }
+    }
+
     /// The term of `factor` times `quantities`, as Rust writes it, where `factor` is the size of the term's factor: no
     /// `i128` holds that of `i128::MIN`.
     fn term(&self, factor: u128, quantities: &[Quantity]) -> String {
@@ -286,8 +305,12 @@ impl Launch<'_> {
         parts.join(" * ")
     }
 
-    /// The condition as Rust writes it, the terms with a factor above 0 on the left, and the others on the right.
+    /// The condition as Rust writes it, in backticks: the terms with a factor above 0 on the left, and the others on
+    /// the right; an alignment in words, with its parameter's name in backticks.
     fn written(&self, r: &Requirement) -> String {
+        if let Why::Aligned(i, bytes) = r.why {
+            return format!("`{}` is at a multiple of {bytes} bytes", self.params.get(i).copied().unwrap_or("?"));
+        }
         let side = |above: bool| {
             let terms: Vec<String> = r
                 .terms
@@ -297,11 +320,20 @@ impl Launch<'_> {
                 .collect();
             if terms.is_empty() { "0".to_string() } else { terms.join(" + ") }
         };
-        format!("{} >= {}", side(true), side(false))
+        format!("`{} >= {}`", side(true), side(false))
     }
 
-    /// Each quantity the condition names, with its value, in the order the condition is written.
+    /// Each quantity the condition names, with its value, in the order the condition is written; where the memory is,
+    /// and how far past a multiple of its bytes.
     fn values(&self, r: &Requirement) -> String {
+        if let Why::Aligned(i, bytes) = r.why {
+            let at = self.addresses.get(i).copied().unwrap_or_default();
+            return format!(
+                "`{}` is at {at:#x}, {} bytes past a multiple of {bytes}",
+                self.params.get(i).copied().unwrap_or("?"),
+                self.past(i, bytes)
+            );
+        }
         let mut named: Vec<Quantity> = vec![];
         let (left, right): (Vec<_>, Vec<_>) = r.terms.iter().partition(|(factor, _)| *factor > 0);
         for &q in left.iter().chain(&right).flat_map(|(_, quantities)| quantities.iter()) {
@@ -323,16 +355,18 @@ impl Launch<'_> {
 }
 
 /// Checks a launch of `kernel`, which is no `unsafe fn`, over `grid`, before the kernel runs: what kernite proved of it
-/// holds only for a launch that does. `params` are the names of its parameters, and `values` the number each is, or how
-/// many elements the memory lent for it has, as the launcher's Rust writes them. The grid must run its threads along x
-/// alone, fewer than 2^32 of them, so that `ctaid.x * ntid.x + tid.x` numbers each apart in 32 bits; and each of
-/// `requires`, which the kernel's proof leaves for the launch, must hold. An error says which does not, as the Rust of
-/// the launcher writes it, with the value of each number it is over, and no kernel runs.
+/// holds only for a launch that does. `params` are the names of its parameters, `values` the number each is, or how
+/// many elements the memory lent for it has, and `addresses` where that memory is, as the launcher's Rust writes them.
+/// The grid must run its threads along x alone, fewer than 2^32 of them, so that `ctaid.x * ntid.x + tid.x` numbers
+/// each apart in 32 bits; and each of `requires`, which the kernel's proof leaves for the launch, must hold. An error
+/// says which does not, as the Rust of the launcher writes it, with the value of each number it is over, or where the
+/// memory is, and no kernel runs.
 pub fn holds(
     grid: &Grid,
     kernel: &str,
     params: &[&str],
     values: &[i128],
+    addresses: &[u64],
     requires: &[Requirement],
 ) -> Result<(), Error> {
     let refused = |message: String| Error::new("cuLaunchKernel", message);
@@ -358,11 +392,8 @@ pub fn holds(
             blocks[0], threads[0]
         )));
     }
-    let launch = Launch { grid, params, values };
-    for r in requires {
-        if launch.sum(r).is_some_and(|sum| sum >= 0) {
-            continue;
-        }
+    let launch = Launch { grid, params, values, addresses };
+    if let Some(r) = requires.iter().find(|r| !launch.holds(r)) {
         let param = |i: usize| params.get(i).copied().unwrap_or("?");
         let so = match r.why {
             Why::Fits => "no number it works out wraps".to_string(),
@@ -370,9 +401,12 @@ pub fn holds(
             Why::Apart(i) => {
                 format!("no two threads write one element of `{0}`, and none reads one that another writes", param(i))
             }
+            Why::Aligned(i, _) => {
+                format!("each load and store of `{}` is at a multiple of the bytes it moves", param(i))
+            }
         };
         return Err(refused(format!(
-            "`{kernel}` is safe on this launch only if `{}`, so that {so}, and that does not hold: {}",
+            "`{kernel}` is safe on this launch only if {}, so that {so}, and that does not hold: {}",
             launch.written(r),
             launch.values(r)
         )));
@@ -392,7 +426,12 @@ mod tests {
     const INSIDE: Requirement = Requirement { terms: &[(1, &[X]), (-1, &[N])], why: Why::Inside(1) };
 
     fn saxpy(grid: Grid, x: i128, n: i128) -> Result<(), Error> {
-        holds(&grid, "saxpy", &NAMES, &[0, x, x, n], &[INSIDE])
+        holds(&grid, "saxpy", &NAMES, &[0, x, x, n], &[0; 4], &[INSIDE])
+    }
+
+    /// A launch of `scale4` that is lent `x` at `at`, with the memory as long as `INSIDE` needs.
+    fn scale4(at: u64, requires: &[Requirement]) -> Result<(), Error> {
+        holds(&Grid::new(4, 256), "scale4", &NAMES, &[0, 1000, 1000, 1000], &[0, at, 0, 0], requires)
     }
 
     #[test]
@@ -412,6 +451,32 @@ mod tests {
                     .to_string()
             )
         );
+    }
+
+    #[test]
+    fn memory_at_a_multiple_of_what_a_kernel_moves_at_once_runs_and_other_memory_is_refused_with_its_address() {
+        let base = 0x7f00_0000_0000;
+        for bytes in [2, 4, 8, 16] {
+            for past in 0..16 {
+                let at = base + past;
+                let aligned = Requirement { terms: &[], why: Why::Aligned(1, bytes) };
+                let got = scale4(at, &[INSIDE, aligned]).err().map(|e| e.to_string());
+                let want = (past % bytes != 0).then(|| {
+                    format!(
+                        "cuLaunchKernel: `scale4` is safe on this launch only if `x` is at a multiple of {bytes} \
+                         bytes, so that each load and store of `x` is at a multiple of the bytes it moves, and that \
+                         does not hold: `x` is at {at:#x}, {} bytes past a multiple of {bytes}",
+                        past % bytes
+                    )
+                });
+                assert_eq!(got, want, "{bytes} bytes, at {at:#x}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_launch_is_checked_for_no_alignment_the_kernel_does_not_ask_for() {
+        assert_eq!(scale4(0x7f00_0000_0004, &[INSIDE]), Ok(()));
     }
 
     #[test]
@@ -451,8 +516,8 @@ mod tests {
             why: Why::Fits,
         };
         let grid = Grid::new(3, 8);
-        let launch = Launch { grid: &grid, params: &NAMES, values: &[0, 10, 0, 0] };
-        assert_eq!(launch.written(&r), "4 * x.len() + 2 >= grid.blocks[0] * grid.threads[0] + 4");
+        let launch = Launch { grid: &grid, params: &NAMES, values: &[0, 10, 0, 0], addresses: &[] };
+        assert_eq!(launch.written(&r), "`4 * x.len() + 2 >= grid.blocks[0] * grid.threads[0] + 4`");
         assert_eq!(launch.sum(&r), Some(4 * 10 - 24 - 4 + 2));
         assert_eq!(launch.values(&r), "`x.len()` is 10, `grid.blocks[0]` is 3, `grid.threads[0]` is 8");
     }
@@ -495,7 +560,7 @@ mod tests {
     fn a_factor_of_the_least_number_128_bits_hold_is_written_as_the_size_it_has() {
         let r = Requirement { terms: &[(1, &[]), (i128::MIN, &[X])], why: Why::Fits };
         let grid = Grid::new(1, 1);
-        let e = holds(&grid, "k", &NAMES, &[0, 4, 0, 0], &[r]).err().map(|e| e.message);
+        let e = holds(&grid, "k", &NAMES, &[0, 4, 0, 0], &[], &[r]).err().map(|e| e.message);
         assert_eq!(
             e.as_deref(),
             Some(
@@ -509,7 +574,7 @@ mod tests {
     fn a_sum_past_128_bits_does_not_hold() {
         let big = Requirement { terms: &[(i128::MAX, &[X, X])], why: Why::Fits };
         let grid = Grid::new(1, 1);
-        assert_eq!(Launch { grid: &grid, params: &NAMES, values: &[0, 4, 0, 0] }.sum(&big), None);
-        assert!(holds(&grid, "k", &NAMES, &[0, 4, 0, 0], &[big]).is_err());
+        assert_eq!(Launch { grid: &grid, params: &NAMES, values: &[0, 4, 0, 0], addresses: &[] }.sum(&big), None);
+        assert!(holds(&grid, "k", &NAMES, &[0, 4, 0, 0], &[], &[big]).is_err());
     }
 }

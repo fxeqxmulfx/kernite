@@ -320,10 +320,14 @@ pub enum Why {
     Inside(usize),
     /// No two threads write one element of the memory of pointer parameter `i`, and none reads one another writes.
     Apart(usize),
+    /// Each load and store of the memory of pointer parameter `i` is at a multiple of the bytes it moves, the most of
+    /// which is `.1`: the memory is at a multiple of them.
+    Aligned(usize, u64),
 }
 
 /// A condition on a launch of a kernel that is no `unsafe fn`, which the host checks before the kernel runs: the sum of
-/// its terms is not negative. A term is a factor and the quantities multiplied by it, none for a number alone.
+/// its terms is not negative. A term is a factor and the quantities multiplied by it, none for a number alone. One
+/// that is `Why::Aligned` has no terms: it says where the memory is.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Requirement {
     /// The terms: each a factor, and the quantities multiplied by it.

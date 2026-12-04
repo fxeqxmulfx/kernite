@@ -49,6 +49,45 @@
 }
 
 // A warp of 32 threads moves, in sectors of 32 bytes:
+//   ld.global.v4.f32 {%v0, %v1, %v2, %v3}, [%at_x]: 16 sectors for 512 bytes, all used
+//   st.global.v4.f32 [%at_y], {%v0, %v1, %v2, %v3}: 16 sectors for 512 bytes, all used
+//   x: each byte is read at most once
+.visible .entry _ZN7kernite6my_app3gpu6scale4E(
+	.param .f32 _ZN7kernite6my_app3gpu6scale4E_param_0,
+	.param .u64 _ZN7kernite6my_app3gpu6scale4E_param_1,
+	.param .u64 _ZN7kernite6my_app3gpu6scale4E_param_2,
+	.param .u32 _ZN7kernite6my_app3gpu6scale4E_param_3
+)
+{
+	.reg .pred %past;
+	.reg .u32 %quads, %i, %block, %size, %thread;
+	.reg .f32 %a, %v0, %v1, %v2, %v3;
+	.reg .u64 %x, %y, %at_x, %at_y;
+
+	ld.param.f32 %a, [_ZN7kernite6my_app3gpu6scale4E_param_0];
+	ld.param.u64 %x, [_ZN7kernite6my_app3gpu6scale4E_param_1];
+	cvta.to.global.u64 %x, %x;
+	ld.param.u64 %y, [_ZN7kernite6my_app3gpu6scale4E_param_2];
+	cvta.to.global.u64 %y, %y;
+	ld.param.u32 %quads, [_ZN7kernite6my_app3gpu6scale4E_param_3];
+	mov.u32 %block, %ctaid.x;
+	mov.u32 %size, %ntid.x;
+	mov.u32 %thread, %tid.x;
+	mad.lo.u32 %i, %block, %size, %thread;
+	setp.ge.u32 %past, %i, %quads;
+	@%past ret;
+	mad.wide.u32 %at_x, %i, 16, %x;
+	mad.wide.u32 %at_y, %i, 16, %y;
+	ld.global.v4.f32 {%v0, %v1, %v2, %v3}, [%at_x];
+	mul.rn.f32 %v0, %v0, %a;
+	mul.rn.f32 %v1, %v1, %a;
+	mul.rn.f32 %v2, %v2, %a;
+	mul.rn.f32 %v3, %v3, %a;
+	st.global.v4.f32 [%at_y], {%v0, %v1, %v2, %v3};
+	ret;
+}
+
+// A warp of 32 threads moves, in sectors of 32 bytes:
 //   ld.global.f32 %v, [%at]: 4 sectors for 128 bytes, all used
 //   @%lower st.global.f32 [%at], %v: not counted, as its address comes from an instruction under a guard
 //   x: not told how many times a byte is read, as its blocks may read the same bytes

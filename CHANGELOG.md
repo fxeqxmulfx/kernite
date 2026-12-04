@@ -7,6 +7,12 @@ release gives it its version.
 
 ## Unreleased
 
+- A safe GPU kernel loads and stores two or four of its pointer's numbers at once, `ld.global.v4.f32` through a
+  `*const f32`, and its launch checks that the memory lent for the pointer is at a multiple of the bytes it moves, as
+  it checks the memory's length: an error says where the memory is, and no kernel runs.
+- Breaks: kernite-cuda's `holds` takes where the memory lent for each parameter is, and `Why` of kernite and of
+  kernite-cuda has `Aligned`.
+
 ## 0.8.1 (2026-11-30)
 
 - kernite-graph, a new crate, calls kernels as a graph: in one graph the calls of kernels at CPUs and GPUs, and the

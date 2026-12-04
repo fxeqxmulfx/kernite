@@ -205,6 +205,9 @@ pub(crate) struct Pointer {
     /// The bytes of what it points to, and so how it is aligned: 0 if kernite does not know them.
     pub(crate) bytes: i128,
     pub(crate) writable: bool,
+    /// The most bytes an access through it moves at once, where that is more than the bytes of what it points to: its
+    /// memory is to be at a multiple of them. 0 if no access does.
+    pub(crate) aligned: u64,
 }
 
 /// The bytes of the type `ty`, a type of a pointer's target: 0 for one kernite does not know the size of.
@@ -271,7 +274,7 @@ impl Numbers {
         let pointer =
             ty.strip_prefix("*const ").map(|to| (to, false)).or_else(|| ty.strip_prefix("*mut ").map(|to| (to, true)));
         if let Some((to, writable)) = pointer {
-            let pointer = Pointer { name: name.to_string(), bytes: size(to), writable };
+            let pointer = Pointer { name: name.to_string(), bytes: size(to), writable, aligned: 0 };
             self.pointers.insert(index, pointer);
             self.vals.insert(reg.id, Val::Addr { pointer: index, offset: Poly::default() });
         } else if matches!(t, Ty::U32 | Ty::U64) {
@@ -282,6 +285,11 @@ impl Numbers {
     /// What each launch must hold for the kernel to be safe, once its instructions are all in.
     pub(crate) fn requires(self) -> Vec<Requirement> {
         let skip = grid();
+        let aligned = self
+            .pointers
+            .iter()
+            .filter(|(_, p)| p.aligned > 0)
+            .map(|(&i, p)| Requirement { terms: vec![], why: Why::Aligned(i, p.aligned) });
         self.needs
             .into_iter()
             .filter(|(p, (c, _))| (p, *c) != (&skip.0, skip.1))
@@ -294,6 +302,7 @@ impl Numbers {
                 terms.extend((c != 0).then_some((c, vec![])));
                 Requirement { terms, why }
             })
+            .chain(aligned)
             .collect()
     }
 
@@ -354,6 +363,14 @@ impl Numbers {
     pub(crate) fn pointers_in<'a>(&self, args: impl IntoIterator<Item = &'a Given<Var>>) -> Vec<usize> {
         let found: BTreeSet<usize> = args.into_iter().filter_map(|a| self.pointer_in(a)).collect();
         found.into_iter().collect()
+    }
+
+    /// Makes each launch hold that the memory of pointer parameter `pointer` is at a multiple of `bytes`, which an
+    /// access through it moves at once.
+    pub(crate) fn align(&mut self, pointer: usize, bytes: u64) {
+        if let Some(p) = self.pointers.get_mut(&pointer) {
+            p.aligned = p.aligned.max(bytes);
+        }
     }
 
     /// Where `m` is, as a pointer parameter and the bytes from where it points, or why it is not followed, and the
