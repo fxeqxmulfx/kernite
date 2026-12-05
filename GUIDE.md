@@ -834,7 +834,8 @@ medians of 1 000 launches, the middle one of three runs; the slowest launch of n
 after the last, took 1.2 to 1.4 microseconds with the spin and 570 without it, in the three runs. A spin costs CPU: each
 kept thread uses its CPU for the spin after each launch that it runs a part of or that wakes it, whether another launch
 comes or not. A grid that launches once an hour spends 10 milliseconds of the CPU of each kept thread on each launch,
-and `Duration::ZERO` has its threads sleep at once.
+and `Duration::ZERO` has its threads sleep at once. Such a grid also answers the jobs a GPU kernel asks while it runs,
+as [On a GPU](#on-a-gpu) shows.
 
 A thread of the grid that waits spinning, for the next launch, for the others to end or for its block's others to take
 the next block, lets others run: after 4 000 pauses it gives its CPU, every 1 024 pauses after, to any other thread that
@@ -1927,6 +1928,20 @@ that `atomics()` shows, an event, or the `sync` of the one stream the work was g
 streams run on. They are `unsafe`, as kernite cannot tell which work reaches which memory, and to follow it would cost
 an event for each memory at each launch: where safety would cost speed, the call stays `unsafe`.
 
+So a GPU kernel and a grid of kernite-cpu's hand work to each other while the kernel runs, as
+[`examples/my-app`](examples/my-app/src/hand_off.rs) does. Its kernel writes a job to page-locked memory, then the job's
+number by `st.release.sys`, and looks for the ack by `ld.acquire.sys`, with a `nanosleep.u32` between looks, a number of
+looks at most, so that a host which does not answer does not hold it for ever. The host waits for the number by
+`atomics()`, reads the job by them, runs it with `kernite_cpu::launch_parts` on a grid whose threads spin for the next
+job, as [A kernel](#a-kernel) says of `.spin()`, writes the answer by `host_now_mut()`, and stores the ack by `Release`,
+after which the kernel reads the answer. While it waits for a job it asks an event of the kernel's now and then, so that
+it does not wait for a job that a kernel which has ended will never ask. The example's kernel asks 1 000 jobs, one at a
+time, each for the dots of 12 rows of a matrix of 256 floats a row, and each sum of a job's dots is the scalar
+reference's, bit for bit, in a test of the example's. On a Ryzen 5 5600H, its clock held at 3.3 GHz, and an RTX 3050,
+such a job takes 8 microseconds from the store of its number until the kernel sees the ack, where each is asked at once
+after the last, and 15 where 400 microseconds pass between two: the medians of 950 jobs of a copy of the example's
+kernel that reads the GPU's clock, the middle one of five runs.
+
 A part of memory is some of its elements, borrowed. `xs.part(3..10)` is elements 3 to 9 of a buffer, or of unified
 memory of `'static`: managed, page-locked, or a slice lent or registered for good, and `xs.part(3..)` is those from 3
 on, as a slice's range is. A range that ends past the end, or before it starts, is `None`, as `at` is for an element
@@ -2893,12 +2908,13 @@ function that calls itself, `histogram`, which counts in the module's global mem
 by weights in its constant memory, with safe functions over them; and `matmul` on the tensor cores, by `cp.async`,
 `ldmatrix` and `mma`, in a module of its own, since it needs an Ampere GPU, `sm_80`; and in another, for Pascal's,
 `sm_60`, `normalize`, whose threads keep their floats in registers while the grid waits for every block's sum, and
-`diffuse`, which takes any number of steps in one launch, the grid waiting between them. One of its functions calls
-`gcds` at two places of the CPU and on the GPU at once, as a graph, with the copies to the GPU and back. Its GPU modules
-are in files of their own, `gpu.rs`, `ampere.rs` and `pascal.rs`, which `main.rs` takes by `include!`, so that each
-keeps its path and its PTX names the lines of its own file. Its tests hold each kernel to a scalar reference that does
-the same float operations in the same order, bit for bit, or the tensor cores, which add in an order of their own, to
-products of integers, exact in any order; and its listings to [`snapshots/`](examples/my-app/snapshots/).
+`diffuse`, which takes any number of steps in one launch, the grid waiting between them; and in a fourth, for `sm_70`,
+`ask`, whose jobs the CPU answers while it runs. One of its functions calls `gcds` at two places of the CPU and on the
+GPU at once, as a graph, with the copies to the GPU and back. Its GPU modules are in files of their own, `gpu.rs`,
+`ampere.rs`, `pascal.rs` and `hand_off.rs`, which `main.rs` takes by `include!`, so that each keeps its path and its PTX
+names the lines of its own file. Its tests hold each kernel to a scalar reference that does the same float operations in
+the same order, bit for bit, or the tensor cores, which add in an order of their own, to products of integers, exact in
+any order; and its listings to [`snapshots/`](examples/my-app/snapshots/).
 
 ```
 cargo run -p my-app

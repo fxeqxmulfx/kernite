@@ -28,7 +28,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent
 
 # What examples/my-app takes by `include!`, which `cargo fmt` does not see: rustfmt formats these by their paths.
-INCLUDED = [f"examples/my-app/src/{name}.rs" for name in ["ampere", "gpu", "once", "once_x86", "pascal"]]
+INCLUDED = [f"examples/my-app/src/{name}.rs" for name in ["ampere", "gpu", "hand_off", "once", "once_x86", "pascal"]]
 RUSTFMT = ["rustfmt", "--edition", "2024"]
 
 # The Lean project that proves sound the rules kernite's proof of a safe kernel rests on.

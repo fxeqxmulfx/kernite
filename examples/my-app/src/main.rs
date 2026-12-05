@@ -849,8 +849,11 @@ mod kernels {
 include!("gpu.rs");
 include!("ampere.rs");
 include!("pascal.rs");
+include!("hand_off.rs");
 
+use std::sync::atomic::Ordering;
 use std::sync::{Mutex, PoisonError};
+use std::time::Duration;
 
 use kernite_cuda::{Cuda, Grid, f16};
 use kernite_graph::{Cpu, Gpu, Graph};
@@ -1065,6 +1068,95 @@ fn scale_on_blocks(x: &mut [f32], s: f32, on: Option<&[usize]>) -> Run {
     // writes its own 1024 of them and none past the last; and the cpu has what the kernel needs.
     unsafe { kernels::scale_blocks(grid, x.as_mut_ptr(), x.len(), s) }?;
     Ok(())
+}
+
+/// How many looks at an ack `hand_off::ask` makes before it gives up: about 50 s on page-locked memory.
+const LOOKS: u64 = 1 << 26;
+
+/// The sums that `hand_off::ask` makes of the `jobs` jobs it asks while it runs, one at a time, each for the dots of
+/// `rows` rows of `matrix`, of `width` floats each, with the job's `x`: the CPUs of `on` dot them while the kernel
+/// waits, a row a block of a grid whose threads spin for the next job. `jobs` and `rows` are 1 or more, `width` is a
+/// positive multiple of 32, and `matrix` has `rows` rows at least.
+fn answer_asks(
+    cuda: &Cuda,
+    gpu: &hand_off::Kernels,
+    matrix: &[f32],
+    width: usize,
+    rows: usize,
+    jobs: u32,
+    on: &[usize],
+) -> Run<Vec<f32>> {
+    supported()?;
+    if jobs == 0 || rows == 0 || width == 0 || !width.is_multiple_of(32) {
+        return Err("a job asks 1 row at least of a positive multiple of 32 floats, and there is 1 job at least".into());
+    }
+    let span = (matrix.len() / width).checked_sub(rows).ok_or("the matrix has fewer rows than a job asks")? + 1;
+    let mut job = cuda.pinned::<u32>(2 + width)?;
+    let mut ack = cuda.pinned::<u32>(1)?;
+    let mut dots = cuda.pinned::<f32>(rows)?;
+    let sums = cuda.pinned::<f32>(jobs as usize)?;
+    let gave_up = cuda.pinned::<u32>(1)?;
+    let (floats, asked, spans) = (count(width, "floats")?, count(rows, "rows")?, count(span, "rows")?);
+    // SAFETY: each pointer is to as many elements as the kernel reaches, memory that lasts until the kernel is done, as
+    // dropping it waits. Until then the host reaches `job` and `ack` by their atomics alone, which the kernel reaches
+    // an element at a time; it writes `dots` only between the kernel's asking a job and its seeing the ack, before
+    // which the kernel reads none of it; and it reads `sums` and `gave_up`, which the kernel writes, after it.
+    unsafe {
+        gpu.ask(
+            Grid::new(1, 1),
+            job.ptr(),
+            ack.ptr(),
+            dots.ptr(),
+            sums.ptr(),
+            gave_up.ptr(),
+            jobs,
+            floats,
+            asked,
+            spans,
+            LOOKS,
+        )
+    }?;
+    let ended = cuda.event()?;
+    ended.record()?;
+    let [posted, first, x_bits @ ..] = job.atomics() else { return Err("a job has no words".into()) };
+    let acked = ack.atomics().first().ok_or("the ack has no word")?;
+    let spin = Duration::from_millis(10);
+    let cpus = kernite_cpu::Grid::new(rows, 1).on(on).spin(spin);
+    let mut x = vec![0.0; width];
+    for i in 1..=jobs {
+        let mut looks = 0u32;
+        while posted.load(Ordering::Acquire) != i {
+            // A kernel that has ended asks no more: it gave up, or it failed, which `done` says.
+            looks = looks.wrapping_add(1);
+            if looks.is_multiple_of(1 << 16) && ended.done()? && posted.load(Ordering::Acquire) != i {
+                return Err(format!("the kernel ended before it asked job {i}").into());
+            }
+            std::hint::spin_loop();
+        }
+        for (x, bits) in x.iter_mut().zip(x_bits) {
+            *x = f32::from_bits(bits.load(Ordering::Relaxed));
+        }
+        let from = first.load(Ordering::Relaxed) as usize * width;
+        let asked = matrix.get(from..from + rows * width).ok_or("the job asks rows past the matrix")?;
+        // SAFETY: the kernel reads `dots` only once `ack` holds `i`, which is stored after this slice is let go, and
+        // writes none of it.
+        let answer = unsafe { dots.host_now_mut() };
+        kernite_cpu::launch_parts(cpus, kernite_cpu::Rows::new(answer, 1).by_rows(1), |_, mut part| {
+            for r in part.rows() {
+                if let (Some(to), Some(row)) = (part.row_mut(r), asked.chunks_exact(width).nth(r)) {
+                    // SAFETY: `row` and `x` are `width` floats each, a multiple of 32, and the cpu has what the kernel
+                    // needs.
+                    to.fill(unsafe { kernels::dot::<4>(row.as_ptr(), x.as_ptr(), width) });
+                }
+            }
+        })?;
+        acked.store(i, Ordering::Release);
+    }
+    cuda.sync()?;
+    if gave_up.host()?.first() != Some(&0) {
+        return Err("the kernel gave up on an ack".into());
+    }
+    Ok(sums.host()?.to_vec())
 }
 
 /// `y = a * x + y` on the GPU, each element rounded once; `x` and `y` must be as long as each
@@ -1482,6 +1574,21 @@ fn main() -> Run {
             } else {
                 println!("the {} is older than Ampere, sm_80, for the tensor cores' matmul", cuda.name());
             }
+            if cuda.sm() >= 70 {
+                let matrix: Vec<f32> = Vec::from_fn(64 * 256, |i| (i % 11) as f32 - 5.0);
+                let answered = || -> Run<_> {
+                    let kernels = hand_off::Kernels::load(&cuda)?;
+                    answer_asks(&cuda, &kernels, &matrix, 256, 12, 1000, &kernite_cpu::cpus()?)
+                };
+                match answered() {
+                    Ok(sums) => println!(
+                        "a GPU kernel's {} jobs answered on the CPU while it ran, the last by a sum of {:?}",
+                        sums.len(),
+                        sums.last()
+                    ),
+                    Err(e) => println!("the kernel that asks failed: {e}"),
+                }
+            }
             if cuda.sm() >= 60 {
                 let cooperative = || -> Run<_> {
                     let kernels = pascal::Kernels::load(&cuda)?;
@@ -1524,7 +1631,7 @@ mod tests {
 
     use kernite_cuda::{Cuda, Error, Grid, f16};
 
-    use super::{Cpu, ampere, gpu, kernels, pascal};
+    use super::{Cpu, ampere, answer_asks, gpu, hand_off, kernels, pascal};
 
     type Result<T = (), E = Box<dyn std::error::Error + Send + Sync>> = std::result::Result<T, E>;
 
@@ -1560,6 +1667,7 @@ mod tests {
             ("gpu.ptx".to_string(), gpu::PTX),
             ("ampere.ptx".to_string(), ampere::PTX),
             ("pascal.ptx".to_string(), pascal::PTX),
+            ("hand_off.ptx".to_string(), hand_off::PTX),
         ];
         for (name, text) in files.chain(ptx) {
             let path = dir.join(&name);
@@ -1578,7 +1686,13 @@ mod tests {
     /// kernel or a test, changes none.
     #[test]
     fn each_ptx_listing_names_its_modules_file_alone() {
-        for (ptx, file) in [(gpu::PTX, "gpu.rs"), (ampere::PTX, "ampere.rs"), (pascal::PTX, "pascal.rs")] {
+        let modules = [
+            (gpu::PTX, "gpu.rs"),
+            (ampere::PTX, "ampere.rs"),
+            (pascal::PTX, "pascal.rs"),
+            (hand_off::PTX, "hand_off.rs"),
+        ];
+        for (ptx, file) in modules {
             let named: Vec<&str> = ptx.lines().filter(|line| line.starts_with(".file ")).collect();
             assert_eq!(named, [format!(".file 1 \"examples/my-app/src/{file}\"")]);
         }
@@ -3543,6 +3657,60 @@ mod tests {
         }
         assert_eq!(lanes.map(f32::to_bits), want_lanes.map(f32::to_bits), "the cpu kernel's lanes");
         assert_eq!(sum.to_bits(), sum_lanes(want_lanes).to_bits(), "the sum of the squares");
+        Ok(())
+    }
+
+    /// The sum that `hand_off::ask` makes of each of 1 000 jobs that it asks while it runs, whose dots the CPU makes,
+    /// is the scalar reference's, bit for bit: each job was answered once, in order, and the kernel never gave up. On a
+    /// machine with no GPU, or one older than `sm_70`, skipped.
+    #[test]
+    fn a_gpu_kernels_jobs_are_answered_on_the_cpu_while_it_waits() -> Result {
+        let Some(cuda) = first_gpu()? else { return Ok(()) };
+        if cuda.sm() < 70 {
+            eprintln!("{} is sm_{}, older than sm_70: skipped", cuda.name(), cuda.sm());
+            return Ok(());
+        }
+        let (width, rows, jobs, matrix_rows) = (256usize, 12, 1000, 64);
+        let matrix = floats(matrix_rows * width, 1);
+        let kernels = hand_off::Kernels::load(&cuda)?;
+        let sums = answer_asks(&cuda, &kernels, &matrix, width, rows, jobs, &kernite_cpu::cpus()?)?;
+        let reference: Vec<f32> = (1..=jobs)
+            .map(|i| {
+                let x: Vec<f32> = (0..width as u32).map(|k| ((31 * i + k) % 1024) as f32 / 1024.0).collect();
+                let first = (5 * i) as usize % (matrix_rows - rows + 1);
+                let asked = matrix.chunks_exact(width).skip(first).take(rows);
+                asked.fold(0.0, |sum, row| sum + dot(row, &x, 4))
+            })
+            .collect();
+        assert_eq!(bits(&sums), bits(&reference));
+        Ok(())
+    }
+
+    /// Where the host never answers, `hand_off::ask` gives up at job 1 after its looks. On a machine with no GPU, or
+    /// one older than `sm_70`, skipped.
+    #[test]
+    fn a_gpu_kernel_that_no_one_answers_gives_up_after_its_looks() -> Result {
+        let Some(cuda) = first_gpu()? else { return Ok(()) };
+        if cuda.sm() < 70 {
+            eprintln!("{} is sm_{}, older than sm_70: skipped", cuda.name(), cuda.sm());
+            return Ok(());
+        }
+        let kernels = hand_off::Kernels::load(&cuda)?;
+        let job = cuda.pinned::<u32>(2 + 32)?;
+        let ack = cuda.pinned::<u32>(1)?;
+        let dots = cuda.pinned::<f32>(1)?;
+        let sums = cuda.pinned::<f32>(2)?;
+        let gave_up = cuda.pinned::<u32>(1)?;
+        let (grid, jobs, width, rows, span, looks) = (Grid::new(1, 1), 2, 32, 1, 1, 100);
+        // SAFETY: each pointer is to as many elements as the kernel reaches, which lasts until it is done, and the host
+        // reads them after it.
+        unsafe {
+            let (job, ack, dots) = (job.ptr(), ack.ptr(), dots.ptr());
+            kernels.ask(grid, job, ack, dots, sums.ptr(), gave_up.ptr(), jobs, width, rows, span, looks)
+        }?;
+        cuda.sync()?;
+        assert_eq!(gave_up.host()?, [1]);
+        assert_eq!(job.host()?.first(), Some(&1));
         Ok(())
     }
 
