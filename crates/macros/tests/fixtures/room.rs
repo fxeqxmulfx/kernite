@@ -52,7 +52,11 @@ mod tests {
     /// where `FAST` is, and 9 without it.
     #[test]
     fn the_kernel_reads_the_table_cfg_keeps() -> Result<(), Box<dyn std::error::Error>> {
-        let Ok(cuda) = Cuda::new().inspect_err(|e| eprintln!("no GPU: skipped. {e}")) else { return Ok(()) };
+        if Cuda::count()? == 0 {
+            eprintln!("no GPU: skipped");
+            return Ok(());
+        }
+        let cuda = Cuda::new()?;
         let kernels = Kernels::load(&cuda)?;
         let out = cuda.alloc::<u32>(1)?;
         // SAFETY: the kernel writes the one word of `out`.

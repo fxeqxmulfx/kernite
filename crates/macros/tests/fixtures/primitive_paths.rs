@@ -240,7 +240,11 @@ mod tests {
     #[test]
     fn a_gpu_kernel_typed_by_paths_is_launched_as_the_kernel_typed_by_names_is()
     -> Result<(), Box<dyn std::error::Error>> {
-        let Ok(cuda) = Cuda::new().map_err(|e| eprintln!("no GPU: skipped. {e}")) else { return Ok(()) };
+        if Cuda::count()? == 0 {
+            eprintln!("no GPU: skipped");
+            return Ok(());
+        }
+        let cuda = Cuda::new()?;
         let (plain, paths) = (plain_gpu::Kernels::load(&cuda)?, paths_gpu::Kernels::load(&cuda)?);
         let ints = [cuda.alloc::<u32>(1)?, cuda.alloc::<u32>(1)?];
         let floats = [cuda.alloc::<f32>(1)?, cuda.alloc::<f32>(1)?];

@@ -242,7 +242,10 @@ mod tests {
         // SAFETY: the kernel writes one float at `out`, which holds one.
         unsafe { with_use::cpu(out.as_mut_ptr()) };
         assert_eq!(singles(&out), singles(&[std::f32::consts::LOG2_E]));
-        let Ok(cuda) = Cuda::new().map_err(|e| eprintln!("no GPU: skipped. {e}")) else { return };
+        if Cuda::count().unwrap() == 0 {
+            return eprintln!("no GPU: skipped");
+        }
+        let cuda = Cuda::new().unwrap();
         let kernels = with_use::Kernels::load(&cuda).unwrap();
         let out = cuda.alloc::<f32>(1).unwrap();
         // SAFETY: the kernel writes one float at `out`, which holds one, and the launch has ended when it is read.
@@ -267,7 +270,10 @@ mod tests {
     /// for Rust has no such floats to take them from. They skip where there is no GPU.
     #[test]
     fn a_gpu_kernel_gets_the_bits_of_the_constants_rust_has() {
-        let Ok(cuda) = Cuda::new().map_err(|e| eprintln!("no GPU: skipped. {e}")) else { return };
+        if Cuda::count().unwrap() == 0 {
+            return eprintln!("no GPU: skipped");
+        }
+        let cuda = Cuda::new().unwrap();
         let kernels = gpu::Kernels::load(&cuda).unwrap();
         let (out, wide) = (cuda.alloc::<f32>(4).unwrap(), cuda.alloc::<f64>(4).unwrap());
         let (half, brain) = (cuda.alloc::<f16>(1).unwrap(), cuda.alloc::<bf16>(1).unwrap());

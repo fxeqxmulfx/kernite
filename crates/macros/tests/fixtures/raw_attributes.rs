@@ -264,7 +264,11 @@ mod tests {
     #[test]
     fn a_gpu_kernel_with_attributes_written_raw_runs_over_the_blocks_its_directives_allow()
     -> Result<(), Box<dyn std::error::Error>> {
-        let Ok(cuda) = Cuda::new().map_err(|e| eprintln!("no GPU: skipped. {e}")) else { return Ok(()) };
+        if Cuda::count()? == 0 {
+            eprintln!("no GPU: skipped");
+            return Ok(());
+        }
+        let cuda = Cuda::new()?;
         let k = raw_gpu::Kernels::load(&cuda)?;
         // What the driver refuses of a launch, past `CUDA_ERROR_INVALID_VALUE (1): invalid argument`.
         let refused = |launched: Result<u32, Error>| -> Result<String, Box<dyn std::error::Error>> {
@@ -295,7 +299,11 @@ mod tests {
     #[test]
     fn a_cooperative_gpu_kernel_written_raw_has_a_method_for_the_blocks_of_its_grid_and_runs()
     -> Result<(), Box<dyn std::error::Error>> {
-        let Ok(cuda) = Cuda::new().map_err(|e| eprintln!("no GPU: skipped. {e}")) else { return Ok(()) };
+        if Cuda::count()? == 0 {
+            eprintln!("no GPU: skipped");
+            return Ok(());
+        }
+        let cuda = Cuda::new()?;
         let k = raw_gpu::Kernels::load(&cuda)?;
         let blocks = k.together_blocks(32, 0)?;
         assert!(blocks > 0);

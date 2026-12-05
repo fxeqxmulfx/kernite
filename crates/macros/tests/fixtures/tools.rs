@@ -71,7 +71,7 @@ mod tests {
     /// What `tool`, with `args`, says of `test` of this binary run again, to launch as `launch` says; or `None`, said,
     /// where there is no GPU.
     fn said(tool: &mut Command, args: &[&str], test: &str, launch: &str) -> Result<Option<String>> {
-        if !matches!(kernite_cuda::Cuda::count(), Ok(gpus) if gpus > 0) {
+        if kernite_cuda::Cuda::count()? == 0 {
             eprintln!("no GPU: skipped");
             return Ok(None);
         }

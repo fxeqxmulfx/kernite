@@ -257,7 +257,7 @@ impl<T: Plain + 'static> Reach<Gpu> for Unified<'static, T> {
 /// use kernite_cuda::Cuda;
 /// use kernite_graph::{Common, Cpu, Gpu, Graph};
 ///
-/// let cuda = Cuda::new().ok();
+/// let cuda = (Cuda::count()? > 0).then(Cuda::new).transpose()?;
 /// let mut g = Graph::new();
 /// let cpu0 = g.cpu(Cpu::on(&kernite_cpu::cpus()?[..1])?);
 /// let mut x = g.memory(Box::new(Common::new(cuda.as_ref(), 1000)?))?;

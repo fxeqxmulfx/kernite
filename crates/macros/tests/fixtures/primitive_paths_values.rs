@@ -191,7 +191,11 @@ mod tests {
     #[test]
     fn a_gpu_kernel_with_constants_named_by_paths_gives_the_value_the_names_give()
     -> Result<(), Box<dyn std::error::Error>> {
-        let Ok(cuda) = Cuda::new().map_err(|e| eprintln!("no GPU: skipped. {e}")) else { return Ok(()) };
+        if Cuda::count()? == 0 {
+            eprintln!("no GPU: skipped");
+            return Ok(());
+        }
+        let cuda = Cuda::new()?;
         let (plain, paths) = (plain_gpu::Kernels::load(&cuda)?, paths_gpu::Kernels::load(&cuda)?);
         let ints = [cuda.alloc::<u32>(2)?, cuda.alloc::<u32>(2)?];
         let wides = [cuda.alloc::<u64>(2)?, cuda.alloc::<u64>(2)?];

@@ -188,7 +188,11 @@ mod tests {
 
     #[test]
     fn a_gpu_kernel_that_names_types_by_keywords_runs() -> Result<(), Box<dyn std::error::Error>> {
-        let Ok(cuda) = Cuda::new().map_err(|e| eprintln!("no GPU: skipped. {e}")) else { return Ok(()) };
+        if Cuda::count()? == 0 {
+            eprintln!("no GPU: skipped");
+            return Ok(());
+        }
+        let cuda = Cuda::new()?;
         let kernels = gpu::Kernels::load(&cuda)?;
         let words = cuda.alloc::<u32>(4)?;
         let grid = Grid::new(1, 1);

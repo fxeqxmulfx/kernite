@@ -50,7 +50,10 @@ pub mod gpu {
 
 #[test]
 fn a_graph_of_two_launchers_does_what_their_launches_do_one_by_one() {
-    let Ok(cuda) = kernite_cuda::Cuda::new().inspect_err(|e| eprintln!("no GPU: skipped. {e}")) else { return };
+    if kernite_cuda::Cuda::count().unwrap() == 0 {
+        return eprintln!("no GPU: skipped");
+    }
+    let cuda = kernite_cuda::Cuda::new().unwrap();
     let kernels = gpu::Kernels::load(&cuda).unwrap();
     let (stream, grid) = (cuda.stream().unwrap(), kernite_cuda::Grid::new(1, 32));
     let (mut each, mut graphed) = (cuda.upload(&[1u32, 2, 3]).unwrap(), cuda.upload(&[1u32, 2, 3]).unwrap());

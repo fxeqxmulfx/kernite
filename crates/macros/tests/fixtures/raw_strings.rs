@@ -123,7 +123,10 @@ mod tests {
 
     #[test]
     fn a_gpu_kernel_with_raw_strings_runs() {
-        let Ok(cuda) = Cuda::new().map_err(|e| eprintln!("no GPU: skipped. {e}")) else { return };
+        if Cuda::count().unwrap() == 0 {
+            return eprintln!("no GPU: skipped");
+        }
+        let cuda = Cuda::new().unwrap();
         let kernels = raw_gpu::Kernels::load(&cuda).unwrap();
         let mut count = cuda.alloc::<u32>(1).unwrap();
         count.zero().unwrap();

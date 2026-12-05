@@ -32,8 +32,14 @@ pub mod gpu {
 
 #[test]
 fn a_launcher_takes_a_buffer_that_grew_and_is_lent_the_elements_it_has() {
-    let Ok(cuda) = kernite_cuda::Cuda::new().inspect_err(|e| eprintln!("no GPU: skipped. {e}")) else { return };
-    let Ok(mut ys) = cuda.reserve::<u32>(1 << 20).inspect_err(|e| eprintln!("the GPU cannot: skipped. {e}")) else {
+    if kernite_cuda::Cuda::count().unwrap() == 0 {
+        return eprintln!("no GPU: skipped");
+    }
+    let cuda = kernite_cuda::Cuda::new().unwrap();
+    let Ok(mut ys) = cuda.reserve::<u32>(1 << 20).map_err(|e| {
+        assert!(e.to_string().starts_with("cuMemAddressReserve: the GPU cannot "), "{e}");
+        eprintln!("the GPU cannot: skipped. {e}");
+    }) else {
         return;
     };
     let kernels = gpu::Kernels::load(&cuda).unwrap();

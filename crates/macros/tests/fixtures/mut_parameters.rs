@@ -135,7 +135,10 @@ fn each_x86_kernel_does_what_it_does_without_a_mut() {
 
 #[test]
 fn each_gpu_kernel_does_what_it_does_without_a_mut() {
-    let Ok(cuda) = kernite_cuda::Cuda::new().inspect_err(|e| eprintln!("no GPU: skipped. {e}")) else { return };
+    if kernite_cuda::Cuda::count().unwrap() == 0 {
+        return eprintln!("no GPU: skipped");
+    }
+    let cuda = kernite_cuda::Cuda::new().unwrap();
     let kernels = gpu::Kernels::load(&cuda).unwrap();
     let mut written = cuda.alloc::<u32>(1).unwrap();
     let grid = kernite_cuda::Grid::new(1, 1);
