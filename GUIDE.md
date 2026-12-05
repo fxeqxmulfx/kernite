@@ -2503,7 +2503,7 @@ Each crate depends only on the layers inside it. `crates/kernite/tests/architect
 |---|---|---|
 | entities | `kernite-core` | programs over variables and over registers |
 | language | `kernite-lang` | kernels in Rust's syntax: parsing, evaluation, the `Target` port |
-| entity service | `kernite-compile` | the allocator: liveness, register allocation, spilling, the frame's layout; which items every path of a program runs; the `Machine` and `Spill` ports; tested on a toy machine |
+| entity service | `kernite-compile` | the allocator: liveness, register allocation, spilling, the frame's layout; which items every path of a program runs; the whole numbers its variables hold, through its loops; the `Machine` and `Spill` ports; tested on a toy machine |
 | use cases | `kernite-build` | what kernite does with a module: ABIs, its rules, compiling each function; the ports a machine implements |
 | adapters | `kernite-x86`, `kernite-ptx` | x86-64: its instructions, SysV, Intel syntax; PTX for NVIDIA GPUs |
 | composition | `kernite` | which machine and syntax each kernel compiles with |

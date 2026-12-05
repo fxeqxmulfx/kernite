@@ -5,8 +5,8 @@
 //! runs the same for any instruction set, and its tests run it on a toy machine with a few
 //! registers.
 //!
-//! [`on_every_path`] says which items of a program every path from its start to its end runs, and [`forward`] follows a
-//! value over its flow.
+//! [`on_every_path`] says which items of a program every path from its start to its end runs, [`forward`] follows a
+//! value over its flow, and [`follow`] the whole numbers its variables hold, through its loops.
 
 mod alloc;
 mod allocated;
@@ -15,6 +15,7 @@ mod cfg;
 mod error;
 mod frame;
 mod live;
+mod numbers;
 mod port;
 mod spill;
 
@@ -22,6 +23,7 @@ pub use allocated::{Allocated, Frame};
 pub use cfg::{forward, on_every_path};
 pub use error::Error;
 use kernite_core::{Arg, Inst, Item, PReg, Program};
+pub use numbers::{Followed, Poly, Term, Vars, follow, gcd};
 pub use port::{Machine, Spill};
 
 /// What [`compile`] checks before it allocates, for a machine that allocates its own

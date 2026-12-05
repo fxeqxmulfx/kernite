@@ -8,7 +8,7 @@ use kernite_core::{
     Signature, Slot, SlotId, VReg, Width,
 };
 
-use crate::{Allocated, Error, Machine, Spill, compile};
+use crate::{Allocated, Error, Followed, Machine, Poly, Spill, Term, Vars, compile};
 
 type Result<T = (), E = Box<dyn std::error::Error + Send + Sync>> = std::result::Result<T, E>;
 
@@ -2867,4 +2867,263 @@ fn control_must_stay_inside_the_body_for_the_values_too() {
     assert_eq!(follow(&b), Err(Error::FallsOffEnd));
     b.inst("jmp", &[], Flow::Jump(Label(7)));
     assert_eq!(follow(&b), Err(Error::NoSuchLabel { label: 7 }));
+}
+
+/// What [`follow`] reads of the toy: `mov`, `add` and `mul` of a variable and a variable or a number, `load`, whose
+/// value it does not know, and any other, which it does not work out.
+fn toy_value(
+    _: usize,
+    inst: &Inst<&'static str, VReg>,
+    vars: &Vars<&'static str>,
+    _: VReg,
+) -> Result<Poly<Term<&'static str>>, String> {
+    let of = |a: &Arg<VReg>| match a.operand {
+        Operand::Reg(r, _) => vars.get(&r.id).cloned().ok_or("an unwritten number"),
+        Operand::Imm(imm) => Ok(Poly::int(imm.value.into())),
+        _ => Err("no number"),
+    };
+    let value = match (inst.op, inst.args.as_slice()) {
+        ("mov", [_, from]) => of(from)?,
+        ("add", [to, by]) => of(to)?.add(&of(by)?).ok_or("a number too big")?,
+        ("mul", [to, by]) => of(to)?.mul(&of(by)?).ok_or("a number too big")?,
+        ("load", _) => return Err("a value loaded from memory".into()),
+        _ => return Err(format!("what `{}` works out", inst.op)),
+    };
+    Ok(value)
+}
+
+/// `op to, from`, `from` a variable or a number; `load` and `use` take no `from`.
+fn two(b: &mut Builder, op: &'static str, to: VReg, from: Option<Result<VReg, i64>>) {
+    let write = if op == "mov" || op == "load" { Access::Write } else { Access::ReadWrite };
+    let mut args = vec![reg_arg(to, Width::W64, if op == "use" { Access::Read } else { write })];
+    args.extend(from.map(|from| match from {
+        Ok(v) => reg_arg(v, Width::W64, Access::Read),
+        Err(value) => Arg { operand: Operand::Imm(Imm { value, hex: false }), access: Access::Read },
+    }));
+    b.0.body.push(Item::Inst(plain(op, args)));
+}
+
+/// A jump to `to` that the flags decide.
+fn back(b: &mut Builder, to: u32) {
+    b.inst("jne", &[], Flow::Branch(Label(to)));
+}
+
+/// The body followed, each parameter a number of the toy's by its name.
+fn followed(b: &Builder) -> Result<Followed<&'static str>> {
+    let names = ["n", "m"];
+    let start = b.0.params.iter().zip(names).map(|(&(v, _), name)| (v.id, Poly::atom(Term::Its(name)))).collect();
+    Ok(crate::follow(&b.0, start, toy_value)?.ok_or("follow gave None")?)
+}
+
+/// What `use` of `v`, the `nth` such, sees it hold, as `5 + 4*round@1`: a round and a left loop by the item of its
+/// head, a number kernite does not work out by why, with `#` and a number of its own.
+fn seen(b: &Builder, f: &Followed<&'static str>, v: VReg, nth: usize) -> Result<String> {
+    let mut uses = b.0.body.iter().enumerate().filter(|(_, item)| {
+        matches!(item, Item::Inst(inst) if inst.op == "use" && inst.args.first().is_some_and(|a| {
+            matches!(a.operand, Operand::Reg(r, _) if r == v)
+        }))
+    });
+    let (at, _) = uses.nth(nth).ok_or("no such use")?;
+    let value = f.before.get(at).and_then(Option::as_ref).and_then(|vars| vars.get(&v.id)).ok_or("nothing held")?;
+    let mut opaque: Vec<(usize, u32)> = vec![];
+    let mut atom = |a: &Term<&str>| match *a {
+        Term::Its(name) => name.to_string(),
+        Term::Round(head) => format!("round@{head}"),
+        Term::Rounds(head) => format!("rounds@{head}"),
+        Term::Opaque { at, var } => {
+            let k = opaque.iter().position(|&o| o == (at, var)).unwrap_or_else(|| {
+                opaque.push((at, var));
+                opaque.len() - 1
+            });
+            format!("({})#{k}", f.why.get(&(at, var)).map_or("", String::as_str))
+        }
+    };
+    let terms: Vec<String> = value
+        .terms()
+        .map(|(atoms, c)| {
+            let atoms: Vec<String> = atoms.iter().map(&mut atom).collect();
+            match (c, atoms.is_empty()) {
+                (c, true) => c.to_string(),
+                (1, false) => atoms.join("*"),
+                (c, false) => format!("{c}*{}", atoms.join("*")),
+            }
+        })
+        .collect();
+    Ok(if terms.is_empty() { "0".into() } else { terms.join(" + ") })
+}
+
+#[test]
+fn a_variable_that_grows_by_a_step_each_round_holds_the_step_times_the_rounds() -> Result {
+    let mut b = Builder::new();
+    let n = b.param("n", 1);
+    let (i, p) = (b.var("i"), b.var("p"));
+    two(&mut b, "mov", i, Some(Err(0)));
+    two(&mut b, "mov", p, Some(Ok(n)));
+    b.label(1);
+    two(&mut b, "use", i, None);
+    two(&mut b, "use", p, None);
+    two(&mut b, "add", i, Some(Err(4)));
+    // A step that is a number the program is given is the same each round too.
+    two(&mut b, "add", p, Some(Ok(n)));
+    back(&mut b, 1);
+    two(&mut b, "use", i, None);
+    b.ret(i, 0);
+    let f = followed(&b)?;
+    assert_eq!(seen(&b, &f, i, 0)?, "4*round@2");
+    assert_eq!(seen(&b, &f, p, 0)?, "n + n*round@2");
+    // Out of the loop, the rounds are those it had gone: the jump back was taken `rounds` times, and the round after
+    // the last of them added once more.
+    assert_eq!(seen(&b, &f, i, 1)?, "4 + 4*rounds@2");
+    assert_eq!(f.loops, [vec![], vec![], vec![2], vec![2], vec![2], vec![2], vec![2], vec![2], vec![], vec![]]);
+    Ok(())
+}
+
+#[test]
+fn a_loop_in_a_loop_counts_the_rounds_of_each() -> Result {
+    let mut b = Builder::new();
+    let n = b.param("n", 1);
+    let (row, j) = (b.var("row"), b.var("j"));
+    two(&mut b, "mov", row, Some(Ok(n)));
+    b.label(1);
+    two(&mut b, "mov", j, Some(Ok(row)));
+    b.label(2);
+    two(&mut b, "use", j, None);
+    two(&mut b, "add", j, Some(Err(8)));
+    back(&mut b, 2);
+    two(&mut b, "use", j, None);
+    two(&mut b, "add", row, Some(Err(100)));
+    back(&mut b, 1);
+    b.ret(row, 0);
+    let f = followed(&b)?;
+    assert_eq!(seen(&b, &f, j, 0)?, "n + 100*round@1 + 8*round@3");
+    assert_eq!(seen(&b, &f, j, 1)?, "8 + n + 100*round@1 + 8*rounds@3");
+    Ok(())
+}
+
+#[test]
+fn a_variable_an_inner_loop_moves_and_nothing_sets_again_has_no_step_in_the_outer_one() -> Result {
+    let mut b = Builder::new();
+    let n = b.param("n", 1);
+    let (j, k) = (b.var("j"), b.var("k"));
+    two(&mut b, "mov", j, Some(Ok(n)));
+    two(&mut b, "mov", k, Some(Err(0)));
+    b.label(1);
+    two(&mut b, "use", j, None);
+    b.label(2);
+    two(&mut b, "add", j, Some(Err(8)));
+    two(&mut b, "add", k, Some(Err(1)));
+    back(&mut b, 2);
+    back(&mut b, 1);
+    b.ret(j, 0);
+    let f = followed(&b)?;
+    // The inner loop goes round as often as it likes each time.
+    assert_eq!(seen(&b, &f, j, 0)?, "(a number that does not change by one step each time round a loop)#0");
+    Ok(())
+}
+
+#[test]
+fn a_step_that_changes_or_is_loaded_each_round_is_none() -> Result {
+    let mut b = Builder::new();
+    let n = b.param("n", 1);
+    let (i, k, j, s, t) = (b.var("i"), b.var("k"), b.var("j"), b.var("s"), b.var("t"));
+    two(&mut b, "mov", i, Some(Err(0)));
+    two(&mut b, "mov", k, Some(Err(1)));
+    two(&mut b, "mov", j, Some(Err(0)));
+    two(&mut b, "load", s, None);
+    b.label(1);
+    two(&mut b, "load", t, None);
+    two(&mut b, "use", i, None);
+    two(&mut b, "use", k, None);
+    two(&mut b, "use", j, None);
+    two(&mut b, "add", i, Some(Ok(k)));
+    two(&mut b, "add", k, Some(Err(1)));
+    two(&mut b, "add", j, Some(Ok(t)));
+    back(&mut b, 1);
+    two(&mut b, "mov", i, Some(Ok(n)));
+    b.label(2);
+    two(&mut b, "use", i, None);
+    // What was loaded before the loop is the same all through it.
+    two(&mut b, "add", i, Some(Ok(s)));
+    back(&mut b, 2);
+    b.ret(i, 0);
+    let f = followed(&b)?;
+    let none = "(a number that does not change by one step each time round a loop)#0";
+    assert_eq!(seen(&b, &f, i, 0)?, none);
+    assert_eq!(seen(&b, &f, k, 0)?, "1 + round@4");
+    assert_eq!(seen(&b, &f, j, 0)?, none);
+    assert_eq!(seen(&b, &f, i, 1)?, "n + (a value loaded from memory)#0*round@14");
+    Ok(())
+}
+
+#[test]
+fn a_number_loaded_the_round_before_is_not_the_one_loaded_now() -> Result {
+    let mut b = Builder::new();
+    let (prev, cur) = (b.var("prev"), b.var("cur"));
+    two(&mut b, "load", cur, None);
+    b.label(1);
+    two(&mut b, "mov", prev, Some(Ok(cur)));
+    two(&mut b, "load", cur, None);
+    two(&mut b, "use", prev, None);
+    two(&mut b, "use", cur, None);
+    back(&mut b, 1);
+    b.ret(cur, 0);
+    let f = followed(&b)?;
+    let vars = f.before.get(5).and_then(Option::as_ref).ok_or("no vars")?;
+    assert_ne!(vars.get(&prev.id), vars.get(&cur.id));
+    assert_eq!(seen(&b, &f, cur, 0)?, "(a value loaded from memory)#0");
+    Ok(())
+}
+
+#[test]
+fn ways_that_meet_with_different_numbers_hold_one_of_their_own() -> Result {
+    let mut b = Builder::new();
+    let n = b.param("n", 1);
+    let (i, j) = (b.var("i"), b.var("j"));
+    two(&mut b, "mov", i, Some(Ok(n)));
+    two(&mut b, "mov", j, Some(Ok(n)));
+    back(&mut b, 1);
+    two(&mut b, "add", i, Some(Err(8)));
+    b.label(1);
+    two(&mut b, "use", i, None);
+    two(&mut b, "use", j, None);
+    b.ret(j, 0);
+    let f = followed(&b)?;
+    assert_eq!(seen(&b, &f, i, 0)?, "(a number that depends on the way a thread came)#0");
+    assert_eq!(seen(&b, &f, j, 0)?, "n");
+    Ok(())
+}
+
+#[test]
+fn a_variable_that_a_way_does_not_write_holds_nothing_where_the_ways_meet() -> Result {
+    let mut b = Builder::new();
+    let n = b.param("n", 1);
+    let v = b.var("v");
+    back(&mut b, 2);
+    two(&mut b, "mov", v, Some(Err(0)));
+    back(&mut b, 1);
+    two(&mut b, "mov", v, Some(Err(1)));
+    b.inst("jmp", &[], Flow::Jump(Label(1)));
+    b.label(2);
+    b.label(1);
+    two(&mut b, "use", n, None);
+    b.ret(n, 0);
+    let f = followed(&b)?;
+    let vars = f.before.get(7).and_then(Option::as_ref).ok_or("no vars")?;
+    assert_eq!(vars.keys().collect::<Vec<_>>(), [&n.id]);
+    Ok(())
+}
+
+#[test]
+fn a_loop_entered_in_its_middle_is_not_followed() -> Result {
+    let mut b = Builder::new();
+    let i = b.var("i");
+    two(&mut b, "mov", i, Some(Err(0)));
+    back(&mut b, 2);
+    b.label(1);
+    two(&mut b, "add", i, Some(Err(1)));
+    b.label(2);
+    back(&mut b, 1);
+    b.ret(i, 0);
+    assert!(crate::follow(&b.0, Vars::<&str>::new(), toy_value)?.is_none());
+    Ok(())
 }

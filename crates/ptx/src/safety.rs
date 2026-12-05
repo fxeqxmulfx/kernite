@@ -14,7 +14,7 @@ use kernite_build::{Quantity, Why};
 use kernite_lang::{Fault, Operand as Given};
 
 use crate::forms::Space;
-use crate::numbers::{Atom, Numbers, Pointer, Poly, Step, varies};
+use crate::numbers::{Atom, Numbers, Pointer, Poly, Step, bound, launch, parts, per_thread, varies};
 use crate::ty::Ty;
 use crate::var::Var;
 
@@ -173,7 +173,7 @@ impl Proof {
                 format!("reaches {scalar} bytes by one access, more than the {target} of what its pointer is to");
             return Err(here(&what));
         }
-        if a.0.values().any(|c| c.checked_rem(bytes) != Some(0)) {
+        if a.terms().any(|(_, c)| c.checked_rem(bytes) != Some(0)) {
             let what = format!("reaches an address that is not a multiple of {bytes} bytes from its pointer");
             return Err(here(&what));
         }
@@ -194,25 +194,25 @@ impl Proof {
     /// the launch gives.
     fn inside(&self, n: &mut Numbers, pointer: usize, target: i128, a: &Poly, bytes: i128) -> Result<(), &'static str> {
         const BEFORE: &str = "reaches an address too far for kernite to follow";
-        let size = Poly::launch(Quantity::Len(pointer)).scale(target).ok_or(BEFORE)?;
+        let size = launch(Quantity::Len(pointer)).scale(target).ok_or(BEFORE)?;
         let slack = size.sub(a).and_then(|s| s.sub(&Poly::int(bytes))).ok_or(BEFORE)?;
-        let low = a.bound(false).ok_or(BEFORE)?;
+        let low = bound(a, false).ok_or(BEFORE)?;
         // Each thread's index is below what a compare says: the slack is that many times the compare's own.
         let by_fact = self.facts.iter().rev().find_map(|f| {
-            let (k, &c) = slack.0.iter().find(|(k, _)| varies(k))?;
-            let g = *f.0.get(k)?;
+            let (k, c) = slack.terms().find(|(k, _)| varies(k))?;
+            let (_, g) = f.terms().find(|&(atoms, _)| atoms == k)?;
             let m = c.checked_div(g).filter(|&m| m > 0 && c % g == 0)?;
-            slack.sub(&f.scale(m)?).filter(|r| !r.varies())
+            slack.sub(&f.scale(m)?).filter(|r| !per_thread(r))
         });
         // Or its index is a block's or a thread's alone, as many as the launch says there are.
-        let alone = |(k, &c): (&Vec<Atom>, &i128)| c > 0 && matches!(k.as_slice(), [Atom::Thread] | [Atom::Block]);
-        let rows = a.0.iter().filter(|(k, _)| varies(k)).all(alone);
-        let high = match slack.varies() {
+        let alone = |(k, c): (&[Atom], i128)| c > 0 && matches!(k, [Atom::Thread] | [Atom::Block]);
+        let rows = a.terms().filter(|(k, _)| varies(k)).all(alone);
+        let high = match per_thread(&slack) {
             false => slack,
             true => match (by_fact, rows) {
                 (Some(r), _) => r,
                 (None, true) => {
-                    let last = a.bound(true).ok_or(BEFORE)?;
+                    let last = bound(a, true).ok_or(BEFORE)?;
                     size.sub(&last).and_then(|s| s.sub(&Poly::int(bytes))).ok_or(BEFORE)?
                 }
                 (None, false) => {
@@ -240,7 +240,7 @@ impl Proof {
             true => "writes at an address that is not only its thread's",
             false => "reads memory the kernel may write, at an address that is not only its thread's",
         };
-        let (shift, block, thread) = a.parts().ok_or(not)?;
+        let (shift, block, thread) = parts(a).ok_or(not)?;
         let width = thread.constant().filter(|&w| w >= 0).ok_or(not)?;
         let (shift, at) = shift.split();
         let end = at.checked_add(bytes).ok_or(not)?;
@@ -249,7 +249,7 @@ impl Proof {
         if known.as_ref().is_some_and(|f| *f != frame) {
             return Err(not);
         }
-        let (threads, blocks) = (Poly::launch(Quantity::Threads), Poly::launch(Quantity::Blocks));
+        let (threads, blocks) = (launch(Quantity::Threads), launch(Quantity::Blocks));
         let at_most_one = |q: &Poly| Poly::int(1).sub(q).ok_or(not);
         if known.is_none() {
             // Each thread has a part of its own: a block has one thread if the offset has no thread, one block if it
@@ -258,7 +258,7 @@ impl Proof {
             if width == 0 {
                 holds &= n.need(at_most_one(&threads)?, Why::Apart(pointer));
             }
-            if block.0.is_empty() {
+            if block.constant() == Some(0) {
                 holds &= n.need(at_most_one(&blocks)?, Why::Apart(pointer));
             } else if width > 0 {
                 holds &= n.need(block.sub(&threads.scale(width).ok_or(not)?).ok_or(not)?, Why::Apart(pointer));
@@ -269,7 +269,7 @@ impl Proof {
             self.frames.insert(pointer, frame);
         }
         // And the bytes of the access are in that part.
-        let inside = match (width, block.0.is_empty()) {
+        let inside = match (width, block.constant() == Some(0)) {
             (0, true) => true,
             (0, false) => at >= 0 && n.need(block.sub(&Poly::int(end)).ok_or(not)?, Why::Apart(pointer)),
             (w, _) => at >= 0 && end <= w,

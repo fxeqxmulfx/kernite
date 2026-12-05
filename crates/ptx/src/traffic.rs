@@ -12,13 +12,14 @@ use kernite_lang::{Mem, Operand as Given};
 
 use crate::banks::{self, Passes, WARP};
 use crate::forms::Space;
-use crate::numbers::{Numbers, Poly, Step, gcd};
+use crate::numbers::{Numbers, Poly, Step, launch, loaded, parts};
 use crate::var::Var;
+use kernite_compile::gcd;
 
 /// The bytes of a sector, which memory serves a warp's access in.
 const SECTOR: i128 = 32;
 
-/// An access of global memory that kernite followed to a pointer: where it reaches, as [`Poly::parts`] splits the bytes
+/// An access of global memory that kernite followed to a pointer: where it reaches, as [`parts`] splits the bytes
 /// from where the pointer points.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct At {
@@ -191,8 +192,8 @@ fn through(n: &Numbers, i: &Step, m: &Mem<Var>, space: Space) -> Result<Passes, 
 /// number; or why kernite does not count an access at it.
 fn split(offset: &Poly) -> Result<(Poly, Poly, i128), &'static str> {
     let (shift, block, thread) =
-        offset.parts().ok_or("its address is not a sum of steps of its thread's index and its block's")?;
-    let step = thread.constant().ok_or(match thread.loaded() {
+        parts(offset).ok_or("its address is not a sum of steps of its thread's index and its block's")?;
+    let step = thread.constant().ok_or(match loaded(&thread) {
         true => "its step from one thread to the next is a number loaded from memory",
         false => "its step from one thread to the next is a number the launch gives",
     })?;
@@ -282,14 +283,14 @@ fn fraction(used: i128, moved: i128) -> Option<String> {
 
 /// Whether `p` is not less than 0 whatever the launch gives, as each of its factors is not less than 0.
 fn at_least_0(p: Option<Poly>) -> bool {
-    p.is_some_and(|p| p.0.values().all(|&c| c >= 0))
+    p.is_some_and(|p| p.terms().all(|(_, c)| c >= 0))
 }
 
 /// How many times at most the launch reads a byte of a pointer, as its `loads` say, or why kernite cannot tell.
 fn reads(loads: &[&At]) -> Result<String, String> {
     let Some(first) = loads.first() else { return Err("it has no load".into()) };
     // Two blocks, or two warps of one, may load the same number or two.
-    if loads.iter().any(|l| l.launch.loaded() || l.block.loaded()) {
+    if loads.iter().any(|l| loaded(&l.launch) || loaded(&l.block)) {
         return Err("its loads start at a number loaded from memory, which kernite does not compare".into());
     }
     if loads.iter().any(|l| (&l.block, l.step) != (&first.block, first.step)) {
@@ -310,13 +311,13 @@ fn reads(loads: &[&At]) -> Result<String, String> {
             .sum()
     };
     let most = loads.iter().map(|l| covers(l.shift)).max().unwrap_or(1);
-    let (blocks_differ, threads_differ) = (!first.block.0.is_empty(), first.step != 0);
+    let (blocks_differ, threads_differ) = (first.block.constant() != Some(0), first.step != 0);
     // A block's threads reach from the least start of its loads to the most end, `span` bytes on.
     let start = loads.iter().map(|l| l.shift).min().unwrap_or(0);
     let span = loads.iter().map(|l| l.shift + l.bytes).max().unwrap_or(0) - start;
     // Where a block's step is `ntid.x` steps of a thread, the grid's threads are one run of the step, which `covers`
     // counts whole. Other blocks read bytes apart if a block's step is not less than the bytes its threads cover.
-    let threads = Poly::launch(Quantity::Threads).scale(step);
+    let threads = launch(Quantity::Threads).scale(step);
     let run = threads.as_ref() == Some(&first.block);
     let cover = threads.and_then(|w| w.add(&Poly::int((span - step).max(0))));
     let apart = match (blocks_differ, threads_differ) {
