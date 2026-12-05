@@ -209,7 +209,6 @@ pub(crate) fn parted<Op>(p: &Program<Op>, splits: &[usize], leaves: &[usize]) ->
         let Some(Item::Inst(inst)) = p.body.get(split) else { continue };
         // A jump parts the threads until their ways meet; an end of a thread, for good.
         let ends = inst.flow == Flow::Next;
-        let together = |to: usize| !ends && to != b && after.get(b).is_some_and(|after| after.contains(to));
         let mut mark = |items: std::ops::Range<usize>| {
             for at in items {
                 if let Some(parted) = parted.get_mut(at) {
@@ -220,19 +219,9 @@ pub(crate) fn parted<Op>(p: &Program<Op>, splits: &[usize], leaves: &[usize]) ->
         if ends {
             mark(split + 1..block.items.end);
         }
-        let mut seen = Bits::new(blocks.len());
-        let mut todo = block.succs.clone();
-        // Where the ways meet again: the one block that each of them stops at.
-        let mut meet = None;
-        while let Some(to) = todo.pop() {
-            let Some(next) = blocks.get(to) else { continue };
-            if together(to) {
-                meet = Some(to);
-            } else if !seen.contains(to) {
-                seen.insert(to);
-                mark(next.items.clone());
-                todo.extend(&next.succs);
-            }
+        let (seen, meet) = ways(&blocks, &after, b, ends);
+        for next in blocks.iter().enumerate().filter(|&(at, _)| seen.contains(at)).map(|(_, next)| next) {
+            mark(next.items.clone());
         }
         let again = meet.and_then(|head| Some((head, head..=*loops.get(&head)?)));
         if let Some((head, inside)) = again
@@ -244,6 +233,36 @@ pub(crate) fn parted<Op>(p: &Program<Op>, splits: &[usize], leaves: &[usize]) ->
         }
     }
     Ok(parted)
+}
+
+/// The blocks on the ways from block `b` before they meet again, and the block they meet at, if they do before the
+/// end: the one block that every way from `b` to the end runs which each of them stops at first. The ways of one that
+/// `ends` a thread meet nowhere. `after` is what [`post_dominators`] says.
+fn ways(blocks: &[Block], after: &[Bits], b: usize, ends: bool) -> (Bits, Option<usize>) {
+    let together = |to: usize| !ends && to != b && after.get(b).is_some_and(|after| after.contains(to));
+    let mut seen = Bits::new(blocks.len());
+    let mut todo = blocks.get(b).map(|block| block.succs.clone()).unwrap_or_default();
+    let mut meet = None;
+    while let Some(to) = todo.pop() {
+        let Some(next) = blocks.get(to) else { continue };
+        if together(to) {
+            meet = Some(to);
+        } else if !seen.contains(to) {
+            seen.insert(to);
+            todo.extend(&next.succs);
+        }
+    }
+    (seen, meet)
+}
+
+/// The item where the ways from the jump at item `split` meet again, if they do before the end, as [`parted`] has it
+/// where `leaves` may end a thread.
+pub(crate) fn meets_at<Op>(p: &Program<Op>, split: usize, leaves: &[usize]) -> Result<Option<usize>, Error> {
+    let blocks = blocks(&p.body)?;
+    let after = post_dominators(&blocks, |b| leaves.iter().any(|leave| b.items.contains(leave)));
+    let Some(b) = blocks.iter().position(|b| b.items.contains(&split)) else { return Ok(None) };
+    let (_, meet) = ways(&blocks, &after, b, false);
+    Ok(meet.and_then(|meet| blocks.get(meet)).map(|meet| meet.items.start))
 }
 
 /// Follows a value over `p`'s body to a fixed point: `start` is the value at the top of the body, `step` what the

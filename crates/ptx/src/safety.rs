@@ -120,8 +120,9 @@ fn instruction(records: &BTreeMap<usize, Record>, at: usize) -> Option<&Step> {
 enum Reached {
     /// Global memory, for the certificate.
     Global(Lent),
-    /// Shared memory, to be held apart from what other threads reach.
-    Shared(Reach),
+    /// Shared memory, to be held apart from what other threads reach, in a variable of `size` bytes at a multiple of
+    /// `align`.
+    Shared { name: String, reach: Reach, size: Poly, align: i128 },
 }
 
 /// Proves the kernel that `traced` follows, whose instructions are `records` and whose memory is `memory`, safe: each
@@ -184,7 +185,8 @@ pub(crate) fn prove(
                 proof.facts = held.iter().cloned().chain(own.clone()).collect();
                 access(&mut proof, numbers, traced, memory, at, step).map(|reached| match reached {
                     Reached::Global(lent) => certificate.access(Lent { guard: own, ..lent }),
-                    Reached::Shared(reach) => {
+                    Reached::Shared { name, reach, size, align } => {
+                        certificate.shared(name, at, own.as_ref(), reach.clone(), size, align);
                         reaches.insert(at, reach);
                     }
                 })
@@ -216,6 +218,8 @@ pub(crate) fn prove(
         let arg = step.and_then(Step::memory).map(|(arg, _)| arg);
         first = Some((at, Fault { arg, ..cannot(name, why) }));
     }
+    let waiting: Vec<usize> = records.keys().copied().filter(|&at| waiting(at)).collect();
+    certificate.barriers(&traced.program, waiting, &splits, &apart, &traced.followed.loops).map_err(whole)?;
     match first {
         Some((at, fault)) => Err((Some(at), fault)),
         None => Ok((certificate, proof)),
@@ -279,7 +283,7 @@ fn access(
     }
     match i.bound.spaces().first().copied().unwrap_or(Space::Generic) {
         Space::Global => {}
-        Space::Shared => return shared(proof, numbers, traced, memory, at, i).map(Reached::Shared),
+        Space::Shared => return shared(proof, numbers, traced, memory, at, i),
         Space::Generic => {
             let any = "reaches memory by a generic address, which may be shared or local memory as well as global";
             return Err(cannot(name, any));
@@ -344,7 +348,7 @@ fn shared(
     memory: &[Memory],
     at: usize,
     i: &Step,
-) -> Result<Reach, Fault> {
+) -> Result<Reached, Fault> {
     let name = &i.name;
     let Some((arg, m)) = i.memory() else {
         return Err(cannot(name, "reaches memory at no address"));
@@ -362,7 +366,9 @@ fn shared(
     }
     let size = array.bytes.map_or_else(|| launch(Quantity::Shared), |bytes| Poly::int(bytes.into()));
     let write = i.bound.form.op == "st";
-    proof.shared(&mut numbers.conditions, j, &size, &a, bytes, write).map_err(here)
+    let reach = proof.shared(&mut numbers.conditions, j, &size, &a, bytes, write).map_err(here)?;
+    let name = format!("`{name}` of `{}`", array.name);
+    Ok(Reached::Shared { name, reach, size, align: array.align.into() })
 }
 
 /// Whether `word` of a load's or a store's name is one that leaves it a plain access: its state space, how many it

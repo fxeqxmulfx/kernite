@@ -2,7 +2,7 @@
 How Lean checks what kernite proved of one kernel, which kernite writes as a certificate on request: numbers as one
 form, so that two of them are told alike; whether a number is not below 0 where the facts of a place hold, which is
 searched for as `least` of `crates/compile/src/proof.rs` does, and checked by the rules of `Bounds.lean`; and whether
-the conditions that the launcher checks say it. A certificate's checks are run by `decide`, in Lean's kernel, and what
+the conditions that the launcher checks say it. A certificate's checks are run as compiled code, by `#eval`, and what
 a certificate that passes them says is a theorem of this library's.
 -/
 import Kernite.Bounds
@@ -241,8 +241,8 @@ theorem divide_pos {m g q : Monomial} (h : divide m g = some q) : 0 < q.coef := 
     exact all.2
   · cases h
 
-/-- Whether `s` is taken for a number that `wanted` takes, taking `depth` facts or most monomials of a thread's out of it
-at most: the first of a thread's numbers with a factor below 0 is taken out by each fact that has it, or else for the
+/-- Whether `s` is taken for a number that `wanted` takes, taking `depth` facts or most monomials of a thread's out of
+it at most: the first of a thread's numbers with a factor below 0 is taken out by each fact that has it, or else for the
 most its atoms are, as `Search` of `proof.rs` does. -/
 def search (facts : List Poly) (wanted : Poly → Bool) : Nat → Poly → Bool
   | 0, s => (bound false s).any wanted
