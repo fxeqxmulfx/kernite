@@ -85,6 +85,8 @@ release gives it its version.
 - The listing of an `unsafe` GPU kernel counts what a warp moves at an address built on a number that its threads load
   at one address, a slot an expert's weights are found by, `bank + slot * size + i * 4`; where each thread loads its
   own, as a gather's index, the line says that it is not counted.
+- GUIDE.md says how a program of kernels runs under LeakSanitizer on a stable toolchain, which reports its own leaks
+  and none of kernite's, and which suppression keeps out what Nsight Systems' and Nsight Compute's libraries keep.
 
 ## 0.8.1 (2026-11-30)
 
