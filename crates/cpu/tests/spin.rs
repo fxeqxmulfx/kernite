@@ -2,10 +2,10 @@
 //! threads. A thread waits spinning for as long as its grid says, `kernite_cpu::SPIN` if the grid says none, and then
 //! sleeps: a kept thread for the next launch, and the caller for each of the others to end.
 //!
-//! A thread that may run on one CPU alone cannot run while another spins there, and a kept thread spins after its
-//! launch, so a launch that moves a thread onto the CPU of a kept thread would wait for the spin to end. It ends the
-//! spin of each kept thread on a CPU a thread moves to, and of each the system places, which may spin on any, and the
-//! spin of no other: a launch that moves none ends none.
+//! A thread that may run on one CPU alone shares it with one that spins there, and a kept thread spins after its
+//! launch, so a launch that moves a thread onto the CPU of a kept thread would wait for the system to switch. It ends
+//! the spin of each kept thread on a CPU a thread moves to, and of each the system places, which may spin on any, and
+//! the spin of no other: a launch that moves none ends none.
 //!
 //! No test here holds how long a thing takes, which other work on the machine stretches: a probe run alone measures
 //! it. A test holds what Linux says of a thread. One whose spin is nothing, or has run out, or a launch has ended,

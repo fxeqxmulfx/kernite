@@ -4,16 +4,24 @@
 //! placement make no call about CPUs, and a launch that changes the placement makes one call for
 //! each thread that moves, the caller's among them, and no other. A launch that starts threads puts
 //! each on its CPU before it starts the next, and none of these places memory or sets a policy for
-//! it. Each test runs itself again under `strace`, and skips where there is none.
+//! it. A thread that waits spinning gives its CPU away now and then, and one that has no spin only sleeps.
+//! Each test runs itself again under `strace`, and skips where there is none.
 
-use std::io;
-use std::path::PathBuf;
+use std::io::Read;
+use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::{env, fs};
+use std::sync::atomic::{
+    AtomicBool,
+    Ordering::{Acquire, Release},
+};
+use std::sync::{Mutex, PoisonError};
+use std::time::Duration;
+use std::{env, fs, io};
 
 use kernite_cpu::{Grid, cpus, launch, most};
 
-type Result<T = (), E = Box<dyn std::error::Error + Send + Sync>> = std::result::Result<T, E>;
+mod waits;
+use waits::{Result, asleep, me, until};
 
 /// A block of a thread on each of `cpus`.
 fn each_of(cpus: &[usize]) -> Grid<'_> {
@@ -29,6 +37,9 @@ const PLACED: &str = "KERNITE_CPU_PLACED";
 /// The files that are not there, which the process asks for between its steps, for `strace` to show
 /// where one ends and the next begins: `/kernite-cpu-mark-0` and so on.
 const MARK: &str = "/kernite-cpu-mark-";
+
+/// The files that are not there, which a thread that is to wait asks for, for `strace` to show which one it is.
+const WAITER: &str = "/kernite-cpu-waits-";
 
 /// How many threads the grid of the process `strace` runs has, if this is that process.
 fn child() -> Result<Option<usize>> {
@@ -187,6 +198,135 @@ fn a_launch_on_many_threads_starts_no_thread_maps_no_stack_and_asks_about_no_cpu
         let message = "calls start a thread, map a stack or ask about a CPU, as";
         assert!(new.is_empty(), "placed {placed}: {} {message}:\n{}", new.len(), first(&new));
     }
+    Ok(())
+}
+
+/// Says to `strace` which thread this is, as `who`.
+fn says(who: &str) {
+    let _ = fs::metadata(format!("{WAITER}{who}"));
+}
+
+/// Waits until the log `strace` writes of the test `name` shows that the thread whose directory in `/proc` is `task`
+/// has given its CPU away since mark `step`: `strace` writes each call as it ends. Each time it reads the log as long
+/// as it was then, and no further: it writes a line of each read too, which a read to the end would chase.
+fn yields_since(name: &str, step: usize, task: &Path) -> Result {
+    let thread = task.file_name().and_then(|thread| thread.to_str()).ok_or("a thread has no number")?;
+    let mark = format!("{MARK}{step}\"");
+    until("a thread that waits giving its CPU away", || {
+        let log = fs::File::open(log_of(name))?;
+        let mut calls = Vec::new();
+        log.metadata().and_then(|then| log.take(then.len()).read_to_end(&mut calls))?;
+        let calls = String::from_utf8_lossy(&calls);
+        let since = calls.split_once(&mark).map_or("", |(_, since)| since);
+        Ok(since.lines().any(|call| call.split_whitespace().next() == Some(thread) && call.contains("sched_yield")))
+    })
+}
+
+/// Waits, between marks `step` and `step + 1`, until the thread `waiter`, which `over` says has begun to wait, has
+/// given its CPU away; and keeps what failed in `seen`.
+fn held(name: &str, step: usize, waiter: &Path, over: &AtomicBool, seen: &Mutex<Result<(), String>>) {
+    let waited = until("the thread waiting", || Ok(over.load(Acquire))).and_then(|()| {
+        mark(step);
+        yields_since(name, step, waiter)?;
+        mark(step + 1);
+        Ok(())
+    });
+    *seen.lock().unwrap_or_else(PoisonError::into_inner) = waited.map_err(|e| e.to_string());
+}
+
+/// What the process `strace` runs for the test of waits, `name`, does, a step for each between one mark and the next: a
+/// kept thread waits for the next launch, then the caller for the other thread of its grid, each with a spin without
+/// end, until it gives its CPU away; then a kept thread of a grid with a spin of nothing waits until it sleeps; and
+/// last a thread of a block waits for the block's other to take the next block, until it gives its CPU away.
+fn waits_of_each_kind(name: &str) -> Result {
+    let without_end = Grid::new(1, 2).spin(Duration::MAX);
+    let kept = Mutex::new(None);
+    launch(without_end, |place| {
+        if place.tid()[0] == 1 {
+            says("kept");
+            *kept.lock().unwrap_or_else(PoisonError::into_inner) = Some(me().map_err(|e| e.to_string()));
+        }
+    })?;
+    let kept = kept.into_inner().unwrap_or_else(PoisonError::into_inner).ok_or("no kept thread ran")??;
+    mark(0);
+    yields_since(name, 0, &kept)?;
+    mark(1);
+
+    let caller = me()?;
+    says("caller");
+    let (over, seen) = (AtomicBool::new(false), Mutex::new(Ok(())));
+    launch(without_end, |place| {
+        if place.tid()[0] == 0 {
+            over.store(true, Release);
+        } else {
+            held(name, 2, &caller, &over, &seen);
+        }
+    })?;
+    seen.into_inner().unwrap_or_else(PoisonError::into_inner)?;
+
+    launch(Grid::new(1, 2).spin(Duration::ZERO), |place| {
+        if place.tid()[0] == 1 {
+            mark(4);
+        }
+    })?;
+    until("the kept thread asleep", || asleep(&kept))?;
+    mark(5);
+
+    // Two blocks of two threads on two CPUs: the threads take them from a count, one after the other, together.
+    let on = first_cpus(2)?;
+    let (waiter, over, seen) = (Mutex::new(PathBuf::new()), AtomicBool::new(false), Mutex::new(Ok(())));
+    launch(Grid::new(2, 2).on(&on), |place| match (place.ctaid()[0], place.tid()[0]) {
+        (0, 0) => {
+            says("block");
+            *waiter.lock().unwrap_or_else(PoisonError::into_inner) = me().unwrap_or_default();
+            over.store(true, Release);
+        }
+        (0, _) => {
+            // What it writes before `over`, read once that says so.
+            let ready = until("the block's first thread done", || Ok(over.load(Acquire)));
+            let waiter = waiter.lock().unwrap_or_else(PoisonError::into_inner).clone();
+            match ready {
+                Ok(()) => held(name, 6, &waiter, &over, &seen),
+                Err(e) => *seen.lock().unwrap_or_else(PoisonError::into_inner) = Err(e.to_string()),
+            }
+        }
+        _ => {}
+    })?;
+    seen.into_inner().unwrap_or_else(PoisonError::into_inner)?;
+    Ok(())
+}
+
+/// A thread that waits spinning, a kept one for the next launch, the caller for the others to end and one of a block
+/// for the block's others to take the next, gives its CPU to any other thread that wants it now and then, by
+/// `sched_yield`: `strace` shows a call of each while it waits, the first two with a spin without end. A kept thread
+/// whose grid has a spin of nothing sleeps, and makes none.
+#[test]
+fn a_thread_that_waits_spinning_gives_its_cpu_to_any_other() -> Result {
+    let name = "a_thread_that_waits_spinning_gives_its_cpu_to_any_other";
+    if child()?.is_some() {
+        return waits_of_each_kind(name);
+    }
+    if most()? < 2 {
+        eprintln!("the process runs one thread at once, so no grid has many: skipped");
+        return Ok(());
+    }
+    let Some(steps) = steps_of(name, 2, false)? else { return Ok(()) };
+    let calls = fs::read_to_string(log_of(name))?;
+    // The number `strace` gives the thread that asked for the file of `WAITER` and `who`.
+    let number = |who: &str| -> Result<&str> {
+        let asked = calls.lines().find(|call| call.contains(&format!("{WAITER}{who}\"")));
+        Ok(asked.and_then(|call| call.split_whitespace().next()).ok_or("no thread said which it is")?)
+    };
+    let yields = |step: usize, thread: &str| -> Result<usize> {
+        let step = steps.get(step).ok_or("a step is missing")?;
+        let its = step.iter().filter(|call| call.split_whitespace().next() == Some(thread));
+        Ok(its.filter(|call| call.contains("sched_yield")).count())
+    };
+    let (kept, caller) = (number("kept")?, number("caller")?);
+    assert!(yields(0, kept)? > 0, "a kept thread that waits for a launch never gave its CPU away");
+    assert!(yields(2, caller)? > 0, "a caller that waits for a thread of its grid never gave its CPU away");
+    assert_eq!(yields(4, kept)?, 0, "a kept thread of a grid with a spin of nothing gave its CPU away");
+    assert!(yields(6, number("block")?)? > 0, "a thread that waits for its block's other never gave its CPU away");
     Ok(())
 }
 
