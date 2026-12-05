@@ -1,0 +1,143 @@
+// Written by kernite.
+
+.version 6.2
+.target sm_70
+.address_size 64
+.file 1 "examples/my-app/src/hand_off.rs"
+
+// A warp of 32 threads moves, in sectors of 32 bytes:
+//   job: st.global.f32 [%at+8], %v: 1 sector for 4 bytes each time round, 4 on, the same round the loop around it, an eighth used
+//   job: st.global.u32 [%job+4], %n: 1 sector for 4 bytes, the same each time round, an eighth used
+//   job: st.release.sys.global.u32 [%job], %i: 1 sector for 4 bytes, the same each time round, an eighth used
+//   ack: ld.acquire.sys.global.u32 %n, [%ack]: 1 sector for 4 bytes, the same each time round, the same round the loop around it, an eighth used
+//   dots: ld.global.f32 %v, [%at]: 1 sector for 4 bytes each time round, 4 on, the same round the loop around it, an eighth used
+//   sums: st.global.f32 [%at], %sum: 1 sector for 4 bytes each time round, 4 on, an eighth used
+//   gave_up: st.release.sys.global.u32 [%gave_up], %i: 1 sector for 4 bytes, an eighth used
+//   ack: not told how many times a byte is read, as a load of it is in a loop, and kernite does not know how many times a thread goes round it
+//   dots: not told how many times a byte is read, as a load of it is in a loop, and kernite does not know how many times a thread goes round it
+.visible .entry _ZN7kernite6my_app8hand_off3askE(
+	.param .u64 _ZN7kernite6my_app8hand_off3askE_param_0,
+	.param .u64 _ZN7kernite6my_app8hand_off3askE_param_1,
+	.param .u64 _ZN7kernite6my_app8hand_off3askE_param_2,
+	.param .u64 _ZN7kernite6my_app8hand_off3askE_param_3,
+	.param .u64 _ZN7kernite6my_app8hand_off3askE_param_4,
+	.param .u32 _ZN7kernite6my_app8hand_off3askE_param_5,
+	.param .u32 _ZN7kernite6my_app8hand_off3askE_param_6,
+	.param .u32 _ZN7kernite6my_app8hand_off3askE_param_7,
+	.param .u32 _ZN7kernite6my_app8hand_off3askE_param_8,
+	.param .u64 _ZN7kernite6my_app8hand_off3askE_param_9
+)
+.reqntid 1
+{
+	.reg .pred %yes;
+	.reg .u32 %jobs, %width, %rows, %span, %i, %k, %n;
+	.reg .f32 %v, %sum;
+	.reg .u64 %job, %ack, %dots, %sums, %gave_up, %looks, %at, %left;
+
+	.loc 1 16 39
+	ld.param.u64 %job, [_ZN7kernite6my_app8hand_off3askE_param_0];
+	cvta.to.global.u64 %job, %job;
+	ld.param.u64 %ack, [_ZN7kernite6my_app8hand_off3askE_param_1];
+	cvta.to.global.u64 %ack, %ack;
+	ld.param.u64 %dots, [_ZN7kernite6my_app8hand_off3askE_param_2];
+	cvta.to.global.u64 %dots, %dots;
+	ld.param.u64 %sums, [_ZN7kernite6my_app8hand_off3askE_param_3];
+	cvta.to.global.u64 %sums, %sums;
+	ld.param.u64 %gave_up, [_ZN7kernite6my_app8hand_off3askE_param_4];
+	cvta.to.global.u64 %gave_up, %gave_up;
+	ld.param.u32 %jobs, [_ZN7kernite6my_app8hand_off3askE_param_5];
+	ld.param.u32 %width, [_ZN7kernite6my_app8hand_off3askE_param_6];
+	ld.param.u32 %rows, [_ZN7kernite6my_app8hand_off3askE_param_7];
+	ld.param.u32 %span, [_ZN7kernite6my_app8hand_off3askE_param_8];
+	ld.param.u64 %looks, [_ZN7kernite6my_app8hand_off3askE_param_9];
+	.loc 1 32 13
+	mov.u32 %i, 1;
+$L0:
+	// x, then the first row, then the job's number, which releases both to the host
+	.loc 1 36 13
+	mov.u32 %k, 0;
+$L1:
+	.loc 1 38 16
+	mad.lo.u32 %n, %i, 31, %k;
+	.loc 1 39 13
+	and.b32 %n, %n, 1023;
+	.loc 1 40 20
+	cvt.rn.f32.u32 %v, %n;
+	.loc 1 41 16
+	mul.rn.f32 %v, %v, 0f3A800000;
+	.loc 1 42 18
+	mad.wide.u32 %at, %k, 4, %job;
+	.loc 1 43 19
+	st.global.f32 [%at+8], %v;
+	.loc 1 44 13
+	add.u32 %k, %k, 1;
+	.loc 1 45 17
+	setp.lt.u32 %yes, %k, %width;
+	.loc 1 47 13
+	@%yes bra $L1;
+	.loc 1 49 16
+	mul.lo.u32 %n, %i, 5;
+	.loc 1 50 13
+	rem.u32 %n, %n, %span;
+	.loc 1 51 19
+	st.global.u32 [%job+4], %n;
+	.loc 1 52 31
+	st.release.sys.global.u32 [%job], %i;
+	// the ack, which the host stores once the dots are written
+	.loc 1 55 13
+	mov.u64 %left, %looks;
+$L2:
+	.loc 1 57 31
+	ld.acquire.sys.global.u32 %n, [%ack];
+	.loc 1 58 17
+	setp.eq.u32 %yes, %n, %i;
+	.loc 1 60 13
+	@%yes bra $L3;
+	.loc 1 62 13
+	sub.u64 %left, %left, 1;
+	.loc 1 63 17
+	setp.eq.u64 %yes, %left, 0;
+	.loc 1 65 13
+	@%yes bra $L5;
+	.loc 1 67 19
+	nanosleep.u32 200;
+	.loc 1 68 9
+	bra $L2;
+$L3:
+	.loc 1 71 13
+	mov.f32 %sum, 0f00000000;
+	.loc 1 72 13
+	mov.u32 %k, 0;
+$L4:
+	.loc 1 74 18
+	mad.wide.u32 %at, %k, 4, %dots;
+	.loc 1 75 19
+	ld.global.f32 %v, [%at];
+	.loc 1 76 16
+	add.rn.f32 %sum, %sum, %v;
+	.loc 1 77 13
+	add.u32 %k, %k, 1;
+	.loc 1 78 17
+	setp.lt.u32 %yes, %k, %rows;
+	.loc 1 80 13
+	@%yes bra $L4;
+	.loc 1 82 13
+	sub.u32 %n, %i, 1;
+	.loc 1 83 18
+	mad.wide.u32 %at, %n, 4, %sums;
+	.loc 1 84 19
+	st.global.f32 [%at], %sum;
+	.loc 1 85 13
+	add.u32 %i, %i, 1;
+	.loc 1 86 17
+	setp.le.u32 %yes, %i, %jobs;
+	.loc 1 88 13
+	@%yes bra $L0;
+	.loc 1 90 9
+	ret;
+$L5:
+	.loc 1 93 31
+	st.release.sys.global.u32 [%gave_up], %i;
+	.loc 1 16 39
+	ret;
+}
