@@ -69,19 +69,26 @@ mod tests {
     }
 
     /// What `tool`, with `args`, says of `test` of this binary run again, to launch as `launch` says; or `None`, said,
-    /// where there is no GPU.
+    /// where there is no GPU. It runs it once more each time the tool says that a driver resource was unavailable, as
+    /// `ncu` does where another has the GPU's counters, or is starting beside it.
     fn said(tool: &mut Command, args: &[&str], test: &str, launch: &str) -> Result<Option<String>> {
         if kernite_cuda::Cuda::count()? == 0 {
             eprintln!("no GPU: skipped");
             return Ok(None);
         }
-        let out = tool
-            .args(args)
+        tool.args(args)
             .arg(std::env::current_exe()?)
             .args(["--exact", &format!("tests::{test}"), "--nocapture"])
-            .env(LAUNCH, launch)
-            .output()?;
-        Ok(Some(String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr)))
+            .env(LAUNCH, launch);
+        loop {
+            let out = tool.output()?;
+            let said = String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
+            if !said.contains("a driver resource was unavailable") {
+                return Ok(Some(said));
+            }
+            // To stdout, which what runs this test says as it comes: it holds the stderr to nothing.
+            println!("{test}: ncu says a driver resource was unavailable: running it again");
+        }
     }
 
     /// The line of this file that has `store`'s store of `value`, which no other line has.

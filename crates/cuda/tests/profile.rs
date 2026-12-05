@@ -6,6 +6,7 @@
 //! root, lets them run. What the tool says it profiled is what the region held. The last test needs none: a region
 //! with no tool attached runs its closure and gives its value.
 
+use std::io::{self, Write};
 use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -121,17 +122,26 @@ fn tool(variable: &str, name: &str) -> Option<PathBuf> {
     found
 }
 
+/// What `ncu` says where it cannot have the GPU's counters: another `ncu` has them, or is starting beside it.
+const BUSY: &str = "a driver resource was unavailable";
+
 /// Runs the test `name` again as `program`, under `tool` with `flags` before it, and says what the tool printed: the
-/// test's output too, which holds the kernels the tool profiled. None where there is no GPU, or where the tool may not
-/// read its counters, after a line that says so.
+/// test's output too, which holds the kernels the tool profiled. It runs it once more each time the tool says `BUSY`.
+/// None where there is no GPU, or where the tool may not read its counters, after a line that says so.
 fn again(tool: &mut Command, flags: &[&str], name: &str, program: &str) -> Result<Option<String>> {
-    let run = tool
-        .args(flags)
+    tool.args(flags)
         .arg(env::current_exe()?)
         .args(["--exact", name, "--test-threads=1", "--nocapture"])
-        .env(PROGRAM, program)
-        .output()?;
-    let said = format!("{}{}", String::from_utf8_lossy(&run.stdout), String::from_utf8_lossy(&run.stderr));
+        .env(PROGRAM, program);
+    let (run, said) = loop {
+        let run = tool.output()?;
+        let said = format!("{}{}", String::from_utf8_lossy(&run.stdout), String::from_utf8_lossy(&run.stderr));
+        if !said.contains(BUSY) {
+            break (run, said);
+        }
+        // Straight to stderr, which the harness does not hold back: a wait that goes on says why.
+        writeln!(io::stderr(), "{name}: ncu says {BUSY}: running it again")?;
+    };
     if said.contains("no GPU: skipped") {
         eprintln!("no GPU: skipped");
         return Ok(None);
@@ -153,7 +163,8 @@ fn profiled(name: &str, program: &str, from_start: bool) -> Result<Option<Vec<St
     let flags =
         if from_start { metric.to_vec() } else { ["--profile-from-start", "off"].into_iter().chain(metric).collect() };
     // Two ncu take turns at a GPU's counters, by a lock each keeps under `TMPDIR`, `/tmp` where none is set: with two
-    // directories, as of two checks that each set their own, one of them fails instead.
+    // directories, as of two checks that each set their own, one of them fails instead. A turn leaves out ncu's start,
+    // so one may fail with the locks in one place too, and `again` runs it again.
     let Some(said) = again(Command::new(ncu).env_remove("TMPDIR"), &flags, name, program)? else { return Ok(None) };
     let kernels =
         said.split("==PROF== Profiling \"").skip(1).filter_map(|rest| Some(rest.split('"').next()?.to_string()));
