@@ -115,13 +115,16 @@ pub(crate) fn keeps_flags(name: &str) -> bool {
     matches!(name, "mov" | "lea") || name.starts_with('j') || name.starts_with("cmov")
 }
 
-/// What is known of the variables at a place of the body.
+/// What is known of the variables at a place of the body. The nodes are zero and the variables. A node is of a class,
+/// whose nodes differ from one another by numbers known now, as copies of a number do, or of none, and is then any
+/// number from 0 up. The bounds are of the classes, so they take time as the cube of how many numbers differ, and not
+/// of how many nodes there are.
 #[derive(Clone, Debug)]
 struct State {
-    /// How many nodes: zero, and the variables.
-    n: usize,
-    /// `bound[a * n + b]` is the most that `a - b` is, or `NONE`.
-    bound: Vec<i128>,
+    /// The class of each node, if it has one, and how far above the class's number the node is.
+    place: Vec<Option<(usize, i128)>>,
+    /// `bound[p][q]` is the most that the number of class `p` less that of class `q` is, or `NONE`.
+    bound: Vec<Vec<i128>>,
     /// What the flags say.
     flags: Flags,
     /// `scaled[a] = (b, m)` says that `a` is `m` times the number that `b` is, for `a` and `b` nodes: what `lea`,
@@ -136,59 +139,114 @@ struct State {
 
 impl PartialEq for State {
     fn eq(&self, other: &State) -> bool {
+        // Two states may number their classes in other ways, which their meets with themselves do not.
+        let numbered = |s: &State| s.meet(s, |bound, _| bound, s.closed);
         self.dead == other.dead
-            && (self.dead || (self.bound == other.bound && self.flags == other.flags && self.scaled == other.scaled))
+            && (self.dead || {
+                let (a, b) = (numbered(self), numbered(other));
+                a.place == b.place && a.bound == b.bound && a.flags == b.flags && a.scaled == b.scaled
+            })
     }
 }
 
 impl State {
     /// A state of `n` nodes, of numbers from 0 up that are all that is known.
     fn new(n: usize) -> State {
-        let mut state = State {
-            n,
-            bound: vec![NONE; n * n],
-            flags: Flags::Unknown,
-            scaled: BTreeMap::new(),
-            dead: false,
-            closed: true,
-        };
-        for a in 0..n {
-            state.put(a, a, 0);
-            state.put(ZERO, a, 0);
+        let place = (0..n).map(|a| (a == ZERO).then_some((0, 0))).collect();
+        let (flags, scaled) = (Flags::Unknown, BTreeMap::new());
+        State { place, bound: vec![vec![0]], flags, scaled, dead: false, closed: true }
+    }
+
+    fn placed(&self, a: usize) -> Option<(usize, i128)> {
+        self.place.get(a).copied().flatten()
+    }
+
+    fn set_place(&mut self, a: usize, place: Option<(usize, i128)>) {
+        if let Some(slot) = self.place.get_mut(a) {
+            *slot = place;
         }
-        state
     }
 
-    fn at(&self, a: usize, b: usize) -> i128 {
-        self.bound.get(a * self.n + b).copied().unwrap_or(NONE)
+    /// The most that the number of class `p` less that of class `q` is, or `NONE`.
+    fn of(&self, p: usize, q: usize) -> i128 {
+        self.bound.get(p).and_then(|row| row.get(q)).copied().unwrap_or(NONE)
     }
 
-    fn put(&mut self, a: usize, b: usize, c: i128) {
-        if let Some(slot) = self.bound.get_mut(a * self.n + b) {
+    fn put(&mut self, p: usize, q: usize, c: i128) {
+        if let Some(slot) = self.bound.get_mut(p).and_then(|row| row.get_mut(q)) {
             *slot = c;
         }
     }
 
-    /// All that follows from the bounds, as the shortest ways between the nodes say.
+    /// The most that `a - b` is, or `NONE`.
+    fn at(&self, a: usize, b: usize) -> i128 {
+        match (self.placed(a), self.placed(b)) {
+            (Some((p, i)), Some((q, j))) => plus(self.of(p, q), i - j),
+            _ if a == b => 0,
+            // Nothing bounds a node of no class from above, and each number is as far above it at most as above 0.
+            (None, _) => NONE,
+            (Some(_), None) => self.at(a, ZERO),
+        }
+    }
+
+    /// The class of `a`, and how far above its number `a` is: a node of no class is given one of its own.
+    fn class(&mut self, a: usize) -> (usize, i128) {
+        if let Some(place) = self.placed(a) {
+            return place;
+        }
+        let class = self.bound.len();
+        // Zero is always of a class.
+        let (z, offset) = self.placed(ZERO).unwrap_or_default();
+        let above: Vec<i128> = (0..class).map(|x| plus(self.of(x, z), -offset)).collect();
+        for (row, above) in self.bound.iter_mut().zip(above) {
+            row.push(above);
+        }
+        let mut row = vec![NONE; class];
+        row.push(0);
+        self.bound.push(row);
+        self.set_place(a, Some((class, 0)));
+        (class, 0)
+    }
+
+    /// Takes `a` out of its class, and the class away if `a` was all of it.
+    fn leave(&mut self, a: usize) {
+        let Some((p, _)) = self.placed(a) else { return };
+        self.set_place(a, None);
+        if self.place.iter().flatten().any(|&(q, _)| q == p) {
+            return;
+        }
+        // The last class takes the number of the one that goes.
+        let last = self.bound.len() - 1;
+        self.bound.swap_remove(p);
+        for row in &mut self.bound {
+            row.swap_remove(p);
+        }
+        for place in self.place.iter_mut().flatten().filter(|place| place.0 == last) {
+            place.0 = p;
+        }
+    }
+
+    /// All that follows from the bounds, as the shortest ways between the classes say.
     fn close(&mut self) {
         if self.closed {
             return;
         }
-        for k in 0..self.n {
-            for x in 0..self.n {
-                let xk = self.at(x, k);
+        let classes = 0..self.bound.len();
+        for k in classes.clone() {
+            for x in classes.clone() {
+                let xk = self.of(x, k);
                 if xk == NONE {
                     continue;
                 }
-                for y in 0..self.n {
-                    let by = plus(xk, self.at(k, y));
-                    if by < self.at(x, y) {
+                for y in classes.clone() {
+                    let by = plus(xk, self.of(k, y));
+                    if by < self.of(x, y) {
                         self.put(x, y, by);
                     }
                 }
             }
         }
-        self.dead |= (0..self.n).any(|x| self.at(x, x) < 0);
+        self.dead |= classes.clone().any(|x| self.of(x, x) < 0);
         self.closed = true;
     }
 
@@ -201,30 +259,40 @@ impl State {
             self.dead = true;
             return;
         }
-        for x in 0..self.n {
-            let xa = plus(self.at(x, a), c);
-            if xa == NONE {
+        let ((p, i), (q, j)) = (self.class(a), self.class(b));
+        let c = c - i + j;
+        // The classes that `q` is bounded by, and by how much: no bound said here changes one, as `q - p + c` is 0 or
+        // more.
+        let after: Vec<(usize, i128)> =
+            (0..self.bound.len()).map(|y| (y, self.of(q, y))).filter(|&(_, far)| far != NONE).collect();
+        for x in 0..self.bound.len() {
+            let xp = plus(self.of(x, p), c);
+            if xp == NONE {
                 continue;
             }
-            for y in 0..self.n {
-                let by = plus(xa, self.at(b, y));
-                if by < self.at(x, y) {
+            for &(y, far) in &after {
+                let by = plus(xp, far);
+                if by < self.of(x, y) {
                     self.put(x, y, by);
                 }
             }
         }
     }
 
-    /// Forgets all of `a`, which is a number of any value.
+    /// Forgets all of `a`, which is a number of any value, from 0 up.
     fn forget(&mut self, a: usize) {
-        for x in 0..self.n {
-            self.put(a, x, NONE);
-            self.put(x, a, NONE);
-        }
-        self.put(a, a, 0);
-        self.limit(ZERO, a, 0);
+        self.leave(a);
         self.unflag(a);
         self.unscale(a);
+    }
+
+    /// `a` is written with `b + c`, a number from 0 to 2^64 - 1, `b` being another node: it joins the class of `b`.
+    fn equal(&mut self, a: usize, b: usize, c: i128) {
+        // `a` is 0 or more, so `b` is `-c` or more, which a loop may have dropped.
+        self.limit(ZERO, b, c);
+        self.forget(a);
+        let (q, j) = self.class(b);
+        self.set_place(a, Some((q, j + c)));
     }
 
     /// `a` is written, so it is no multiple of a number, and no number it is the root of is held by a multiple of it.
@@ -272,18 +340,13 @@ impl State {
         }
         if a == b {
             // The same variable, moved by `c`: what is known of it moves as well.
-            for x in (0..self.n).filter(|&x| x != a) {
-                let (above, below) = (self.at(a, x), self.at(x, a));
-                self.put(a, x, plus(above, c));
-                self.put(x, a, plus(below, -c));
-            }
+            let (p, i) = self.class(a);
+            self.set_place(a, Some((p, i + c)));
             self.unflag(a);
             self.unscale(a);
         } else {
             let (root, m) = self.scaled_of(b);
-            self.forget(a);
-            self.limit(a, b, c);
-            self.limit(b, a, -c);
+            self.equal(a, b, c);
             if c == 0 && root != a {
                 self.scaled.insert(a, (root, m));
             }
@@ -292,9 +355,7 @@ impl State {
 
     /// `a = value`, a number known now.
     fn set(&mut self, a: usize, value: u64) {
-        self.forget(a);
-        self.limit(a, ZERO, i128::from(value));
-        self.limit(ZERO, a, -i128::from(value));
+        self.equal(a, ZERO, i128::from(value));
     }
 
     /// What the compare of `flags` says on the way a jump `cc` goes, `taken`, or on the way it falls through.
@@ -330,13 +391,9 @@ impl State {
         if other.dead {
             return self.clone();
         }
-        let bound = self.bound.iter().zip(&other.bound).map(|(&a, &b)| a.max(b)).collect();
         State {
-            bound,
             flags: if self.flags == other.flags { self.flags } else { Flags::Unknown },
-            scaled: self.both_scaled(other),
-            closed: self.closed && other.closed,
-            ..self.clone()
+            ..self.meet(other, i128::max, self.closed && other.closed)
         }
     }
 
@@ -349,19 +406,42 @@ impl State {
         if self.dead {
             return other.clone();
         }
-        let bound = self.bound.iter().zip(&other.bound).map(|(&a, &b)| if b <= a { a } else { NONE }).collect();
         State {
-            bound,
             flags: if self.flags == other.flags { self.flags } else { Flags::Unknown },
-            scaled: self.both_scaled(other),
-            closed: false,
-            ..self.clone()
+            ..self.meet(other, |was, is| if is <= was { was } else { NONE }, false)
         }
     }
 
-    /// The multiples that hold in this state and in `other`.
-    fn both_scaled(&self, other: &State) -> BTreeMap<usize, (usize, u64)> {
-        self.scaled.iter().filter(|&(a, mult)| other.scaled.get(a) == Some(mult)).map(|(&a, &m)| (a, m)).collect()
+    /// The state whose bound of two nodes is what `keep` says of this state's and of `other`'s, with the flags of this
+    /// one and the multiples that hold in both. Nodes stay in one class where they are in one in both states, as far
+    /// apart in each, and the classes are numbered in the order of their first nodes.
+    fn meet(&self, other: &State, keep: impl Fn(i128, i128) -> i128, closed: bool) -> State {
+        let mut classes = BTreeMap::new();
+        // The first node of each class, and how far this state has it above its own class's number.
+        let mut firsts: Vec<(usize, i128)> = vec![];
+        let place = (0..self.place.len())
+            .map(|a| {
+                let (here, there) = (self.placed(a), other.placed(a));
+                // A node of no class in one of the states, if it is of one in the other, is alone in its class.
+                let (key, i) = match (here, there) {
+                    (None, None) => return None,
+                    (Some((p, i)), Some((q, j))) => ((Ok((p, q)), i - j), i),
+                    _ => ((Err(a), 0), 0),
+                };
+                let class = *classes.entry(key).or_insert_with(|| {
+                    firsts.push((a, i));
+                    firsts.len() - 1
+                });
+                Some((class, i - firsts.get(class).map_or(0, |&(_, first)| first)))
+            })
+            .collect();
+        let bound = firsts
+            .iter()
+            .map(|&(a, _)| firsts.iter().map(|&(b, _)| keep(self.at(a, b), other.at(a, b))).collect())
+            .collect();
+        let scaled = self.scaled.iter().filter(|&(a, mult)| other.scaled.get(a) == Some(mult));
+        let scaled = scaled.map(|(&a, &m)| (a, m)).collect();
+        State { place, bound, flags: self.flags, scaled, dead: self.dead, closed }
     }
 }
 

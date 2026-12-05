@@ -7,6 +7,9 @@ release gives it its version.
 
 ## Unreleased
 
+- A safe x86 kernel of many gprs that hold one number, 1024 copies of a length say, compiles within a second
+  in a debug build, where proving its addresses took minutes: the proof keeps one bound for the gprs that differ by
+  numbers known now.
 - An x86 kernel that runs on a grid and is no `unsafe fn` is one kernite proves safe, by the proof a GPU kernel has:
   Rust launches it with no `unsafe`, lending it slices, and its launcher checks what the launch must hold. A grid kernel
   takes slices and arrays now, `unsafe` ones too. A new crate, `kernite-launch`, has the check that kernite-cuda and
