@@ -267,7 +267,7 @@ fn place(k: &Known, followed: &Followed<Origin>, loops: &[usize], a: &Poly) -> R
     let name = |var: u32| k.name(Origin::Var(var));
     let place = followed.place(loops, a, name)?;
     let unknown = place.base.terms().flat_map(|(atoms, _)| atoms).find(|atom| !matches!(atom, Term::Its(_)));
-    let unknown = unknown.map(|atom| followed.unknown(atom, name));
+    let unknown = unknown.map(|atom| followed.unknown(atom, loops, name));
     Ok(At { place, unknown })
 }
 

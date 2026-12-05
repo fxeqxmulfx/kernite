@@ -1081,8 +1081,23 @@ fn a_loop_says_why_kernite_does_not_count_an_access() -> Result {
         "mad.wide.u32(at, j, 4, x);",
         "ld.global.f32(v, [at]);",
     ];
-    let left = "x: ld.global.f32 %v, [%at]: not counted, as it goes on from where a loop left off";
+    let left = "x: ld.global.f32 %v, [%at]: not counted, as it goes on from where a loop before it left off";
     assert_eq!(lines(&whole("x: *const f32", &after)?).first(), Some(&left));
+    // In a loop, after a loop inside it that counted the index up: the address is not followed round the loop around
+    // the load, and the loop it goes on from is inside that one.
+    let inner = [
+        "mov.u32(i, t);",
+        "label(inner);",
+        "add.u32(i, i, 4);",
+        "setp.lt.u32(q, i, 64);",
+        "if q {",
+        "bra(inner);",
+        "}",
+        "mad.wide.u32(at, i, 4, x);",
+        "ld.global.f32(v, [at]);",
+    ];
+    let left = "x: ld.global.f32 %v, [%at]: not counted, as it goes on from where a loop inside left off";
+    assert_eq!(lines(&round_a_loop("x: *const f32", &[], &inner)?).first(), Some(&left));
     // A loop that a jump enters in its middle.
     let entered = ["setp.eq.u32(q, t, 0);", "if q {", "bra(middle);", "}", "label(top);", "label(middle);"];
     let body = [&entered[..], &["ld.global.f32(v, [x]);", "setp.eq.u32(q, t, 1);", "if q {", "bra(top);", "}"]];

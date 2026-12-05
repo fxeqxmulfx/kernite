@@ -93,16 +93,19 @@ impl Here<'_> {
     /// does not count the access.
     fn moving(&self, offset: &Poly) -> Result<(Poly, Round), String> {
         let followed = &self.traced.followed;
-        let loops = followed.loops.get(self.at).map_or(&[][..], Vec::as_slice);
-        let Place { base, loops } = followed.place(loops, offset, |var| var_name(&self.traced.program, var))?;
+        let around = followed.loops.get(self.at).map_or(&[][..], Vec::as_slice);
+        let name = |var| var_name(&self.traced.program, var);
+        let Place { base, loops } = followed.place(around, offset, name)?;
         let loops: Strides<Poly> =
             loops.into_iter().map(|(head, stride)| Ok((head, Ok(stride?)))).collect::<Result<_, String>>()?;
         let strides = || loops.iter().filter_map(|(_, stride)| stride.as_ref().ok());
-        let has = |p: &Poly, is: fn(&Term<Atom>) -> bool| p.terms().any(|(atoms, _)| atoms.iter().any(is));
-        if std::iter::once(&base).chain(strides()).any(|p| has(p, |a| matches!(a, Term::Rounds(_)))) {
-            return Err("it goes on from where a loop left off".into());
+        let atoms = std::iter::once(&base).chain(strides()).flat_map(Poly::terms).flat_map(|(atoms, _)| atoms);
+        // An address that goes on from where a loop left off is one kernite does not follow.
+        if let Some(rounds) = atoms.copied().find(|a| matches!(a, Term::Rounds(_))) {
+            return Err(followed.unknown(&rounds, around, name));
         }
-        if strides().any(|p| has(p, |a| matches!(a, Term::Its(Atom::Thread(_))))) {
+        let thread = |a: &Term<Atom>| matches!(a, Term::Its(Atom::Thread(_)));
+        if strides().any(|p| p.terms().any(|(atoms, _)| atoms.iter().any(thread))) {
             return Err("its step from one thread to the next changes each time round".into());
         }
         let every = followed.every_round.get(self.at) == Some(&true);

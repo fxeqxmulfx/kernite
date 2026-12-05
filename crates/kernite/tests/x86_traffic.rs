@@ -952,6 +952,25 @@ fn a_write_says_why_kernite_cannot_tell_whether_two_threads_write_one_line() -> 
     let both = ", 16 threads of a block may write one line, not told whether two blocks write one line, as it moves \
                 with `tid.x`";
     assert!(block.ends_with(both), "{block}");
+    // A loop that ended before the write left its address, whether the write is in a loop of its own or not.
+    let after = ["mov(p, t);", "label(top);", "add(p, 8);", "cmp(p, n);", "jb(top);", "mov(dword[out + p * 4], 1);"];
+    let left = untold("it goes on from where a loop before it left off");
+    assert_eq!(one(&after)?, format!("out: mov [out + p * 4], 1: 4 bytes{left}"));
+    let next = [
+        "mov(p, out);",
+        "label(first);",
+        "add(p, 8);",
+        "dec(n);",
+        "jnz(first);",
+        "mov(n_, 4);",
+        "label(then);",
+        "mov(dword[p + t * 4], 1);",
+        "add(p, 64);",
+        "dec(n_);",
+        "jnz(then);",
+    ];
+    let line = "out: mov [p + t * 4], 1: 4 bytes each time round, 64 on, a sixteenth of each line used";
+    assert_eq!(one(&next)?, format!("{line}{left}"));
     // An address not followed round a loop says that alone.
     let grows = one(&["label(top);", "mov(dword[out + t], 1);", "shl(t, 1);", "dec(n);", "jnz(top);"])?;
     assert_eq!(
@@ -1041,5 +1060,11 @@ fn a_write_says_why_kernite_cannot_tell_whether_two_blocks_write_one_line() -> R
         let said = blocks(body)?.into_iter().find(|line| line.contains("], 1: ")).unwrap_or_default();
         assert!(said.ends_with(&format!(", not told whether two blocks write one line, as {why}")), "{said}");
     }
+    // A loop that ended before the write left its address, which kernite-compile's words say as for two threads.
+    let (one, two) = ("mov(dword[out + b * 4], 1);", "mov(dword[out + b * 4], 2);");
+    let after = ["label(top);", one, "add(b, 8);", "cmp(b, 64);", "jb(top);", two];
+    let said = blocks(&after)?.into_iter().find(|line| line.contains("], 2: ")).unwrap_or_default();
+    let left = "not told whether two blocks write one line, as it goes on from where a loop before it left off";
+    assert_eq!(said, format!("out: mov [out + b * 4], 2: 4 bytes, {left}"));
     Ok(())
 }

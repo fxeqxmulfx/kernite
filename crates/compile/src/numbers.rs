@@ -139,11 +139,16 @@ impl<A: Clone + Ord> Followed<A> {
         self.why.get(&(at, var)).map_or("a number that kernite does not follow", String::as_str)
     }
 
-    /// Why kernite does not say what `atom` is, where `name` is what the source calls a variable, by its number.
-    pub fn unknown<'n>(&self, atom: &Term<A>, name: impl Fn(u32) -> &'n str) -> String {
+    /// Why kernite does not say what `atom` is, of an address of an instruction in `loops`, where `name` is what the
+    /// source calls a variable, by its number.
+    pub fn unknown<'n>(&self, atom: &Term<A>, loops: &[usize], name: impl Fn(u32) -> &'n str) -> String {
         match *atom {
             Term::Opaque { at, var } => format!("`{}` is {}", name(var), self.why(at, var)),
-            Term::Rounds(_) => "it goes on from where a loop inside left off".to_string(),
+            Term::Rounds(h) => {
+                let inside = |around: &usize| self.loops.get(h).is_some_and(|heads| heads.contains(around));
+                let which = if loops.iter().any(inside) { "inside" } else { "before it" };
+                format!("it goes on from where a loop {which} left off")
+            }
             Term::Round(_) | Term::Its(_) => "it does not move by the same step each time round".to_string(),
         }
     }
@@ -179,7 +184,7 @@ impl<A: Clone + Ord> Followed<A> {
                     // The rounds of a loop inside, which are the same each time round this one.
                     (Some(Term::Round(h)), None) if inner.contains(h) => {}
                     (Some(atom), _) => {
-                        stride = Err(self.unknown(atom, &name));
+                        stride = Err(self.unknown(atom, loops, &name));
                         break;
                     }
                 }
