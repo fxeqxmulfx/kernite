@@ -1,8 +1,10 @@
 //! What proves that the threads of a grid keep to the memory they are lent: each access inside it, and no two threads
-//! writing one address, nor one reading what another writes. A machine gives it the address of each access, in bytes
-//! from a pointer parameter, as a sum of the thread's and the launch's numbers, and the compares that hold there. What
-//! it cannot prove at once, because it is about a number the launch gives, it leaves as [`Conditions`] on the launch,
-//! which the host checks before the kernel runs.
+//! writing one address, nor one reading what another writes; and that the threads of a block keep to its shared memory:
+//! each access inside it, no two threads reaching one byte between the same barriers, one writing, and every thread of
+//! the block reaching each barrier. A machine gives it the address of each access, in bytes from a pointer parameter or
+//! from the start of an array of shared memory, as a sum of the thread's and the launch's numbers, and the compares
+//! that hold there. What it cannot prove at once, because it is about a number the launch gives, it leaves as
+//! [`Conditions`] on the launch, which the host checks before the kernel runs.
 
 use std::collections::BTreeMap;
 
@@ -19,6 +21,8 @@ pub enum Quantity {
     Param(usize),
     /// How many elements the memory has that pointer parameter `i` is lent.
     Len(usize),
+    /// How many bytes of shared memory the launch gives each block, beside what the kernel declares.
+    Shared,
 }
 
 /// What a condition on a launch keeps true of the kernel.
@@ -33,6 +37,8 @@ pub enum Why {
     /// Each load and store of the memory of pointer parameter `i` is at a multiple of the bytes it moves, the most of
     /// which is `.1`: the memory is at a multiple of them.
     Aligned(usize, u64),
+    /// Each element the kernel reaches of its blocks' shared memory is inside it.
+    SharedInside,
 }
 
 /// A condition on a launch of a kernel that is no `unsafe fn`, which the host checks before the kernel runs: the sum of
@@ -260,6 +266,18 @@ struct Frame {
     thread: i128,
 }
 
+/// An access of an array of a block's shared memory: `bytes` at `at` bytes from where the array starts, by a thread of
+/// the block whose index is `from` or more, and `to` or less where `to` is some.
+#[derive(Debug)]
+struct Reach {
+    array: usize,
+    at: Poly<Atom>,
+    bytes: i128,
+    write: bool,
+    from: i128,
+    to: Option<i128>,
+}
+
 /// What a kernel with no `unsafe` is proved to do so far.
 #[derive(Debug, Default)]
 pub struct Proof {
@@ -268,9 +286,88 @@ pub struct Proof {
     /// The part of each pointer's memory, by its place among the parameters, that a thread has for itself, once an
     /// access says it.
     frames: BTreeMap<usize, Frame>,
+    /// The accesses of the block's shared memory since the last barrier.
+    phase: Vec<Reach>,
+    /// Whether a guard has ended some threads of a block and not others, so that a barrier after it is not reached by
+    /// all.
+    parted: bool,
 }
 
 impl Proof {
+    /// Takes in that a guard ends the threads it holds for: all of each block's or none of them, if it is `uniform`.
+    pub fn end(&mut self, uniform: bool) {
+        self.parted |= !uniform;
+    }
+
+    /// A barrier of the block, `guarded` if a guard says which threads wait at it, and after it a new phase: what each
+    /// thread of the block did before it, the others see after it. Why not, where a thread may not reach it.
+    pub fn barrier(&mut self, guarded: bool) -> Result<(), &'static str> {
+        if guarded {
+            return Err("runs under a guard, so that a thread of its block may not reach it");
+        }
+        if self.parted {
+            return Err(
+                "comes after a guard that ends some threads of a block and not others, which would not reach it",
+            );
+        }
+        self.phase.clear();
+        Ok(())
+    }
+
+    /// That `bytes` at `a` bytes into array `array` of the block's shared memory, which is `size` bytes, are inside it,
+    /// and that no other thread of the block writes them between the same barriers, nor reads them if this writes them;
+    /// or why not.
+    pub fn shared(
+        &mut self,
+        c: &mut Conditions,
+        array: usize,
+        size: &Poly<Atom>,
+        a: &Poly<Atom>,
+        bytes: i128,
+        write: bool,
+    ) -> Result<(), &'static str> {
+        // A block's threads are as many as the launch says, so an index that is the thread's or the block's alone,
+        // counted up or down, has its least and its most whatever the launch is.
+        let rows = a.terms().filter(|(k, _)| varies(k)).all(|(k, _)| matches!(k, [Atom::Thread] | [Atom::Block]));
+        self.within(c, size, a, bytes, Why::SharedInside, rows)?;
+        let (from, to) = self.threads();
+        let new = Reach { array, at: a.clone(), bytes, write, from, to };
+        // Another thread of the block may run each instruction of the phase, this one too.
+        if self.phase.iter().chain([&new]).any(|old| (write || old.write) && meet(&new, old)) {
+            return Err(match write {
+                true => {
+                    "writes a word of shared memory that another thread of its block may reach between the same \
+                         barriers"
+                }
+                false => {
+                    "reads a word of shared memory that another thread of its block may write between the same \
+                          barriers"
+                }
+            });
+        }
+        self.phase.push(new);
+        Ok(())
+    }
+
+    /// The least and the greatest index in its block that the compares of the kernel let a thread here have, as far as
+    /// they say with numbers known now.
+    fn threads(&self) -> (i128, Option<i128>) {
+        let (mut from, mut to) = (0, None::<i128>);
+        for f in &self.facts {
+            let (rest, c) = f.split();
+            let mut terms = rest.terms();
+            let (Some((&[Atom::Thread], m)), None) = (terms.next(), terms.next()) else { continue };
+            // `c + m * tid.x >= 0`: `tid.x <= floor(c / -m)`, or `tid.x >= -floor(c / m)`.
+            if m < 0 {
+                let most = c.div_euclid(m.saturating_neg());
+                to = Some(to.map_or(most, |t| t.min(most)));
+            } else if m > 0 {
+                from = from.max(c.div_euclid(m).saturating_neg());
+            }
+        }
+        (from, to)
+    }
+
     /// That `bytes` at `a` bytes from pointer `pointer` are in its memory, which holds `Len` of its target, `target`
     /// bytes each: as a number the thread has, the launch gives, and the compares of the kernel keep below one that
     /// the launch gives; or why not.
@@ -282,10 +379,27 @@ impl Proof {
         a: &Poly<Atom>,
         bytes: i128,
     ) -> Result<(), &'static str> {
-        const BEFORE: &str = "reaches an address too far for kernite to follow";
-        let size = launch(Quantity::Len(pointer)).scale(target).ok_or(BEFORE)?;
-        let slack = size.sub(a).and_then(|s| s.sub(&Poly::int(bytes))).ok_or(BEFORE)?;
-        let low = bound(a, false).ok_or(BEFORE)?;
+        let size = launch(Quantity::Len(pointer)).scale(target).ok_or(FAR)?;
+        // Or its index is a block's or a thread's alone, as many as the launch says there are.
+        let alone = |(k, c): (&[Atom], i128)| c > 0 && matches!(k, [Atom::Thread] | [Atom::Block]);
+        let rows = a.terms().filter(|(k, _)| varies(k)).all(alone);
+        self.within(c, &size, a, bytes, Why::Inside(pointer), rows)
+    }
+
+    /// That `bytes` at `a` bytes from the start of memory of `size` bytes are in it, which a launch holds, so that
+    /// `why`, where kernite cannot prove it at once: for a compare that keeps its index inside, or, where `rows`, for
+    /// the most the index is over a launch; or why not.
+    fn within(
+        &self,
+        c: &mut Conditions,
+        size: &Poly<Atom>,
+        a: &Poly<Atom>,
+        bytes: i128,
+        why: Why,
+        rows: bool,
+    ) -> Result<(), &'static str> {
+        let slack = size.sub(a).and_then(|s| s.sub(&Poly::int(bytes))).ok_or(FAR)?;
+        let low = bound(a, false).ok_or(FAR)?;
         // Each thread's index is below what a compare says: the slack is that many times the compare's own.
         let by_fact = self.facts.iter().rev().find_map(|f| {
             let (k, c) = slack.terms().find(|(k, _)| varies(k))?;
@@ -293,23 +407,20 @@ impl Proof {
             let m = c.checked_div(g).filter(|&m| m > 0 && c % g == 0)?;
             slack.sub(&f.scale(m)?).filter(|r| !per_thread(r))
         });
-        // Or its index is a block's or a thread's alone, as many as the launch says there are.
-        let alone = |(k, c): (&[Atom], i128)| c > 0 && matches!(k, [Atom::Thread] | [Atom::Block]);
-        let rows = a.terms().filter(|(k, _)| varies(k)).all(alone);
         let high = match per_thread(&slack) {
             false => slack,
             true => match (by_fact, rows) {
                 (Some(r), _) => r,
                 (None, true) => {
-                    let last = bound(a, true).ok_or(BEFORE)?;
-                    size.sub(&last).and_then(|s| s.sub(&Poly::int(bytes))).ok_or(BEFORE)?
+                    let last = bound(a, true).ok_or(FAR)?;
+                    size.sub(&last).and_then(|s| s.sub(&Poly::int(bytes))).ok_or(FAR)?
                 }
                 (None, false) => {
                     return Err("reaches an element at an index that no compare keeps below the memory's length");
                 }
             },
         };
-        match c.need(low, Why::Inside(pointer)) && c.need(high, Why::Inside(pointer)) {
+        match c.need(low, why) && c.need(high, why) {
             true => Ok(()),
             false => Err("reaches memory before it starts, or past where it ends, whatever the launch is"),
         }
@@ -365,4 +476,75 @@ impl Proof {
         };
         if inside { Ok(()) } else { Err(not) }
     }
+}
+
+/// Why an address is not followed.
+const FAR: &str = "reaches an address too far for kernite to follow";
+
+/// What multiplies the thread's index in `p`, and what does not: `None` where a term has the index twice.
+fn affine(p: &Poly<Atom>) -> Option<(Poly<Atom>, Poly<Atom>)> {
+    let (mut shift, mut step) = (Poly::default(), Poly::default());
+    for (k, c) in p.terms() {
+        let rest: Vec<Atom> = k.iter().copied().filter(|&a| a != Atom::Thread).collect();
+        let part = match k.len() - rest.len() {
+            0 => &mut shift,
+            1 => &mut step,
+            _ => return None,
+        };
+        *part = part.add(&Poly::term(rest, c))?;
+    }
+    Some((shift, step))
+}
+
+/// Whether two threads of a block, one running `a` and the other `b`, may reach one byte.
+fn meet(a: &Reach, b: &Reach) -> bool {
+    if a.array != b.array {
+        return false;
+    }
+    let (Some((s, v)), Some((t, w))) = (affine(&a.at), affine(&b.at)) else { return true };
+    let (Some(v), Some(w)) = (v.constant(), w.constant()) else { return true };
+    let by_distance = v == w && s.sub(&t).and_then(|d| d.constant()).is_some_and(|d| distance_apart(a, b, v, d));
+    !(by_distance || ranges_apart(a, &s, v, b, &t, w) || ranges_apart(b, &t, w, a, &s, v))
+}
+
+/// Whether `a` and `b`, whose addresses move by `step` for each thread, and of which `a`'s is `d` bytes past `b`'s for
+/// one thread, reach apart for each two threads of a block, `d + step * k` bytes apart where their indices are `k`
+/// apart.
+fn distance_apart(a: &Reach, b: &Reach, step: i128, d: i128) -> bool {
+    // The indices of the two threads apart: those the compares let each have.
+    let one = |r: &Reach| r.to == Some(r.from);
+    let overlaps = |apart: i128| -a.bytes < apart && apart < b.bytes;
+    if step == 0 {
+        return !overlaps(d) || one(a) && one(b) && a.from == b.from;
+    }
+    let (least, most) = (b.to.map(|to| a.from - to), a.to.map(|to| to - b.from));
+    // `step * k` is as `-step * -k`.
+    let (step, least, most) = match step > 0 {
+        true => (step, least, most),
+        false => (step.saturating_neg(), most.map(i128::saturating_neg), least.map(i128::saturating_neg)),
+    };
+    // The `k` with `-a.bytes < d + step * k < b.bytes`.
+    let (Some(low), Some(high)) = ((-a.bytes).checked_sub(d), b.bytes.checked_sub(d)) else { return false };
+    let first = low.div_euclid(step) + 1;
+    let last = (high - 1).div_euclid(step);
+    let first = least.map_or(first, |k| first.max(k));
+    let last = most.map_or(last, |k| last.min(k));
+    // Apart where no `k` but 0, the same thread, is there.
+    first > last || first == 0 && last == 0
+}
+
+/// Whether every byte `a` reaches, whose address is `s + v * tid.x`, is before every byte `b` does, whose is `t + w *
+/// tid.x`: for any launch, as each number of it is not less than 0.
+fn ranges_apart(a: &Reach, s: &Poly<Atom>, v: i128, b: &Reach, t: &Poly<Atom>, w: i128) -> bool {
+    let index = |to: Option<i128>| match to {
+        Some(to) => Some(Poly::int(to)),
+        None => launch(Quantity::Threads).sub(&Poly::int(1)),
+    };
+    let at = |shift: &Poly<Atom>, step: i128, k: &Poly<Atom>| shift.add(&k.scale(step)?);
+    let a_end = index(if v > 0 { a.to } else { Some(a.from) })
+        .and_then(|k| at(s, v, &k))
+        .and_then(|p| p.add(&Poly::int(a.bytes)));
+    let b_start = index(if w < 0 { b.to } else { Some(b.from) }).and_then(|k| at(t, w, &k));
+    let gap = a_end.zip(b_start).and_then(|(end, start)| start.sub(&end));
+    gap.is_some_and(|gap| gap.terms().all(|(_, c)| c >= 0))
 }

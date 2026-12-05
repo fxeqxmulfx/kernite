@@ -383,8 +383,8 @@ fn refused_raw(name: &str) -> Result<Vec<String>> {
     Ok(said)
 }
 
-/// What kernite says of a GPU kernel that is no `unsafe fn` and has a barrier, which it cannot prove safe.
-const BARRIER: &str = "`bar.sync` makes threads wait for each other, or orders what they write, and kernite cannot \
+/// What kernite says of a GPU kernel that is no `unsafe fn` and has `bar.arrive`, which it cannot prove safe.
+const BARRIER: &str = "`bar.arrive` makes threads wait for each other, or orders what they write, and kernite cannot \
                        prove that this is safe, so a kernel that does is an `unsafe fn`";
 
 /// What Rust says of `name`, a type that is not there, at `place` of `src/lib.rs`.
@@ -7540,6 +7540,20 @@ fn a_launcher_that_is_no_unsafe_fn_takes_a_buffer_that_grew() -> Result {
     assert!(
         printed.contains("test result: ok. 1 passed"),
         "fixtures/reserved.rs ran its test, and printed:\n{printed}"
+    );
+    Ok(())
+}
+
+/// GPU kernels that are no `unsafe fn` share their blocks' memory, declared and what the launch gives, and wait at
+/// `bar.sync(0)`: each leaves what a scalar reference says, bit for bit, and a launch whose shared memory has no float
+/// for each thread of a block is an error, with no kernel run. Rust builds the crate without a word, under
+/// `#![deny(warnings)]` and `#![forbid(unsafe_code)]`.
+#[test]
+fn a_gpu_kernel_that_is_no_unsafe_fn_shares_its_blocks_memory_and_waits_at_barriers() -> Result {
+    let printed = runs_quietly(&["test"], "safe_shared")?;
+    assert!(
+        printed.contains("test result: ok. 1 passed"),
+        "fixtures/safe_shared.rs ran its test, and printed:\n{printed}"
     );
     Ok(())
 }

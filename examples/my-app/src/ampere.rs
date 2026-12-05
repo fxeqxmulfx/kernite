@@ -10,8 +10,8 @@ mod ampere {
     /// fragments of them; and `mma` multiplies them, adding to the tile in `f32`. `n` must be
     /// a multiple of 8, and `k` a positive multiple of 16.
     ///
-    /// An `unsafe fn`: its tiles are in shared memory, its threads wait for each other at a barrier, and the threads
-    /// of a warp load and multiply together.
+    /// An `unsafe fn`: `cp.async` fills its tiles in shared memory, and the threads of a warp load and multiply
+    /// together, by `ldmatrix` and `mma`.
     pub unsafe extern "ptx-kernel" fn matmul(a: *const f16, bt: *const f16, c: *mut f32, n: u32, k: u32) {
         let a_tile: shared<[f16; 256], 16>;
         let b_tile: shared<[f16; 128], 16>;

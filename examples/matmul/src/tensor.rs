@@ -81,8 +81,8 @@ pub mod kernels {
     /// rows of `a` and the columns of `b`. For each piece outside, `cp.async` reads nothing and
     /// copies zeros, so that what is outside adds zero. Past the edges of `c` nothing is stored.
     ///
-    /// An `unsafe fn`: its tiles are in shared memory, its threads wait for each other at a
-    /// barrier, and the threads of a warp load and multiply together, which kernite cannot prove
+    /// An `unsafe fn`: `cp.async` fills its tiles in shared memory, and the threads of a warp
+    /// load and multiply together, by `ldmatrix` and `mma`, none of which kernite can prove
     /// safe.
     pub unsafe extern "ptx-kernel" fn hgemm(c: *mut f32, a: *const f16, b: *const f16, m: u32, n: u32, k: u32) {
         // `smem` starts at a multiple of 128 bytes, the width of the 32 banks, which the xors in

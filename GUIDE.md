@@ -2158,12 +2158,15 @@ the same memory twice; the kernel keeps what it is lent until it is done, so tha
 the memory wait for the kernel first. What is left is the kernel's own threads, and kernite proves, as each instruction
 comes, that they keep to what they are lent:
 
-- each load and store is of global memory, of whole elements, one for each of its scalars, at an address worked out from
+- each load and store of global memory is of whole elements, one for each of its scalars, at an address worked out from
   one of the kernel's pointers, at a multiple of the bytes it moves, and inside the memory the launcher lent for it;
   where it moves more than one of the numbers its pointer is to at once, `ld.global.v4.f32` through a `*const f32`, the
   launch keeps the memory at a multiple of the bytes it moves;
-- no two threads write one address, and none reads what another may write: each thread writes only its own part of the
-  memory, and reads of memory the kernel writes only that part.
+- no two threads write one address of global memory, and none reads what another may write: each thread writes only its
+  own part of the memory, and reads of memory the kernel writes only that part;
+- each load and store of a block's shared memory is inside it, no two threads of a block reach one byte of it between
+  the same two barriers, one writing, and every thread of the block reaches each barrier, as "A safe kernel's shared
+  memory", below, says.
 
 What keeps the threads apart is the thread's index among the grid's, `ctaid.x * ntid.x + tid.x`, which `global_index`
 works out in [`examples/my-app`](examples/my-app/src/gpu.rs), and what keeps it inside the memory is a compare: the
@@ -2219,17 +2222,86 @@ A kernel is an `unsafe fn` when it:
   `ld.global.u64` through a `*const u32`, as the host may store each element by its atomics while the kernel runs; or
   writes through a `*const` pointer, which is memory lent to be read;
 - loads or stores more than plainly, `st.volatile.global.f32`, or reaches memory by a generic address, `st.f32`, which
-  may be shared or local memory, or any memory but global;
-- names shared memory, the kernel's own or the launch's, local memory, or a static of the module's, which the threads of
-  a block, or every kernel and the host, reach;
-- makes threads wait for each other, or orders what they write, `bar`, `membar`, `fence`; or works on the registers of
-  the threads of a warp together, `shfl`, `vote`, `mma`;
+  may be shared or local memory, or any memory but global and shared;
+- reaches a byte of shared memory that another thread of its block may reach between the same two barriers, one writing,
+  or at an address kernite cannot follow to a variable, or one that is not a multiple of the bytes it moves;
+- names local memory, or a static of the module's, which every kernel and the host reach;
+- waits at another barrier than 0, or for a count of threads, `bar.sync(1)` or `bar.sync(0, n)`, or at a barrier under
+  an `if`, or after a thread of its block may have ended;
+- orders what threads write or waits for them in another way, `membar`, `fence`, `bar.arrive`, `bar.red`; or works on
+  the registers of the threads of a warp together, `shfl`, `vote`, `mma`;
 - reaches memory that other threads reach at once, as an atomic, `atom` and `red`, or `cp.async`, does;
 - reaches a texture or a surface, jumps, or calls a function, `call`, which kernite does not follow;
 - is `#[cooperative]`, whose blocks wait for each other, so that kernite cannot prove that they reach memory apart.
 
 A crate may `forbid(unsafe_code)` and have safe GPU kernels, and launch them: the Rust the macro writes for a launcher
 is no `unsafe` of the crate's.
+
+### A safe kernel's shared memory
+
+A safe kernel may use the shared memory of its blocks, the variables it declares there, `let tile: shared<[f32; 256],
+16>`, and what the launch gives, `shared<[f32]>`, by `ld.shared` and `st.shared`, plain or `.weak`, and may wait at
+`bar.sync(0)` and `barrier.sync(0)`, each with `.cta` or not, and the latter with `.aligned` or not. An address of
+shared memory is worked out from a variable, as `mov.u32(base, tile)` and `mad.lo.u32(at, t, 4, base)` do, or is written
+with its name, `[tile + 16]`. It is a multiple of the bytes the access moves from where the variable starts, and the
+variable is aligned to them. A number, and an address loaded from memory, are none that kernite follows.
+
+Each access is inside its variable. kernite proves so by a compare, or, where the index is the thread's or the block's
+alone, counted up or down, `tile[ntid.x - 1 - tid.x]`, by the least and the most it is over a block. What it cannot know
+is a condition on the launch: that the variable has an element for each thread of a block, `256 >= grid.threads[0]`, or
+that the launch gives the bytes for them, `grid.shared >= 4 * grid.threads[0]`. The launcher checks it as it checks a
+length, and an error says what does not hold: ``cuLaunchKernel: `reverse` is safe on this launch only if `256 >=
+grid.threads[0]`, so that each element it reaches of its shared memory is inside it, and that does not hold:
+`grid.threads[0]` is 512``.
+
+A barrier splits what a block's threads do into phases: what one of them did before it, the others see after it. In one
+phase, no two threads of a block may reach one byte of shared memory, one writing. So each thread may write its own
+float, `st.shared.f32([mine], v)`, wait at `bar.sync(0)`, and read the float of another, `ld.shared.f32(v, [mine + 4])`,
+but not without the barrier, and no two threads may write one float, as `st.shared.f32([tile], v)` by each of them
+would. kernite tells the threads apart by how their addresses move from one to the next, and by the compares that hold:
+the threads under `setp.lt.u32(low, t, half); if low` are those below `half`, so that each level of a tree that adds the
+upper half of a block to the lower is safe.
+
+Every thread of a block reaches each barrier. So a barrier is under no `if`, and no thread may have ended before it, by
+a `ret`, `exit` or `trap` under a guard that compares numbers that differ between the threads of a block, as `if past {
+ret(); }` for `past`, a thread's index not below `n`. A guard that compares the block's index or numbers of the launch's
+ends a block's threads together. A kernel that waits at a barrier guards its accesses with `if` instead of ending the
+threads past `n`. This one reverses each block's floats of `x` into `y`, as many as the launch gives threads, with no
+`unsafe`:
+
+```rust
+pub extern "ptx-kernel" fn reverse(x: *const f32, y: *mut f32, n: u32) {
+    let tile: shared<[f32; 256], 16>;
+    let (i, t, s, mine, j, base): (u32, u32, u32, u32, u32, u32);
+    global_index(i);
+    mov.u32(t, tid.x);
+    mov.u32(s, ntid.x);
+    let (at_x, at_y): (u64, u64);
+    mad.wide.u32(at_x, i, 4, x);
+    mad.wide.u32(at_y, i, 4, y);
+    let inside: pred;
+    setp.lt.u32(inside, i, n);
+    let v: f32;
+    mov.f32(v, 0.0);
+    if inside {
+        ld.global.f32(v, [at_x]);
+    }
+    mov.u32(base, tile);
+    mad.lo.u32(mine, t, 4, base);
+    st.shared.f32([mine], v);
+    bar.sync(0);
+    sub.u32(j, s, t);
+    sub.u32(j, j, 1);
+    mad.lo.u32(j, j, 4, base);
+    ld.shared.f32(v, [j]);
+    if inside {
+        st.global.f32([at_y], v);
+    }
+}
+```
+
+`tests/safe_gpu.rs` of `crates/kernite` holds each rule here, and `fixtures/safe_shared.rs` of `crates/macros` runs this
+kernel and its like through the launch's memory on the GPU.
 
 ## What a GPU kernel's memory moves
 

@@ -224,6 +224,9 @@ pub enum Quantity {
     Param(usize),
     /// How many elements the memory has that pointer parameter `i` is lent.
     Len(usize),
+    /// How many bytes of shared memory the launch gives each block, beside what the kernel declares: its grid's
+    /// `shared`.
+    Shared,
 }
 
 /// What a condition on a launch keeps true of the kernel.
@@ -238,6 +241,8 @@ pub enum Why {
     /// Each load and store of the memory of pointer parameter `i` is at a multiple of the bytes it moves, the most of
     /// which is `.1`: the memory is at a multiple of them.
     Aligned(usize, u64),
+    /// Each element the kernel reaches of its blocks' shared memory is inside it.
+    SharedInside,
 }
 
 /// A condition on a launch of a kernel that is no `unsafe fn`: the sum of its terms is not negative. A term is a factor
@@ -269,6 +274,7 @@ impl Launch<'_> {
             Quantity::Threads => self.grid.threads[0].into(),
             Quantity::Blocks => self.grid.blocks[0].into(),
             Quantity::Param(i) | Quantity::Len(i) => of(i),
+            Quantity::Shared => self.grid.shared.into(),
         }
     }
 
@@ -280,6 +286,7 @@ impl Launch<'_> {
             Quantity::Blocks => "grid.blocks[0]".into(),
             Quantity::Param(i) => param(i).into(),
             Quantity::Len(i) => format!("{}.len()", param(i)),
+            Quantity::Shared => "grid.shared".into(),
         }
     }
 
@@ -405,6 +412,7 @@ pub fn holds(
             Why::Aligned(i, _) => {
                 format!("each load and store of `{}` is at a multiple of the bytes it moves", param(i))
             }
+            Why::SharedInside => "each element it reaches of its shared memory is inside it".to_string(),
         };
         return Err(refused(format!(
             "`{kernel}` is safe on this launch only if {}, so that {so}, and that does not hold: {}",

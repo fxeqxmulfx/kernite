@@ -1,18 +1,21 @@
-//! What proves a kernel with no `unsafe` safe, as its instructions are written: each load and store reaches whole
-//! elements, one for each of its scalars, inside its memory at its alignment, no two threads write one address, and
-//! none reads what another writes.
+//! What proves a kernel with no `unsafe` safe, as its instructions are written: each load and store of global memory
+//! reaches whole elements, one for each of its scalars, inside its memory at its alignment, no two threads write one
+//! address, and none reads what another writes; each of the kernel's shared memory is inside its variable at its
+//! alignment, and no two threads of a block reach one byte between the same barriers, one writing; and every thread of
+//! a block reaches each `bar.sync(0)`.
 //!
 //! The proof reads what [`Numbers`] knows of the kernel's variables, the thread's and the launch's numbers and the
-//! addresses they make of a pointer parameter. What it cannot prove at once, because it is about a number the launch
-//! gives, it leaves as a condition on the launch, which the host checks before the kernel runs: that the memory has as
-//! many elements as the kernel reaches, and that no number wraps. What no launch can mend, or the kernel's instructions
-//! are none that it follows, is an error at the instruction.
+//! addresses they make of a pointer parameter or of a variable of shared memory. What it cannot prove at once,
+//! because it is about a number the launch gives, it leaves as a condition on the launch, which the host checks before
+//! the kernel runs: that the memory has as many elements as the kernel reaches, and that no number wraps. What no
+//! launch can mend, or the kernel's instructions are none that it follows, is an error at the instruction.
 
-use kernite_compile::Proof;
-use kernite_lang::{Fault, Operand as Given};
+use kernite_compile::{Atom, Proof, Quantity, launch};
+use kernite_lang::{Fault, Mem, Operand as Given};
 
 use crate::forms::Space;
-use crate::numbers::{Numbers, Pointer, Step};
+use crate::numbers::{Numbers, Pointer, Poly, Step, Val};
+use crate::statics::Memory;
 use crate::ty::Ty;
 use crate::var::Var;
 
@@ -84,10 +87,22 @@ pub(crate) fn memory(a: &Given<Var>) -> Option<usize> {
     }
 }
 
-/// Takes in the instruction `i`, before `n` follows it: an error if it is one the proof does not follow, or reaches
-/// what it cannot prove safe, and else the compares it ends threads by.
-pub(crate) fn inst(proof: &mut Proof, n: &mut Numbers, i: &Step) -> Result<(), Fault> {
+/// Whether the instruction `name` is a barrier of a block's threads: `bar.sync` or `barrier.sync`, each with `.cta` or
+/// not, and the latter with `.aligned` or not.
+fn waits(name: &str) -> bool {
+    let mut words = name.split('.');
+    matches!(words.next(), Some("bar" | "barrier"))
+        && name.split('.').any(|w| w == "sync")
+        && words.all(|w| matches!(w, "cta" | "sync" | "aligned"))
+}
+
+/// Takes in the instruction `i`, before `n` follows it, of a kernel that declares `memory`: an error if it is one the
+/// proof does not follow, or reaches what it cannot prove safe, and else the compares it ends threads by.
+pub(crate) fn inst(proof: &mut Proof, n: &mut Numbers, memory: &[Memory], i: &Step) -> Result<(), Fault> {
     let op = i.bound.form.op;
+    if waits(i.name) {
+        return barrier(proof, i);
+    }
     if why_not(op).is_some() {
         return Err(refused(i.name, op));
     }
@@ -95,26 +110,46 @@ pub(crate) fn inst(proof: &mut Proof, n: &mut Numbers, i: &Step) -> Result<(), F
     let own = i.guard.and_then(|(p, negated)| n.vals.get(&p.id)?.fact(!negated));
     let facts = proof.facts.len();
     proof.facts.extend(own);
-    let done = if matches!(op, "ld" | "st") { access(proof, n, i) } else { Ok(()) };
+    let done = if matches!(op, "ld" | "st") { access(proof, n, memory, i) } else { Ok(()) };
     proof.facts.truncate(facts);
     done?;
-    // The threads that go on past a guarded end did not meet its guard.
     if let Some((p, negated)) = i.guard
         && ENDS.contains(&op)
     {
-        proof.facts.extend(n.vals.get(&p.id).and_then(|v| v.fact(negated)));
+        // The threads of a block end together where the guard compares numbers that are the same for each of them.
+        let held = n.vals.get(&p.id);
+        proof.end(matches!(held, Some(Val::Cmp { left, right, .. }) if same(left) && same(right)));
+        // The threads that go on past a guarded end did not meet its guard.
+        proof.facts.extend(held.and_then(|v| v.fact(negated)));
     }
     Ok(())
 }
 
+/// Whether `p` is the same for each thread of a block.
+fn same(p: &Poly) -> bool {
+    p.terms().all(|(atoms, _)| !atoms.contains(&Atom::Thread))
+}
+
+/// A barrier: `bar.sync(0)`, which every thread of its block reaches.
+fn barrier(proof: &mut Proof, i: &Step) -> Result<(), Fault> {
+    let other =
+        |at| Fault { arg: Some(at), ..cannot(i.name, "waits at another barrier than 0, or for a count of threads") };
+    match i.args {
+        [Given::Int(0)] => proof.barrier(i.guard.is_some()).map_err(|why| cannot(i.name, why)),
+        [Given::Int(0), ..] => Err(other(1)),
+        _ => Err(other(0)),
+    }
+}
+
 /// A load or a store: each of its checks is an error at the instruction, or a condition on the launch.
-fn access(proof: &mut Proof, n: &mut Numbers, i: &Step) -> Result<(), Fault> {
+fn access(proof: &mut Proof, n: &mut Numbers, memory: &[Memory], i: &Step) -> Result<(), Fault> {
     let name = i.name;
     if let Some(w) = i.bound.words().find(|w| !plain(w)) {
         return Err(cannot(name, &format!("has `.{w}`, which a plain load or store has not")));
     }
     match i.bound.spaces().first().copied().unwrap_or(Space::Generic) {
         Space::Global => {}
+        Space::Shared => return shared(proof, n, memory, i),
         Space::Generic => {
             let any = "reaches memory by a generic address, which may be shared or local memory as well as global";
             return Err(cannot(name, any));
@@ -165,13 +200,50 @@ fn access(proof: &mut Proof, n: &mut Numbers, i: &Step) -> Result<(), Fault> {
     Ok(())
 }
 
+/// A load or a store of the kernel's shared memory: whole bytes inside a variable of it, at an address that is a
+/// multiple of them, which no other thread of the block writes, or reads where it writes, before the next barrier.
+fn shared(proof: &mut Proof, n: &mut Numbers, memory: &[Memory], i: &Step) -> Result<(), Fault> {
+    let name = i.name;
+    let Some((at, m)) = i.memory() else {
+        return Err(cannot(name, "reaches memory at no address"));
+    };
+    let here = |what: &str| Fault { arg: Some(at), ..cannot(name, what) };
+    let Some((j, a, array)) = variable(n, m).and_then(|(j, a)| Some((j, a, memory.get(j)?))) else {
+        return Err(here(
+            "reaches shared memory at an address that kernite cannot follow to a variable of the kernel's",
+        ));
+    };
+    let bytes = i128::from(i.reach);
+    if array.align < i.reach || a.terms().any(|(_, c)| c.checked_rem(bytes) != Some(0)) {
+        return Err(here(&format!("reaches shared memory at an address that may be no multiple of {bytes} bytes")));
+    }
+    let size = array.bytes.map_or_else(|| launch(Quantity::Shared), |bytes| Poly::int(bytes.into()));
+    let write = i.bound.form.op == "st";
+    proof.shared(&mut n.conditions, j, &size, &a, bytes, write).map_err(here)
+}
+
+/// The variable of the kernel's, by its place among its memory, that `m` is an address in, and the bytes from where it
+/// starts, if kernite follows it to one.
+fn variable(n: &Numbers, m: &Mem<Var>) -> Option<(usize, Poly)> {
+    let (j, offset) = match m.base.as_ref()? {
+        Var::Mem(j) => (*j, Poly::default()),
+        Var::Reg { reg, .. } => match n.vals.get(&reg.id)? {
+            Val::Declared { memory, offset } => (*memory, offset.clone()),
+            _ => return None,
+        },
+        Var::Part { .. } => return None,
+    };
+    Some((j, offset.add(&Poly::int(m.disp.into()))?))
+}
+
 /// Whether `word` of a load's or a store's name is one that leaves it a plain access: its state space, how many it
 /// loads, a type, or how the cache treats it.
 fn plain(word: &str) -> bool {
     Ty::parse(word).is_some()
         || word.starts_with("L1::")
         || word.starts_with("L2::")
-        || ["weak", "global", "v2", "v4", "ca", "cg", "cs", "lu", "cv", "wb", "wt"].contains(&word)
+        || ["weak", "global", "shared", "shared::cta", "v2", "v4", "ca", "cg", "cs", "lu", "cv", "wb", "wt"]
+            .contains(&word)
 }
 
 #[cfg(test)]
@@ -212,9 +284,15 @@ mod tests {
         for op in ["bar", "shfl", "atom", "red", "tex", "bra", "cvta", "call", "grid", "mma"] {
             assert!(why_not(op).is_some(), "{op}");
         }
-        let refused = refused("bar.sync", "bar").message;
+        let refused = refused("bar.arrive", "bar").message;
         let what = "makes threads wait for each other, or orders what they write";
         let end = "and kernite cannot prove that this is safe, so a kernel that does is an `unsafe fn`";
-        assert_eq!(refused, format!("`bar.sync` {what}, {end}"));
+        assert_eq!(refused, format!("`bar.arrive` {what}, {end}"));
+        for name in ["bar.sync", "bar.cta.sync", "barrier.sync", "barrier.cta.sync.aligned"] {
+            assert!(waits(name), "{name}");
+        }
+        for name in ["bar.arrive", "bar.red.popc.u32", "bar.warp.sync", "barrier.cluster.sync", "barrier.arrive"] {
+            assert!(!waits(name), "{name}");
+        }
     }
 }

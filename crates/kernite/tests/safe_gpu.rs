@@ -271,33 +271,29 @@ fn what_kernite_cannot_prove_safe_is_refused_unless_the_kernel_is_unsafe() -> Re
         // No compare keeps the index below the length, or the compare comes after the access.
         case("", "y: *mut f32", &store_own, "[at], one", cannot(&format!("`st.global.f32` {no_compare}"))),
         case("", "y: *mut f32, n: u32", &compare_after, "[at], one", cannot(&format!("`st.global.f32` {no_compare}"))),
-        // Shared memory, a barrier, an instruction of a warp's threads together, an atomic, a static and a call.
+        // A generic address of shared memory, an atomic of it, a barrier that does not wait, an instruction of a
+        // warp's threads together, a static and a call.
         case(
             "",
             "y: *mut f32",
-            &["let tile: shared<[f32; 32]>;", "let s: u32;", "mov.u32(s, tile);"],
-            "tile);",
-            "`tile` is shared memory, which the threads of a block reach together, so a kernel that names it is an \
-             `unsafe fn`"
-                .into(),
+            &["let tile: shared<[f32; 32]>;", "let g: u64;", "cvta.shared.u64(g, tile);"],
+            "u64(g",
+            cannot("`cvta.shared.u64` reaches memory in a way kernite does not follow"),
         ),
         case(
             "",
             "y: *mut f32",
-            &["bar.sync(0);"],
-            "sync(0)",
-            cannot("`bar.sync` makes threads wait for each other, or orders what they write"),
+            &["bar.arrive(1, 32);"],
+            "arrive",
+            cannot("`bar.arrive` makes threads wait for each other, or orders what they write"),
         ),
-        // Shared memory that the launch gives, local memory, and the rest of what makes threads wait or orders what
-        // they write.
+        // An atomic of shared memory, local memory, and the rest of what makes threads wait or orders what they write.
         case(
             "",
             "y: *mut f32",
-            &["let tile: shared<[f32]>;", "let s: u32;", "mov.u32(s, tile);"],
-            "tile);",
-            "`tile` is shared memory, which the threads of a block reach together, so a kernel that names it is an \
-             `unsafe fn`"
-                .into(),
+            &["let tile: shared<[u32]>;", "let v: u32;", "atom.shared.add.u32(v, [tile], 1);"],
+            "u32(v,",
+            cannot("`atom.shared.add.u32` reaches memory that other threads reach at once"),
         ),
         case(
             "",
@@ -884,5 +880,226 @@ fn four_doubles_at_once_are_refused_as_the_gpus_kernite_writes_for_move_128_bits
     );
     assert_eq!(requires(&src, "k").err().ok_or("requires gave Ok")?, want);
     assert_eq!(requires(&trusted(&src), "k").err().ok_or("requires gave Ok")?, want);
+    Ok(())
+}
+
+/// A kernel that reverses each block's floats of `x` into `y` through shared memory, with no `unsafe`: each thread
+/// whose index is below `n` loads its float of `x`, each writes its float, or 0, in `memory`, waits at the barrier,
+/// and reads the float of the thread opposite it, which those below `n` store. No thread ends before the barrier.
+fn reverse(memory: &str) -> String {
+    let declared = format!("let tile: {memory};");
+    let lines = [
+        &declared,
+        "let (t, s, i, j, base, mine): (u32, u32, u32, u32, u32, u32);",
+        "mov.u32(t, tid.x);",
+        "mov.u32(s, ntid.x);",
+        "global_index(i);",
+        "let (at_x, at_y): (u64, u64);",
+        "mad.wide.u32(at_x, i, 4, x);",
+        "mad.wide.u32(at_y, i, 4, y);",
+        "let inside: pred;",
+        "setp.lt.u32(inside, i, n);",
+        "let v: f32;",
+        "mov.f32(v, 0.0);",
+        "if inside {",
+        "    ld.global.f32(v, [at_x]);",
+        "}",
+        "mov.u32(base, tile);",
+        "mad.lo.u32(mine, t, 4, base);",
+        "st.shared.f32([mine], v);",
+        "bar.sync(0);",
+        "sub.u32(j, s, t);",
+        "sub.u32(j, j, 1);",
+        "mad.lo.u32(j, j, 4, base);",
+        "ld.shared.f32(v, [j]);",
+        "if inside {",
+        "    st.global.f32([at_y], v);",
+        "}",
+    ];
+    module("", &kernel("x: *const f32, y: *mut f32, n: u32", &lines))
+}
+
+/// Threads of a block that each write their own words of shared memory, wait at `bar.sync(0)`, and then read what the
+/// others wrote are safe, in memory the kernel declares and in what the launch gives: the launch holds that the shared
+/// memory has a float for each thread of a block, and the PTX is that of the kernel with `unsafe`.
+#[test]
+fn threads_that_write_their_own_shared_words_and_wait_before_they_read_are_safe() -> Result {
+    let global = ["-1*Param(2) + 1*Len(0) >= 0 (Inside(0))", "-1*Param(2) + 1*Len(1) >= 0 (Inside(1))"];
+    // The launch's memory has a float for each thread only if the launch says so, and `ntid.x - tid.x` fits 32 bits.
+    for (memory, shared) in [
+        ("shared<[f32; 256], 16>", &["-1*Threads + 256 >= 0 (SharedInside)"][..]),
+        ("shared<[f32]>", &["-4*Threads + 1*Shared >= 0 (SharedInside)", "-1*Threads + 4294967295 >= 0 (Fits)"]),
+    ] {
+        let src = reverse(memory);
+        assert_eq!(requires(&src, "k")?, [shared, &global].concat(), "{memory}");
+        assert_eq!(kernite::ptx_str(&src)?, kernite::ptx_str(&trusted(&src))?, "{memory}");
+    }
+    Ok(())
+}
+
+/// A safe kernel of shared memory is refused at the access or the barrier kernite cannot prove: two threads of a block
+/// that may reach one word between the same two barriers, one writing; a barrier that some thread may not reach, under
+/// a guard or after a guard that ends threads, or one of another id or of a count; and an index no compare keeps inside
+/// the memory.
+#[test]
+fn a_race_or_a_barrier_that_a_thread_may_not_reach_is_refused() -> Result {
+    let own = [
+        "let tile: shared<[f32; 256]>;",
+        "let (t, base, mine): (u32, u32, u32);",
+        "mov.u32(t, tid.x);",
+        "mov.u32(base, tile);",
+        "mad.lo.u32(mine, t, 4, base);",
+        "let v: f32;",
+        "mov.f32(v, 1.0);",
+    ];
+    let case = |lines: &[&str], needle: &'static str, what: &str| {
+        let lines: Vec<&str> = own.iter().chain(lines).copied().collect();
+        (module("", &kernel("n: u32", &lines)), needle, cannot(what))
+    };
+    let next = ["st.shared.f32([mine], v);", "ld.shared.f32(v, [mine + 4]);"];
+    let one = ["st.shared.f32([tile], v);"];
+    let apart = ["let p: pred;", "setp.lt.u32(p, t, 32);", "if p {", "    bar.sync(0);", "}"];
+    let after = ["let p: pred;", "setp.ge.u32(p, t, n);", "if p {", "    ret();", "}", "bar.sync(0);"];
+    let id = ["bar.sync(1);"];
+    let count = ["bar.sync(0, n);"];
+    let half = ["let h: u32;", "div.u32(h, t, 2);", "mad.lo.u32(mine, h, 4, base);", "st.shared.f32([mine], v);"];
+    let past = [
+        "let (b, s, i): (u32, u32, u32);",
+        "mov.u32(b, ctaid.x);",
+        "mov.u32(s, ntid.x);",
+        "mad.lo.u32(i, b, s, t);",
+        "mad.lo.u32(mine, i, 4, base);",
+        "st.shared.f32([mine], v);",
+    ];
+    let reads = "`ld.shared.f32` reads a word of shared memory that another thread of its block may write between the \
+                 same barriers";
+    let writes = "`st.shared.f32` writes a word of shared memory that another thread of its block may reach between \
+                  the same barriers";
+    let parted = "`bar.sync` comes after a guard that ends some threads of a block and not others, which would not \
+                  reach it";
+    let other = "`bar.sync` waits at another barrier than 0, or for a count of threads";
+    let lost = "`st.shared.f32` reaches shared memory at an address that kernite cannot follow to a variable of the \
+                kernel's";
+    let past_end = "`st.shared.f32` reaches an element at an index that no compare keeps below the memory's length";
+    let cases = [
+        case(&next, "[mine + 4]", reads),
+        case(&one, "[tile]", writes),
+        case(&apart, "sync(0)", "`bar.sync` runs under a guard, so that a thread of its block may not reach it"),
+        case(&after, "sync(0)", parted),
+        case(&id, "1);", other),
+        case(&count, "n);", other),
+        case(&half, "[mine]", lost),
+        case(&past, "[mine]", past_end),
+    ];
+    for (src, needle, error) in cases {
+        let want = format!("{}: {error}", place(&src, needle)?);
+        assert_eq!(requires(&src, "k").err().ok_or("requires gave Ok")?, want, "{src}");
+        assert_eq!(requires(&trusted(&src), "k")?, Vec::<String>::new(), "{src}");
+    }
+    Ok(())
+}
+
+/// What else a safe kernel may do with its blocks' shared memory, and what else it may not: the levels of a tree that
+/// adds the upper half of a block to the lower, each after a barrier; an address by name; each form of the barrier;
+/// a guard that ends whole blocks before a barrier; a load kept inside by a compare; and pairs at multiples of 8 bytes.
+/// An address of a number or a loaded one, one before the variable, one that is no multiple of what is moved or in a
+/// variable aligned to fewer bytes, and a barrier that counts are refused.
+#[test]
+fn each_rule_of_a_safe_kernels_shared_memory_holds() -> Result {
+    let own = [
+        "let tile: shared<[f32; 16], 8>;",
+        "let (t, base, mine): (u32, u32, u32);",
+        "mov.u32(t, tid.x);",
+        "mov.u32(base, tile);",
+        "mad.lo.u32(mine, t, 4, base);",
+        "let (v, w): (f32, f32);",
+        "mov.f32(v, 1.0);",
+    ];
+    let src = |lines: &[&str]| {
+        let lines: Vec<&str> = own.iter().chain(lines).copied().collect();
+        module("", &kernel("n: u32", &lines))
+    };
+    let tree = [
+        "st.shared.f32([mine], v);",
+        "let low: pred;",
+        "for half in [4, 2, 1] {",
+        "    bar.sync(0);",
+        "    setp.lt.u32(low, t, half);",
+        "    if low {",
+        "        ld.shared.f32(w, [mine + 4 * half]);",
+        "        add.rn.f32(v, v, w);",
+        "        st.shared.f32([mine], v);",
+        "    }",
+        "}",
+    ];
+    let named = ["st.weak.shared.f32([mine], v);", "barrier.sync(0);", "ld.weak.shared.f32(w, [tile + 4]);"];
+    let barriers = ["barrier.cta.sync.aligned(0);", "bar.cta.sync(0);", "barrier.sync.aligned(0);"];
+    let ended = [
+        "let b: u32;",
+        "mov.u32(b, ctaid.x);",
+        "let p: pred;",
+        "setp.ge.u32(p, b, n);",
+        "if p {",
+        "    ret();",
+        "}",
+        "bar.sync(0);",
+    ];
+    let compared = [
+        "st.shared.f32([mine], v);",
+        "bar.sync(0);",
+        "let p: pred;",
+        "setp.lt.u32(p, t, 8);",
+        "if p {",
+        "    ld.shared.f32(w, [mine + 32]);",
+        "}",
+    ];
+    let pairs = [
+        "let at: u32;",
+        "mad.lo.u32(at, t, 8, base);",
+        "st.shared.v2.f32([at], (v, v));",
+        "bar.sync(0);",
+        "ld.shared.v2.f32((v, w), [at]);",
+    ];
+    for (lines, holds) in [
+        (&tree[..], "-1*Threads + 16 >= 0 (SharedInside)"),
+        (&named[..], "-1*Threads + 16 >= 0 (SharedInside)"),
+        (&compared[..], "-1*Threads + 16 >= 0 (SharedInside)"),
+        (&pairs[..], "-1*Threads + 8 >= 0 (SharedInside)"),
+    ] {
+        let src = src(lines);
+        assert_eq!(requires(&src, "k")?, [holds], "{src}");
+        assert_eq!(kernite::ptx_str(&src)?, kernite::ptx_str(&trusted(&src))?, "{src}");
+    }
+    for lines in [&barriers[..], &ended[..]] {
+        assert_eq!(requires(&src(lines), "k")?, Vec::<String>::new());
+    }
+    let number = ["mov.u32(mine, 0);", "st.shared.f32([mine], v);"];
+    let before = ["st.shared.f32([mine - 4], v);"];
+    let skewed = ["st.shared.v2.f32([mine], (v, v));"];
+    let counts = ["let (c, p): (u32, pred);", "setp.eq.u32(p, t, 0);", "bar.red.popc.u32(c, 0, p);"];
+    let loaded = ["ld.shared.u32(mine, [tile]);", "st.shared.f32([mine], v);"];
+    let unaligned = [
+        "let four: shared<[f32; 32]>;",
+        "mov.u32(base, four);",
+        "mad.lo.u32(mine, t, 8, base);",
+        "st.shared.v2.f32([mine], (v, v));",
+    ];
+    let lost = "`st.shared.f32` reaches shared memory at an address that kernite cannot follow to a variable of the \
+                kernel's";
+    let outside = "`st.shared.f32` reaches memory before it starts, or past where it ends, whatever the launch is";
+    let multiple = "`st.shared.v2.f32` reaches shared memory at an address that may be no multiple of 8 bytes";
+    let red = "`bar.red.popc.u32` makes threads wait for each other, or orders what they write";
+    for (lines, needle, error) in [
+        (&number[..], "[mine]", lost),
+        (&before[..], "[mine - 4]", outside),
+        (&skewed[..], "[mine]", multiple),
+        (&counts[..], "u32(c", red),
+        (&loaded[..], "[mine]", lost),
+        (&unaligned[..], "[mine]", multiple),
+    ] {
+        let src = src(lines);
+        let want = format!("{}: {}", place(&src, needle)?, cannot(error));
+        assert_eq!(requires(&src, "k").err().ok_or("requires gave Ok")?, want, "{src}");
+    }
     Ok(())
 }

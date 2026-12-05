@@ -46,7 +46,7 @@ mod gpu {
     /// adding in a tree in the shared memory it declares, half as many threads each level.
     /// `N` is a power of two, compiled for 256 and for 1024, as many threads as a block has.
     ///
-    /// An `unsafe fn`: its tree is in shared memory, and its threads wait for each other at a barrier.
+    /// An `unsafe fn`: thread 0 of each block stores its sum, at an address under `if`, which kernite does not follow.
     #[instances(256, 1024)]
     pub unsafe extern "ptx-kernel" fn block_sums<const N: u32>(x: *const f32, sums: *mut f32) {
         let tile: shared<[f32; N], 16>;
@@ -83,7 +83,7 @@ mod gpu {
     /// Each block's run of floats of `x`, a thread each, reversed in place through the shared
     /// memory the launch gives: 4 bytes a thread.
     ///
-    /// An `unsafe fn`: shared memory is one its threads reach together, and they wait for each other at a barrier.
+    /// An `unsafe fn`: no compare keeps its index below the length of `x`.
     pub unsafe extern "ptx-kernel" fn reverse_runs(x: *mut f32) {
         let run: shared<[f32]>;
         let (t, n, i, j, base): (u32, u32, u32, u32, u32);

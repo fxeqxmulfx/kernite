@@ -441,20 +441,20 @@ impl Kernel {
     }
 
     /// What the proof of a kernel with no `unsafe`, if it is one, makes of the instruction `i`: an error where it
-    /// cannot prove it safe. A kernel that names memory it declares, or the module's, is not proved: it is an
-    /// `unsafe fn`.
+    /// cannot prove it safe. A kernel that names local memory it declares, or the module's memory, is not proved: it
+    /// is an `unsafe fn`.
     fn prove(&mut self, i: &Step) -> Result<(), Fault> {
         let Some(proof) = &mut self.proof else { return Ok(()) };
-        if let Some((at, m)) = i.args.iter().enumerate().find_map(|(at, a)| Some((at, safety::memory(a)?))) {
-            let v = self.declared.get(m).map_or("", |d| d.0.as_str());
+        for (at, m) in i.args.iter().enumerate().filter_map(|(at, a)| Some((at, safety::memory(a)?))) {
             let what = match self.memory.get(m).map(|m| m.space) {
-                Some(Space::Shared) => "shared memory, which the threads of a block reach together",
+                Some(Space::Shared) => continue,
                 Some(Space::Local) => "local memory, which kernite does not follow",
                 _ => "memory of the module's, which every kernel and the host reach",
             };
+            let v = self.declared.get(m).map_or("", |d| d.0.as_str());
             return Err(Fault::at(at, format!("`{v}` is {what}, so a kernel that names it is an `unsafe fn`")));
         }
-        safety::inst(proof, &mut self.numbers, i)
+        safety::inst(proof, &mut self.numbers, &self.memory, i)
     }
 
     /// Adds the instruction, under the predicate `guard` if there is one, held or not; keeping
