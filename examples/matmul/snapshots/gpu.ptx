@@ -5,7 +5,83 @@
 .address_size 64
 .file 1 "examples/matmul/src/gpu.rs"
 
-// kernite does not follow a kernel that jumps yet: what its memory moves is not counted
+// A warp of 32 threads moves, in sectors of 32 bytes:
+//   a: @%part_a0 ld.global.v4.f32 {%va0, %va1, %va2, %va3}, [%pa]: not counted, as its address comes from what `shr.u32` works out, which kernite does not follow
+//   b: @%part_b0 ld.global.v4.f32 {%vb0, %vb1, %vb2, %vb3}, [%pb]: not counted, as its address comes from what `shr.u32` works out, which kernite does not follow
+//   a: @%ok_a0 ld.global.v4.f32 {%va0, %va1, %va2, %va3}, [%pa]: not counted, as its address comes from a number that depends on the way a thread came
+//   b: @%ok_b0 ld.global.v4.f32 {%vb0, %vb1, %vb2, %vb3}, [%pb]: not counted, as its address comes from a number that depends on the way a thread came
+//   a: @%ok_a0 ld.global.v4.f32 {%va0, %va1, %va2, %va3}, [%pa]: not counted, as its address comes from an instruction under a guard
+//   b: @%ok_b0 ld.global.v4.f32 {%vb0, %vb1, %vb2, %vb3}, [%pb]: not counted, as its address comes from an instruction under a guard
+//   c: @%ok st.global.v4.f32 [%pc], {%acc0, %acc1, %acc2, %acc3}: not counted, as its address comes from what `shr.u32` works out, which kernite does not follow
+//   c: @%ok_1 st.global.v4.f32 [%pc_1], {%acc4, %acc5, %acc6, %acc7}: not counted, as its address comes from what `shr.u32` works out, which kernite does not follow
+//   c: @%ok_2 st.global.v4.f32 [%pc_2], {%acc8, %acc9, %acc10, %acc11}: not counted, as its address comes from what `shr.u32` works out, which kernite does not follow
+//   c: @%ok_3 st.global.v4.f32 [%pc_3], {%acc12, %acc13, %acc14, %acc15}: not counted, as its address comes from what `shr.u32` works out, which kernite does not follow
+//   c: @%ok_4 st.global.v4.f32 [%pc_4], {%acc16, %acc17, %acc18, %acc19}: not counted, as its address comes from what `shr.u32` works out, which kernite does not follow
+//   c: @%ok_5 st.global.v4.f32 [%pc_5], {%acc20, %acc21, %acc22, %acc23}: not counted, as its address comes from what `shr.u32` works out, which kernite does not follow
+//   c: @%ok_6 st.global.v4.f32 [%pc_6], {%acc24, %acc25, %acc26, %acc27}: not counted, as its address comes from what `shr.u32` works out, which kernite does not follow
+//   c: @%ok_7 st.global.v4.f32 [%pc_7], {%acc28, %acc29, %acc30, %acc31}: not counted, as its address comes from what `shr.u32` works out, which kernite does not follow
+//   c: @%ok_8 st.global.v4.f32 [%pc_8], {%acc32, %acc33, %acc34, %acc35}: not counted, as its address comes from what `shr.u32` works out, which kernite does not follow
+//   c: @%ok_9 st.global.v4.f32 [%pc_9], {%acc36, %acc37, %acc38, %acc39}: not counted, as its address comes from what `shr.u32` works out, which kernite does not follow
+//   c: @%ok_10 st.global.v4.f32 [%pc_10], {%acc40, %acc41, %acc42, %acc43}: not counted, as its address comes from what `shr.u32` works out, which kernite does not follow
+//   c: @%ok_11 st.global.v4.f32 [%pc_11], {%acc44, %acc45, %acc46, %acc47}: not counted, as its address comes from what `shr.u32` works out, which kernite does not follow
+//   c: @%ok_12 st.global.v4.f32 [%pc_12], {%acc48, %acc49, %acc50, %acc51}: not counted, as its address comes from what `shr.u32` works out, which kernite does not follow
+//   c: @%ok_13 st.global.v4.f32 [%pc_13], {%acc52, %acc53, %acc54, %acc55}: not counted, as its address comes from what `shr.u32` works out, which kernite does not follow
+//   c: @%ok_14 st.global.v4.f32 [%pc_14], {%acc56, %acc57, %acc58, %acc59}: not counted, as its address comes from what `shr.u32` works out, which kernite does not follow
+//   c: @%ok_15 st.global.v4.f32 [%pc_15], {%acc60, %acc61, %acc62, %acc63}: not counted, as its address comes from what `shr.u32` works out, which kernite does not follow
+//   a: not told how many times a byte is read, as a load of it is not counted
+//   b: not told how many times a byte is read, as a load of it is not counted
+// A warp of 32 threads reaches shared memory, in 32 banks of 4 bytes:
+//   st.shared.f32 [%a_wr], %va0: not counted, as its address comes from what `and.b32` works out, which kernite does not follow
+//   st.shared.f32 [%a_wr+528], %va1: not counted, as its address comes from what `and.b32` works out, which kernite does not follow
+//   st.shared.f32 [%a_wr+1056], %va2: not counted, as its address comes from what `and.b32` works out, which kernite does not follow
+//   st.shared.f32 [%a_wr+1584], %va3: not counted, as its address comes from what `and.b32` works out, which kernite does not follow
+//   st.shared.v4.f32 [%b_wr], {%vb0, %vb1, %vb2, %vb3}: not counted, as its address comes from what `shr.u32` works out, which kernite does not follow
+//   ld.shared.v4.f32 {%fa00, %fa01, %fa02, %fa03}, [%x]: not counted, as its address comes from what `shr.u32` works out, which kernite does not follow
+//   ld.shared.v4.f32 {%fa04, %fa05, %fa06, %fa07}, [%x+256]: not counted, as its address comes from what `shr.u32` works out, which kernite does not follow
+//   ld.shared.v4.f32 {%fb00, %fb01, %fb02, %fb03}, [%y]: not counted, as its address comes from what `and.b32` works out, which kernite does not follow
+//   ld.shared.v4.f32 {%fb04, %fb05, %fb06, %fb07}, [%y+256]: not counted, as its address comes from what `and.b32` works out, which kernite does not follow
+//   st.shared.f32 [%a_wr], %va0: not counted, as its address comes from what `and.b32` works out, which kernite does not follow
+//   st.shared.f32 [%a_wr+528], %va1: not counted, as its address comes from what `and.b32` works out, which kernite does not follow
+//   st.shared.f32 [%a_wr+1056], %va2: not counted, as its address comes from what `and.b32` works out, which kernite does not follow
+//   st.shared.f32 [%a_wr+1584], %va3: not counted, as its address comes from what `and.b32` works out, which kernite does not follow
+//   st.shared.v4.f32 [%b_wr], {%vb0, %vb1, %vb2, %vb3}: not counted, as its address comes from what `shr.u32` works out, which kernite does not follow
+//   ld.shared.v4.f32 {%fa00, %fa01, %fa02, %fa03}, [%a_rd]: not counted, as its address comes from what `shr.u32` works out, which kernite does not follow
+//   ld.shared.v4.f32 {%fa04, %fa05, %fa06, %fa07}, [%a_rd+256]: not counted, as its address comes from what `shr.u32` works out, which kernite does not follow
+//   ld.shared.v4.f32 {%fb00, %fb01, %fb02, %fb03}, [%b_rd]: not counted, as its address comes from what `and.b32` works out, which kernite does not follow
+//   ld.shared.v4.f32 {%fb04, %fb05, %fb06, %fb07}, [%b_rd+256]: not counted, as its address comes from what `and.b32` works out, which kernite does not follow
+//   ld.shared.v4.f32 {%fa10, %fa11, %fa12, %fa13}, [%a_rd+528]: not counted, as its address comes from what `shr.u32` works out, which kernite does not follow
+//   ld.shared.v4.f32 {%fa14, %fa15, %fa16, %fa17}, [%a_rd+784]: not counted, as its address comes from what `shr.u32` works out, which kernite does not follow
+//   ld.shared.v4.f32 {%fb10, %fb11, %fb12, %fb13}, [%b_rd+528]: not counted, as its address comes from what `and.b32` works out, which kernite does not follow
+//   ld.shared.v4.f32 {%fb14, %fb15, %fb16, %fb17}, [%b_rd+784]: not counted, as its address comes from what `and.b32` works out, which kernite does not follow
+//   ld.shared.v4.f32 {%fa00, %fa01, %fa02, %fa03}, [%a_rd+1056]: not counted, as its address comes from what `shr.u32` works out, which kernite does not follow
+//   ld.shared.v4.f32 {%fa04, %fa05, %fa06, %fa07}, [%a_rd+1312]: not counted, as its address comes from what `shr.u32` works out, which kernite does not follow
+//   ld.shared.v4.f32 {%fb00, %fb01, %fb02, %fb03}, [%b_rd+1056]: not counted, as its address comes from what `and.b32` works out, which kernite does not follow
+//   ld.shared.v4.f32 {%fb04, %fb05, %fb06, %fb07}, [%b_rd+1312]: not counted, as its address comes from what `and.b32` works out, which kernite does not follow
+//   ld.shared.v4.f32 {%fa10, %fa11, %fa12, %fa13}, [%a_rd+1584]: not counted, as its address comes from what `shr.u32` works out, which kernite does not follow
+//   ld.shared.v4.f32 {%fa14, %fa15, %fa16, %fa17}, [%a_rd+1840]: not counted, as its address comes from what `shr.u32` works out, which kernite does not follow
+//   ld.shared.v4.f32 {%fb10, %fb11, %fb12, %fb13}, [%b_rd+1584]: not counted, as its address comes from what `and.b32` works out, which kernite does not follow
+//   ld.shared.v4.f32 {%fb14, %fb15, %fb16, %fb17}, [%b_rd+1840]: not counted, as its address comes from what `and.b32` works out, which kernite does not follow
+//   ld.shared.v4.f32 {%fa00, %fa01, %fa02, %fa03}, [%a_rd+2112]: not counted, as its address comes from what `shr.u32` works out, which kernite does not follow
+//   ld.shared.v4.f32 {%fa04, %fa05, %fa06, %fa07}, [%a_rd+2368]: not counted, as its address comes from what `shr.u32` works out, which kernite does not follow
+//   ld.shared.v4.f32 {%fb00, %fb01, %fb02, %fb03}, [%b_rd+2112]: not counted, as its address comes from what `and.b32` works out, which kernite does not follow
+//   ld.shared.v4.f32 {%fb04, %fb05, %fb06, %fb07}, [%b_rd+2368]: not counted, as its address comes from what `and.b32` works out, which kernite does not follow
+//   ld.shared.v4.f32 {%fa10, %fa11, %fa12, %fa13}, [%a_rd+2640]: not counted, as its address comes from what `shr.u32` works out, which kernite does not follow
+//   ld.shared.v4.f32 {%fa14, %fa15, %fa16, %fa17}, [%a_rd+2896]: not counted, as its address comes from what `shr.u32` works out, which kernite does not follow
+//   ld.shared.v4.f32 {%fb10, %fb11, %fb12, %fb13}, [%b_rd+2640]: not counted, as its address comes from what `and.b32` works out, which kernite does not follow
+//   ld.shared.v4.f32 {%fb14, %fb15, %fb16, %fb17}, [%b_rd+2896]: not counted, as its address comes from what `and.b32` works out, which kernite does not follow
+//   ld.shared.v4.f32 {%fa00, %fa01, %fa02, %fa03}, [%a_rd+3168]: not counted, as its address comes from what `shr.u32` works out, which kernite does not follow
+//   ld.shared.v4.f32 {%fa04, %fa05, %fa06, %fa07}, [%a_rd+3424]: not counted, as its address comes from what `shr.u32` works out, which kernite does not follow
+//   ld.shared.v4.f32 {%fb00, %fb01, %fb02, %fb03}, [%b_rd+3168]: not counted, as its address comes from what `and.b32` works out, which kernite does not follow
+//   ld.shared.v4.f32 {%fb04, %fb05, %fb06, %fb07}, [%b_rd+3424]: not counted, as its address comes from what `and.b32` works out, which kernite does not follow
+//   ld.shared.v4.f32 {%fa10, %fa11, %fa12, %fa13}, [%a_rd+3696]: not counted, as its address comes from what `shr.u32` works out, which kernite does not follow
+//   ld.shared.v4.f32 {%fa14, %fa15, %fa16, %fa17}, [%a_rd+3952]: not counted, as its address comes from what `shr.u32` works out, which kernite does not follow
+//   ld.shared.v4.f32 {%fb10, %fb11, %fb12, %fb13}, [%b_rd+3696]: not counted, as its address comes from what `and.b32` works out, which kernite does not follow
+//   ld.shared.v4.f32 {%fb14, %fb15, %fb16, %fb17}, [%b_rd+3952]: not counted, as its address comes from what `and.b32` works out, which kernite does not follow
+//   st.shared.f32 [%a_wr], %va0: not counted, as its address comes from what `and.b32` works out, which kernite does not follow
+//   st.shared.f32 [%a_wr+528], %va1: not counted, as its address comes from what `and.b32` works out, which kernite does not follow
+//   st.shared.f32 [%a_wr+1056], %va2: not counted, as its address comes from what `and.b32` works out, which kernite does not follow
+//   st.shared.f32 [%a_wr+1584], %va3: not counted, as its address comes from what `and.b32` works out, which kernite does not follow
+//   st.shared.v4.f32 [%b_wr], {%vb0, %vb1, %vb2, %vb3}: not counted, as its address comes from what `shr.u32` works out, which kernite does not follow
 .visible .entry _ZN7kernite6matmul3gpu7kernels5sgemmILb1EEE(
 	.param .u64 _ZN7kernite6matmul3gpu7kernels5sgemmILb1EEE_param_0,
 	.param .u64 _ZN7kernite6matmul3gpu7kernels5sgemmILb1EEE_param_1,
@@ -1354,7 +1430,149 @@ $L3:
 	ret;
 }
 
-// kernite does not follow a kernel that jumps yet: what its memory moves is not counted
+// A warp of 32 threads moves, in sectors of 32 bytes:
+//   a: @%part_a0 ld.global.f32 %va0, [%pa]: not counted, as its address comes from what `shr.u32` works out, which kernite does not follow
+//   b: @%part_b0 ld.global.f32 %vb0, [%pb]: not counted, as its address comes from what `shr.u32` works out, which kernite does not follow
+//   a: @%part_a1 ld.global.f32 %va1, [%pa+4]: not counted, as its address comes from what `shr.u32` works out, which kernite does not follow
+//   b: @%part_b1 ld.global.f32 %vb1, [%pb+4]: not counted, as its address comes from what `shr.u32` works out, which kernite does not follow
+//   a: @%part_a2 ld.global.f32 %va2, [%pa+8]: not counted, as its address comes from what `shr.u32` works out, which kernite does not follow
+//   b: @%part_b2 ld.global.f32 %vb2, [%pb+8]: not counted, as its address comes from what `shr.u32` works out, which kernite does not follow
+//   a: @%part_a3 ld.global.f32 %va3, [%pa+12]: not counted, as its address comes from what `shr.u32` works out, which kernite does not follow
+//   b: @%part_b3 ld.global.f32 %vb3, [%pb+12]: not counted, as its address comes from what `shr.u32` works out, which kernite does not follow
+//   a: @%ok_a0 ld.global.f32 %va0, [%pa]: not counted, as its address comes from a number that depends on the way a thread came
+//   b: @%ok_b0 ld.global.f32 %vb0, [%pb]: not counted, as its address comes from a number that depends on the way a thread came
+//   a: @%ok_a1 ld.global.f32 %va1, [%pa+4]: not counted, as its address comes from a number that depends on the way a thread came
+//   b: @%ok_b1 ld.global.f32 %vb1, [%pb+4]: not counted, as its address comes from a number that depends on the way a thread came
+//   a: @%ok_a2 ld.global.f32 %va2, [%pa+8]: not counted, as its address comes from a number that depends on the way a thread came
+//   b: @%ok_b2 ld.global.f32 %vb2, [%pb+8]: not counted, as its address comes from a number that depends on the way a thread came
+//   a: @%ok_a3 ld.global.f32 %va3, [%pa+12]: not counted, as its address comes from a number that depends on the way a thread came
+//   b: @%ok_b3 ld.global.f32 %vb3, [%pb+12]: not counted, as its address comes from a number that depends on the way a thread came
+//   a: @%ok_a0 ld.global.f32 %va0, [%pa]: not counted, as its address comes from an instruction under a guard
+//   b: @%ok_b0 ld.global.f32 %vb0, [%pb]: not counted, as its address comes from an instruction under a guard
+//   a: @%ok_a1 ld.global.f32 %va1, [%pa+4]: not counted, as its address comes from an instruction under a guard
+//   b: @%ok_b1 ld.global.f32 %vb1, [%pb+4]: not counted, as its address comes from an instruction under a guard
+//   a: @%ok_a2 ld.global.f32 %va2, [%pa+8]: not counted, as its address comes from an instruction under a guard
+//   b: @%ok_b2 ld.global.f32 %vb2, [%pb+8]: not counted, as its address comes from an instruction under a guard
+//   a: @%ok_a3 ld.global.f32 %va3, [%pa+12]: not counted, as its address comes from an instruction under a guard
+//   b: @%ok_b3 ld.global.f32 %vb3, [%pb+12]: not counted, as its address comes from an instruction under a guard
+//   c: @%ok st.global.f32 [%pc], %acc0: not counted, as its address comes from what `shr.u32` works out, which kernite does not follow
+//   c: @%ok st.global.f32 [%pc+4], %acc1: not counted, as its address comes from what `shr.u32` works out, which kernite does not follow
+//   c: @%ok st.global.f32 [%pc+8], %acc2: not counted, as its address comes from what `shr.u32` works out, which kernite does not follow
+//   c: @%ok st.global.f32 [%pc+12], %acc3: not counted, as its address comes from what `shr.u32` works out, which kernite does not follow
+//   c: @%ok_1 st.global.f32 [%pc_1], %acc4: not counted, as its address comes from what `shr.u32` works out, which kernite does not follow
+//   c: @%ok_1 st.global.f32 [%pc_1+4], %acc5: not counted, as its address comes from what `shr.u32` works out, which kernite does not follow
+//   c: @%ok_1 st.global.f32 [%pc_1+8], %acc6: not counted, as its address comes from what `shr.u32` works out, which kernite does not follow
+//   c: @%ok_1 st.global.f32 [%pc_1+12], %acc7: not counted, as its address comes from what `shr.u32` works out, which kernite does not follow
+//   c: @%ok_2 st.global.f32 [%pc_2], %acc8: not counted, as its address comes from what `shr.u32` works out, which kernite does not follow
+//   c: @%ok_2 st.global.f32 [%pc_2+4], %acc9: not counted, as its address comes from what `shr.u32` works out, which kernite does not follow
+//   c: @%ok_2 st.global.f32 [%pc_2+8], %acc10: not counted, as its address comes from what `shr.u32` works out, which kernite does not follow
+//   c: @%ok_2 st.global.f32 [%pc_2+12], %acc11: not counted, as its address comes from what `shr.u32` works out, which kernite does not follow
+//   c: @%ok_3 st.global.f32 [%pc_3], %acc12: not counted, as its address comes from what `shr.u32` works out, which kernite does not follow
+//   c: @%ok_3 st.global.f32 [%pc_3+4], %acc13: not counted, as its address comes from what `shr.u32` works out, which kernite does not follow
+//   c: @%ok_3 st.global.f32 [%pc_3+8], %acc14: not counted, as its address comes from what `shr.u32` works out, which kernite does not follow
+//   c: @%ok_3 st.global.f32 [%pc_3+12], %acc15: not counted, as its address comes from what `shr.u32` works out, which kernite does not follow
+//   c: @%ok_4 st.global.f32 [%pc_4], %acc16: not counted, as its address comes from what `shr.u32` works out, which kernite does not follow
+//   c: @%ok_4 st.global.f32 [%pc_4+4], %acc17: not counted, as its address comes from what `shr.u32` works out, which kernite does not follow
+//   c: @%ok_4 st.global.f32 [%pc_4+8], %acc18: not counted, as its address comes from what `shr.u32` works out, which kernite does not follow
+//   c: @%ok_4 st.global.f32 [%pc_4+12], %acc19: not counted, as its address comes from what `shr.u32` works out, which kernite does not follow
+//   c: @%ok_5 st.global.f32 [%pc_5], %acc20: not counted, as its address comes from what `shr.u32` works out, which kernite does not follow
+//   c: @%ok_5 st.global.f32 [%pc_5+4], %acc21: not counted, as its address comes from what `shr.u32` works out, which kernite does not follow
+//   c: @%ok_5 st.global.f32 [%pc_5+8], %acc22: not counted, as its address comes from what `shr.u32` works out, which kernite does not follow
+//   c: @%ok_5 st.global.f32 [%pc_5+12], %acc23: not counted, as its address comes from what `shr.u32` works out, which kernite does not follow
+//   c: @%ok_6 st.global.f32 [%pc_6], %acc24: not counted, as its address comes from what `shr.u32` works out, which kernite does not follow
+//   c: @%ok_6 st.global.f32 [%pc_6+4], %acc25: not counted, as its address comes from what `shr.u32` works out, which kernite does not follow
+//   c: @%ok_6 st.global.f32 [%pc_6+8], %acc26: not counted, as its address comes from what `shr.u32` works out, which kernite does not follow
+//   c: @%ok_6 st.global.f32 [%pc_6+12], %acc27: not counted, as its address comes from what `shr.u32` works out, which kernite does not follow
+//   c: @%ok_7 st.global.f32 [%pc_7], %acc28: not counted, as its address comes from what `shr.u32` works out, which kernite does not follow
+//   c: @%ok_7 st.global.f32 [%pc_7+4], %acc29: not counted, as its address comes from what `shr.u32` works out, which kernite does not follow
+//   c: @%ok_7 st.global.f32 [%pc_7+8], %acc30: not counted, as its address comes from what `shr.u32` works out, which kernite does not follow
+//   c: @%ok_7 st.global.f32 [%pc_7+12], %acc31: not counted, as its address comes from what `shr.u32` works out, which kernite does not follow
+//   c: @%ok_8 st.global.f32 [%pc_8], %acc32: not counted, as its address comes from what `shr.u32` works out, which kernite does not follow
+//   c: @%ok_8 st.global.f32 [%pc_8+4], %acc33: not counted, as its address comes from what `shr.u32` works out, which kernite does not follow
+//   c: @%ok_8 st.global.f32 [%pc_8+8], %acc34: not counted, as its address comes from what `shr.u32` works out, which kernite does not follow
+//   c: @%ok_8 st.global.f32 [%pc_8+12], %acc35: not counted, as its address comes from what `shr.u32` works out, which kernite does not follow
+//   c: @%ok_9 st.global.f32 [%pc_9], %acc36: not counted, as its address comes from what `shr.u32` works out, which kernite does not follow
+//   c: @%ok_9 st.global.f32 [%pc_9+4], %acc37: not counted, as its address comes from what `shr.u32` works out, which kernite does not follow
+//   c: @%ok_9 st.global.f32 [%pc_9+8], %acc38: not counted, as its address comes from what `shr.u32` works out, which kernite does not follow
+//   c: @%ok_9 st.global.f32 [%pc_9+12], %acc39: not counted, as its address comes from what `shr.u32` works out, which kernite does not follow
+//   c: @%ok_10 st.global.f32 [%pc_10], %acc40: not counted, as its address comes from what `shr.u32` works out, which kernite does not follow
+//   c: @%ok_10 st.global.f32 [%pc_10+4], %acc41: not counted, as its address comes from what `shr.u32` works out, which kernite does not follow
+//   c: @%ok_10 st.global.f32 [%pc_10+8], %acc42: not counted, as its address comes from what `shr.u32` works out, which kernite does not follow
+//   c: @%ok_10 st.global.f32 [%pc_10+12], %acc43: not counted, as its address comes from what `shr.u32` works out, which kernite does not follow
+//   c: @%ok_11 st.global.f32 [%pc_11], %acc44: not counted, as its address comes from what `shr.u32` works out, which kernite does not follow
+//   c: @%ok_11 st.global.f32 [%pc_11+4], %acc45: not counted, as its address comes from what `shr.u32` works out, which kernite does not follow
+//   c: @%ok_11 st.global.f32 [%pc_11+8], %acc46: not counted, as its address comes from what `shr.u32` works out, which kernite does not follow
+//   c: @%ok_11 st.global.f32 [%pc_11+12], %acc47: not counted, as its address comes from what `shr.u32` works out, which kernite does not follow
+//   c: @%ok_12 st.global.f32 [%pc_12], %acc48: not counted, as its address comes from what `shr.u32` works out, which kernite does not follow
+//   c: @%ok_12 st.global.f32 [%pc_12+4], %acc49: not counted, as its address comes from what `shr.u32` works out, which kernite does not follow
+//   c: @%ok_12 st.global.f32 [%pc_12+8], %acc50: not counted, as its address comes from what `shr.u32` works out, which kernite does not follow
+//   c: @%ok_12 st.global.f32 [%pc_12+12], %acc51: not counted, as its address comes from what `shr.u32` works out, which kernite does not follow
+//   c: @%ok_13 st.global.f32 [%pc_13], %acc52: not counted, as its address comes from what `shr.u32` works out, which kernite does not follow
+//   c: @%ok_13 st.global.f32 [%pc_13+4], %acc53: not counted, as its address comes from what `shr.u32` works out, which kernite does not follow
+//   c: @%ok_13 st.global.f32 [%pc_13+8], %acc54: not counted, as its address comes from what `shr.u32` works out, which kernite does not follow
+//   c: @%ok_13 st.global.f32 [%pc_13+12], %acc55: not counted, as its address comes from what `shr.u32` works out, which kernite does not follow
+//   c: @%ok_14 st.global.f32 [%pc_14], %acc56: not counted, as its address comes from what `shr.u32` works out, which kernite does not follow
+//   c: @%ok_14 st.global.f32 [%pc_14+4], %acc57: not counted, as its address comes from what `shr.u32` works out, which kernite does not follow
+//   c: @%ok_14 st.global.f32 [%pc_14+8], %acc58: not counted, as its address comes from what `shr.u32` works out, which kernite does not follow
+//   c: @%ok_14 st.global.f32 [%pc_14+12], %acc59: not counted, as its address comes from what `shr.u32` works out, which kernite does not follow
+//   c: @%ok_15 st.global.f32 [%pc_15], %acc60: not counted, as its address comes from what `shr.u32` works out, which kernite does not follow
+//   c: @%ok_15 st.global.f32 [%pc_15+4], %acc61: not counted, as its address comes from what `shr.u32` works out, which kernite does not follow
+//   c: @%ok_15 st.global.f32 [%pc_15+8], %acc62: not counted, as its address comes from what `shr.u32` works out, which kernite does not follow
+//   c: @%ok_15 st.global.f32 [%pc_15+12], %acc63: not counted, as its address comes from what `shr.u32` works out, which kernite does not follow
+//   a: not told how many times a byte is read, as a load of it is not counted
+//   b: not told how many times a byte is read, as a load of it is not counted
+// A warp of 32 threads reaches shared memory, in 32 banks of 4 bytes:
+//   st.shared.f32 [%a_wr], %va0: not counted, as its address comes from what `and.b32` works out, which kernite does not follow
+//   st.shared.f32 [%a_wr+528], %va1: not counted, as its address comes from what `and.b32` works out, which kernite does not follow
+//   st.shared.f32 [%a_wr+1056], %va2: not counted, as its address comes from what `and.b32` works out, which kernite does not follow
+//   st.shared.f32 [%a_wr+1584], %va3: not counted, as its address comes from what `and.b32` works out, which kernite does not follow
+//   st.shared.v4.f32 [%b_wr], {%vb0, %vb1, %vb2, %vb3}: not counted, as its address comes from what `shr.u32` works out, which kernite does not follow
+//   ld.shared.v4.f32 {%fa00, %fa01, %fa02, %fa03}, [%x]: not counted, as its address comes from what `shr.u32` works out, which kernite does not follow
+//   ld.shared.v4.f32 {%fa04, %fa05, %fa06, %fa07}, [%x+256]: not counted, as its address comes from what `shr.u32` works out, which kernite does not follow
+//   ld.shared.v4.f32 {%fb00, %fb01, %fb02, %fb03}, [%y]: not counted, as its address comes from what `and.b32` works out, which kernite does not follow
+//   ld.shared.v4.f32 {%fb04, %fb05, %fb06, %fb07}, [%y+256]: not counted, as its address comes from what `and.b32` works out, which kernite does not follow
+//   st.shared.f32 [%a_wr], %va0: not counted, as its address comes from what `and.b32` works out, which kernite does not follow
+//   st.shared.f32 [%a_wr+528], %va1: not counted, as its address comes from what `and.b32` works out, which kernite does not follow
+//   st.shared.f32 [%a_wr+1056], %va2: not counted, as its address comes from what `and.b32` works out, which kernite does not follow
+//   st.shared.f32 [%a_wr+1584], %va3: not counted, as its address comes from what `and.b32` works out, which kernite does not follow
+//   st.shared.v4.f32 [%b_wr], {%vb0, %vb1, %vb2, %vb3}: not counted, as its address comes from what `shr.u32` works out, which kernite does not follow
+//   ld.shared.v4.f32 {%fa00, %fa01, %fa02, %fa03}, [%a_rd]: not counted, as its address comes from what `shr.u32` works out, which kernite does not follow
+//   ld.shared.v4.f32 {%fa04, %fa05, %fa06, %fa07}, [%a_rd+256]: not counted, as its address comes from what `shr.u32` works out, which kernite does not follow
+//   ld.shared.v4.f32 {%fb00, %fb01, %fb02, %fb03}, [%b_rd]: not counted, as its address comes from what `and.b32` works out, which kernite does not follow
+//   ld.shared.v4.f32 {%fb04, %fb05, %fb06, %fb07}, [%b_rd+256]: not counted, as its address comes from what `and.b32` works out, which kernite does not follow
+//   ld.shared.v4.f32 {%fa10, %fa11, %fa12, %fa13}, [%a_rd+528]: not counted, as its address comes from what `shr.u32` works out, which kernite does not follow
+//   ld.shared.v4.f32 {%fa14, %fa15, %fa16, %fa17}, [%a_rd+784]: not counted, as its address comes from what `shr.u32` works out, which kernite does not follow
+//   ld.shared.v4.f32 {%fb10, %fb11, %fb12, %fb13}, [%b_rd+528]: not counted, as its address comes from what `and.b32` works out, which kernite does not follow
+//   ld.shared.v4.f32 {%fb14, %fb15, %fb16, %fb17}, [%b_rd+784]: not counted, as its address comes from what `and.b32` works out, which kernite does not follow
+//   ld.shared.v4.f32 {%fa00, %fa01, %fa02, %fa03}, [%a_rd+1056]: not counted, as its address comes from what `shr.u32` works out, which kernite does not follow
+//   ld.shared.v4.f32 {%fa04, %fa05, %fa06, %fa07}, [%a_rd+1312]: not counted, as its address comes from what `shr.u32` works out, which kernite does not follow
+//   ld.shared.v4.f32 {%fb00, %fb01, %fb02, %fb03}, [%b_rd+1056]: not counted, as its address comes from what `and.b32` works out, which kernite does not follow
+//   ld.shared.v4.f32 {%fb04, %fb05, %fb06, %fb07}, [%b_rd+1312]: not counted, as its address comes from what `and.b32` works out, which kernite does not follow
+//   ld.shared.v4.f32 {%fa10, %fa11, %fa12, %fa13}, [%a_rd+1584]: not counted, as its address comes from what `shr.u32` works out, which kernite does not follow
+//   ld.shared.v4.f32 {%fa14, %fa15, %fa16, %fa17}, [%a_rd+1840]: not counted, as its address comes from what `shr.u32` works out, which kernite does not follow
+//   ld.shared.v4.f32 {%fb10, %fb11, %fb12, %fb13}, [%b_rd+1584]: not counted, as its address comes from what `and.b32` works out, which kernite does not follow
+//   ld.shared.v4.f32 {%fb14, %fb15, %fb16, %fb17}, [%b_rd+1840]: not counted, as its address comes from what `and.b32` works out, which kernite does not follow
+//   ld.shared.v4.f32 {%fa00, %fa01, %fa02, %fa03}, [%a_rd+2112]: not counted, as its address comes from what `shr.u32` works out, which kernite does not follow
+//   ld.shared.v4.f32 {%fa04, %fa05, %fa06, %fa07}, [%a_rd+2368]: not counted, as its address comes from what `shr.u32` works out, which kernite does not follow
+//   ld.shared.v4.f32 {%fb00, %fb01, %fb02, %fb03}, [%b_rd+2112]: not counted, as its address comes from what `and.b32` works out, which kernite does not follow
+//   ld.shared.v4.f32 {%fb04, %fb05, %fb06, %fb07}, [%b_rd+2368]: not counted, as its address comes from what `and.b32` works out, which kernite does not follow
+//   ld.shared.v4.f32 {%fa10, %fa11, %fa12, %fa13}, [%a_rd+2640]: not counted, as its address comes from what `shr.u32` works out, which kernite does not follow
+//   ld.shared.v4.f32 {%fa14, %fa15, %fa16, %fa17}, [%a_rd+2896]: not counted, as its address comes from what `shr.u32` works out, which kernite does not follow
+//   ld.shared.v4.f32 {%fb10, %fb11, %fb12, %fb13}, [%b_rd+2640]: not counted, as its address comes from what `and.b32` works out, which kernite does not follow
+//   ld.shared.v4.f32 {%fb14, %fb15, %fb16, %fb17}, [%b_rd+2896]: not counted, as its address comes from what `and.b32` works out, which kernite does not follow
+//   ld.shared.v4.f32 {%fa00, %fa01, %fa02, %fa03}, [%a_rd+3168]: not counted, as its address comes from what `shr.u32` works out, which kernite does not follow
+//   ld.shared.v4.f32 {%fa04, %fa05, %fa06, %fa07}, [%a_rd+3424]: not counted, as its address comes from what `shr.u32` works out, which kernite does not follow
+//   ld.shared.v4.f32 {%fb00, %fb01, %fb02, %fb03}, [%b_rd+3168]: not counted, as its address comes from what `and.b32` works out, which kernite does not follow
+//   ld.shared.v4.f32 {%fb04, %fb05, %fb06, %fb07}, [%b_rd+3424]: not counted, as its address comes from what `and.b32` works out, which kernite does not follow
+//   ld.shared.v4.f32 {%fa10, %fa11, %fa12, %fa13}, [%a_rd+3696]: not counted, as its address comes from what `shr.u32` works out, which kernite does not follow
+//   ld.shared.v4.f32 {%fa14, %fa15, %fa16, %fa17}, [%a_rd+3952]: not counted, as its address comes from what `shr.u32` works out, which kernite does not follow
+//   ld.shared.v4.f32 {%fb10, %fb11, %fb12, %fb13}, [%b_rd+3696]: not counted, as its address comes from what `and.b32` works out, which kernite does not follow
+//   ld.shared.v4.f32 {%fb14, %fb15, %fb16, %fb17}, [%b_rd+3952]: not counted, as its address comes from what `and.b32` works out, which kernite does not follow
+//   st.shared.f32 [%a_wr], %va0: not counted, as its address comes from what `and.b32` works out, which kernite does not follow
+//   st.shared.f32 [%a_wr+528], %va1: not counted, as its address comes from what `and.b32` works out, which kernite does not follow
+//   st.shared.f32 [%a_wr+1056], %va2: not counted, as its address comes from what `and.b32` works out, which kernite does not follow
+//   st.shared.f32 [%a_wr+1584], %va3: not counted, as its address comes from what `and.b32` works out, which kernite does not follow
+//   st.shared.v4.f32 [%b_wr], {%vb0, %vb1, %vb2, %vb3}: not counted, as its address comes from what `shr.u32` works out, which kernite does not follow
 .visible .entry _ZN7kernite6matmul3gpu7kernels5sgemmILb0EEE(
 	.param .u64 _ZN7kernite6matmul3gpu7kernels5sgemmILb0EEE_param_0,
 	.param .u64 _ZN7kernite6matmul3gpu7kernels5sgemmILb0EEE_param_1,

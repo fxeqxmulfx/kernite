@@ -7,6 +7,8 @@ release gives it its version.
 
 ## Unreleased
 
+- A GPU kernel's listing says what each warp's access moves in a kernel that jumps too: in a loop, each time round, and
+  how far it moves then, as an x86 kernel's says.
 - A safe x86 kernel of many gprs that hold one number, 1024 copies of a length say, compiles within a second
   in a debug build, where proving its addresses took minutes: the proof keeps one bound for the gprs that differ by
   numbers known now.

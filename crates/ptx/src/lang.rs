@@ -342,8 +342,8 @@ impl Kernel {
         })
     }
 
-    /// Follows the kernel's numbers, along its jumps if it is to be proved safe, and proves it if it is: what the
-    /// listing says its memory moves, and what each launch of it must hold.
+    /// Follows the kernel's numbers, and proves it if it is to be proved safe: what the listing says its memory moves,
+    /// and what each launch of it must hold.
     fn followed(&mut self) -> Result<(Vec<String>, Vec<Requirement>), Unfinished> {
         let unfinished = |records: &BTreeMap<usize, Record>, item: Option<usize>, fault: Fault| {
             let at = item.and_then(|item| records.get(&item)).and_then(|record| match record {
@@ -355,20 +355,21 @@ impl Kernel {
             });
             Unfinished { at, message: fault.message }
         };
-        let jumps = self
-            .p
-            .body
-            .iter()
-            .any(|item| matches!(item, Item::Inst(inst) if matches!(inst.flow, Flow::Jump(_) | Flow::Branch(_))));
-        let flat = !(self.safe && jumps);
-        let traced = numbers::trace(&self.p, &self.numbers, &self.records, self.safe, flat)
-            .map_err(|e| unfinished(&self.records, None, Fault::new(e.to_string())))?
-            .map_err(|jump| unfinished(&self.records, Some(jump), safety::cannot("bra", ENTERS_MIDDLE)))?;
-        if self.safe {
-            safety::prove(&self.records, &traced, &mut self.numbers, &self.memory)
-                .map_err(|(item, fault)| unfinished(&self.records, item, fault))?;
-        }
-        let report = traffic::report(&self.numbers, &self.records, &traced);
+        let traced = numbers::trace(&self.p, &self.numbers, &self.records, self.safe)
+            .map_err(|e| unfinished(&self.records, None, Fault::new(e.to_string())))?;
+        let report = match traced {
+            Ok(traced) => {
+                if self.safe {
+                    safety::prove(&self.records, &traced, &mut self.numbers, &self.memory)
+                        .map_err(|(item, fault)| unfinished(&self.records, item, fault))?;
+                }
+                traffic::report(&self.numbers, &self.records, &traced)
+            }
+            Err(jump) if self.safe => {
+                return Err(unfinished(&self.records, Some(jump), safety::cannot("bra", ENTERS_MIDDLE)));
+            }
+            Err(_) => traffic::entered(&self.records),
+        };
         let numbers = std::mem::replace(&mut self.numbers, Numbers::new());
         let requires = if self.safe { numbers.conditions.requires() } else { vec![] };
         Ok((report, requires))

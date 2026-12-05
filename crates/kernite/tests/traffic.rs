@@ -124,6 +124,31 @@ extern "ptx-func" fn one(a: u64) {}
             untold("out"),
         ]
     );
+    // A write that a guard may leave undone leaves the address of `q`: it is neither pointer's, and neither is told.
+    let body = [
+        "let i: u32;",
+        "global_index(i);",
+        "let at: u64;",
+        "let v: f32;",
+        "let p: pred;",
+        "mad.wide.u32(at, i, 4, q);",
+        "ld.global.f32(v, [at]);",
+        "setp.eq.u32(p, i, 0);",
+        "if p {",
+        "mad.wide.u32(at, i, 4, s);",
+        "}",
+        "ld.global.f32(v, [at]);",
+    ];
+    let guarded = "its address comes from an instruction under a guard";
+    assert_eq!(
+        lines(&whole("q: *const f32, s: *const f32", &body)?),
+        [
+            counted("q: ld.global.f32 %v, [%at]", "4 sectors for 128 bytes"),
+            missed("ld.global.f32 %v, [%at]", guarded),
+            untold("q"),
+            untold("s"),
+        ]
+    );
     Ok(())
 }
 
@@ -886,26 +911,238 @@ fn a_pointer_is_taken_to_be_to_memory_of_its_own() -> Result {
     Ok(())
 }
 
-/// A kernel that jumps is not followed yet, and says so, whatever it loads.
+/// The lines of the report of a kernel of `params` that runs `before` and then `body` round a loop, `j` from 0 to 7:
+/// `t` is `tid.x` and `b` is `ctaid.x`.
+fn round_a_loop(params: &str, before: &[&str], body: &[&str]) -> Result<Vec<String>> {
+    let mut all = vec![
+        "let (t, b, j, i): (u32, u32, u32, u32);",
+        "let (at, step): (u64, u64);",
+        "let v: f32;",
+        "let (more, q): (pred, pred);",
+        "mov.u32(t, tid.x);",
+        "mov.u32(b, ctaid.x);",
+    ];
+    all.extend(before);
+    all.extend(["mov.u32(j, 0);", "label(top);"]);
+    all.extend(body);
+    all.extend(["add.u32(j, j, 1);", "setp.lt.u32(more, j, 8);", "if more {", "bra(top);", "}"]);
+    whole(params, &all)
+}
+
+/// The lines of the accesses of `round_a_loop`, but for those of the pointers.
+fn in_a_loop(params: &str, before: &[&str], body: &[&str]) -> Result<Vec<String>> {
+    let got = round_a_loop(params, before, body)?;
+    let accesses = lines(&got).into_iter().filter(|l| !l.contains(": not told how many times"));
+    Ok(accesses.map(str::to_string).collect())
+}
+
+/// In a loop, a line says what a warp moves each time round, and how far the address moves then, in the launch's terms
+/// where a register holds a step that is the same each time round, and how much of the sectors it uses; where the
+/// start of a warp in a sector changes round the loop, the fewest and the most sectors. Round a loop around the loop
+/// too, how far it moves.
 #[test]
-fn a_kernel_that_jumps_says_kernite_does_not_follow_one_yet() -> Result {
-    let got = whole(
-        "x: *const f32, n: u32",
-        &[
-            "let (i, p): (u32, pred);",
-            "mov.u32(i, 0);",
-            "label(top);",
-            "let (at, v): (u64, f32);",
-            "mad.wide.u32(at, i, 4, x);",
-            "ld.global.f32(v, [at]);",
-            "add.u32(i, i, 1);",
-            "setp.lt.u32(p, i, n);",
-            "if p {",
-            "    bra(top);",
-            "}",
-        ],
-    )?;
-    assert_eq!(got, ["kernite does not follow a kernel that jumps yet: what its memory moves is not counted"]);
+fn a_loop_says_what_a_warp_moves_each_time_round_and_how_far_it_moves() -> Result {
+    let load = |index: &'static str| {
+        move |before: &[&str]| -> Result<Vec<String>> {
+            let body = [index, "mad.wide.u32(at, i, 4, x);", "ld.global.f32(v, [at]);"];
+            in_a_loop("x: *const f32, n: u32, k: u32", before, &body)
+        }
+    };
+    let line = |says: &str| vec![format!("x: ld.global.f32 %v, [%at]: {says}")];
+    // Each thread along its row of 8 floats, and down its column of rows of `n`.
+    let row = "mad.lo.u32(i, t, 8, j);";
+    assert_eq!(load(row)(&[])?, line("32 sectors for 128 bytes each time round, 4 on, an eighth used"));
+    let column = "mad.lo.u32(i, j, n, t);";
+    assert_eq!(load(column)(&[])?, line("4 sectors for 128 bytes each time round, `4 * n` bytes on, all used"));
+    let launched = "mad.lo.u32(i, t, k, j);";
+    let not = "not counted, as its step from one thread to the next is a number the launch gives";
+    assert_eq!(load(launched)(&[])?, line(not));
+    // The first round wraps as a number outside a loop does, `t - 1` for thread 0, and the rounds after are taken not
+    // to: `i` from `t + 8` down by 1 a round is followed, and from `t` is not.
+    let down = |from: &str| load("sub.u32(i, i, 1);")(&["mov.u32(i, t);", from]);
+    assert_eq!(down("add.u32(i, i, 8);")?, line("4 to 5 sectors for 128 bytes each time round, 4 back"));
+    let wraps = "not counted, as its address comes from what `sub.u32` works out, which kernite does not follow";
+    assert_eq!(down("add.u32(i, i, 0);")?, line(wraps));
+    // Moving 4 bytes on each time round, a warp is in 4 sectors, or 5 where it starts past a sector's start.
+    assert_eq!(load("add.u32(i, j, t);")(&[])?, line("4 to 5 sectors for 128 bytes each time round, 4 on"));
+    // A pointer that steps on by a number, back by one, or not at all.
+    let start = ["mad.wide.u32(at, t, 4, x);", "mul.wide.u32(step, n, 4);", "add.u64(at, at, 4096);"];
+    let stepped = |step: &str| in_a_loop("x: *const f32, n: u32", &start, &["ld.global.f32(v, [at]);", step]);
+    let on = "4 sectors for 128 bytes each time round, `4 * n` bytes on, all used";
+    assert_eq!(stepped("add.u64(at, at, step);")?, line(on));
+    assert_eq!(stepped("sub.u64(at, at, 32);")?, line("4 sectors for 128 bytes each time round, 32 back, all used"));
+    assert_eq!(stepped("mov.u32(i, 0);")?, line("4 sectors for 128 bytes, the same each time round, all used"));
+    // A step with the block's index starts a warp anywhere its floats may be.
+    let by_block = ["mul.wide.u32(step, b, 4);", "mad.wide.u32(at, t, 4, x);"];
+    let moved = in_a_loop("x: *const f32", &by_block, &["ld.global.f32(v, [at]);", "add.u64(at, at, step);"])?;
+    assert_eq!(moved, line("4 to 5 sectors for 128 bytes each time round, `4 * ctaid.x` bytes on"));
+    // A load that a jump may skip is run some times round.
+    let skip = ["setp.lt.u32(q, j, 3);", "if q {", "bra(skip);", "}", "ld.global.f32(v, [at]);", "label(skip);"];
+    let skipped = in_a_loop("x: *const f32", &["mad.wide.u32(at, t, 4, x);"], &skip)?;
+    assert_eq!(skipped, line("4 sectors for 128 bytes some times round, the same each time, all used"));
+    // A thread that has left a loop its warp goes round is counted as if it ran the access: thread 0 goes round once.
+    let uneven = [
+        "let (t, j): (u32, u32);",
+        "let at: u64;",
+        "let v: f32;",
+        "let more: pred;",
+        "mov.u32(t, tid.x);",
+        "mad.wide.u32(at, t, 4, x);",
+        "mov.u32(j, 0);",
+        "label(top);",
+        "ld.global.f32(v, [at]);",
+        "add.u32(j, j, 1);",
+        "setp.lt.u32(more, j, t);",
+        "if more {",
+        "bra(top);",
+        "}",
+    ];
+    let each = "x: ld.global.f32 %v, [%at]: 4 sectors for 128 bytes, the same each time round, all used";
+    assert_eq!(lines(&whole("x: *const f32", &uneven)?).first(), Some(&each));
+    // A loop in a loop: how far it moves round the one it is in, and then round the one around it.
+    let nested = [
+        "mov.u32(i, 0);",
+        "label(inner);",
+        "mad.lo.u32(step32, j, 32, i);",
+        "mad.lo.u32(step32, t, 256, step32);",
+        "mad.wide.u32(at, step32, 4, x);",
+        "ld.global.f32(v, [at]);",
+        "add.u32(i, i, 1);",
+        "setp.lt.u32(q, i, 32);",
+        "if q {",
+        "bra(inner);",
+        "}",
+    ];
+    let said = in_a_loop("x: *const f32", &["let step32: u32;"], &nested)?;
+    let line_ = "32 sectors for 128 bytes each time round, 4 on, 128 on round the loop around it, an eighth used";
+    assert_eq!(said, line(line_));
+    Ok(())
+}
+
+/// What kernite does not follow round a loop, it says, in the access's line, and why: a number that does not grow by
+/// one step each time round, one that depends on the way a thread came or that a loop left, one loaded in the loop, and
+/// a step from one thread to the next that changes each time round. A kernel with a loop that a jump enters in its
+/// middle says that alone.
+#[test]
+fn a_loop_says_why_kernite_does_not_count_an_access() -> Result {
+    let params = "x: *const f32, s: *const u32";
+    let load = ["mad.wide.u32(at, i, 4, x);", "ld.global.f32(v, [at]);"];
+    let said = |before: &[&str], body: &[&str]| -> Result<Vec<String>> {
+        let body: Vec<&str> = body.iter().chain(&load).copied().collect();
+        in_a_loop(params, before, &body)
+    };
+    let not = |why: &str| vec![format!("x: ld.global.f32 %v, [%at]: not counted, as {why}")];
+    let came = |why: &str| not(&format!("its address comes from {why}"));
+    let changes = "a number that does not change by one step each time round a loop";
+    assert_eq!(said(&["mov.u32(i, t);"], &["add.u32(i, i, i);"])?, came(changes));
+    assert_eq!(said(&["mov.u32(i, t);"], &["shl.b32(i, i, 1);"])?, came(changes));
+    // A number loaded in the loop at one address, which each time round may load anew, and one each thread loads.
+    let loaded = |at: &str| said(&["let g: u64;", at], &["ld.global.u32(i, [g]);", "add.u32(i, i, t);"]);
+    assert_eq!(loaded("mov.u64(g, s);")?.last(), came("a value loaded from memory").first());
+    let each = "its address comes from what each thread loads from memory";
+    assert_eq!(loaded("mad.wide.u32(g, t, 4, s);")?.last(), not(each).first());
+    // The way a thread came.
+    let ways = [
+        "setp.lt.u32(q, t, 16);",
+        "if q {",
+        "bra(other);",
+        "}",
+        "mov.u32(i, t);",
+        "bra.uni(join);",
+        "label(other);",
+        "mov.u32(i, j);",
+        "label(join);",
+    ];
+    assert_eq!(said(&[], &ways)?, came("a number that depends on the way a thread came"));
+    let guarded = ["setp.lt.u32(q, t, 16);", "if q {", "mov.u32(i, t);", "}"];
+    assert_eq!(said(&["mov.u32(i, 0);"], &guarded)?, came("an instruction under a guard"));
+    // One that wraps whatever the launch is, as in a kernel that does not jump.
+    let wraps = came("what `sub.u32` works out, which kernite does not follow");
+    assert_eq!(said(&[], &["sub.u32(i, t, 1);"])?, wraps);
+    // A number not followed as it comes into the loop, which the loop only adds to, says why it was not.
+    let halved = came("what `shr.u32` works out, which kernite does not follow");
+    assert_eq!(said(&["shr.u32(i, t, 1);"], &["add.u32(i, i, 4);"])?, halved);
+    let growing = "its step from one thread to the next changes each time round";
+    assert_eq!(said(&[], &["mul.lo.u32(i, j, t);"])?, not(growing));
+    // After a loop, a number it counted.
+    let after = [
+        "let (t, j): (u32, u32);",
+        "let at: u64;",
+        "let v: f32;",
+        "let more: pred;",
+        "mov.u32(t, tid.x);",
+        "mov.u32(j, 0);",
+        "label(top);",
+        "add.u32(j, j, 4);",
+        "setp.lt.u32(more, j, 64);",
+        "if more {",
+        "bra(top);",
+        "}",
+        "add.u32(j, j, t);",
+        "mad.wide.u32(at, j, 4, x);",
+        "ld.global.f32(v, [at]);",
+    ];
+    let left = "x: ld.global.f32 %v, [%at]: not counted, as it goes on from where a loop left off";
+    assert_eq!(lines(&whole("x: *const f32", &after)?).first(), Some(&left));
+    // A loop that a jump enters in its middle.
+    let entered = ["setp.eq.u32(q, t, 0);", "if q {", "bra(middle);", "}", "label(top);", "label(middle);"];
+    let body = [&entered[..], &["ld.global.f32(v, [x]);", "setp.eq.u32(q, t, 1);", "if q {", "bra(top);", "}"]];
+    let kernel = ["let t: u32;", "let v: f32;", "let q: pred;", "mov.u32(t, tid.x);"];
+    let kernel: Vec<&str> = kernel.iter().chain(body.iter().flat_map(|part| part.iter())).copied().collect();
+    let only = "kernite does not follow a loop that a jump enters in its middle: what its memory moves is not counted";
+    assert_eq!(whole("x: *const f32", &kernel)?, [only]);
+    Ok(())
+}
+
+/// A pointer with a load in a loop is not told how many times a byte of it is read, as its threads, at different
+/// rounds, may read one byte; one whose loads a jump may skip, but in no loop, is told as if each ran. A load that no
+/// way comes to has no line. Shared memory is counted round a loop too.
+#[test]
+fn a_pointer_a_loop_reads_is_not_told_and_shared_memory_is_counted_round_a_loop() -> Result {
+    let looped = round_a_loop("x: *const f32", &["mad.wide.u32(at, t, 4, x);"], &["ld.global.f32(v, [at]);"])?;
+    let in_loop = "x: not told how many times a byte is read, as a load of it is in a loop, and kernite does not \
+                   know how many times a thread goes round it";
+    assert_eq!(lines(&looped).last(), Some(&in_loop));
+    let skipped = [
+        "let t: u32;",
+        "let at: u64;",
+        "let v: f32;",
+        "let q: pred;",
+        "mov.u32(t, tid.x);",
+        "mad.wide.u32(at, t, 4, x);",
+        "setp.lt.u32(q, t, 4);",
+        "if q {",
+        "bra(end);",
+        "}",
+        "ld.global.f32(v, [at]);",
+        "label(end);",
+        "bra.uni(out);",
+        "ld.global.f32(v, [at]);",
+        "label(out);",
+    ];
+    let got = whole("x: *const f32", &skipped)?;
+    let load = "x: ld.global.f32 %v, [%at]: 4 sectors for 128 bytes, all used";
+    assert_eq!(lines(&got), [load, "x: each byte is read at most once by every block"]);
+    // An address that the loop loses is still its pointer's, which is not told, and one worked out from two pointers is
+    // neither's, and neither is told.
+    let untold = |q: &str| format!("{q}: not told how many times a byte is read, as a load of it is not counted");
+    let doubled = ["ld.global.f32(v, [at]);", "add.u64(at, at, at);"];
+    let walked = round_a_loop("x: *const f32", &["mov.u64(at, x);"], &doubled)?;
+    let lost = "x: ld.global.f32 %v, [%at]: not counted, as its address comes from what `add.u64` works out, which \
+                kernite does not follow";
+    assert_eq!(lines(&walked), [lost.to_string(), untold("x")]);
+    let both = round_a_loop("x: *const f32, y: *const f32", &["add.u64(at, x, y);"], &["ld.global.f32(v, [at]);"])?;
+    let lost = "ld.global.f32 %v, [%at]: not counted, as its address comes from what `add.u64` works out, which \
+                kernite does not follow";
+    assert_eq!(lines(&both), [lost.to_string(), untold("x"), untold("y")]);
+    // A tile read down a column, each time round 4 bytes on, and one whose step from thread to thread grows.
+    let tile = ["let tile: shared<[f32; 4096], 16>;", "mov.u32(i, tile);", "mad.lo.u32(i, t, 128, i);"];
+    let banked = round_a_loop("n: u32", &tile, &["ld.shared.f32(v, [i]);", "add.u32(i, i, 4);"])?;
+    let line = "ld.shared.f32 %v, [%i]: 32 times through the banks each time round, 4 on, 31 bank conflicts";
+    assert_eq!(lines(&banked), [line]);
+    let grown = round_a_loop("n: u32", &tile, &["mul.lo.u32(i, j, t);", "ld.shared.f32(v, [i]);"])?;
+    let not = "ld.shared.f32 %v, [%i]: not counted, as its step from one thread to the next changes each time round";
+    assert_eq!(lines(&grown), [not]);
     Ok(())
 }
 
@@ -1272,7 +1509,7 @@ fn what_of_shared_memory_is_counted_as_if_run_or_not_counted_says_so() -> Result
     // A kernel that jumps, of shared memory alone.
     assert_eq!(
         report_with(&["label(top);", "ld.shared.f32(v, [a]);", "bra.uni(top);"])?,
-        ["kernite does not follow a kernel that jumps yet: what its memory moves is not counted"]
+        [BANKED, "  ld.shared.f32 %v, [%a]: once through the banks, the same each time round"]
     );
     Ok(())
 }

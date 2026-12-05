@@ -151,7 +151,7 @@ pub(crate) fn prove(
     let start: Vars<Atom> = launched.iter().map(|&(v, q)| (v.id, launch(q))).collect();
     // The number each instruction works out for a variable, by its item: the number, its bits and the variable.
     let works = RefCell::new(BTreeMap::new());
-    let followed = follow(p, start, |at, inst, vars, v| {
+    let followed = follow(p, start, |at, inst, vars, _, v| {
         works.borrow_mut().remove(&at);
         let (number, bits) = worked(inst, vars, v, &place)?;
         if let Some(bits) = bits {
