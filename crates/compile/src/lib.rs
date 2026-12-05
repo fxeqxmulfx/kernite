@@ -7,7 +7,9 @@
 //!
 //! [`on_every_path`] says which items of a program every path from its start to its end runs, [`forward`] follows a
 //! value over its flow, and [`follow`] the whole numbers its variables hold, through its loops. [`Proof`] proves that a
-//! grid's threads keep to their memory, and leaves what the launch decides as [`Conditions`].
+//! grid's threads keep to their memory, by the compares that [`facts`] finds on every way, and leaves what the launch
+//! decides as [`Conditions`]. [`unequal`] says which items the threads of a block may not run as often, and [`races`]
+//! which accesses of its shared memory two may make between the same barriers.
 
 mod alloc;
 mod allocated;
@@ -27,7 +29,10 @@ pub use error::Error;
 use kernite_core::{Arg, Inst, Item, PReg, Program};
 pub use numbers::{Followed, Poly, Term, Vars, follow, fraction, gcd, most_read, times};
 pub use port::{Machine, Spill};
-pub use proof::{Atom, Cmp, Conditions, Proof, Quantity, Requirement, Why, launch, parts};
+pub use proof::{
+    Atom, Cmp, Conditions, Proof, Quantity, Reach, Requirement, Split, Why, facts, launch, may_fit, parts, races,
+    unequal,
+};
 
 /// What [`compile`] checks before it allocates, for a machine that allocates its own
 /// registers: that control stays inside the body, that every jump has its label, and that

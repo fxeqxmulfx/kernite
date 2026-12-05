@@ -138,15 +138,10 @@ fn uses(k: &Known) -> Option<Result<Vec<Use>, String>> {
     }
     let params = k.p.params.iter().filter(|(v, _)| v.class == Class::Gpr);
     let start: Vars<Origin> = params.map(|&(v, _)| (v.id, Poly::atom(Term::Its(Origin::Var(v.id))))).collect();
-    let followed = match follow(k.p, start, |_, inst, vars, v| value(inst, vars, v, k.grid)).ok()? {
-        Some(followed) => followed,
-        None => {
-            return Some(Err(
-                "kernite does not follow a loop that a jump enters in its middle: what its memory moves \
-                             is not counted"
-                    .into(),
-            ));
-        }
+    let Ok(followed) = follow(k.p, start, |_, inst, vars, v| value(inst, vars, v, k.grid)).ok()? else {
+        return Some(Err("kernite does not follow a loop that a jump enters in its middle: what its memory moves is \
+                         not counted"
+            .into()));
     };
     let mut uses = vec![];
     for (i, item) in k.p.body.iter().enumerate() {

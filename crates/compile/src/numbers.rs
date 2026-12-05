@@ -216,13 +216,13 @@ const LEFT: &str = "a number that a loop left, which has run again";
 /// variable that holds what it held at the loop's entry, plus the same step each time round, holds the entry's number
 /// and the step times the loop's [`Term::Round`]. A step is the same each time round if no atom of it changes inside
 /// the loop. Any other variable that changes holds a number of its own, [`Term::Opaque`]. A way out of a loop names its
-/// rounds [`Term::Rounds`]. `None` where a jump enters a loop in its middle, which is none that is followed. It fails,
-/// as [`check`](crate::check) does, if control leaves the body or a jump has no label.
+/// rounds [`Term::Rounds`]. A loop that a jump enters in its middle is none that is followed: it gives `Err` of that
+/// jump's item. It fails, as [`check`](crate::check) does, if control leaves the body or a jump has no label.
 pub fn follow<Op, A: Clone + Ord>(
     p: &Program<Op>,
     start: Vars<A>,
     value: impl Fn(usize, &Inst<Op, VReg>, &Vars<A>, VReg) -> Result<Poly<Term<A>>, String>,
-) -> Result<Option<Followed<A>>, Error> {
+) -> Result<Result<Followed<A>, usize>, Error> {
     let blocks = blocks(&p.body)?;
     // The last block of each loop, by its head's.
     let mut ends: BTreeMap<usize, usize> = BTreeMap::new();
@@ -232,14 +232,15 @@ pub fn follow<Op, A: Clone + Ord>(
             *end = (*end).max(b);
         }
     }
-    // A loop is entered at its head alone.
-    let entered = ends.iter().any(|(&head, &end)| {
+    // A loop is entered at its head alone: a block ends at each jump, which is its last item.
+    let entered = ends.iter().find_map(|(&head, &end)| {
         let inside = |b: usize| head <= b && b <= end;
         let into = |&to: &usize| to != head && inside(to);
-        blocks.iter().enumerate().any(|(b, block)| !inside(b) && block.succs.iter().any(into))
+        let from = blocks.iter().enumerate().find(|(b, block)| !inside(*b) && block.succs.iter().any(into));
+        from.and_then(|(_, block)| block.items.clone().next_back())
     });
-    if entered {
-        return Ok(None);
+    if let Some(jump) = entered {
+        return Ok(Err(jump));
     }
     let loops: Vec<Vec<usize>> = blocks
         .iter()
@@ -261,7 +262,7 @@ pub fn follow<Op, A: Clone + Ord>(
         start,
     };
     walk.region(0, blocks.len());
-    Ok(Some(walk.followed))
+    Ok(Ok(walk.followed))
 }
 
 /// For each item of the body of `blocks`, whose loops end as `ends` says, whether every way round its innermost loop

@@ -1,0 +1,345 @@
+//! GPU kernels that are no `unsafe fn` and jump: a loop whose step is the grid's threads, a thread's dot product of its
+//! row of a matrix with a vector, a store only where what the thread loaded says, and rounds that exchange a block's
+//! numbers through its shared memory between barriers, one of which reads all of a block's in a loop. Each is held to a
+//! scalar reference, bit for bit, on the GPU.
+
+#![forbid(unsafe_code)]
+
+#[kernite_macros::kernels]
+pub mod gpu {
+    /// `y[i] = a * x[i] + y[i]` for each `i < n`, rounded once, by however few threads: each takes every one of the
+    /// grid's threads'th from its own.
+    pub extern "ptx-kernel" fn stride_saxpy(a: f32, x: *const f32, y: *mut f32, n: u32) {
+        let (i, step, threads, blocks): (u32, u32, u32, u32);
+        global_index(i);
+        mov.u32(threads, ntid.x);
+        mov.u32(blocks, nctaid.x);
+        mul.lo.u32(step, threads, blocks);
+        let past: pred;
+        label(top);
+        setp.ge.u32(past, i, n);
+        if past {
+            bra(done);
+        }
+        let (at_x, at_y): (u64, u64);
+        mad.wide.u32(at_x, i, 4, x);
+        mad.wide.u32(at_y, i, 4, y);
+        let (xi, yi): (f32, f32);
+        ld.global.f32(xi, [at_x]);
+        ld.global.f32(yi, [at_y]);
+        fma.rn.f32(yi, a, xi, yi);
+        st.global.f32([at_y], yi);
+        add.u32(i, i, step);
+        bra(top);
+        label(done);
+    }
+
+    /// `y[r]`, for each `r < rows`, the dot product of row `r` of `a`, of `m` floats, and `x`.
+    pub extern "ptx-kernel" fn matvec(a: *const f32, x: *const f32, y: *mut f32, rows: u32, m: u32) {
+        let r: u32;
+        global_index(r);
+        let past: pred;
+        setp.ge.u32(past, r, rows);
+        if past {
+            ret();
+        }
+        let (row, k, e): (u32, u32, u32);
+        mul.lo.u32(row, r, m);
+        let sum: f32;
+        mov.f32(sum, 0.0);
+        mov.u32(k, 0);
+        label(top);
+        let end: pred;
+        setp.ge.u32(end, k, m);
+        if end {
+            bra(done);
+        }
+        add.u32(e, row, k);
+        let (at_a, at_x): (u64, u64);
+        mad.wide.u32(at_a, e, 4, a);
+        mad.wide.u32(at_x, k, 4, x);
+        let (av, xv): (f32, f32);
+        ld.global.f32(av, [at_a]);
+        ld.global.f32(xv, [at_x]);
+        fma.rn.f32(sum, av, xv, sum);
+        add.u32(k, k, 1);
+        bra(top);
+        label(done);
+        let at_y: u64;
+        mad.wide.u32(at_y, r, 4, y);
+        st.global.f32([at_y], sum);
+    }
+
+    /// `y[i] = x[i]` for each `i < n` where `x[i]` is more than 0.
+    pub extern "ptx-kernel" fn positives(x: *const f32, y: *mut f32, n: u32) {
+        let i: u32;
+        global_index(i);
+        let past: pred;
+        setp.ge.u32(past, i, n);
+        if past {
+            ret();
+        }
+        let (at_x, at_y): (u64, u64);
+        mad.wide.u32(at_x, i, 4, x);
+        let v: f32;
+        ld.global.f32(v, [at_x]);
+        let not: pred;
+        setp.le.f32(not, v, 0.0);
+        if not {
+            bra(done);
+        }
+        mad.wide.u32(at_y, i, 4, y);
+        st.global.f32([at_y], v);
+        label(done);
+    }
+
+    /// `y[i]` is what thread `i` of each block of 256 has after `rounds` rounds of an exchange through the block's
+    /// shared memory, from `x[i]`: each round it writes its number, waits, takes the number of the thread opposite,
+    /// waits, and adds `1`. Every thread of a block goes round as often.
+    pub extern "ptx-kernel" fn exchange(x: *const u32, y: *mut u32, n: u32, rounds: u32) {
+        let tile: shared<[u32; 256]>;
+        let (t, s, i, j, base, mine, k, v): (u32, u32, u32, u32, u32, u32, u32, u32);
+        mov.u32(t, tid.x);
+        mov.u32(s, ntid.x);
+        global_index(i);
+        let (at_x, at_y): (u64, u64);
+        mad.wide.u32(at_x, i, 4, x);
+        mad.wide.u32(at_y, i, 4, y);
+        mov.u32(base, tile);
+        mad.lo.u32(mine, t, 4, base);
+        sub.u32(j, s, t);
+        sub.u32(j, j, 1);
+        mad.lo.u32(j, j, 4, base);
+        let inside: pred;
+        setp.lt.u32(inside, i, n);
+        mov.u32(v, 0);
+        if inside {
+            ld.global.u32(v, [at_x]);
+        }
+        mov.u32(k, 0);
+        let past: pred;
+        label(top);
+        setp.ge.u32(past, k, rounds);
+        if past {
+            bra(done);
+        }
+        st.shared.u32([mine], v);
+        bar.sync(0);
+        ld.shared.u32(v, [j]);
+        bar.sync(0);
+        add.u32(v, v, 1);
+        add.u32(k, k, 1);
+        bra(top);
+        label(done);
+        if inside {
+            st.global.u32([at_y], v);
+        }
+    }
+
+    /// `y[i]` is thread `i`'s number after `rounds` rounds of a tiled loop over its block, from `x[i]`: each round it
+    /// writes its number to the block's shared memory, waits, adds up those of all of the block's threads, waits, and
+    /// adds their sum to its own.
+    pub extern "ptx-kernel" fn tiled(x: *const u32, y: *mut u32, n: u32, rounds: u32) {
+        let tile: shared<[u32; 256]>;
+        let (t, s, i, j, base, mine, at, k, v, w, sum): (u32, u32, u32, u32, u32, u32, u32, u32, u32, u32, u32);
+        mov.u32(t, tid.x);
+        mov.u32(s, ntid.x);
+        global_index(i);
+        let (at_x, at_y): (u64, u64);
+        mad.wide.u32(at_x, i, 4, x);
+        mad.wide.u32(at_y, i, 4, y);
+        mov.u32(base, tile);
+        mad.lo.u32(mine, t, 4, base);
+        let inside: pred;
+        setp.lt.u32(inside, i, n);
+        mov.u32(v, 0);
+        if inside {
+            ld.global.u32(v, [at_x]);
+        }
+        mov.u32(k, 0);
+        let past: pred;
+        label(top);
+        setp.ge.u32(past, k, rounds);
+        if past {
+            bra(done);
+        }
+        st.shared.u32([mine], v);
+        bar.sync(0);
+        mov.u32(sum, 0);
+        mov.u32(j, 0);
+        label(each);
+        let over: pred;
+        setp.ge.u32(over, j, s);
+        if over {
+            bra(next);
+        }
+        mad.lo.u32(at, j, 4, base);
+        ld.shared.u32(w, [at]);
+        add.u32(sum, sum, w);
+        add.u32(j, j, 1);
+        bra(each);
+        label(next);
+        bar.sync(0);
+        add.u32(v, v, sum);
+        add.u32(k, k, 1);
+        bra(top);
+        label(done);
+        if inside {
+            st.global.u32([at_y], v);
+        }
+    }
+
+    /// This thread's index among all the grid's.
+    fn global_index(i: u32) {
+        let (block, size, thread): (u32, u32, u32);
+        mov.u32(block, ctaid.x);
+        mov.u32(size, ntid.x);
+        mov.u32(thread, tid.x);
+        mad.lo.u32(i, block, size, thread);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use kernite_cuda::{Cuda, Grid};
+
+    use super::gpu;
+
+    type Result<T = (), E = Box<dyn std::error::Error + Send + Sync>> = std::result::Result<T, E>;
+
+    /// GPU 0 and the kernels; or `None` on a machine with no GPU, after a line that says the test is skipped.
+    fn first_gpu() -> Result<Option<(Cuda, gpu::Kernels)>> {
+        if Cuda::count()? == 0 {
+            eprintln!("no GPU: skipped");
+            return Ok(None);
+        }
+        let cuda = Cuda::new()?;
+        let kernels = gpu::Kernels::load(&cuda)?;
+        Ok(Some((cuda, kernels)))
+    }
+
+    /// Pseudo-random floats in [-1, 1), the same for the same seed.
+    fn floats(n: usize, mut s: u32) -> Vec<f32> {
+        (0..n)
+            .map(|_| {
+                s ^= s << 13;
+                s ^= s >> 17;
+                s ^= s << 5;
+                (s >> 8) as f32 / (1 << 23) as f32 - 1.0
+            })
+            .collect()
+    }
+
+    fn bits(v: &[f32]) -> Vec<u32> {
+        v.iter().map(|f| f.to_bits()).collect()
+    }
+
+    #[test]
+    fn a_grid_stride_loop_is_its_reference_bit_for_bit() -> Result {
+        let Some((cuda, kernels)) = first_gpu()? else { return Ok(()) };
+        // Fewer threads than elements, so that each goes round many times; and more, so that some go round none.
+        for (blocks, threads, n) in [(3, 64, 10_000u32), (2, 32, 63), (4, 128, 100_000)] {
+            let (x, mut y) = (floats(n as usize, 1), floats(n as usize, 2));
+            let want: Vec<f32> = x.iter().zip(&y).map(|(&x, &y)| 0.5f32.mul_add(x, y)).collect();
+            let (xs, mut ys) = (cuda.upload(&x)?, cuda.upload(&y)?);
+            kernels.stride_saxpy(Grid::new(blocks, threads), 0.5, &xs, &mut ys, n)?;
+            ys.read_into(&mut y)?;
+            assert_eq!(bits(&y), bits(&want), "{blocks} blocks of {threads}, {n}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_dot_product_of_each_row_is_its_reference_bit_for_bit() -> Result {
+        let Some((cuda, kernels)) = first_gpu()? else { return Ok(()) };
+        for (rows, m) in [(300u32, 37u32), (1, 1000), (1000, 1), (5, 0)] {
+            let (a, x) = (floats(rows as usize * m as usize, 3), floats(m as usize, 4));
+            let want: Vec<f32> = (0..rows as usize)
+                .map(|r| x.iter().enumerate().fold(0.0, |sum, (k, &x)| a[r * m as usize + k].mul_add(x, sum)))
+                .collect();
+            let (a_s, x_s, mut ys) = (cuda.upload(&a)?, cuda.upload(&x)?, cuda.alloc::<f32>(rows as usize)?);
+            kernels.matvec(Grid::new(rows.div_ceil(256), 256), &a_s, &x_s, &mut ys, rows, m)?;
+            let mut y = vec![f32::NAN; rows as usize];
+            ys.read_into(&mut y)?;
+            assert_eq!(bits(&y), bits(&want), "{rows} rows of {m}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_branch_on_a_loaded_value_is_its_reference_bit_for_bit() -> Result {
+        let Some((cuda, kernels)) = first_gpu()? else { return Ok(()) };
+        let n = 5000u32;
+        let (x, mut y) = (floats(n as usize, 5), floats(n as usize, 6));
+        let want: Vec<f32> = x.iter().zip(&y).map(|(&x, &y)| if x > 0.0 { x } else { y }).collect();
+        let (xs, mut ys) = (cuda.upload(&x)?, cuda.upload(&y)?);
+        kernels.positives(Grid::new(n.div_ceil(256), 256), &xs, &mut ys, n)?;
+        ys.read_into(&mut y)?;
+        assert_eq!(bits(&y), bits(&want));
+        Ok(())
+    }
+
+    #[test]
+    fn rounds_that_exchange_through_shared_memory_are_their_reference() -> Result {
+        let Some((cuda, kernels)) = first_gpu()? else { return Ok(()) };
+        for (blocks, threads, n, rounds) in [(4u32, 256u32, 1000u32, 5u32), (3, 100, 300, 0), (1, 1, 1, 7)] {
+            let x: Vec<u32> = (0..n).map(|i| i.wrapping_mul(2_654_435_761)).collect();
+            // After an even number of exchanges a thread has its own number again, after an odd one the opposite's,
+            // which a block that has not the threads for it takes as 0; and each round adds 1.
+            let want: Vec<u32> = (0..n)
+                .map(|i| {
+                    let (block, t) = (i / threads, i % threads);
+                    let from = if rounds % 2 == 1 { block * threads + (threads - 1 - t) } else { i };
+                    x.get(from as usize).copied().unwrap_or(0).wrapping_add(rounds)
+                })
+                .collect();
+            let (xs, mut ys) = (cuda.upload(&x)?, cuda.alloc::<u32>(n as usize)?);
+            kernels.exchange(Grid::new(blocks, threads), &xs, &mut ys, n, rounds)?;
+            let mut y = vec![0u32; n as usize];
+            ys.read_into(&mut y)?;
+            assert_eq!(y, want, "{blocks} blocks of {threads}, {rounds} rounds");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_tiled_loop_over_shared_memory_is_its_reference() -> Result {
+        let Some((cuda, kernels)) = first_gpu()? else { return Ok(()) };
+        for (blocks, threads, n, rounds) in [(4u32, 256u32, 1000u32, 5u32), (3, 100, 300, 0), (1, 1, 1, 7)] {
+            let x: Vec<u32> = (0..n).map(|i| i.wrapping_mul(2_654_435_761)).collect();
+            // A block's numbers, a thread's own 0 where `x` has none for it, each round with the block's sum added.
+            let want: Vec<u32> = (0..blocks)
+                .flat_map(|block| {
+                    let first = (block * threads) as usize;
+                    let mut own: Vec<u32> =
+                        (0..threads as usize).map(|t| x.get(first + t).copied().unwrap_or(0)).collect();
+                    for _ in 0..rounds {
+                        let sum = own.iter().fold(0u32, |sum, &v| sum.wrapping_add(v));
+                        own.iter_mut().for_each(|v| *v = v.wrapping_add(sum));
+                    }
+                    own
+                })
+                .take(n as usize)
+                .collect();
+            let (xs, mut ys) = (cuda.upload(&x)?, cuda.alloc::<u32>(n as usize)?);
+            kernels.tiled(Grid::new(blocks, threads), &xs, &mut ys, n, rounds)?;
+            let mut y = vec![0u32; n as usize];
+            ys.read_into(&mut y)?;
+            assert_eq!(y, want, "{blocks} blocks of {threads}, {rounds} rounds");
+        }
+        Ok(())
+    }
+
+    /// What the loops reach is checked before the kernel runs, as for a kernel that does not jump.
+    #[test]
+    fn a_launch_of_a_kernel_that_loops_is_checked_before_it_runs() -> Result {
+        let Some((cuda, kernels)) = first_gpu()? else { return Ok(()) };
+        let (xs, mut ys) = (cuda.alloc::<f32>(100)?, cuda.alloc::<f32>(99)?);
+        let error = kernels.stride_saxpy(Grid::new(1, 32), 1.0, &xs, &mut ys, 100).err().ok_or("launched")?;
+        assert!(error.to_string().contains("`y.len()` is 99, `n` is 100"), "{error}");
+        let (a, x, mut y) = (cuda.alloc::<f32>(59)?, cuda.alloc::<f32>(6)?, cuda.alloc::<f32>(10)?);
+        let error = kernels.matvec(Grid::new(1, 32), &a, &x, &mut y, 10, 6).err().ok_or("launched")?;
+        assert!(error.to_string().contains("`a.len()` is 59"), "{error}");
+        Ok(())
+    }
+}
