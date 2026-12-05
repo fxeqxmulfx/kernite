@@ -186,7 +186,9 @@ pub mod kernels {
 #[cfg(test)]
 mod tests {
     use std::error::Error;
+    use std::hint::spin_loop;
     use std::process::Command;
+    use std::sync::atomic::{AtomicBool, Ordering::Acquire, Ordering::Release};
 
     use kernite_cpu::{Grid, Items, Rows, cpus, launch};
     use kernite_graph::{Cpu, Graph};
@@ -238,6 +240,22 @@ mod tests {
         ("bit", [("write of size 8", "set_bit"), ("atomic read of size 8", "get")]),
     ];
 
+    /// Runs `access` of thread `t` of a launch of two: thread 1 once thread 0 has run its own, which `done` says, an
+    /// atomic of Rust's, of which the runtime is told nothing. So it sees nothing that orders the two accesses, and
+    /// they are not made at one instant, when it may miss them: it looks for the other's and records its own with no
+    /// lock between.
+    fn in_turn(t: usize, done: &AtomicBool, access: impl FnOnce()) {
+        if t == 0 {
+            access();
+            done.store(true, Release);
+        } else {
+            while !done.load(Acquire) {
+                spin_loop();
+            }
+            access();
+        }
+    }
+
     /// Runs two threads that reach one word as `case` names, which nothing orders.
     fn race(case: &str) -> Result {
         let mut words = vec![0u64; 4];
@@ -247,11 +265,12 @@ mod tests {
             unsafe { late(Grid::new(1, 2), words.as_mut_ptr())? };
             return Ok(());
         }
+        let done = AtomicBool::new(false);
         launch(Grid::new(1, 2), |place| {
             let (t, p) = (place.tid()[0] as u64, at as *mut u64);
-            // SAFETY: none: the threads reach one word at once on purpose, for the runtime to say so. It is a word of
-            // `words`, or of the module's.
-            unsafe {
+            // SAFETY: none: the threads reach one word, with nothing that orders them for the runtime, on purpose for
+            // it to say so. It is a word of `words`, or of the module's.
+            in_turn(place.tid()[0], &done, || unsafe {
                 match (case, t) {
                     ("write", _) => put(p, 0, t),
                     ("read", 0) => put(p, 0, 1),
@@ -274,7 +293,7 @@ mod tests {
                     ("bit", _) => assert!(get(p, 3) == 0 || get(p, 3) == 32),
                     _ => panic!("no case {case}"),
                 }
-            }
+            })
         })?;
         Ok(())
     }
