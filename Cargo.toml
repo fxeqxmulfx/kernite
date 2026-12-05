@@ -27,6 +27,7 @@ kernite-x86 = { path = "crates/x86", version = "0.8.1" }
 kernite-ptx = { path = "crates/ptx", version = "0.8.1" }
 kernite = { path = "crates/kernite", version = "0.8.1" }
 kernite-macros = { path = "crates/macros", version = "0.8.1" }
+kernite-launch = { path = "crates/launch", version = "0.8.1" }
 kernite-cuda = { path = "crates/cuda", version = "0.8.1" }
 kernite-cpu = { path = "crates/cpu", version = "0.8.1" }
 kernite-graph = { path = "crates/graph", version = "0.8.1" }

@@ -373,6 +373,7 @@ impl Native for Echo {
             reach: code.reach.clone(),
             statics: code.statics.clone(),
             aligned: vec![],
+            requires: vec![],
         }
     }
 
@@ -1271,14 +1272,12 @@ fn a_kernel_that_is_not_unsafe_is_refused() -> Result {
     let out = echoed(src)?;
     let [ItemOut::Native(k)] = &out.items[..] else { return Err(format!("{:?}", out.items).into()) };
     assert!(k.not_unsafe.is_none() && k.written && k.listings.len() == 1);
-    // An x86 kernel that reads where it is in a grid runs on one, which kernite proves safe for none.
+    // An x86 kernel that reads where it is in a grid runs on one, and its machine proves it where it is compiled, as it
+    // does any other.
     let src = "extern \"sysv64\" fn k(x: u64) { mov(x, ctaid.x); }";
     let out = echoed(src)?;
     let [ItemOut::Native(k)] = &out.items[..] else { return Err(format!("{:?}", out.items).into()) };
-    let placed = "the threads of a grid run at once, and kernite cannot prove that they reach memory apart, so a \
-                  kernel that reads where it is, `ctaid.x` say, is an `unsafe fn`";
-    assert_eq!(k.not_unsafe.as_ref().map(|e| e.at(src)), Some(format!("1:20: {placed}")));
-    assert!(k.listings.is_empty() && !k.written);
+    assert!(k.not_unsafe.is_none() && k.written && k.listings.len() == 1);
     let src = "unsafe extern \"sysv64\" fn k(x: u64) { mov(x, ntid.z); }";
     let out = echoed(src)?;
     let [ItemOut::Native(k)] = &out.items[..] else { return Err(format!("{:?}", out.items).into()) };

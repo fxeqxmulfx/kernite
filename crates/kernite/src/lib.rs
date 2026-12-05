@@ -8,13 +8,14 @@
 //! |---|---|---|
 //! | entities | `kernite-core` | programs over variables and over registers |
 //! | language | `kernite-lang` | kernels in Rust's syntax: parsing, evaluation, the `Target` port |
-//! | entity service | `kernite-compile` | the allocator: liveness, register allocation, spilling, the frame's layout; the `Machine` and `Spill` ports; tested on a toy machine |
-//! | use cases | `kernite-build` | what kernite does with a module: ABIs, its rules, compiling each function; the ports a machine implements |
+//! | entity service | `kernite-compile` | the allocator: liveness, register allocation, spilling, the frame's layout; what proves a grid's kernel safe; the `Machine` and `Spill` ports; tested on a toy machine |
+//! | use cases | `kernite-build` | what kernite does with a module: ABIs, its rules, compiling each function; the ports a machine implements; it depends on `kernite-lang` and `kernite-compile` |
 //! | adapters | `kernite-x86`, `kernite-ptx` | x86-64: SysV, Intel syntax; PTX for NVIDIA GPUs |
 //! | composition | `kernite`, this crate | which machine and syntax each kernel compiles with |
 //! | delivery | `kernite-macros` | kernels as functions, `#[unsafe(naked)]`, or launched on a grid |
-//! | runtime | `kernite-cuda` | the CUDA driver a GPU kernel's launcher calls; it depends on no other crate |
-//! | runtime | `kernite-cpu` | the threads a cooperative x86 kernel runs on, the CPUs they run on and the parts of slices they have, and the memory of a module of x86 kernels; it depends on no other crate |
+//! | runtime | `kernite-launch` | what a launch of a safe kernel must hold, and the check of it; it depends on no other crate |
+//! | runtime | `kernite-cuda` | the CUDA driver a GPU kernel's launcher calls; it depends on `kernite-launch` |
+//! | runtime | `kernite-cpu` | the threads a cooperative x86 kernel runs on, the CPUs they run on and the parts of slices they have, and the memory of a module of x86 kernels; it depends on `kernite-launch` |
 //! | runtime | `kernite-graph` | a graph of calls: which waits for which, and the places they are made at; it depends on `kernite-cuda` and `kernite-cpu` |
 //! | runtime | `kernite-graph-engine` | a machine's NUMA nodes, a graph's places on them, memory near each, and what the graph's runs take; it depends on `kernite-graph`, and on the two that that does |
 //!

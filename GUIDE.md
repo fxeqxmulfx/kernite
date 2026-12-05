@@ -756,11 +756,10 @@ unsafe { kernels::scale(kernite_cpu::Grid::new(blocks, 1), x.as_mut_ptr(), x.len
 ```
 
 A block's threads run at once, and no block waits for another, so such a kernel has no `grid.sync()`, `grid.thread` or
-`grid.threads`. It is an `unsafe fn`, as kernite does not prove that its threads reach memory apart. A safe kernel runs
-on a grid by `kernite_cpu::launch_parts`, below, each thread calling it on its own part of a slice. A kernel that calls
-a helper that reads one reads it, as a GPU's does, for a helper is compiled where it is called; no kernel calls a kernel
-that does. Its place takes the last integer register, so it takes five integers at most and no slice, and it returns
-nothing.
+`grid.threads`. A kernel that calls a helper that reads one reads it, as a GPU's does, for a helper is compiled where it
+is called; no kernel calls a kernel that does. Its place takes the last integer register, so it takes five integers at
+most, a slice being two of them, and it returns nothing. One that is no `unsafe fn` is proved safe, as [A safe kernel
+on a grid](#a-safe-kernel-on-a-grid) says.
 
 A kernel whose threads wait for each other is `#[cooperative]`, and runs on the threads of a grid, as a GPU kernel runs
 on its blocks: each thread runs all of it, and reads where it is as memory, `grid.thread` of `grid.threads`, as in
@@ -1108,8 +1107,7 @@ that may wrap, makes it a number of any value until a compare says more. A loop 
 
 The length stays as the kernel was given it, for the compares are of it: `mov(n, xs.len)` copies it to a variable that
 may change, and an instruction that writes `xs.len` is an error. A kernel passes no slice to a function it calls: the
-callee takes the address and the length as two numbers, `*const f32` and `n: usize`, and is an `unsafe fn`, as is a
-`#[cooperative]` kernel, which takes no slice but the two numbers.
+callee takes the address and the length as two numbers, `*const f32` and `n: usize`, and is an `unsafe fn`.
 
 A slice or an array of floats is at a multiple of 4, which no instruction that needs a multiple of 32 can rest on. A
 kernel that needs one takes an aligned type instead of a number: a struct of its module that is a tuple of one array of
@@ -1183,7 +1181,9 @@ an `unsafe fn` when it:
 - names a static of the module's, which every kernel and the host reach;
 - calls a kernel that is an `unsafe fn`, or calls at an address, which reaches a function kernite cannot name;
 - gives a `bool` back, which must be 0 or 1, and kernite cannot prove that it is;
-- runs on a grid of threads, `#[cooperative]`, whose threads reach one memory at once.
+- runs on a grid of threads, `#[cooperative]`, whose threads reach one memory at once;
+- reads where it is in a grid and reaches a slice where its threads would race, or takes an array it writes, as
+  [A safe kernel on a grid](#a-safe-kernel-on-a-grid) says.
 
 The code of a kernel may need CPU features past x86-64's own, as `sum8`'s `vmovups` of a `ymm` needs `avx`, and so does
 a kernel that calls one that does. Rust checks them where the kernel is called: the function it calls is
@@ -1199,6 +1199,74 @@ kernel, as each has one.
 
 A crate may `forbid(unsafe_code)` and have safe kernels, and call them: the Rust the macro writes for one is no
 `unsafe` of the crate's.
+
+## A safe kernel on a grid
+
+A kernel that reads where it is, `ctaid.x` say, and is no `unsafe fn` is proved as [a GPU kernel](#a-safe-gpu-kernel)
+is, and Rust launches it with no `unsafe`. Its launcher takes the memory as Rust has it, `&x` for a `&[f32]` and
+`&mut y` for a `&mut [f32]`, and checks what the proof leaves for the launch before any thread runs. For the thread's
+index in the grid, `ctaid.x * ntid.x + tid.x`:
+
+```rust
+#[kernite_macros::kernels]
+mod kernels {
+    /// `y[i] = a * x[i] + y[i]` for the thread's `i`, below `y.len`.
+    pub extern "sysv64" fn saxpy(x: &[f32], y: &mut [f32], a: f32) {
+        let i: gpr;
+        let v: xmm;
+        mov(i, ctaid.x);
+        imul(i, ntid.x);
+        add(i, tid.x);
+        cmp(i, y.len);
+        jae(done);
+        vmulss(v, a, [x + i * 4]);
+        vaddss(v, v, [y + i * 4]);
+        vmovss([y + i * 4], v);
+        label(done);
+    }
+}
+
+kernels::saxpy(kernite_cpu::Grid::new(y.len().div_ceil(8), 8), &x, &mut y, 2.0)?;
+```
+
+kernite follows the kernel's gprs over its jumps and round its loops as whole numbers, as it follows [a GPU
+kernel's](#a-safe-gpu-kernel): where the thread is, `ctaid.x`, `nctaid.x`, `tid.x` and `ntid.x`, the `u64` and `usize`
+the kernel takes, the lengths of its slices and numbers known now, by `mov`, `movsxd`, `add`, `sub`, `inc`, `dec`,
+`neg`, `imul`, `shl` by a number known now, `lea`, and `xor` or `sub` of a gpr with itself. A `cmp` of two of them, or a
+`test` of one with itself, is a fact on each way of a conditional jump that reads it, with nothing between them but
+`mov`, `lea`, jumps and `cmov`s, as in a kernel with no grid: `jb`, `jae`, `ja`, `jbe`, `je` and `jne`, and their other
+names, say what they say. A signed jump, `jl` say, gives no fact, and neither does a `cmov`. A number that a loop
+changes by the same step each round is what it was where the loop starts and the step times the rounds. What any other
+instruction writes, a number that two ways leave different or that a loop changes otherwise, and a result that may wrap
+past its 32 or 64 bits are not followed. A number that arithmetic works out round a loop, and that an address or a
+compare reads, the compares keep from wrapping, with what the launch must hold for it; one that they do not is an error
+at its instruction, and so is a loop that a jump enters in its middle. Then it proves each instruction that reaches a
+slice by the facts on every way to it:
+
+- the access is inside the slice, and what kernite cannot know of that is a condition on the launch,
+  `x.len() >= y.len()` for `saxpy`;
+- where the slice is `&mut`, no two threads write one element of it, and none reads one that another writes: each thread
+  keeps to a part of its own, the same at every access, an element, a vector or a run of them at its index.
+
+A grid-stride loop, whose threads each take every `ntid.x * nctaid.x`th element from their own, is safe as on a GPU:
+each round moves a thread's element by whole grids, `stride_saxpy` of [`examples/my-app`](examples/my-app/src/main.rs).
+
+Any thread reads any element of a `&[f32]`, and of an array it takes, `&[f32; 8]`, which it may pass to a safe kernel
+that reads it. An array it writes, `&mut [f32; 8]`, is an error, as every thread would write the same elements of it,
+and so is a static of the module's. A condition may say how many threads or blocks the grid has: a kernel whose threads
+all store at `[y]` is safe on a grid of one block of one thread.
+
+The launcher is a safe function, with the kernel's name and parameters after the grid. It checks that the grid runs its
+threads along x alone, fewer than 2^32 of them, and that each condition holds, and no thread runs where one does not:
+the error is a `kernite_cpu::Error` that says which, as the GPU's does: `` `saxpy` is safe on this launch only if
+`x.len() >= y.len()`, so that each element it reaches of `x` is inside it, and that does not hold: `x.len()` is 3,
+`y.len()` is 4 ``. The code is that of the same kernel written as an `unsafe fn` with a pointer and a length for each
+slice. `saxpy` needs `avx`, so a function that has it calls it, as above.
+
+What kernite cannot prove it refuses, at the instruction or the operand, and the error says that the kernel is then an
+`unsafe fn`, as the GPU's does: `` `vmovss` writes at an address that is not only its thread's, and kernite cannot prove
+that this is safe, so a kernel that does is an `unsafe fn` ``. `kernite_cpu::launch_parts`, above, is for what the proof
+does not follow, as parts of rows and tiles of a slice, or items the threads take as they come.
 
 ## AddressSanitizer
 
@@ -2726,20 +2794,20 @@ profile is a table of milliseconds a run, the names first whose calls took a pla
 function of an array, `dot` for one accumulator, for four and for sixteen, two of which spill, `count_bytes`, by tables
 in its stack memory, `sum16`, a safe one too, which calls `sum8` for each half, `gcds`, a safe function of three slices,
 which calls Stein's `gcd`, a safe function of two numbers, which calls itself, `histogram`, which counts in the module's
-memory from call to call, `weigh`, by weights in its constant memory, and `normalize` and `diffuse` on the threads of a
-grid, which compute what the GPU's do, bit for bit; and for the GPU `saxpy`, a safe kernel, launched with no `unsafe`,
-`block_sums` for blocks of 256 threads and of 1024 and `reverse_runs` in shared memory, `scale_f16`, written in place, a
-safe one too, `gcds`, which calls `gcd`, an `extern "ptx-func"` function that calls itself, `histogram`, which counts in
-the module's global memory from launch to launch, and `weigh`, by weights in its constant memory, with safe functions
-over them; and `matmul` on the tensor cores, by `cp.async`, `ldmatrix` and `mma`, in a module of its own, since it needs
-an Ampere GPU, `sm_80`; and in another, for Pascal's, `sm_60`, `normalize`, whose threads keep their floats in registers
-while the grid waits for every block's sum, and `diffuse`, which takes any number of steps in one launch, the grid
-waiting between them. One of its functions calls `gcds` at two places of the CPU and on the GPU at once, as a graph,
-with the copies to the GPU and back. Its GPU modules are in files of their own, `gpu.rs`, `ampere.rs` and `pascal.rs`,
-which `main.rs` takes by `include!`, so that each keeps its path and its PTX names the lines of its own file. Its tests
-hold each kernel to a scalar reference that does the same float operations in the same order, bit for bit, or the tensor
-cores, which add in an order of their own, to products of integers, exact in any order; and its listings to
-[`snapshots/`](examples/my-app/snapshots/).
+memory from call to call, `weigh`, by weights in its constant memory, `saxpy` and `stride_saxpy`, safe ones on the
+threads of a grid, and `normalize` and `diffuse` on them, which compute what the GPU's do, bit for bit; and for the GPU
+`saxpy`, a safe kernel, launched with no `unsafe`, `block_sums` for blocks of 256 threads and of 1024 and `reverse_runs`
+in shared memory, `scale_f16`, written in place, a safe one too, `gcds`, which calls `gcd`, an `extern "ptx-func"`
+function that calls itself, `histogram`, which counts in the module's global memory from launch to launch, and `weigh`,
+by weights in its constant memory, with safe functions over them; and `matmul` on the tensor cores, by `cp.async`,
+`ldmatrix` and `mma`, in a module of its own, since it needs an Ampere GPU, `sm_80`; and in another, for Pascal's,
+`sm_60`, `normalize`, whose threads keep their floats in registers while the grid waits for every block's sum, and
+`diffuse`, which takes any number of steps in one launch, the grid waiting between them. One of its functions calls
+`gcds` at two places of the CPU and on the GPU at once, as a graph, with the copies to the GPU and back. Its GPU modules
+are in files of their own, `gpu.rs`, `ampere.rs` and `pascal.rs`, which `main.rs` takes by `include!`, so that each
+keeps its path and its PTX names the lines of its own file. Its tests hold each kernel to a scalar reference that does
+the same float operations in the same order, bit for bit, or the tensor cores, which add in an order of their own, to
+products of integers, exact in any order; and its listings to [`snapshots/`](examples/my-app/snapshots/).
 
 ```
 cargo run -p my-app
@@ -2789,8 +2857,9 @@ Each crate depends only on the layers inside it. `crates/kernite/tests/architect
 | adapters | `kernite-x86`, `kernite-ptx` | x86-64: its instructions, SysV, Intel syntax; PTX for NVIDIA GPUs |
 | composition | `kernite` | which machine and syntax each kernel compiles with |
 | delivery | `kernite-macros` | kernels as functions: `#[unsafe(naked)]`, and the safe functions that call them; launchers of a grid's threads, or launchers of PTX; the calls of a graph, as `calls!` writes them |
-| runtime | `kernite-cuda` | the CUDA driver: the GPUs, memory on each and how much of it is free, memory the host reaches too, even while kernels run, modules, launches and what a safe kernel's launch must hold, streams that launches, copies and zeroings go to, events that order and time them, graphs that record the work of a stream to launch it again, the part of a program that NVIDIA's profilers profile, copies between GPUs; `f16` and `bf16`; depends on no other crate |
-| runtime | `kernite-cpu` | the threads of an x86 kernel's grid, the CPUs they run on and the parts of slices they have, and the memory of a module of x86 kernels; depends on no other crate |
+| runtime | `kernite-launch` | what a launch of a safe kernel must hold, and the check of it; depends on no other crate |
+| runtime | `kernite-cuda` | the CUDA driver: the GPUs, memory on each and how much of it is free, memory the host reaches too, even while kernels run, modules, launches, streams that launches, copies and zeroings go to, events that order and time them, graphs that record the work of a stream to launch it again, the part of a program that NVIDIA's profilers profile, copies between GPUs; `f16` and `bf16`; depends on `kernite-launch` |
+| runtime | `kernite-cpu` | the threads of an x86 kernel's grid, the CPUs they run on and the parts of slices they have, and the memory of a module of x86 kernels; depends on `kernite-launch` |
 | runtime | `kernite-graph` | a graph of calls: which waits for which, by the memory each reads and writes; the places they are made at, CPUs and a GPU's streams, and the `Queue` port of another device's; depends on `kernite-cuda` and `kernite-cpu` |
 | runtime | `kernite-graph-engine` | a machine's NUMA nodes: their cores, a graph's places on them, memory near each; and what the graph's runs take; depends on `kernite-graph`, `kernite-cuda` and `kernite-cpu` |
 

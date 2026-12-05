@@ -79,7 +79,8 @@ list of crates in the repository's `README.md`, and a `LICENSE` that links to th
 - `kernite`: which machine each kernel compiles with, `X86` or `Ptx`; kernite-build's use cases do the
   compiling. `kernite-macros`: the proc macros.
 - `kernite-cuda`, `kernite-cpu`: what the generated code runs on: the CUDA driver, and an x86 grid's
-  threads and module memory. Neither depends on another crate.
+  threads and module memory. Each depends on `kernite-launch` alone.
+- `kernite-launch`: what a launch of a safe kernel must hold, and the check of it, which both make.
 - `kernite-graph`: calls of kernels as a graph, at places on `kernite-cpu`'s threads and `kernite-cuda`'s
   streams, the two crates it depends on. `calls!`, which writes the calls, is kernite-macros'.
 - `kernite-graph-engine`: a machine's NUMA nodes, a graph's places on them and memory near each, and what the

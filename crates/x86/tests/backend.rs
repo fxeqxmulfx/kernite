@@ -82,6 +82,7 @@ fn x86_compiles_a_kernel_through_the_port() -> Result {
         reach: vec![],
         statics: vec!["COUNTS".into()],
         aligned: vec![],
+        requires: vec![],
     };
     assert_eq!(X86.naked(&code), want);
     let want =

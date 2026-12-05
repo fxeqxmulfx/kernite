@@ -86,9 +86,9 @@
 //!
 //! A kernel that reads one of those numbers, as in `mov(b, ctaid.x)`, itself or by a helper it calls,
 //! runs on a grid as well, as [`Kernel::placed`] says, once for each thread of each block: its blocks wait
-//! for none, so it has no `grid.sync()`, and it reads no `grid.thread` or `grid.threads`. It is
-//! an `unsafe fn`, and as a cooperative one, takes five integers at most and no slice, and
-//! returns nothing.
+//! for none, so it has no `grid.sync()`, and it reads no `grid.thread` or `grid.threads`. As a
+//! cooperative one, it takes five integers at most, a slice being two of them, and returns
+//! nothing. One that is no `unsafe fn` is proved to keep its threads apart, as GUIDE.md says.
 //!
 //! A kernel calls the functions of its module `extern "sysv64"`, itself among them, but those
 //! that run on a grid; [`Kernel::callee`] gives each, or each instance,
@@ -132,7 +132,7 @@ use std::collections::BTreeSet;
 use std::ops::Range;
 
 use kernite_build::taken;
-use kernite_compile::Spill;
+use kernite_compile::{Atom, Quantity, Requirement, Spill};
 use kernite_core::Access::{self, Ignored, Read, ReadWrite, Write};
 use kernite_core::Width::{self, W8, W32, W64, W128, W256};
 use kernite_core::{
@@ -144,6 +144,7 @@ use kernite_lang::{Fault, Guard, Operand as Given, Span, Target, Value, pointer,
 use crate::bounds::{self, Inside, Length};
 use crate::bytes;
 use crate::forms::{self, Feature, Form, Kind, Miss, Shape};
+use crate::grid;
 use crate::op::Op;
 use crate::operand::{constant_align, ymm};
 use crate::sysv::{CALL_CLOBBERS, FLOAT_PARAMS, FLOAT_RESULT, INT_PARAMS, INT_RESULT, PAGE, RAX, RCX, RDI, SysV};
@@ -721,10 +722,16 @@ pub struct Kernel {
     pub(crate) aligned: BTreeSet<(Option<String>, u32, String)>,
     /// The arrays it is given by reference, each by the register its address arrives in.
     arrays: Vec<(VReg, Array)>,
-    /// The slices it is given by reference, each by the register its address arrives in, and the one its length does.
-    slices: Vec<(VReg, VReg, Slice)>,
-    /// The addresses it reaches in a slice, which a safe kernel keeps inside it.
+    /// The slices it is given by reference, each by the register its address arrives in, the one its length does, and
+    /// its place among the parameters.
+    slices: Vec<(VReg, VReg, Slice, usize)>,
+    /// The addresses it reaches in a slice, which a safe kernel keeps inside it, and in a grid, in its thread's part.
     inside: Vec<Inside>,
+    /// How many parameters it has so far.
+    params: usize,
+    /// Each integer and slice length it is given, by its register, as a number of a launch that a safe kernel of a grid
+    /// proves with.
+    launched: Vec<(VReg, Quantity)>,
     /// The variable a thread's place in the grid arrives in, once there is one.
     grid: Option<VReg>,
     /// The next label of the kernel's own code, `grid.sync()`'s. They count down from the
@@ -780,6 +787,8 @@ impl Kernel {
             arrays: vec![],
             slices: vec![],
             inside: vec![],
+            params: 0,
+            launched: vec![],
             grid: None,
             labels: u32::MAX,
             mxcsr: None,
@@ -820,7 +829,7 @@ impl Kernel {
                 Some((self.p.var_name(reg), Cow::Owned(array.ty())))
             }
             Place::Slice(reg) => {
-                let (.., slice) = self.slices.iter().find(|(r, ..)| *r == reg)?;
+                let (_, _, slice, _) = self.slices.iter().find(|(r, ..)| *r == reg)?;
                 Some((self.p.var_name(reg), Cow::Owned(slice.ty())))
             }
         }
@@ -1326,7 +1335,7 @@ impl Kernel {
     /// [`finish`](Kernel::finish), which adds instructions of kernite's own to the body.
     pub(crate) fn traffic(&self) -> Vec<String> {
         let arrays = self.arrays.iter().map(|(reg, array)| (reg.id, array.elem.align));
-        let slices = self.slices.iter().map(|(reg, _, slice)| (reg.id, slice.elem.align));
+        let slices = self.slices.iter().map(|(reg, _, slice, _)| (reg.id, slice.elem.align));
         let pointers = self.pointers.iter().map(|&(reg, align)| (reg.id, align));
         traffic::report(&traffic::Known {
             p: &self.p,
@@ -1377,21 +1386,33 @@ impl Kernel {
         before.checked_sub(1).and_then(|k| self.starts.get(k))
     }
 
-    /// The first address a safe kernel reaches in a slice that it does not keep inside it, if there is one: where it
-    /// is in the source, if the source said, and what is wrong. A kernel that is an `unsafe fn` keeps none. It goes
+    /// Proves what a kernel that is no `unsafe fn` reaches in its slices: inside each, and, on a grid, in a part of its
+    /// own, which leaves what each launch must hold. It is an error at the first address it cannot prove: where it is
+    /// in the source, if the source said, and what is wrong. A kernel that is an `unsafe fn` proves nothing. It goes
     /// before [`finish`](Kernel::finish), as [`unowned`](Kernel::unowned) does.
-    pub(crate) fn unproven(&self) -> Option<(Option<Span>, String)> {
-        if !self.safe || self.slices.is_empty() {
-            return None;
+    pub(crate) fn prove(&self) -> Result<Vec<Requirement>, (Option<Span>, String)> {
+        if !self.safe {
+            return Ok(vec![]);
+        }
+        let said = |(at, operand, message): (usize, usize, String)| {
+            let place = self.written_at(at).map(|(_, span, operands)| operands.get(operand).copied().unwrap_or(*span));
+            (place, message)
+        };
+        if self.placed {
+            return grid::prove(&self.p, self.places(), &self.launched, &self.inside).map_err(said);
+        }
+        if self.slices.is_empty() {
+            return Ok(vec![]);
         }
         let lengths: Vec<_> = self
             .slices
             .iter()
-            .map(|(_, var, slice)| Length { var: *var, most: isize::MAX.unsigned_abs() as u64 / slice.elem.size })
+            .map(|(_, var, slice, _)| Length { var: *var, most: isize::MAX.unsigned_abs() as u64 / slice.elem.size })
             .collect();
-        let (at, operand, message) = bounds::unproven(&self.p, &lengths, &self.inside)?;
-        let place = self.written_at(at).map(|(_, span, operands)| operands.get(operand).copied().unwrap_or(*span));
-        Some((place, message))
+        match bounds::unproven(&self.p, &lengths, &self.inside) {
+            Some(wrong) => Err(said(wrong)),
+            None => Ok(vec![]),
+        }
     }
 
     /// The kernel as written. A cooperative one takes its place in the grid, read or not, as
@@ -1485,6 +1506,20 @@ impl Kernel {
         }
         self.grid = Some(g);
         g
+    }
+
+    /// The register the thread's place in the grid is at, if the kernel reads it, and each number of it that a proof
+    /// reads, at its displacement.
+    fn places(&self) -> Option<(VReg, Vec<(i32, Atom)>)> {
+        let atoms = [
+            ("tid", Atom::Thread),
+            ("ctaid", Atom::Block),
+            ("ntid", Atom::Launch(Quantity::Threads)),
+            ("nctaid", Atom::Launch(Quantity::Blocks)),
+        ];
+        let at = |register| i32::try_from(kernite_lang::place_in_grid(register, "x")?).ok();
+        let numbers = atoms.iter().filter_map(|&(register, atom)| Some((PLACE + 8 * at(register)?, atom)));
+        self.grid.map(|grid| (grid, numbers.collect()))
     }
 
     /// A label of the kernel's own code.
@@ -2015,7 +2050,9 @@ impl Kernel {
                 let disp = i32::try_from(m.disp).map_err(|_| far())?;
                 return Ok(Mem { base: Base::Reg(reg), index, disp, width });
             }
-            Some(Place::Slice(reg)) if let Some((_, len, slice)) = self.slices.iter().find(|(r, ..)| *r == reg) => {
+            Some(Place::Slice(reg))
+                if let Some((_, len, slice, param)) = self.slices.iter().find(|(r, ..)| *r == reg) =>
+            {
                 let given = self.p.var_name(reg);
                 if !slice.write && kind != Kind::Addr && matches!(access, Write | ReadWrite) {
                     return Err(format!(
@@ -2031,15 +2068,16 @@ impl Kernel {
                 if self.safe
                     && let Some(width) = kind.size()
                 {
-                    let inside = self.inside_slice((reg, *len, slice), index, m.disp, width, name, arg)?;
+                    let write = matches!(access, Write | ReadWrite);
+                    let inside = self.inside_slice((reg, *len, slice, *param), index, disp, width, write, name, arg)?;
                     self.inside.push(inside);
                 }
                 return Ok(Mem { base: Base::Reg(reg), index, disp, width });
             }
             _ => {}
         }
-        // A thread reads its place in the grid at the launcher's pointer, and a kernel that runs on a grid and is no
-        // `unsafe fn` is refused for the module's reason, which says what to write.
+        // A thread reads its place in the grid at the launcher's pointer, which the launcher alone writes: an
+        // instruction that does otherwise with it is refused as it is built.
         let place = base.is_some() && base == self.grid;
         if self.safe && kind != Kind::Addr && access != Ignored && !place {
             let at = base.or(index.map(|(i, _)| i)).map_or(String::new(), |r| self.p.var_name(r).to_string());
@@ -2066,12 +2104,14 @@ impl Kernel {
     /// The address of `slice`, whose address and length are in `ptr` and `len`, that the instruction `name` reaches
     /// `width` bytes at, `disp` bytes past `index`: what a safe kernel keeps inside it, as the operand `arg`; or why
     /// kernite cannot keep it so.
+    #[allow(clippy::too_many_arguments)]
     fn inside_slice(
         &self,
-        (ptr, len, slice): (VReg, VReg, &Slice),
+        (ptr, len, slice, param): (VReg, VReg, &Slice, usize),
         index: Option<(VReg, u8)>,
-        disp: i64,
+        disp: i32,
         width: Width,
+        write: bool,
         name: &str,
         arg: usize,
     ) -> Result<Inside, String> {
@@ -2106,8 +2146,8 @@ impl Kernel {
             }
             times = size / scale;
         }
-        let reaches = (disp.unsigned_abs() + u64::from(width.bytes())).div_ceil(size);
-        let at = self.address(x, index, disp);
+        let reaches = (u64::from(disp.unsigned_abs()) + u64::from(width.bytes())).div_ceil(size);
+        let at = self.address(x, index, disp.into());
         let keeps = match index {
             Some((i, _)) if times > 1 => format!(
                 "`i + {reaches}` at or below `{x}.len`, `i` the number that `{}` is {times} times",
@@ -2120,7 +2160,23 @@ impl Kernel {
             "`{name}` reaches `{at}`, which kernite cannot keep inside `{x}`: no compare on every way to it keeps \
              {keeps}, so a kernel that does is an `unsafe fn`"
         );
-        Ok(Inside { at: self.p.body.len(), operand: arg, len, index: index.map(|(i, _)| i), times, reaches, message })
+        Ok(Inside {
+            at: self.p.body.len(),
+            operand: arg,
+            len,
+            index,
+            times,
+            reaches,
+            message,
+            size,
+            writable: slice.write,
+            write,
+            disp,
+            bytes: width.bytes(),
+            name: name.to_string(),
+            slice: ptr,
+            param,
+        })
     }
 
     /// Whether the instruction `name` stays inside `memory`, of the stack or of the module's,
@@ -2427,6 +2483,8 @@ impl Target for Kernel {
 
     fn param(&mut self, name: &str, ty: &str) -> Result<Var, String> {
         let kind = Ty::param(ty)?;
+        let index = self.params;
+        self.params += 1;
         if self.safe && pointer(ty)? {
             return Err(format!(
                 "a pointer may point anywhere, so a kernel that takes `{ty}` is an `unsafe fn`; kernite checks an \
@@ -2441,12 +2499,16 @@ impl Target for Kernel {
             self.p.signature.params.push(Class::Vec);
             return Ok(Var(Place::Reg(reg, View::Xmm)));
         }
-        if let Some((kernel, _)) = self.on_grid()
-            && matches!(kind, Ty::Slice(_))
+        if self.safe
+            && self.placed
+            && let Ty::Array(array) = &kind
+            && array.write
         {
             return Err(format!(
-                "{kernel} takes no slice, `&[f32]`: its threads take the address and the length as two numbers, \
-                 `*const f32` and `n: usize`"
+                "a kernel reaches an array at displacements known now, so every thread of a grid would write the same \
+                 elements of a `{}`, and a kernel that takes one is an `unsafe fn`: a slice has an element for each \
+                 thread",
+                array.ty()
             ));
         }
         let reg = self.next_int(name)?;
@@ -2459,7 +2521,8 @@ impl Target for Kernel {
                 let len = self
                     .next_int(&format!("{name}.len"))
                     .map_err(|m| format!("{m}; a slice is two integers, its address and its length"))?;
-                self.slices.push((reg, len, slice));
+                self.launched.push((len, Quantity::Len(index)));
+                self.slices.push((reg, len, slice, index));
                 Ok(Var(Place::Slice(reg)))
             }
             _ => {
@@ -2471,6 +2534,8 @@ impl Target for Kernel {
                         None => 1,
                     };
                     self.pointers.push((reg, align));
+                } else if matches!(ty, "u64" | "usize") {
+                    self.launched.push((reg, Quantity::Param(index)));
                 }
                 Ok(Var(Place::Reg(reg, View::R64)))
             }
@@ -2569,7 +2634,7 @@ impl Target for Kernel {
     fn field(&mut self, v: Var, field: &str) -> Result<Var, String> {
         match v.0 {
             Place::Slice(reg) if field == "len" => {
-                let len = self.slices.iter().find(|(r, ..)| *r == reg).map(|&(_, len, _)| len);
+                let len = self.slices.iter().find(|(r, ..)| *r == reg).map(|&(_, len, ..)| len);
                 len.map(|len| Var(Place::Reg(len, View::R64))).ok_or_else(|| "a slice has a length".to_string())
             }
             Place::Slice(_) => Err(format!("a slice has a length, `.len`, and no `.{field}`")),

@@ -11,9 +11,9 @@ use kernite::{Call, HostStatic, Naked, NativeInstance, NativeOut};
 use crate::cond::Cond;
 use crate::rust::{
     Written, array_ref, attrs, body_at, by_line, cfg_of, clashes, depends_on, ending_at, error_under, given_back,
-    gives_placeholder, hygienic, launcher_result, missing, naked_levels, name_after, name_at, never, parse, pick,
-    pointer, position, primitive, probe, respan, result, section_ends, shared_indent, signature, span_of, stub,
-    unnamed, value_params, visibility, within, written_params, x86_asks,
+    gives_placeholder, hygienic, launcher_result, missing, naked_levels, name_after, name_at, never, number_name,
+    parse, pick, pointer, position, primitive, probe, requirements_table, respan, result, section_ends, shared_indent,
+    signature, span_of, stub, unnamed, value_params, visibility, within, written_params, x86_asks,
 };
 
 /// The crate the Rust of a static or a kernel that runs on a grid names.
@@ -133,7 +133,12 @@ pub(crate) fn naked(
         }
         let (features, needs) = (features(instances), needs(instances, safe));
         if grid {
-            out.extend(grid_launcher(f, Some((&k.params, &arms)), &needs, named, cfg, top, places));
+            let requires: Vec<(Vec<Value>, String)> = instances
+                .iter()
+                .map(|i| (i.args.clone(), requirements_table(&i.naked.requires, "::kernite_cpu")))
+                .collect();
+            let launched = Some((&k.params[..], &arms[..], &requires[..]));
+            out.extend(grid_launcher(f, launched, (&features, &needs), named, cfg, top, places));
         } else {
             out.extend(contract(attrs(f, top), named, &needs, safe, end));
             out.extend(match (safe, features.is_empty()) {
@@ -521,8 +526,8 @@ fn erased(ty: &[TokenTree]) -> (String, String) {
     }
 }
 
-/// The instance `f` calls, as a Rust expression: the only one, `arms` having one that takes no arguments, by its name,
-/// else the one `f`'s compile-time arguments [`pick`].
+/// The one of `arms` that `f`'s compile-time arguments [`pick`], as a Rust expression: the only one as it is, where it
+/// takes no arguments. It picks the instance `f` calls, and what a launch of that one must hold.
 fn chosen(f: &Fn, arms: &Arms, top: &[TokenTree]) -> String {
     match arms {
         [(args, kernel)] if args.is_empty() => kernel.clone(),
@@ -537,24 +542,28 @@ fn runs_on_grid(f: &Fn) -> bool {
 }
 
 /// The function that runs `f`, an x86 kernel that [runs on a grid](runs_on_grid), on the threads of a grid, of `f`'s
-/// name and generics: it takes the grid, then `f`'s parameters, and each thread calls the
-/// instance `kernels` has for `f`'s compile-time arguments, given its place in the grid. A
-/// pointer reaches the threads as the address it is, which each makes a pointer again, as
-/// Rust's pointers do not cross threads. `kernels` are the types of `f`'s parameters and its
-/// instances; without them it never runs, for a kernel that did not compile. Its safety contract says that nothing
-/// else touches `named`, the module's memory, while the threads run, and, after it, what the kernels'
-/// code `needs`, as [`needs`] says: the last paragraphs of the `# Safety` that
-/// `f`'s docs have, or in one of its own, at the end of the docs, as [`section_ends`] says. Its paragraph on the
-/// threads of the grid comes before the docs' first heading, so that no heading of the user's has it. It binds
-/// `__kernite_grid` for itself, which a parameter of `f` may be named as well; a compile-time argument may not, which
-/// is an error at its name, after the function, under `cfg`, `f`'s own; and the function never runs, as one of a kernel
-/// that did not compile. In a crate without `kernite-cpu`, it takes any grid, gives [`missing`]'s type, with the error
-/// that says so after it, and never runs. Its result is [`launcher_result`]'s. Its body has the `places` of `f`'s code
-/// that Rust is told of by a statement, as [`naked`] says.
+/// name and generics: it takes the grid, then `f`'s parameters, and each thread calls the instance for `f`'s
+/// compile-time arguments, given its place in the grid. A pointer or a reference reaches the threads as the address it
+/// is, which each makes a pointer again, as Rust's pointers do not cross threads, and a slice's length goes with it.
+/// `kernels` are the types of `f`'s parameters, its instances, and what a launch of each must hold; without them it
+/// never runs, for a kernel that did not compile.
+///
+/// The launcher of an `unsafe fn` is an `unsafe fn`. Its safety contract says that nothing else touches `named`, the
+/// module's memory, while the threads run, and, after it, what the kernels' code needs, as [`needs`] says: the last
+/// paragraphs of the `# Safety` that `f`'s docs have, or in one of its own, at the end of the docs, as [`section_ends`]
+/// says. The launcher of any other kernel is safe: it checks what kernite proved of the kernel, which a launch must
+/// hold, before it runs, and where the code needs `features`, only a function that has them calls it without `unsafe`.
+///
+/// Its paragraphs on the threads of the grid and the check come before the docs' first heading, so that no heading of
+/// the user's has them. It binds `__kernite_grid` for itself, which a parameter of `f` may be named as well; a
+/// compile-time argument may not, which is an error at its name, after the function, under `cfg`, `f`'s own; and the
+/// function never runs, as one of a kernel that did not compile. In a crate without `kernite-cpu`, it takes any grid,
+/// gives [`missing`]'s type, with the error that says so after it, and never runs. Its result is [`launcher_result`]'s.
+/// Its body has the `places` of `f`'s code that Rust is told of by a statement, as [`naked`] says.
 fn grid_launcher(
     f: &Fn,
-    kernels: Option<(&[String], &Arms)>,
-    needs: &str,
+    kernels: Option<(&[String], &Arms, &Arms)>,
+    (features, needs): (&[String], &str),
     named: &[String],
     cfg: &TokenStream,
     top: &[TokenTree],
@@ -562,33 +571,39 @@ fn grid_launcher(
 ) -> TokenStream {
     let clashes = clashes(f, cfg, &["__kernite_grid"], "the launcher", top);
     let kernels = if clashes.is_empty() { kernels } else { None };
-    let mut docs = by_line(attrs(f, top));
+    let end = span_of(name_after(&f.head, top));
+    let mut docs = by_line(match f.unsafe_fn {
+        true => attrs(f, top),
+        false => contract(attrs(f, top), named, needs, true, end),
+    });
     let (lead, safety) = section_ends(&docs);
     let space = " ".repeat(shared_indent(&docs));
-    let memory = match named {
-        [] => String::new(),
-        named => format!(" Nothing else touches the module's memory, {}, while they run.", list(named)),
-    };
-    // The contract is in the docs' `# Safety`, at its end; where they have none, in one of its own, at their end.
-    let mut added = String::new();
-    if safety.is_none() {
-        added += &format!(
-            "#[doc = \"\"]\n#[doc = \"{space}# Safety\"]\n#[doc = \"\"]\n#[doc = {:?}]\n#[doc = \"\"]\n",
-            format!(
-                "{space}The kernel trusts the pointers it is given: each must be to memory as long as the kernel's \
-                 threads read and write through it, which nothing else touches while they run.{memory}"
-            )
-        );
-    } else if !memory.is_empty() {
-        let memory = format!("{space}{}", memory.trim_start());
-        added += &format!("#[doc = \"\"]\n#[doc = {memory:?}]\n#[doc = \"\"]\n");
+    if f.unsafe_fn {
+        let memory = match named {
+            [] => String::new(),
+            named => format!(" Nothing else touches the module's memory, {}, while they run.", list(named)),
+        };
+        // The contract is in the docs' `# Safety`, at its end; where they have none, in one of its own, at their end.
+        let mut added = String::new();
+        if safety.is_none() {
+            added += &format!(
+                "#[doc = \"\"]\n#[doc = \"{space}# Safety\"]\n#[doc = \"\"]\n#[doc = {:?}]\n#[doc = \"\"]\n",
+                format!(
+                    "{space}The kernel trusts the pointers it is given: each must be to memory as long as the kernel's \
+                     threads read and write through it, which nothing else touches while they run.{memory}"
+                )
+            );
+        } else if !memory.is_empty() {
+            let memory = format!("{space}{}", memory.trim_start());
+            added += &format!("#[doc = \"\"]\n#[doc = {memory:?}]\n#[doc = \"\"]\n");
+        }
+        if !needs.is_empty() {
+            added += &format!("#[doc = \"\"]\n#[doc = {:?}]\n#[doc = \"\"]\n", format!("{space}{needs}"));
+        }
+        let end = safety.unwrap_or(docs.len());
+        docs.splice(end..end, parse(&added));
     }
-    if !needs.is_empty() {
-        added += &format!("#[doc = \"\"]\n#[doc = {:?}]\n#[doc = \"\"]\n", format!("{space}{needs}"));
-    }
-    let end = safety.unwrap_or(docs.len());
-    docs.splice(end..end, parse(&added));
-    // The grid's paragraph comes before the heading, so after the contract is added: that does not move it.
+    // The grid's paragraphs come before the heading, so after the contract is added: that does not move it.
     let (runs, more) = match f.cooperative {
         Some(_) => (
             "Every thread of the grid runs at once, as `grid.sync()` needs, each on a core. The grid is one block, \
@@ -602,22 +617,30 @@ fn grid_launcher(
             "More is an error.",
         ),
     };
-    docs.splice(
-        lead..lead,
-        parse(&format!(
-            "#[doc = \"\"]\n#[doc = \"{space}{runs} at most as many threads as the process runs at once, \
-             [`kernite_cpu::most`]: the CPUs the caller's thread may run on, or fewer where a cgroup limits the \
-             process to fewer. {more}\"]\n#[doc = \"\"]",
-        )),
+    let mut written = format!(
+        "#[doc = \"\"]\n#[doc = \"{space}{runs} at most as many threads as the process runs at once, \
+         [`kernite_cpu::most`]: the CPUs the caller's thread may run on, or fewer where a cgroup limits the process to \
+         fewer. {more}\"]\n#[doc = \"\"]\n"
     );
+    if !f.unsafe_fn {
+        written += &format!(
+            "#[doc = \"{space}The launch is checked first, and is an error that says what does not hold, with no \
+             kernel run: the grid runs its threads along x alone, fewer than 2^32 of them, and the memory it is lent \
+             is as long as the kernel's reads and writes need.\"]\n#[doc = \"\"]\n"
+        );
+    }
+    docs.splice(lead..lead, parse(&written));
     let mut out: TokenStream = docs.into_iter().collect();
     // Clippy says "too many arguments" of a function of more than seven parameters wherever its
     // tokens come from, and the launcher takes the grid as well: so it allows that, and a crate of
     // kernels may not forbid `clippy::too_many_arguments`.
     out.extend(parse("#[allow(clippy::too_many_arguments)]"));
-    // Its visibility, then `unsafe fn` and its name and generics as written.
+    if !f.unsafe_fn && !features.is_empty() {
+        out.extend(parse(&format!("#[target_feature(enable = {:?})]\n#[inline]", features.join(","))));
+    }
+    // Its visibility, then `fn`, `unsafe` before it for an `unsafe fn`, and its name and generics as written.
     out.extend(visibility(f, top).iter().cloned());
-    out.extend(parse("unsafe fn"));
+    out.extend(parse(if f.unsafe_fn { "unsafe fn" } else { "fn" }));
     out.extend(top.get(f.head.end + 1..f.params_at).unwrap_or_default().iter().cloned());
     // Its types are `kernite_cpu`'s, but where the crate has none: any grid goes in, and the error,
     // said once, comes out.
@@ -645,47 +668,79 @@ fn grid_launcher(
     out.extend(parse("->"));
     out.extend(launcher_result(f, top, result));
     let text = match kernels {
-        Some((_, kernels)) => {
-            let kernel = chosen(f, kernels, top);
-            let (mut addresses, mut args) = (String::new(), vec![]);
-            for Written { name, ty, .. } in written_params(f, top) {
-                match pointer(&ty) {
-                    Some((kind, _)) => {
-                        let again = if kind == "mut" { "_mut" } else { "" };
-                        addresses += &format!("let {name} = ({name} as *{kind} ()).expose_provenance();\n");
-                        args.push(format!("::core::ptr::with_exposed_provenance{again}({name})"));
-                    }
-                    None => args.push(name.to_string()),
-                }
-            }
-            args.push("$__kernite_grid".to_string());
-            // A cooperative kernel's threads all wait for each other, so its grid is one block.
-            let one_block = f.cooperative.as_ref().map_or(String::new(), |_| {
-                let said = format!(
-                    "`{}` is `#[cooperative]`, whose threads all wait for each other, so its grid is one block",
-                    f.name
-                );
-                format!(
-                    "if $__kernite_grid.blocks != [1, 1, 1] {{ \
-                     let message = ::std::format!(\"{{}}, and this has {{:?}}\", {said:?}, $__kernite_grid.blocks); \
-                     return ::core::result::Result::Err(::kernite_cpu::Error {{ message }}); }}\n"
-                )
-            });
-            format!(
-                "{one_block}{addresses}::kernite_cpu::launch($__kernite_grid, \
-                 move |$__kernite_grid: &::kernite_cpu::Place| unsafe {{ ({kernel})({}) }})",
-                args.join(", ")
-            )
-        }
+        Some((_, kernels, requires)) => run_on_grid(f, chosen(f, kernels, top), chosen(f, requires, top), top),
         None => format!("{}::core::unreachable!()", never(f, top)),
     };
-    let mut body = x86_asks(f, kernels.map_or(&[], |(types, _)| types), top);
+    let mut body = x86_asks(f, kernels.map_or(&[], |(types, ..)| types), top);
     body.extend(unnamed(places));
     body.extend(hygienic(&text, kernels.is_some()));
     out.extend([TokenTree::Group(Group::new(Delimiter::Brace, body))]);
     out.extend(missed);
     out.extend(clashes);
     out
+}
+
+/// The statements of the [`grid_launcher`] of `f` that run the instance `kernel` on the threads of `__kernite_grid`:
+/// for a kernel that is no `unsafe fn`, after the check that the launch holds `requires`.
+fn run_on_grid(f: &Fn, kernel: String, requires: String, top: &[TokenTree]) -> String {
+    // What each thread is given of the parameters.
+    let (mut lets, mut args) = (String::new(), vec![]);
+    // Each parameter's name, the number each is, or how many elements its slice has, and where its memory is, as the
+    // check of a safe kernel takes them.
+    let (mut names, mut values, mut addresses) = (vec![], vec![], vec![]);
+    for (j, Written { name, ty, .. }) in written_params(f, top).into_iter().enumerate() {
+        names.push(format!("{:?}", lang::unraw(&name.to_string())));
+        let reference = array_ref(&ty);
+        let kind = pointer(&ty).map(|(kind, _)| kind).or(reference.as_ref().map(|&(kind, ..)| kind));
+        let Some(kind) = kind else {
+            args.push(name.to_string());
+            let integer = number_name(&ty).is_some_and(|n| !n.starts_with('f'));
+            values.push(if integer { format!("{name} as ::core::primitive::i128") } else { "0".to_string() });
+            addresses.push("0".to_string());
+            continue;
+        };
+        let (_, cast) = erased(&ty);
+        let address = format!("({name}{cast}).expose_provenance()");
+        let again = if kind == "mut" { "_mut" } else { "" };
+        args.push(format!("::core::ptr::with_exposed_provenance{again}({name})"));
+        addresses.push(format!("{name} as ::core::primitive::u64"));
+        if reference.is_some_and(|(.., slice)| slice) {
+            lets += &format!("let ($__kernite_n{j}, {name}) = ({name}.len(), {address});\n");
+            args.push(format!("$__kernite_n{j}"));
+            values.push(format!("$__kernite_n{j} as ::core::primitive::i128"));
+        } else {
+            lets += &format!("let {name} = {address};\n");
+            values.push("0".to_string());
+        }
+    }
+    args.push("$__kernite_grid".to_string());
+    // A cooperative kernel's threads all wait for each other, so its grid is one block.
+    let one_block = f.cooperative.as_ref().map_or(String::new(), |_| {
+        let said = format!(
+            "`{}` is `#[cooperative]`, whose threads all wait for each other, so its grid is one block",
+            f.name
+        );
+        format!(
+            "if $__kernite_grid.blocks != [1, 1, 1] {{ \
+             let message = ::std::format!(\"{{}}, and this has {{:?}}\", {said:?}, $__kernite_grid.blocks); \
+             return ::core::result::Result::Err(::kernite_cpu::Error {{ message }}); }}\n"
+        )
+    });
+    let check = match f.unsafe_fn {
+        true => String::new(),
+        false => format!(
+            "::kernite_cpu::holds(&$__kernite_grid, {:?}, &[{}], &[{}], &[{}], {requires})?;\n",
+            f.name,
+            names.join(", "),
+            values.join(", "),
+            addresses.join(", ")
+        ),
+    };
+    format!(
+        "{one_block}{lets}{check}::kernite_cpu::launch($__kernite_grid, \
+         move |$__kernite_grid: &::kernite_cpu::Place| unsafe {{ ({kernel})({}) }})",
+        args.join(", ")
+    )
 }
 
 /// The CPU features past x86-64's own the code of `instances` needs, each once, by name.
@@ -753,7 +808,7 @@ pub(crate) fn x86_stub(
     places: TokenStream,
 ) -> TokenStream {
     if runs_on_grid(f) {
-        return grid_launcher(f, None, "", named, cfg, top, places);
+        return grid_launcher(f, None, (&[], ""), named, cfg, top, places);
     }
     let mut out = stub(f, top, places);
     if !f.generics.is_empty() {

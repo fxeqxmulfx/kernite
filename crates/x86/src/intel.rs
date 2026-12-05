@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
-use kernite_build::Sanitizer;
+use kernite_build::{Requirement, Sanitizer};
 use kernite_compile::{Allocated, Frame};
 use kernite_core::{Arg, Base, Class, Const, Item, Label, Mem, Operand, PReg, Signature, Width};
 
@@ -54,6 +54,9 @@ pub struct Listing {
     /// What the kernel's memory moves, a line of the header each, as the language's kernels say it; none for a program
     /// printed as it is.
     pub(crate) traffic: Vec<String>,
+    /// What a launch must hold, for a safe kernel of a grid, as [`Naked::requires`](kernite_build::Naked::requires)
+    /// says.
+    pub(crate) requires: Vec<Requirement>,
     /// Each variable's name and its register's.
     pub regs: Vec<(String, String)>,
     /// The frame.
@@ -319,6 +322,7 @@ pub fn print(c: &Allocated<Op>, reach: Vec<String>, sanitize: Option<Sanitizer>)
         statics: c.statics.clone(),
         aligned: BTreeSet::new(),
         traffic: vec![],
+        requires: vec![],
         regs,
         frame: c.frame.clone(),
         padding: lowered.padding,

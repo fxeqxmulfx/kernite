@@ -102,7 +102,8 @@ use safe::bounds;
 pub use event::{Event, Timed, Untimed};
 pub use graph::Graph;
 pub use half::{bf16, f16};
-pub use safe::{Memory, MemoryMut, Part, Quantity, Requirement, Why, holds};
+pub use kernite_launch::{Quantity, Requirement, Why};
+pub use safe::{Memory, MemoryMut, Part, holds};
 pub use stream::Stream;
 pub use unified::{Advice, Atomic, Location, Placement, Unified};
 

@@ -3199,8 +3199,7 @@ fn a_kernel_that_reads_where_it_is_reads_the_numbers_of_its_place() -> Result {
 
 /// What a kernel that reads where it is may not do, and what a kernel that does not may not read: `grid.thread`,
 /// `grid.threads` and `grid.sync()` are a cooperative kernel's, whose threads wait for each other; its own numbers are
-/// read, not written or addressed; it takes five integers at most and no slice, returns nothing, is an `unsafe fn`, and
-/// no kernel calls it.
+/// read, not written or addressed; it takes five integers at most, returns nothing, and no kernel calls it.
 #[test]
 fn a_kernel_that_reads_where_it_is_waits_for_no_block() -> Result {
     let placed = |body: &str| {
@@ -3240,18 +3239,13 @@ fn a_kernel_that_reads_where_it_is_waits_for_no_block() -> Result {
              sixth is the thread's place in the grid",
         ),
         (
-            "unsafe extern \"sysv64\" fn k(a: &[u64]) { let t: gpr; mov(t, tid.x); }",
-            "1:32: a kernel that runs on a grid takes no slice, `&[f32]`: its threads take the address and the length \
-             as two numbers, `*const f32` and `n: usize`",
+            "unsafe extern \"sysv64\" fn k(a: u64, b: u64, c: u64, d: u64, e: &[u64]) { let t: gpr; mov(t, tid.x); }",
+            "1:64: a kernel that runs on a grid takes five integers at most: SysV passes six in registers, and the \
+             sixth is the thread's place in the grid; a slice is two integers, its address and its length",
         ),
         (
             "unsafe extern \"sysv64\" fn k() -> u64 { let t: gpr; mov(t, tid.x); t }",
             "1:34: the threads of a kernel that runs on a grid return nothing: they write what they compute to memory",
-        ),
-        (
-            "extern \"sysv64\" fn k() { let t: gpr; mov(t, tid.x); }",
-            "1:20: the threads of a grid run at once, and kernite cannot prove that they reach memory apart, so a \
-             kernel that reads where it is, `ctaid.x` say, is an `unsafe fn`",
         ),
     ];
     for (src, want) in cases {
@@ -3263,6 +3257,155 @@ fn a_kernel_that_reads_where_it_is_waits_for_no_block() -> Result {
         kernite::x86_str(src, "c").err().ok_or("x86_str gave Ok")?,
         "2:38: `k` reads where it is in a grid, which its launcher starts, so no kernel calls it"
     );
+    Ok(())
+}
+
+/// A kernel of a grid that is no `unsafe fn` keeps each thread to its own part of the memory it is lent, by the GPU's
+/// proof, and its code is that of the same kernel written with `unsafe` and pointers.
+#[test]
+fn a_safe_kernel_of_a_grid_keeps_each_thread_to_its_part() -> Result {
+    // `saxpy` of the thread's element, or of a grid-stride loop over each element that is its.
+    let saxpy = |signature: &str, n: &str, stride: bool| {
+        let (top, end) = match stride {
+            true => ("mov(j, nctaid.x);\nimul(j, ntid.x);\nlabel(top);\n", "add(i, j);\njmp(top);\n"),
+            false => ("", ""),
+        };
+        format!(
+            "{signature} {{\nlet (i, j): (gpr, gpr); let v: xmm;\nmov(i, ctaid.x);\nimul(i, ntid.x);\nadd(i, tid.x);\n\
+             {top}cmp(i, {n});\njae(done);\nvmulss(v, a, [x + i * 4]);\nvaddss(v, v, [y + i * 4]);\n\
+             vmovss([y + i * 4], v);\n{end}label(done);\n}}\n"
+        )
+    };
+    let safe = "extern \"sysv64\" fn k(x: &[f32], y: &mut [f32], a: f32)";
+    let pointers = "unsafe extern \"sysv64\" fn k(x: *const f32, nx: usize, y: *mut f32, ny: usize, a: f32)";
+    for stride in [false, true] {
+        let by_pointers = kernite::x86_str(&saxpy(pointers, "ny", stride), "k")?.to_string();
+        // The two listings differ in the names of the lengths alone.
+        let renamed = by_pointers.replace("nx=", "x.len=").replace("ny=", "y.len=");
+        assert_eq!(kernite::x86_str(&saxpy(safe, "y.len", stride), "k")?.to_string(), renamed, "stride {stride}");
+    }
+
+    // A kernel of `params` whose `i` is its thread's index in the grid, then `body`.
+    let kernel = |params: &str, body: &str| {
+        let src = format!(
+            "#[repr(C, align(32))] pub struct F8(pub [f32; 8]);\nstatic S: global<[u64; 1]>;\n\
+             extern \"sysv64\" fn k({params}) {{\nlet (i, j): (gpr, gpr); let (v, w): (xmm, xmm); let u: ymm;\n\
+             mov(i, ctaid.x); imul(i, ntid.x); add(i, tid.x); vxorps(v, v, v);\n{body}\nlabel(done);\n}}\n"
+        );
+        kernite::x86_str(&src, "k").map(|_| ())
+    };
+    let k = |body: &str| kernel("x: &[f32], y: &mut [f32], n: usize", body);
+    let other = |body: &str| kernel("z: &mut [F8], y: &mut [f32], s: i64", body);
+    // Each keeps to its thread's part: one element, two for the thread's two, or a vector of 4; below a length of the
+    // launch's, or below `n`; an index of 32 bits; and a read of an element of `x`, which no thread writes, by all.
+    for body in [
+        "cmp(i, y.len); jae(done); vmovss([y + i * 4], v);",
+        "lea(j, [i + i]); cmp(j, y.len); jae(done); vmovss([y + j * 4], v);",
+        "shl(i, 2); lea(j, [i + 4]); cmp(j, y.len); ja(done); vmovups(w, [y + i * 4]); vmovups([y + i * 4], w);",
+        "cmp(i, n); jae(done); vmovss([y + i * 4], v);",
+        "mov(j.r32, i.r32); cmp(j, y.len); jae(done); vmovss([y + j * 4], v);",
+        "cmp(x.len, 0); je(done); vmovss(w, [x]); cmp(i, y.len); jae(done); vmovss([y + i * 4], w);",
+        // A grid-stride loop, whose threads each take every `nctaid.x * ntid.x`th element from their own.
+        "mov(j, nctaid.x); imul(j, ntid.x); label(top); cmp(i, y.len); jae(done); vmovss([y + i * 4], v); add(i, j);\n\
+         jmp(top);",
+        // A loop over every element, which a launch holds to one thread.
+        "xor(j, j); label(top); cmp(j, y.len); jae(done); vmovss([y + j * 4], v); inc(j); jmp(top);",
+    ] {
+        assert_eq!(k(body), Ok(()), "{body}");
+    }
+    // An aligned type's element is more than x86 scales an index by, so the index is a multiple of the rest.
+    let aligned = "cmp(i, z.len); jae(done); lea(j, [i * 8]); vmovaps(u, [z + j * 4]); vmovaps([z + j * 4], u);";
+    assert_eq!(other(aligned), Ok(()));
+    // What the proof cannot keep to is refused, at the operand, as on the GPU.
+    let cannot = |at: &str, what: &str| {
+        Err(format!(
+            "{at}: `vmovss` {what}, and kernite cannot prove that this is safe, so a kernel that does is an `unsafe fn`"
+        ))
+    };
+    let own = "writes at an address that is not only its thread's";
+    let read = "reads memory the kernel may write, at an address that is not only its thread's";
+    let outside = "reaches memory before it starts, or past where it ends, whatever the launch is";
+    let index = "reaches an element at an index that no compare keeps below the memory's length";
+    let follow = "reaches `y` at an index in `j` that kernite does not follow";
+    let cases = [
+        ("lea(j, [i + 1]); cmp(j, y.len); jae(done); vmovss([y + j * 4], v);", "6:51", own),
+        ("lea(j, [i + 1]); cmp(j, y.len); jae(done); vmovss(w, [y + j * 4]);", "6:54", read),
+        ("cmp(i, y.len); jae(done); vmovss(w, [y + i * 4 + 4]);", "6:37", outside),
+        ("vmovss(w, [x + i * 4]);", "6:11", index),
+        ("vmovss(w, [x + i * 4]); cmp(i, x.len); jae(done);", "6:11", index),
+        // A signed jump gives no fact, and neither does a `test` of two gprs.
+        ("cmp(i, y.len); jge(done); vmovss([y + i * 4], v);", "6:34", index),
+        ("mov(j, y.len); test(i, j); je(done); vmovss([y + i * 4], v);", "6:45", index),
+        ("mov(j, [x]); cmp(j, y.len); jae(done); vmovss([y + j * 4], v);", "6:47", follow),
+        ("mov(j, ctaid.y); cmp(j, y.len); jae(done); vmovss([y + j * 4], v);", "6:51", follow),
+        // A stride of the block's threads alone meets the threads of other blocks.
+        (
+            "mov(j, ntid.x); label(top); cmp(i, y.len); jae(done); vmovss([y + i * 4], v); add(i, j); jmp(top);",
+            "6:62",
+            own,
+        ),
+    ];
+    for (body, at, what) in cases {
+        assert_eq!(k(body), cannot(at, what), "{body}");
+    }
+    let signed = "mov(j, s); cmp(j, y.len); jae(done); vmovss([y + j * 4], v);";
+    assert_eq!(other(signed), cannot("6:45", follow));
+    let odd = "cmp(i, z.len); jae(done); lea(j, [i * 2]); vmovups(u, [z + j * 8]);";
+    assert_eq!(
+        other(odd),
+        Err("6:55: `vmovups` reaches `z` at an index in `j` that is not a multiple of 4, and kernite cannot prove that \
+             this is safe, so a kernel that does is an `unsafe fn`"
+            .into())
+    );
+    // What a loop works out, the compares keep from wrapping, and a compare of 32 bits reads numbers below 2^32; and a
+    // jump enters a loop at its head alone.
+    let loops = [
+        (
+            other("xor(j, j); label(top); inc(j); cmp(j, s); jne(top);"),
+            "6:28: `inc` works out a number that a loop may wrap past what 64 bits hold",
+        ),
+        (
+            k("mov(i, 1); shl(i, 40); xor(j, j); label(top); cmp(j, i); jae(done); cmp(j.r32, 5); je(done); inc(j);\n\
+               jmp(top);"),
+            "6:75: `cmp` compares a number that a loop may wrap past what 32 bits hold",
+        ),
+        (
+            k("xor(j, j); jmp(mid); label(top); inc(j); label(mid); cmp(j, y.len); jb(top);"),
+            "6:16: `jmp` enters a loop in its middle, which kernite does not follow",
+        ),
+    ];
+    for (got, want) in loops {
+        let end = ", and kernite cannot prove that this is safe, so a kernel that does is an `unsafe fn`";
+        assert_eq!(got, Err(format!("{want}{end}")));
+    }
+    assert_eq!(
+        k("mov(j, [S]);"),
+        Err("6:9: `S` is memory of the module's, which every kernel and the host reach, so a kernel that names it is \
+             an `unsafe fn`"
+            .into())
+    );
+    // A masked store at one place is every thread's, so a launch of one thread is all it holds.
+    assert_eq!(k("cmp(y.len, 16); jb(done); vpxor(w, w, w); vmaskmovdqu(w, w, [y]); sfence();"), Ok(()));
+    let f = "extern \"sysv64\" fn f(a: &[u64; 2]) -> u64 { let r: gpr; mov(r, [a]); ret(r); }\n";
+    // An array it only reads, whole or in part, goes to a function that reads it.
+    let calls = "extern \"sysv64\" fn k(a: &[u64; 4], y: &mut [u64]) {\nlet (i, r): (gpr, gpr); mov(i, tid.x);\n\
+                 call(r, f, [a + 16]); cmp(i, y.len); jae(done); mov([y + i * 8], r); label(done);\n}\n";
+    assert!(kernite::x86_str(&format!("{f}{calls}"), "k").is_ok());
+    for (src, want) in [
+        (
+            "extern \"sysv64\" fn k(a: &mut [u64; 4]) { let i: gpr; mov(i, tid.x); }",
+            "1:25: a kernel reaches an array at displacements known now, so every thread of a grid would write the \
+             same elements of a `&mut [u64; 4]`, and a kernel that takes one is an `unsafe fn`: a slice has an element \
+             for each thread",
+        ),
+        (
+            "#[cooperative]\nextern \"sysv64\" fn k(y: &mut [u64]) {}\n",
+            "1:3: the threads of a grid run at once, and kernite cannot prove that they reach memory apart, so a \
+             `#[cooperative]` kernel is an `unsafe fn`",
+        ),
+    ] {
+        assert_eq!(kernite::x86_str(src, "k").err().ok_or("x86_str gave Ok")?, want, "{src}");
+    }
     Ok(())
 }
 

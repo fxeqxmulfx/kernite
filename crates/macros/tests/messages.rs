@@ -1692,13 +1692,17 @@ fn a_kernels_safety_contract_says_nothing_else_touches_the_memory_it_names() -> 
 /// its code needs CPU features past x86-64's own: it says that Rust checks them where the kernel is called, that only a
 /// function that has them calls it without `unsafe`, and that any other calls it in an `unsafe` block. A crate that
 /// forbids `unsafe_code` has such kernels and calls them: the code the macro writes for one is no `unsafe` of the
-/// crate's.
+/// crate's. Two of them run on a grid, and their launchers run them where the launch holds what kernite proved of
+/// them, and refuse it where it does not, which the fixture's own test checks.
 #[test]
 fn a_safe_kernel_has_a_safety_contract_of_its_cpu_features_alone_and_a_crate_that_forbids_unsafe_calls_it() -> Result {
     builds_quietly("safe_kernels")?;
+    let printed = runs_quietly(&["test"], "safe_kernels")?;
+    assert!(printed.contains("test result: ok. 1 passed"), "fixtures/safe_kernels.rs printed:\n{printed}");
     let docs = documents_quietly("safe_kernels")?.join("cpu");
     let page = |f: &str| fs::read_to_string(docs.join(format!("fn.{f}.html")));
-    for f in ["twice", "first", "four_times", "sum_of", "fill", "tile", "second", "sum", "set"] {
+    for f in ["twice", "first", "four_times", "sum_of", "fill", "tile", "second", "sum", "set", "add_each", "put_first"]
+    {
         let page = page(f)?;
         // `first` and `sum_of` alone need a CPU feature.
         let needs = ["first", "sum_of"].contains(&f);

@@ -108,9 +108,10 @@ impl Backend for X86 {
         let any = kernel.reaches_any();
         // AddressSanitizer checks bounds, which kernite proves of a safe kernel; ThreadSanitizer, what threads do.
         let sanitize = self.sanitize.filter(|&sanitizer| sanitizer == Sanitizer::Thread || !kernel.safe);
-        if let Some((at, message)) = kernel.unowned().or_else(|| kernel.unordered()).or_else(|| kernel.unproven()) {
+        if let Some((at, message)) = kernel.unowned().or_else(|| kernel.unordered()) {
             return Err(Unfinished { at, message });
         }
+        let requires = kernel.prove().map_err(|(at, message)| Unfinished { at, message })?;
         let traffic = kernel.traffic();
         let program = kernel.finish(|called| changed_by(called, done), |name| may_run_sse(name, done));
         let allocated = kernite_compile::compile(&program, &SysV)
@@ -122,6 +123,7 @@ impl Backend for X86 {
         }
         listing.aligned = aligned;
         listing.traffic = traffic;
+        listing.requires = requires;
         needed_by(&mut listing, done);
         Ok(listing)
     }
@@ -188,6 +190,7 @@ impl Native for X86 {
             reach: code.reach.clone(),
             statics: code.statics.clone(),
             aligned: code.aligned.iter().cloned().collect(),
+            requires: code.requires.clone(),
         }
     }
 

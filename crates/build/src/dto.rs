@@ -64,6 +64,8 @@ pub struct Naked {
     /// otherwise, and that of each function it may call: each the parameter the address is built on, if it is a pointer
     /// it takes, the bytes, and the instruction, each once.
     pub aligned: Vec<(Option<String>, u32, String)>,
+    /// What each launch of it must hold, for a kernel of a grid that is no `unsafe fn`, which its launcher checks.
+    pub requires: Vec<Requirement>,
 }
 
 /// A constant's bytes, and what its address is a multiple of.

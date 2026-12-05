@@ -1,7 +1,8 @@
 //! A crate that forbids `unsafe_code` has x86 kernels that are no `unsafe fn`, of numbers, arrays and slices, and calls
 //! them as it calls any function: the code the macro writes for one is no `unsafe` of the crate's. Two need a CPU
 //! feature past x86-64's own, one of x86-64-v3's and ADX, which is past it, so Rust lets only a function that has it
-//! call them without `unsafe`.
+//! call them without `unsafe`. Two run on a grid, whose launcher it calls with no `unsafe` as well, and which checks
+//! what the launch must hold.
 
 #![forbid(unsafe_code)]
 
@@ -72,6 +73,29 @@ pub mod cpu {
         ret(sum);
     }
 
+    /// Adds `x[i]` to `y[i]` for the thread's `i`, `ctaid.x * ntid.x + tid.x`, below `y.len`.
+    pub extern "sysv64" fn add_each(x: &[u64], y: &mut [u64]) {
+        let (i, v): (gpr, gpr);
+        mov(i, ctaid.x);
+        imul(i, ntid.x);
+        add(i, tid.x);
+        cmp(i, y.len);
+        jae(done);
+        mov(v, [x + i * 8]);
+        add([y + i * 8], v);
+        label(done);
+    }
+
+    /// Stores `x` at `y[0]`, where there is one: every thread does, so a grid of it is one block of one thread.
+    pub extern "sysv64" fn put_first(y: &mut [u64], x: u64) {
+        let t: gpr;
+        mov(t, tid.x);
+        cmp(y.len, 0);
+        je(done);
+        mov([y], x);
+        label(done);
+    }
+
     /// Sets each integer of `xs` to `x`.
     pub extern "sysv64" fn set(xs: &mut [u64], x: u64) {
         let i: gpr;
@@ -107,4 +131,33 @@ pub fn of_slices(xs: &mut [u64], ys: &[u64]) -> u64 {
 #[target_feature(enable = "avx")]
 pub fn with_avx(xs: &[f32; 4]) -> f32 {
     cpu::first(xs)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::cpu::{add_each, put_first};
+    use kernite_cpu::{Error, Grid};
+
+    #[test]
+    fn a_safe_kernel_of_a_grid_runs_where_its_launch_holds() -> Result<(), Error> {
+        let (x, mut y) = ([1, 2, 3, 4, 5], [10; 5]);
+        add_each(Grid::new(5, 1), &x, &mut y)?;
+        assert_eq!(y, [11, 12, 13, 14, 15]);
+        put_first(Grid::new(1, 1), &mut y, 3)?;
+        assert_eq!(y, [3, 12, 13, 14, 15]);
+        let two = put_first(Grid::new(2, 1), &mut y, 4).map_err(|e| e.message);
+        let said = "`put_first` is safe on this launch only if `1 >= grid.blocks[0]`, so that no two threads write one \
+                    element of `y`, and none reads one that another writes, and that does not hold: `grid.blocks[0]` \
+                    is 2";
+        assert_eq!(two, Err(said.to_string()));
+        assert_eq!(y, [3, 12, 13, 14, 15]);
+        // Two threads of a block are two CPU threads, which would store at one place at once.
+        let two = put_first(Grid::new(1, 2), &mut y, 4).map_err(|e| e.message);
+        let said = "`put_first` is safe on this launch only if `1 >= grid.threads[0]`, so that no two threads write \
+                    one element of `y`, and none reads one that another writes, and that does not hold: \
+                    `grid.threads[0]` is 2";
+        assert_eq!(two, Err(said.to_string()));
+        assert_eq!(y, [3, 12, 13, 14, 15]);
+        Ok(())
+    }
 }

@@ -7,6 +7,10 @@ release gives it its version.
 
 ## Unreleased
 
+- An x86 kernel that runs on a grid and is no `unsafe fn` is one kernite proves safe, by the proof a GPU kernel has:
+  Rust launches it with no `unsafe`, lending it slices, and its launcher checks what the launch must hold. A grid kernel
+  takes slices and arrays now, `unsafe` ones too. A new crate, `kernite-launch`, has the check that kernite-cuda and
+  kernite-cpu share; each gives its `Quantity`, `Requirement` and `Why` out.
 - A kept thread of an x86 grid spins for the next launch, as the grid says, after each launch that wakes it, though it
   runs no block of it: on a grid of one-thread blocks that the caller takes first, it no longer sleeps again at once,
   to be woken by the system for every launch.

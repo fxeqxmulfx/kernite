@@ -4,14 +4,14 @@
 use proc_macro::{Delimiter, Group, Ident, Span, TokenStream, TokenTree};
 
 use kernite::lang::{self, Fn, Value};
-use kernite::{Compiled, DeviceStatic, Failed, Launcher, Quantity, Requirement, Why};
+use kernite::{Compiled, DeviceStatic, Failed, Launcher};
 
 use crate::cond::Cond;
 use crate::rust::{
     self, LEVELS, Written, asks, attrs, body_at, by_line, carried, clashes, depends_on, ending_at, error_under, half,
     host, hygienic, launcher_result, levels, missing, name_after, name_at, never, number_name, number_type, parse,
-    pick, pointer, primitive, ptr_type, quiet, refused, section_ends, shared_indent, site, span_of, unnamed,
-    visibility, within, written_generics, written_params,
+    pick, pointer, primitive, ptr_type, quiet, refused, requirements_table, section_ends, shared_indent, site, span_of,
+    unnamed, visibility, within, written_generics, written_params,
 };
 
 /// The crate the Rust of a module of GPU kernels names.
@@ -141,7 +141,11 @@ pub(crate) fn gpu(
             Launcher::Never => None,
             Launcher::Of(l) => Some(
                 l.iter()
-                    .map(|l| Launched { args: l.args.clone(), index: index(l.symbol), requires: table(&l.requires) })
+                    .map(|l| Launched {
+                        args: l.args.clone(),
+                        index: index(l.symbol),
+                        requires: requirements_table(&l.requires, "::kernite_cuda"),
+                    })
                     .collect(),
             ),
         };
@@ -513,43 +517,6 @@ fn body(
     };
     checks.extend(hygienic(&body, launched.is_some()));
     [TokenTree::Group(Group::new(Delimiter::Brace, checks))].into_iter().collect()
-}
-
-/// What a launch must hold, `requires`, as the expression of Rust that is the `&[::kernite_cuda::Requirement]` the
-/// launcher checks; each a sum of terms, which are a factor and the quantities multiplied by it.
-fn table(requires: &[Requirement]) -> String {
-    if requires.is_empty() {
-        return "&[]".to_string();
-    }
-    let quantity = |q: &Quantity| match q {
-        Quantity::Threads => "::kernite_cuda::Quantity::Threads".to_string(),
-        Quantity::Blocks => "::kernite_cuda::Quantity::Blocks".to_string(),
-        Quantity::Param(i) => format!("::kernite_cuda::Quantity::Param({i})"),
-        Quantity::Len(i) => format!("::kernite_cuda::Quantity::Len({i})"),
-        Quantity::Shared => "::kernite_cuda::Quantity::Shared".to_string(),
-    };
-    let written: Vec<String> = requires
-        .iter()
-        .map(|r| {
-            let terms: Vec<String> = r
-                .terms
-                .iter()
-                .map(|(factor, quantities)| {
-                    let each: Vec<String> = quantities.iter().map(quantity).collect();
-                    format!("({factor}, &[{}])", each.join(", "))
-                })
-                .collect();
-            let why = match r.why {
-                Why::Fits => "Fits".to_string(),
-                Why::Inside(i) => format!("Inside({i})"),
-                Why::Apart(i) => format!("Apart({i})"),
-                Why::Aligned(i, bytes) => format!("Aligned({i}, {bytes})"),
-                Why::SharedInside => "SharedInside".to_string(),
-            };
-            format!("::kernite_cuda::Requirement {{ terms: &[{}], why: ::kernite_cuda::Why::{why} }}", terms.join(", "))
-        })
-        .collect();
-    format!("{{ const __REQUIRES: &[::kernite_cuda::Requirement] = &[{}]; __REQUIRES }}", written.join(", "))
 }
 
 #[cfg(test)]

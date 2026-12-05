@@ -66,6 +66,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use kernite_build::{Requirement, Unfinished};
+use kernite_compile::ENTERS_MIDDLE;
 use kernite_core::Width::{W8, W16, W32, W64, W128};
 use kernite_core::{
     Access, Arg, Base, Class, Flow, Inst, Item, Label, Mem, Operand, PReg, Program, RegInfo, Signature, VReg, Width,
@@ -362,10 +363,7 @@ impl Kernel {
         let flat = !(self.safe && jumps);
         let traced = numbers::trace(&self.p, &self.numbers, &self.records, self.safe, flat)
             .map_err(|e| unfinished(&self.records, None, Fault::new(e.to_string())))?
-            .map_err(|jump| {
-                let what = "enters a loop in its middle, which kernite does not follow";
-                unfinished(&self.records, Some(jump), safety::cannot("bra", what))
-            })?;
+            .map_err(|jump| unfinished(&self.records, Some(jump), safety::cannot("bra", ENTERS_MIDDLE)))?;
         if self.safe {
             safety::prove(&self.records, &traced, &mut self.numbers, &self.memory)
                 .map_err(|(item, fault)| unfinished(&self.records, item, fault))?;

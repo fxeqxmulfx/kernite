@@ -34,6 +34,10 @@ struct Kernite;
 struct KerniteMacros;
 
 #[cfg(doctest)]
+#[doc = include_str!("../../../crates/launch/README.md")]
+struct KerniteLaunch;
+
+#[cfg(doctest)]
 #[doc = include_str!("../../../crates/cuda/README.md")]
 struct KerniteCuda;
 

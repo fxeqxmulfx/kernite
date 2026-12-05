@@ -27,11 +27,11 @@ pub use allocated::{Allocated, Frame};
 pub use cfg::{forward, on_every_path};
 pub use error::Error;
 use kernite_core::{Arg, Inst, Item, PReg, Program};
-pub use numbers::{Followed, Poly, Term, Vars, follow, fraction, gcd, most_read, times};
+pub use numbers::{Followed, Poly, Term, Vars, follow, fraction, gcd, most_read, sources, times};
 pub use port::{Machine, Spill};
 pub use proof::{
-    Atom, Cmp, Conditions, Proof, Quantity, Reach, Requirement, Split, Why, facts, launch, may_fit, parts, races,
-    unequal,
+    Atom, Cmp, Conditions, ENTERS_MIDDLE, Proof, Quantity, Reach, Requirement, Split, Why, cannot, facts, launch,
+    may_fit, parts, races, unequal, wraps,
 };
 
 /// What [`compile`] checks before it allocates, for a machine that allocates its own

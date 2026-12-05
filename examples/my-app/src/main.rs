@@ -4,14 +4,14 @@
 //! tensor cores, which add in an order of their own, to products of integers, exact in any order;
 //! and its listing to the one in `snapshots/`.
 
-/// The kernels for the cpu, and the memory of the module's, `COUNTS` and `WEIGHTS`, which they
-/// keep from call to call. `sum8`, `sum16`, `scale`, `gcd` and `gcds` are safe functions: they reach no
-/// memory but the arrays and slices they are given and their own frames, each element of a slice
-/// below its length by a compare of the kernel's own. Each other kernel reads what its pointers
-/// point at, or names the module's memory, or runs on a grid, so it is `unsafe`; all but
-/// `histogram`, `add_pairs`, `product_by_mulx` and `product_by_mul`, which take integers, need AVX, `dot` FMA as well,
-/// and `count_bytes`, `normalize`, `scale`, `scale_counted` and `scale_blocks` AVX2. `add_pairs` needs ADX, which
-/// x86-64-v3 has not, and `product_by_mulx` BMI2.
+/// The kernels for the cpu, and the memory of the module's, `COUNTS` and `WEIGHTS`, which they keep from call to call.
+/// `sum8`, `sum16`, `scale`, `saxpy`, `stride_saxpy`, `gcd` and `gcds` are safe functions: they reach no memory but the
+/// arrays and slices they are given and their own frames, each element of a slice below its length by a compare of the
+/// kernel's own, and `saxpy` and `stride_saxpy`, which run on a grid, each element of a slice they write by one thread
+/// alone. Each other kernel reads what its pointers point at, or names the module's memory, or is `#[cooperative]`, so
+/// it is `unsafe`; all but `histogram`, `add_pairs`, `product_by_mulx` and `product_by_mul`, which take integers, need
+/// AVX, `dot` FMA as well, and `count_bytes`, `normalize`, `scale`, `scale_counted` and `scale_blocks` AVX2.
+/// `add_pairs` needs ADX, which x86-64-v3 has not, and `product_by_mulx` BMI2.
 #[kernite_macros::kernels]
 mod kernels {
     /// The sum of the eight floats at `xs`.
@@ -473,6 +473,46 @@ mod kernels {
         label(done);
     }
 
+    /// `y[i] = a * x[i] + y[i]`, the product and the sum each rounded once, for the one `i` of each thread of a grid,
+    /// `ctaid.x * ntid.x + tid.x`, below `y.len`, as a GPU's saxpy has it. It is safe: each thread reaches only its own
+    /// element, which the compare keeps inside `y`, and the launcher checks that `x` is no shorter than `y`. A grid of
+    /// `y.len().div_ceil(threads)` blocks of `threads` threads takes every element.
+    pub extern "sysv64" fn saxpy(x: &[f32], y: &mut [f32], a: f32) {
+        let i: gpr;
+        let v: xmm;
+        mov(i, ctaid.x);
+        imul(i, ntid.x);
+        add(i, tid.x);
+        cmp(i, y.len);
+        jae(done);
+        vmulss(v, a, [x + i * 4]);
+        vaddss(v, v, [y + i * 4]);
+        vmovss([y + i * 4], v);
+        label(done);
+    }
+
+    /// `saxpy` for each `i` below `y.len`, by however many threads the grid has: each takes every one of the grid's
+    /// threads'th from its own, a grid-stride loop. It is safe: each round moves a thread's element by whole grids, so
+    /// no thread reaches another's.
+    pub extern "sysv64" fn stride_saxpy(x: &[f32], y: &mut [f32], a: f32) {
+        let (i, step): (gpr, gpr);
+        let v: xmm;
+        mov(i, ctaid.x);
+        imul(i, ntid.x);
+        add(i, tid.x);
+        mov(step, nctaid.x);
+        imul(step, ntid.x);
+        label(top);
+        cmp(i, y.len);
+        jae(done);
+        vmulss(v, a, [x + i * 4]);
+        vaddss(v, v, [y + i * 4]);
+        vmovss([y + i * 4], v);
+        add(i, step);
+        jmp(top);
+        label(done);
+    }
+
     /// `g[i]`, the greatest common divisor of `a[i]` and `b[i]`, for each `i` below the shortest of the three lengths,
     /// by `gcd`. What lives across the calls, the addresses, `n` and `i`, is in registers `gcd` does not write, so the
     /// kernel saves none for its own caller.
@@ -777,6 +817,18 @@ fn supported() -> Run {
 /// `len` of what `what` names, as the `u32` a kernel is given to count them; or why it is none.
 fn count(len: usize, what: &str) -> Run<u32> {
     u32::try_from(len).map_err(|_| format!("2^32 {what} or more").into())
+}
+
+/// Prints what `saxpy` and `stride_saxpy` give: safe functions that need AVX, run on a grid, whose launch each checks
+/// before it runs.
+#[target_feature(enable = "avx")]
+fn saxpys() -> Run {
+    let (x, mut y) = ([1.0, 2.0, 3.0, 4.0], [0.5; 4]);
+    kernels::saxpy(kernite_cpu::Grid::new(y.len(), 1), &x, &mut y, 2.0)?;
+    println!("2 * (1, 2, 3, 4) + 0.5, a thread for each of a grid: {y:?}");
+    kernels::stride_saxpy(kernite_cpu::Grid::new(1, 1), &x, &mut y, -2.0)?;
+    println!("and -2 * (1, 2, 3, 4) added, by one thread that takes each in turn: {y:?}");
+    Ok(())
 }
 
 /// Prints what `sum8` and `sum16` give. They are safe functions that need AVX, so a function that has it calls them,
@@ -1189,6 +1241,8 @@ fn main() -> Run {
     unsafe { sums() };
     // SAFETY: `supported` found AVX2, which `scales` needs.
     unsafe { scales() };
+    // SAFETY: `supported` found AVX2, which is AVX and more, and `saxpys` needs AVX alone.
+    unsafe { saxpys() }?;
     for n in [1024, 1000] {
         let x: Vec<f32> = Vec::from_fn(n, |i| (i % 7) as f32 - 3.0);
         let y: Vec<f32> = Vec::from_fn(n, |i| (i % 5) as f32 / 2.0);
@@ -1763,6 +1817,47 @@ mod tests {
         let stderr = String::from_utf8_lossy(&out.stderr);
         let overflowed = stderr.contains("thread 'deep'") && stderr.contains("has overflowed its stack");
         assert!(!out.status.success() && overflowed, "{stderr}");
+        Ok(())
+    }
+
+    /// Kernels of a grid for the tests alone, which take arrays and slices as the safe ones do, but are `unsafe`.
+    #[kernite_macros::kernels]
+    mod given {
+        /// `y[t] = a[1] + x[t]` for thread `t` of a block, below `y.len`.
+        pub unsafe extern "sysv64" fn plus(a: &[u64; 2], x: &[u64], y: &mut [u64]) {
+            let (t, v): (gpr, gpr);
+            mov(t, tid.x);
+            cmp(t, y.len);
+            jae(done);
+            mov(v, [a + 8]);
+            add(v, [x + t * 8]);
+            mov([y + t * 8], v);
+            label(done);
+        }
+
+        /// `y[t] = x[t]` for thread `t` of the grid, below `y.len`.
+        #[cooperative]
+        pub unsafe extern "sysv64" fn copy(x: &[u64], y: &mut [u64]) {
+            let (t, v): (gpr, gpr);
+            mov(t, grid.thread);
+            cmp(t, y.len);
+            jae(done);
+            mov(v, [x + t * 8]);
+            mov([y + t * 8], v);
+            label(done);
+            grid.sync();
+        }
+    }
+
+    #[test]
+    fn an_unsafe_kernel_of_a_grid_takes_arrays_and_slices() -> Result {
+        let (x, mut y) = ([1, 2, 3], [0; 3]);
+        // SAFETY: each block's thread 0, the only one, writes `y[0]` alone, and `x` is as long as `y`.
+        unsafe { given::plus(kernite_cpu::Grid::new(1, 1), &[10, 20], &x, &mut y) }?;
+        assert_eq!(y, [21, 0, 0]);
+        // SAFETY: each thread reaches its own element, below `y.len`, and `x` is as long as `y`.
+        unsafe { given::copy(kernite_cpu::Grid::new(1, 1), &x, &mut y) }?;
+        assert_eq!(y, [1, 0, 0]);
         Ok(())
     }
 
@@ -2429,6 +2524,51 @@ mod tests {
         // SAFETY: a grid of no blocks runs no kernel, and `x` is as long as it says.
         unsafe { super::kernels::scale_blocks(kernite_cpu::Grid::new(0, 1), x.as_mut_ptr(), x.len(), 2.0) }?;
         assert_eq!(bits(&x), before);
+        Ok(())
+    }
+
+    #[test]
+    fn saxpy_on_a_grid_is_its_reference_bit_for_bit() -> Result {
+        super::supported()?;
+        // SAFETY: `supported` found AVX2, which is AVX and more, and `saxpy_against_its_reference` needs AVX alone.
+        unsafe { saxpy_against_its_reference() }
+    }
+
+    /// The cpu's `saxpy` and `stride_saxpy`, safe functions that run on a grid, against a scalar loop, bit for bit: of
+    /// no float, of one, of three and of thousands, on blocks of one thread and of as many as the test has;
+    /// `stride_saxpy` by more threads than floats too, some of which take none, and by fewer. A launch whose `x` is
+    /// shorter than `y`, and one of blocks along y, are each an error that says so, and no thread runs. In a function
+    /// that has AVX, which `saxpy` needs: each is a call of a safe function.
+    #[target_feature(enable = "avx")]
+    fn saxpy_against_its_reference() -> Result {
+        let a = 1.7;
+        for n in [0, 1, 3, 1000, 4097] {
+            let (x, y) = (floats(n, n as u32 + 5), floats(n, n as u32 + 6));
+            let want: Vec<u32> = x.iter().zip(&y).map(|(x, y)| (a * x + y).to_bits()).collect();
+            for threads in [1, threads()?] {
+                let mut got = y.clone();
+                super::kernels::saxpy(kernite_cpu::Grid::new(n.div_ceil(threads), threads), &x, &mut got, a)?;
+                assert_eq!(bits(&got), want, "{n} floats, blocks of {threads}");
+                for blocks in [1, 7] {
+                    let mut got = y.clone();
+                    super::kernels::stride_saxpy(kernite_cpu::Grid::new(blocks, threads), &x, &mut got, a)?;
+                    assert_eq!(bits(&got), want, "{n} floats, {blocks} blocks of {threads}");
+                }
+            }
+        }
+        let (x, mut y) = (floats(3, 1), floats(4, 2));
+        let before = bits(&y);
+        let short = super::kernels::saxpy(kernite_cpu::Grid::new(4, 1), &x, &mut y, a).map_err(|e| e.message);
+        let said = "`saxpy` is safe on this launch only if `x.len() >= y.len()`, so that each element it reaches of \
+                    `x` is inside it, and that does not hold: `x.len()` is 3, `y.len()` is 4";
+        assert_eq!(short, Err(said.to_string()));
+        let mut along_y = kernite_cpu::Grid::new(1, 1);
+        along_y.blocks = [1, 4, 1];
+        let along = super::kernels::saxpy(along_y, &floats(4, 1), &mut y, a).map_err(|e| e.message);
+        let said = "`saxpy` is safe on a grid that runs along x alone, for kernite proves that its threads reach \
+                    memory apart by their index along x: the grid has 4 blocks along y";
+        assert_eq!(along, Err(said.to_string()));
+        assert_eq!(bits(&y), before);
         Ok(())
     }
 
