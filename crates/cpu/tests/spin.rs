@@ -14,8 +14,7 @@
 //! and sees it awake then. However busy the machine is, that wait ends for a thread that spins, and never for one that
 //! sleeps after `SPIN`, which the test says once it has waited `HANG`.
 
-use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::slice;
 use std::sync::atomic::{
     AtomicBool, AtomicUsize,
@@ -28,7 +27,7 @@ use std::time::Duration;
 use kernite_cpu::{Grid, SPIN, cpus, launch, most};
 
 mod waits;
-use waits::{HANG, Result, asleep, me, until};
+use waits::{HANG, Result, asleep, me, name, spun, until};
 
 /// A block of a thread on each of `cpus`.
 fn each_of(cpus: &[usize]) -> Grid<'_> {
@@ -66,47 +65,12 @@ fn four() -> Result<Option<[usize; THREADS + 1]>> {
     Ok(four)
 }
 
-/// The name of the thread whose directory in `/proc` is `task`: `grid thread 2`.
-fn name(task: &Path) -> String {
-    fs::read_to_string(task.join("comm")).map_or_else(|e| e.to_string(), |name| name.trim_end().to_string())
-}
-
-/// How long the thread whose directory in `/proc` is `task` has run on a CPU, as Linux has counted it: it counts the
-/// time of a thread that runs at each tick of its clock, a millisecond apart here.
-fn ran(task: &Path) -> Result<Duration> {
-    let schedstat = fs::read_to_string(task.join("schedstat"))?;
-    let nanos = schedstat.split_whitespace().next().ok_or("next gave None")?.parse()?;
-    Ok(Duration::from_nanos(nanos))
-}
-
-/// Waits until Linux has counted each thread of `tasks` running for twice `SPIN` since the call, and says whether one
-/// sleeps then. The first count after the call may hold time from before it too, so the wait counts from that one.
-fn spun(what: &str, tasks: &[PathBuf]) -> Result {
-    let counted = tasks.iter().map(|task| ran(task)).collect::<Result<Vec<_>>>()?;
-    for (task, counted) in tasks.iter().zip(counted) {
-        let mut from = None;
-        until(&format!("{what}: {} running for {:?}", name(task), 2 * SPIN), || {
-            let now = ran(task)?;
-            match from {
-                Some(from) => return Ok(now >= from + 2 * SPIN),
-                None if now != counted => from = Some(now),
-                None => {}
-            }
-            Ok(false)
-        })?;
-        if asleep(task)? {
-            return Err(format!("{what}: {} sleeps, where it is to spin", name(task)).into());
-        }
-    }
-    Ok(())
-}
-
 /// Makes `ROUNDS` launches by `launches`, and after each waits until each thread of `tasks` has spun for twice `SPIN`,
 /// as `spun` says.
 fn spin_after_each(what: &str, tasks: &[PathBuf], mut launches: impl FnMut() -> Result) -> Result {
     for round in 0..ROUNDS {
         launches()?;
-        spun(&format!("{what}, after launch {round}"), tasks)?;
+        spun(&format!("{what}, after launch {round}"), tasks, SPIN)?;
     }
     Ok(())
 }
@@ -258,7 +222,7 @@ fn the_caller_spins_for_as_long_as_its_grid_says_as_it_waits_for_the_others() ->
                 over.store(true, Release);
             } else {
                 let over = both.and_then(|()| until("the caller's part over", || Ok(over.load(Acquire))));
-                let spun = over.and_then(|()| spun("the caller", slice::from_ref(&*at)));
+                let spun = over.and_then(|()| spun("the caller", slice::from_ref(&*at), SPIN));
                 *into.lock().unwrap_or_else(PoisonError::into_inner) = Some(spun.map_err(|e| e.to_string()));
             }
         };

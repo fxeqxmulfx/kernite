@@ -74,8 +74,12 @@ struct Up {
     panicked: UnsafeCell<Option<Box<dyn Any + Send>>>,
     /// Whether the caller sleeps until the thread has ended its part, or is about to, so that the thread wakes it.
     awaited: AtomicBool,
-    /// The number of the last launch that told the thread to spin no more until it has run that one, or one after.
+    /// The number of the last launch that told the thread to spin no more until it has run that one, or one after; 0
+    /// once the thread has been woken for a launch since.
     rest: AtomicU64,
+    /// How long the last launch that woke the thread said it spins, in nanoseconds: apart from the launch, which a
+    /// thread that is woken may find taken back. It is here, beside `rest`, as the line of `left` has no room for it.
+    woken: AtomicU64,
 }
 
 /// What the number of a launch has that the thread may take, as it begins its part, or the caller take back.
@@ -94,12 +98,12 @@ pub struct Kept {
     post: Arc<Post>,
     /// The thread that keeps this one, and launches on it.
     caller: Thread,
-    /// How long the thread spins as it waits for a launch, as the last that it ran says.
+    /// How long the thread spins as it waits for a launch, as the last that woke it or that it ran says.
     spin: Duration,
 }
 
-/// The two halves of a post of the calling thread and one that it keeps, which spins for no launch until it has run
-/// one.
+/// The two halves of a post of the calling thread and one that it keeps, which spins for no launch until one has woken
+/// it or it has run one.
 pub fn post() -> (Callers, Kept) {
     let post = Arc::new(Post::default());
     (Callers(Arc::clone(&post)), Kept { post, caller: thread::current(), spin: Duration::ZERO })
@@ -120,7 +124,13 @@ pub fn run(workers: &mut [Worker], id: u64, launch: Launch, open: bool) -> threa
     fence(SeqCst);
     for worker in &*workers {
         if worker.post.0.down.asleep.load(Relaxed) {
-            worker.post.0.down.asleep.store(false, Relaxed);
+            // It is woken for this launch, which ends any rest told before it, and says how it spins for the next,
+            // whether or not it runs a block of this one.
+            worker.post.0.up.rest.store(0, Relaxed);
+            // A spin of more nanoseconds than a `u64` holds, 584 years, is as good as one without end.
+            let spin = u64::try_from(launch.spin.as_nanos()).unwrap_or(u64::MAX);
+            worker.post.0.up.woken.store(spin, Relaxed);
+            worker.post.0.down.asleep.store(false, Release);
             worker.thread.thread().unpark();
         }
     }
@@ -229,9 +239,18 @@ impl Kept {
     }
 
     /// Waits until a launch is left here, and says whether the thread goes on, or is to end: spinning, if it is not to
-    /// rest, for as long as the last launch that it ran says, and then asleep. If it is woken for a launch that has
-    /// been taken back when it looks, it goes on with none left.
-    pub fn wait(&self) -> bool {
+    /// rest, for as long as the last launch that woke it or that it ran says, and then asleep. If it is woken for a
+    /// launch that has been taken back when it looks, it goes on with none left.
+    pub fn wait(&mut self) -> bool {
+        if self.idle() {
+            self.spin = Duration::from_nanos(self.post.up.woken.load(Relaxed));
+        }
+        !self.post.down.over.load(Relaxed)
+    }
+
+    /// Spins and then sleeps while there is no launch to run and the thread is not to end, and says whether the caller
+    /// woke it from that sleep.
+    fn idle(&self) -> bool {
         let down = &self.post.down;
         let is_idle = || !self.has_one() && !down.over.load(Relaxed);
         let began = Instant::now();
@@ -241,11 +260,11 @@ impl Kept {
                 while is_idle() && down.asleep.load(Relaxed) {
                     thread::park();
                 }
-                down.asleep.store(false, Relaxed);
-                break;
+                // Only the caller, as it wakes the thread, says before the thread does that it is awake.
+                return !down.asleep.swap(false, Acquire);
             }
             spin_loop();
         }
-        !down.over.load(Relaxed)
+        false
     }
 }

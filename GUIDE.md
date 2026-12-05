@@ -807,11 +807,11 @@ the grid's threads `n * k` to `n * k + n - 1`, in every launch. Else the threads
 together, the next as they end one: so it is with blocks of one thread each, however few, and with more blocks than run
 at once, and a thread that the system has put aside holds back no block it has not taken, as the others take the rest.
 The launch then takes itself back from the threads that have not come when no block is left. One that it has woken waits
-for the next launch anew, spinning as after the last it ran. A grid with no `on` runs on as many threads as it has use
-for, `most()` at most. A block of more threads than the grid has CPUs, a grid of no threads and one of more than
-`usize::MAX / 2` threads in all its blocks are errors, before any block runs, and a grid of no blocks runs nothing. A
-block that panics ends the launch, once every block taken has ended, with its panic in the caller, and no block is taken
-after it.
+for the next launch anew, spinning as the grid says, as the threads that ran its blocks do. A grid with no `on` runs on
+as many threads as it has use for, `most()` at most. A block of more threads than the grid has CPUs, a grid of no
+threads and one of more than `usize::MAX / 2` threads in all its blocks are errors, before any block runs, and a grid of
+no blocks runs nothing. A block that panics ends the launch, once every block taken has ended, with its panic in the
+caller, and no block is taken after it.
 
 The grid's other threads are kept. The first launch from a thread starts them, each with the stack Rust gives a thread,
 and the launches after it from that thread hand them the kernel and start none. On a Ryzen 5 5600H, of 6 cores of 2 CPUs
@@ -833,9 +833,9 @@ milliseconds after costs 0.39, and 270 without. A launch of 96 chunks of 2 micro
 back, takes 33 with the spin however far apart, and 41 and 260 without it, 0.4 and 5 milliseconds apart. These are
 medians of 1 000 launches, the middle one of three runs; the slowest launch of nothing in a hundred, 5 milliseconds
 after the last, took 1.2 to 1.4 microseconds with the spin and 570 without it, in the three runs. A spin costs CPU: each
-kept thread uses its CPU for the spin after each launch that uses it, whether another launch comes or not. A grid that
-launches once an hour spends 10 milliseconds of the CPU of each kept thread on each launch, and `Duration::ZERO` has its
-threads sleep at once.
+kept thread uses its CPU for the spin after each launch that it runs a part of or that wakes it, whether another launch
+comes or not. A grid that launches once an hour spends 10 milliseconds of the CPU of each kept thread on each launch,
+and `Duration::ZERO` has its threads sleep at once.
 
 On 6 threads placed one on each core of the same machine, a launch of 6 blocks of a thread that do nothing, taken one at
 a time, costs 0.48 microseconds back to back and 0.48 when it comes 100 microseconds after the last, where a launch of
@@ -897,7 +897,7 @@ placement ask it nothing about CPUs. The first launch that places the caller's t
 placed none, also asks once which CPUs the thread may run on. A thread that may run on one CPU alone cannot run while
 another spins there, and a spin that no launch ends lasts as long as its grid said, 200 microseconds if it said none, so
 a launch that moves threads first ends the spin of each kept thread on a CPU a thread moves to, and of each the system
-places, however long it was to last: it sleeps until a launch uses it. A launch that moves none ends no spin. Kept
+places, however long it was to last: it sleeps until a launch wakes it. A launch that moves none ends no spin. Kept
 threads of two callers that two placed grids put on one CPU share it while they spin, as any two threads on one CPU do:
 a launch waits for its thread to get the CPU, and not for the other's spin to end.
 
