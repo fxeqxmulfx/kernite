@@ -2,9 +2,8 @@
 //! form of every instruction kernite knows, which `llvm-mc` assembles and GNU as takes on a machine
 //! of its feature; and what the builder refuses.
 
-use std::path::PathBuf;
-use std::process::Command;
-use std::sync::{Mutex, PoisonError};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
 
 use kernite_core::{Access, Class};
 use kernite_x86::forms::{self, Form, Kind};
@@ -5210,7 +5209,8 @@ fn tool(var: &str, name: &str) -> Option<PathBuf> {
 /// kernite leaves out no move of one to another, as it leaves out a move of a register to itself;
 /// memory at `x` of the size the form reaches, a vector of indices beside it; each integer the least the form takes
 /// there, or the most; and operand `float`, if there is one, the float parameter `f`, which the kernel does not write
-/// first, and with it no vector is read after, as a result may hold the caller's bits of `f`.
+/// first, and with it no vector is read after, as a result may hold the caller's bits of `f`. A divisor
+/// in a register is 1, so that a test may run the kernel.
 fn call(name: &str, form: &Form, most: bool, float: Option<usize>) -> Result<String, String> {
     let mut body = String::new();
     let mut after = String::new();
@@ -5234,7 +5234,10 @@ fn call(name: &str, form: &Form, most: bool, float: Option<usize>) -> Result<Str
             }
             Kind::Fixed(r, w) if r.class == Class::Vec => vector(w.bytes()),
             Kind::Gpr(w) | Kind::Fixed(_, w) => {
-                body += &format!("let g{i}: gpr; zero(g{i});\n");
+                body += &match (name, spec.kind) {
+                    ("div" | "idiv", Kind::Gpr(_)) => format!("let g{i}: gpr; mov(g{i}, 1);\n"),
+                    _ => format!("let g{i}: gpr; zero(g{i});\n"),
+                };
                 after += &format!("\n{test}(g{i}, g{i});");
                 if w.bytes() == 8 { format!("g{i}") } else { format!("g{i}.r{}", w.bytes() * 8) }
             }
@@ -5305,6 +5308,150 @@ fn gas(f: Feature) -> &'static str {
     }
 }
 
+/// A kernel `k` of `x: *mut f32` around each form of every instruction kernite knows, as `call` writes it, with each
+/// integer the least the form takes, and the most: the form, the call and what the kernel compiles to, on a thread per
+/// CPU.
+fn every_form() -> Result<Vec<(&'static Form, String, intel::Listing)>> {
+    let all: Vec<&Form> = forms::names().flat_map(|n| forms::of(n).unwrap_or_default()).collect();
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
+    let done: Vec<_> = std::thread::scope(|s| {
+        let spawned: Vec<_> = all
+            .chunks(all.len().div_ceil(threads))
+            .map(|chunk| {
+                s.spawn(move || -> Result<Vec<_>, String> {
+                    let mut kernels = vec![];
+                    for &form in chunk {
+                        let ints = form.operands.iter().any(|s| s.kind.ints().is_some());
+                        for most in [false, true].into_iter().take(if ints { 2 } else { 1 }) {
+                            let call = call(form.op.name(), form, most, None)?;
+                            let src = format!("unsafe extern \"sysv64\" fn k(x: *mut f32) {{\n{call}\n}}\n");
+                            let listing = kernite::x86_str(&src, "k").map_err(|e| format!("{e}, of\n{call}"))?;
+                            kernels.push((form, call, listing));
+                        }
+                    }
+                    Ok(kernels)
+                })
+            })
+            .collect();
+        spawned.into_iter().map(|thread| thread.join()).collect()
+    });
+    let mut kernels = vec![];
+    for thread in done {
+        kernels.extend(thread.map_err(|_| "a thread panicked")??);
+    }
+    Ok(kernels)
+}
+
+/// The line of `listing` that `form`'s instruction is on: the last with its mnemonic.
+fn line_of<'a>(form: &Form, listing: &'a intel::Listing) -> Result<&'a str> {
+    let mnemonic = form.op.mnemonic();
+    let line = listing.code().filter(|l| *l == mnemonic || l.starts_with(&format!("{mnemonic} "))).last();
+    Ok(line.ok_or_else(|| format!("no `{mnemonic}` in\n{listing}"))?)
+}
+
+/// Whether Valgrind 3.26.0 decodes `line`, as GUIDE.md says: not `lea` into 16 bits, which kernite gives `ax` here, nor
+/// a string compare but at the immediates below.
+fn decodes(line: &str) -> bool {
+    const COMPARES: [u32; 36] = [
+        0x00, 0x01, 0x02, 0x03, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x10, 0x12, 0x13, 0x14, 0x18, 0x19, 0x1a,
+        0x1b, 0x30, 0x34, 0x38, 0x39, 0x3a, 0x3b, 0x40, 0x41, 0x42, 0x44, 0x45, 0x46, 0x4a, 0x4b, 0x62, 0x70, 0x72,
+    ];
+    let Some((mnemonic, operands)) = line.split_once(' ') else { return true };
+    match mnemonic {
+        "lea" => !operands.starts_with("ax,"),
+        "vpcmpestri" | "vpcmpestrm" | "vpcmpistri" | "vpcmpistrm" => {
+            let imm = operands.rsplit_once(", ").map_or("", |(_, imm)| imm);
+            let imm = imm.strip_prefix("0x").map_or_else(|| imm.parse(), |hex| u32::from_str_radix(hex, 16));
+            imm.is_ok_and(|imm| COMPARES.contains(&imm))
+        }
+        _ => true,
+    }
+}
+
+/// A program that runs each of `kernels`, the code of a kernel of `x: *mut f32`, in order, with `x` 4 KiB that hold
+/// 0x1f80 in each dword, which is MXCSR as a program starts and no divisor of nothing, and that writes a byte after
+/// each: `.`, or `U` where SIGILL or SIGTRAP stopped it, which a handler turns into its return. Assembled and linked as
+/// `name` in the test's directory, and run under Valgrind's translator.
+fn under_valgrind(valgrind: &Path, name: &str, kernels: &[&str]) -> Result<Output> {
+    let mut text = String::from(
+        ".intel_syntax noprefix\n.data\nstatus: .byte 0\n.balign 8\nresume: .quad 0\nstack: .quad 0\n\
+         action: .quad handler, 0x04000004, restorer, 0\n.bss\n.balign 64\nx: .skip 4096\n\
+         .text\n.globl _start\n_start:\n",
+    );
+    // `rt_sigaction` of SIGILL and SIGTRAP, with SA_SIGINFO and SA_RESTORER.
+    for signal in [4, 5] {
+        text +=
+            &format!("mov eax, 13\nmov edi, {signal}\nlea rsi, [rip + action]\nxor edx, edx\nmov r10d, 8\nsyscall\n");
+    }
+    // Each kernel, on `x` as `fill` leaves it, then `write(1, status, 1)`.
+    for i in 0..kernels.len() {
+        text += &format!(
+            "mov byte ptr [rip + status], '.'\nlea rax, [rip + next{i}]\nmov [rip + resume], rax\n\
+             mov [rip + stack], rsp\ncall fill\ncall kernel{i}\n\
+             next{i}:\nmov eax, 1\nmov edi, 1\nlea rsi, [rip + status]\nmov edx, 1\nsyscall\n"
+        );
+    }
+    // `exit(0)`; `fill`, which leaves `x` in `rdi`, the kernels' parameter; and the handler, which returns where the
+    // kernel would have, by `uc_mcontext`'s `rip` and `rsp`.
+    text += "mov eax, 60\nxor edi, edi\nsyscall\n\
+             fill:\nlea rdi, [rip + x]\nmov ecx, 1024\nmov eax, 0x1f80\nrep stosd\nlea rdi, [rip + x]\nret\n\
+             handler:\nmov byte ptr [rip + status], 'U'\nmov rax, [rip + resume]\nmov [rdx + 168], rax\n\
+             mov rax, [rip + stack]\nmov [rdx + 160], rax\nret\n\
+             restorer:\nmov eax, 15\nsyscall\n";
+    for (i, code) in kernels.iter().enumerate() {
+        text += &format!("kernel{i}:\n{code}\n");
+    }
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"));
+    let (source, program) = (dir.join(format!("{name}.s")), dir.join(name));
+    std::fs::write(&source, text)?;
+    let linked = Command::new("cc").args(["-nostdlib", "-static", "-o"]).arg(&program).arg(&source).output()?;
+    assert!(linked.status.success(), "cc: {}", String::from_utf8_lossy(&linked.stderr));
+    Ok(Command::new(valgrind)
+        .args(["--tool=none", "--vgdb=no"])
+        .arg(&program)
+        .current_dir(dir)
+        // Where it is set, Valgrind asks that server for debug info, over the network.
+        .env_remove("DEBUGINFOD_URLS")
+        .output()?)
+}
+
+/// Every form of every instruction kernite knows, and each string compare at every immediate, runs under Valgrind,
+/// which decodes each instruction it runs, but those GUIDE.md names: a Valgrind that decodes one of them, or no longer
+/// decodes another, fails the test.
+#[test]
+fn every_form_kernite_knows_runs_under_valgrind() -> Result {
+    let Some(valgrind) = tool("VALGRIND", "valgrind") else {
+        eprintln!("no Valgrind here: skipped; set VALGRIND to run it");
+        return Ok(());
+    };
+    // Each instruction's line, and the code of a kernel that runs it.
+    let mut kernels = vec![];
+    for (form, _, listing) in every_form()? {
+        kernels.push((line_of(form, &listing)?.to_string(), listing.code().collect::<Vec<_>>().join("\n")));
+    }
+    for mnemonic in ["vpcmpestri", "vpcmpestrm", "vpcmpistri", "vpcmpistrm"] {
+        for imm in 0..128 {
+            let line = format!("{mnemonic} xmm0, xmm1, {imm:#04x}");
+            kernels.push((line.clone(), format!("{line}\nret")));
+        }
+    }
+    let code: Vec<&str> = kernels.iter().map(|(_, code)| code.as_str()).collect();
+    let out = under_valgrind(&valgrind, "every-form", &code)?;
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success() && out.stdout.len() == kernels.len(), "after {}:\n{said}", out.stdout.len());
+    // `int3` and `ud2` raise their signals under Valgrind as outside it, and an instruction it does not decode SIGILL.
+    let wrong: Vec<&str> = kernels
+        .iter()
+        .zip(&out.stdout)
+        .filter(|((line, _), status)| (**status == b'U') == (decodes(line) && line != "int3" && line != "ud2"))
+        .map(|((line, _), _)| line.as_str())
+        .collect();
+    assert!(wrong.is_empty(), "Valgrind decodes other than `decodes` says: {wrong:#?}\n{said}");
+    let undecoded = kernels.iter().filter(|(line, _)| !decodes(line)).count();
+    assert_eq!(said.matches("unhandled instruction bytes").count(), undecoded, "{said}");
+    Ok(())
+}
+
 /// Every form of every instruction kernite knows comes out of the language as a line `llvm-mc`
 /// assembles, which assembles a kernel's `naked_asm!` as rustc does, with each integer the
 /// least the form takes and the most; and encodes none with EVEX, which only AVX-512 reads,
@@ -5317,48 +5464,14 @@ fn every_form_kernite_knows_assembles_on_a_machine_of_its_feature() -> Result {
         eprintln!("no llvm-mc or GNU as here: skipped; set LLVM_MC and GNU_AS to run it");
         return Ok(());
     };
-    let all: Vec<&Form> = forms::names().flat_map(|n| forms::of(n).unwrap_or_default()).collect();
-    let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
-    let written = Mutex::new(vec![]);
-    let done: Vec<_> = std::thread::scope(|s| {
-        let spawned: Vec<_> = all
-            .chunks(all.len().div_ceil(threads))
-            .map(|chunk| {
-                let written = &written;
-                s.spawn(move || -> Result<(), String> {
-                    for form in chunk {
-                        let ints = form.operands.iter().any(|s| s.kind.ints().is_some());
-                        for most in [false, true].into_iter().take(if ints { 2 } else { 1 }) {
-                            let call = call(form.op.name(), form, most, None)?;
-                            let src = format!("unsafe extern \"sysv64\" fn k(x: *mut f32) {{\n{call}\n}}\n");
-                            let listing = kernite::x86_str(&src, "k").map_err(|e| format!("{e}, of\n{call}"))?;
-                            if let Some(f) = form.feature {
-                                let features = &listing.features;
-                                assert!(features.contains(&f), "no {f:?} in {features:?}, of\n{call}");
-                            }
-                            let mnemonic = form.op.mnemonic();
-                            let line = listing
-                                .code()
-                                .filter(|l| *l == mnemonic || l.starts_with(&format!("{mnemonic} ")))
-                                .last()
-                                .ok_or_else(|| format!("no `{mnemonic}` in\n{listing}"))?;
-                            written.lock().unwrap_or_else(PoisonError::into_inner).push((
-                                form.feature,
-                                line.to_string(),
-                                call,
-                            ));
-                        }
-                    }
-                    Ok(())
-                })
-            })
-            .collect();
-        spawned.into_iter().map(|thread| thread.join()).collect()
-    });
-    for thread in done {
-        thread.map_err(|_| "a thread panicked")??;
+    let mut written = vec![];
+    for (form, call, listing) in every_form()? {
+        if let Some(f) = form.feature {
+            let features = &listing.features;
+            assert!(features.contains(&f), "no {f:?} in {features:?}, of\n{call}");
+        }
+        written.push((form.feature, line_of(form, &listing)?.to_string(), call));
     }
-    let mut written = written.into_inner().unwrap_or_else(PoisonError::into_inner);
     written.sort();
 
     let lines: Vec<&str> = written.iter().map(|(_, line, _)| line.as_str()).collect();

@@ -868,6 +868,13 @@ fn a_build_that_asks_for_threadsanitizer_has_two_threads_that_race_reported() ->
     Ok(())
 }
 
+/// Valgrind's memcheck, helgrind and DRD report what kernels do wrong, as fixtures/valgrind.rs says, where Valgrind is.
+#[test]
+fn valgrind_reports_what_kernels_do_wrong() -> Result {
+    runs_quietly(&["test", "--", "--nocapture"], "valgrind")?;
+    Ok(())
+}
+
 #[test]
 fn a_crate_is_built_again_when_its_workspace_is_renamed() -> Result {
     // The crate is a member of a workspace one directory up, as a user's is, each example among
