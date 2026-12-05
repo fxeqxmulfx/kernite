@@ -3,7 +3,7 @@
 # A thread moves, in lines of 64 bytes:
 #   x: vmulss v, a, [x + i * 4]: 4 bytes each time round, `4 * nctaid.x * ntid.x` bytes on
 #   y: vaddss v, v, [y + i * 4]: 4 bytes each time round, `4 * nctaid.x * ntid.x` bytes on
-#   y: vmovss [y + i * 4], v: 4 bytes each time round, `4 * nctaid.x * ntid.x` bytes on, 16 threads of a block may write one line
+#   y: vmovss [y + i * 4], v: 4 bytes each time round, `4 * nctaid.x * ntid.x` bytes on, 16 threads of a block may write one line, not told whether two blocks write one line, as it moves with `tid.x`
 #   x: not told how many times a byte is read, as it moves by a step kernite does not know
 #   y: not told how many times a byte is read, as it moves by a step kernite does not know
 # frame: 0 bytes aligned to 0, saves []

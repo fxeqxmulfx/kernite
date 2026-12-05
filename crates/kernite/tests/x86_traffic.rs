@@ -614,7 +614,7 @@ fn what_is_kernite_s_own_is_not_listed() -> Result {
     let placed = ["let t: gpr;", "mov(t, ctaid.x);", "add(t, tid.x);", "mov([out], t);"];
     assert_eq!(
         of("out: *mut u64", &placed)?,
-        ["out: mov [out], t: 8 bytes, every thread of a block may write one line"]
+        ["out: mov [out], t: 8 bytes, every thread of a block may write one line, every block may write one line"]
     );
     // `vmaskmovdqu` stores at an address that it does not write out, which its line says all the same.
     let masked = ["let (x, y): (xmm, xmm);", "vmovdqu(x, [v]);", "vmovdqu(y, [m]);", "vmaskmovdqu(x, y, [out]);"];
@@ -943,9 +943,15 @@ fn a_write_says_why_kernite_cannot_tell_whether_two_threads_write_one_line() -> 
     assert!(step.ends_with(&untold("its step differs from thread to thread")), "{step}");
     let y = one(&["add(t, tid.y);", "mov(dword[out + t * 4], 1);"])?;
     assert!(y.ends_with(&untold("it moves with `tid.y`")), "{y}");
-    // The block, which is the same for each of its threads, and its length move all of them alike.
+    // Threads that are one apart along x may step apart as `tid.y` says.
+    let steps = ["mov(p, tid.y);", "label(top);", "mov(dword[out + t * 4], 1);", "add(t, p);", "dec(n);", "jnz(top);"];
+    assert!(one(&steps)?.ends_with(&untold("it moves with `tid.y`")), "{:?}", one(&steps)?);
+    // The block, which is the same for each of its threads, and its length move all of them alike; but the blocks are
+    // not told, as the address moves with `tid.x`.
     let block = one(&["add(t, ctaid.x);", "add(t, ntid.x);", "mov(dword[out + t * 4], 1);"])?;
-    assert!(block.ends_with(", 16 threads of a block may write one line"), "{block}");
+    let both = ", 16 threads of a block may write one line, not told whether two blocks write one line, as it moves \
+                with `tid.x`";
+    assert!(block.ends_with(both), "{block}");
     // An address not followed round a loop says that alone.
     let grows = one(&["label(top);", "mov(dword[out + t], 1);", "shl(t, 1);", "dec(n);", "jnz(top);"])?;
     assert_eq!(
@@ -970,7 +976,70 @@ fn a_write_says_why_kernite_cannot_tell_whether_two_threads_write_one_line() -> 
     );
     // A kernel of blocks that does not read `tid.x`, and one that is on no grid, say nothing of threads.
     let blocks = ["let b: gpr;", "mov(b, ctaid.x);", "mov([out], b);"];
-    assert_eq!(of("out: *mut u64", &blocks)?, ["out: mov [out], b: 8 bytes"]);
+    assert_eq!(of("out: *mut u64", &blocks)?, ["out: mov [out], b: 8 bytes, every block may write one line"]);
     assert_eq!(of("out: *mut u64", &["mov(qword[out], 1);"])?, ["out: mov [out], 1: 8 bytes"]);
+    Ok(())
+}
+
+/// The lines of the writes of the kernel that reads its block's number, `ctaid.x`, into `b`, and then does `body`.
+fn blocks(body: &[&str]) -> Result<Vec<String>> {
+    let mut all = vec!["let (b, p): (gpr, gpr);", "let v: ymm;", "vpxor(v, v, v);", "mov(b, ctaid.x);"];
+    all.extend(body);
+    of("out: *mut u64, n: usize", &all)
+}
+
+/// Whether two blocks write one line is told as for two threads of a block, by how far apart the addresses of blocks
+/// next to each other are: 16 write each line of numbers of 4 bytes, one after another, and none where each writes
+/// lines of its own. A write says it of threads and then of blocks.
+#[test]
+fn a_write_says_how_many_blocks_write_one_line() -> Result {
+    let four = blocks(&["mov(dword[out + b * 4], 1);"])?;
+    assert_eq!(four, ["out: mov [out + b * 4], 1: 4 bytes, 16 blocks may write one line"]);
+    let sixty_four = ["shl(b, 6);", "vmovups([out + b], v);", "vmovups([out + b + 32], v);"];
+    assert_eq!(
+        blocks(&sixty_four)?,
+        [
+            "out: vmovups [out + b], v: 32 bytes, may cross a line",
+            "out: vmovups [out + b + 32], v: 32 bytes, may cross a line"
+        ]
+    );
+    let alike = ["mov(p, tid.x);", "mov(dword[out + b * 4], 1);"];
+    let each = "every thread of a block may write one line, 16 blocks may write one line";
+    assert_eq!(blocks(&alike)?, [format!("out: mov [out + b * 4], 1: 4 bytes, {each}")]);
+    let apart = ["imul(b, n);", "mov(dword[out + b], 1);"];
+    assert_eq!(
+        blocks(&apart)?,
+        ["out: mov [out + b], 1: 4 bytes, may cross a line, blocks may write one line, `n` bytes apart"]
+    );
+    Ok(())
+}
+
+/// Where kernite cannot tell how far apart blocks write, the line says why.
+#[test]
+fn a_write_says_why_kernite_cannot_tell_whether_two_blocks_write_one_line() -> Result {
+    // The threads of a block may not write the same bytes, and kernite does not know how many they are.
+    let each = ["mov(p, tid.x);", "shl(b, 6);", "shl(p, 6);", "add(b, p);", "mov(dword[out + b], 1);"];
+    let moves = "not told whether two blocks write one line, as it moves with `tid.x`";
+    assert_eq!(blocks(&each)?, [format!("out: mov [out + b], 1: 4 bytes, {moves}")]);
+    let next = ["mov(p, tid.x);", "add(b, p);", "mov(dword[out + b * 4], 1);"];
+    let threads = "16 threads of a block may write one line";
+    assert_eq!(blocks(&next)?, [format!("out: mov [out + b * 4], 1: 4 bytes, {threads}, {moves}")]);
+    let cases: [(&[&str], &str); 5] = [
+        (&["add(b, ctaid.y);", "mov(dword[out + b * 4], 1);"], "it moves with `ctaid.y`"),
+        (&["imul(b, b);", "mov(dword[out + b * 4], 1);"], "its address moves with the block's number times itself"),
+        (&["mov(p, [out]);", "mov(dword[p + b * 4], 1);"], "`p` is a value loaded from memory"),
+        (
+            &["mov(p, out);", "label(top);", "mov(dword[p], 1);", "add(p, b);", "dec(n);", "jnz(top);"],
+            "its step differs from block to block",
+        ),
+        (
+            &["mov(p, tid.x);", "label(top);", "mov(dword[out + b * 4], 1);", "add(b, p);", "dec(n);", "jnz(top);"],
+            "it moves with `tid.x`",
+        ),
+    ];
+    for (body, why) in cases {
+        let said = blocks(body)?.into_iter().find(|line| line.contains("], 1: ")).unwrap_or_default();
+        assert!(said.ends_with(&format!(", not told whether two blocks write one line, as {why}")), "{said}");
+    }
     Ok(())
 }

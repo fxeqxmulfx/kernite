@@ -1345,20 +1345,24 @@ impl Kernel {
             grid: self.grid,
             grid_name,
             thread: self.thread(),
+            block: self.reads("ctaid"),
         })
     }
 
     /// Where a thread's place in the grid has its number, of a kernel whose threads of a block may write one line:
     /// `grid.thread` of a cooperative one, and `tid.x` of one that reads it.
     fn thread(&self) -> Option<i32> {
-        if self.cooperative {
-            return Some(THREAD);
-        }
-        let tid = PLACE + 8 * i32::try_from(kernite_lang::place_in_grid("tid", "x")?).ok()?;
+        if self.cooperative { Some(THREAD) } else { self.reads("tid") }
+    }
+
+    /// Where a thread's place in the grid has `register`'s number along x, of a kernel that reads it.
+    fn reads(&self, register: &str) -> Option<i32> {
+        let place = PLACE + 8 * i32::try_from(kernite_lang::place_in_grid(register, "x")?).ok()?;
         let grid = self.grid?;
-        let reads = |a: &Arg<VReg>| matches!(a.operand, Operand::Mem(m) if m.base == Base::Reg(grid) && m.disp == tid);
+        let reads =
+            |a: &Arg<VReg>| matches!(a.operand, Operand::Mem(m) if m.base == Base::Reg(grid) && m.disp == place);
         let read = self.p.body.iter().any(|item| matches!(item, Item::Inst(inst) if inst.args.iter().any(reads)));
-        read.then_some(tid)
+        read.then_some(place)
     }
 
     /// The first instruction that reads a bit of a vector that is not the kernel's own, if there is one: where it is in

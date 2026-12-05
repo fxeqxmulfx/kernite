@@ -4,7 +4,7 @@
 #   x: vmulps v, w, [x + i * 4]: 32 bytes each time round, 32 on, may cross a line, every byte of each line used
 #   x: vmovups [x + i * 4], v: 32 bytes each time round, 32 on, may cross a line, every byte of each line used
 #   x: vmulss v, w, [x + i * 4]: 4 bytes each time round, 4 on, every byte of each line used
-#   x: vmovss [x + i * 4], v: 4 bytes each time round, 4 on, every byte of each line used
+#   x: vmovss [x + i * 4], v: 4 bytes each time round, 4 on, every byte of each line used, not told whether two blocks write one line, as it goes on from where a loop inside left off
 #   x: not told how many times a byte is read, as its loads are in different loops, which kernite does not compare
 # frame: 0 bytes aligned to 0, saves []
 # x=rdi n=rsi s=ymm0 i=rax end=rcx next=rdx
