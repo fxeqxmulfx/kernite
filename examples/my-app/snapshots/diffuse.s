@@ -9,8 +9,8 @@
 #   vmovss l, [from + i * 4 - 4]: 4 bytes some times round, at an address not followed, as `i` is a number that does not change by one step each time round a loop
 #   vmovss r, [from + i * 4 + 4]: 4 bytes some times round, at an address not followed, as `i` is a number that does not change by one step each time round a loop
 #   vmovss [to + i * 4], v: 4 bytes some times round, at an address not followed, as `i` is a number that does not change by one step each time round a loop
-#   vmovss v, [from + i * 4]: 4 bytes each time round, 4 on, not followed round the loop around it, as `c` is a number that does not change by one step each time round a loop, may cross a line, every byte of each line used
-#   x: vmovss [x + i * 4], v: 4 bytes each time round, 4 on, not followed round the loop around it, as `c` is a number that does not change by one step each time round a loop, may cross a line, every byte of each line used
+#   vmovss v, [from + i * 4]: 4 bytes each time round, 4 on, `4096 * grid.threads` bytes on round the loop around it, may cross a line, every byte of each line used
+#   x: vmovss [x + i * 4], v: 4 bytes each time round, 4 on, `4096 * grid.threads` bytes on round the loop around it, every byte of each line used
 #   x: not told how many times a byte is read, as a load of it may be of another pointer
 #   y: not told how many times a byte is read, as a load of it may be of another pointer
 # frame: 0 bytes aligned to 0, saves [rbx]

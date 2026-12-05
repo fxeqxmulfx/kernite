@@ -1,7 +1,8 @@
 //! What a kernel's memory moves, which the listing's header says: for each load and store, the bytes it reaches each
 //! time round each loop it is in and how far they move, whether it crosses a line of 64 bytes and how much of the
-//! lines it uses; and for each pointer, whether any byte of it is read twice. kernite-compile follows the numbers,
-//! through the loops. GUIDE.md says what the report takes as given.
+//! lines it uses, and whether two threads of a block may write one line; and for each pointer, whether any byte of it
+//! is read twice. kernite-compile follows the numbers, through the loops. GUIDE.md says what the report takes as
+//! given.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
@@ -19,12 +20,14 @@ const LINE: i128 = 64;
 /// Why an address that is a number too big to count with is not followed.
 const TOO_BIG: &str = "its address is a number too big to follow";
 
-/// What an address is worked out from: a parameter, by its variable, or memory of the stack or of the module's.
+/// What an address is worked out from: a parameter, by its variable, memory of the stack or of the module's, or a
+/// word of the thread's place in the grid, by where it is there.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Origin {
     Var(u32),
     Slot(u32),
     Static(u32),
+    Grid(i32),
 }
 
 type Poly = kernite_compile::Poly<Term<Origin>>;
@@ -40,6 +43,11 @@ pub(crate) struct Known<'a> {
     pub own: &'a [Range<usize>],
     /// The variable a thread's place in the grid arrives in: its memory is kernite's own.
     pub grid: Option<VReg>,
+    /// What a kernel calls the word at a displacement of that place.
+    pub grid_name: fn(i32) -> &'static str,
+    /// Where the place has the thread's number, of a kernel whose report says whether two threads of a block may write
+    /// one line.
+    pub thread: Option<i32>,
 }
 
 /// Where a load or a store is: its address but for what moves it round its loops, and for each loop it is in, the
@@ -48,6 +56,8 @@ pub(crate) struct Known<'a> {
 struct At {
     base: Poly,
     loops: Vec<(usize, Result<Poly, String>)>,
+    /// Why kernite does not know a number that `base` has, if there is one: it may not be the same for two threads.
+    unknown: Option<String>,
 }
 
 /// A load or a store, or a call that may be either.
@@ -56,6 +66,7 @@ struct Use {
     /// The instruction, as `vmovups xs, [q + i]`.
     text: String,
     read: bool,
+    write: bool,
     /// The bytes it reaches.
     size: i128,
     /// Whether it faults at an address that is no multiple of those bytes, as `vmovaps` does, and so crosses no line.
@@ -127,7 +138,7 @@ fn uses(k: &Known) -> Option<Result<Vec<Use>, String>> {
     }
     let params = k.p.params.iter().filter(|(v, _)| v.class == Class::Gpr);
     let start: Vars<Origin> = params.map(|&(v, _)| (v.id, Poly::atom(Term::Its(Origin::Var(v.id))))).collect();
-    let followed = match follow(k.p, start, |_, inst, vars, v| value(inst, vars, v)).ok()? {
+    let followed = match follow(k.p, start, |_, inst, vars, v| value(inst, vars, v, k.grid)).ok()? {
         Some(followed) => followed,
         None => {
             return Some(Err(
@@ -151,7 +162,8 @@ fn uses(k: &Known) -> Option<Result<Vec<Use>, String>> {
         if inst.op.name() == "call" {
             let at = Err("kernite does not follow a function a kernel calls".into());
             let of = passed(i, inst);
-            uses.push(Use { text: text(k.p, inst, None), read: true, size: 0, aligned: false, every, of, at });
+            let text = text(k.p, inst, None);
+            uses.push(Use { text, read: true, write: true, size: 0, aligned: false, every, of, at });
             continue;
         }
         // `vmaskmovdqu` stores at the address in a register that it does not write out.
@@ -190,7 +202,8 @@ fn uses(k: &Known) -> Option<Result<Vec<Use>, String>> {
             let forms = forms::of(inst.op.name()).unwrap_or_default();
             let aligned = forms.iter().flat_map(|f| &f.operands).any(|s| s.kind == Kind::Aligned(m.width));
             let text = text(k.p, inst, hidden);
-            uses.push(Use { text, read: access != Access::Write, size, aligned, every, of, at });
+            let (read, write) = (access != Access::Write, access != Access::Read);
+            uses.push(Use { text, read, write, size, aligned, every, of, at });
         }
     }
     Some(Ok(uses))
@@ -243,8 +256,9 @@ fn derived(k: &Known) -> Option<Vec<Option<From>>> {
     forward(k.p, start, meet, step, |_, _, _| {}).ok()
 }
 
-/// What `inst` gives the variable `v`, from what its variables held, or why kernite does not work it out.
-fn value(inst: &Inst<Op, VReg>, vars: &Vars<Origin>, v: VReg) -> Result<Poly, String> {
+/// What `inst` gives the variable `v`, from what its variables held, or why kernite does not work it out. A word of
+/// the place in the grid, which `grid` has the address of, is a number the kernel does not change.
+fn value(inst: &Inst<Op, VReg>, vars: &Vars<Origin>, v: VReg, grid: Option<VReg>) -> Result<Poly, String> {
     let op = inst.op.name();
     let other = || {
         if op == "call" {
@@ -259,6 +273,9 @@ fn value(inst: &Inst<Op, VReg>, vars: &Vars<Origin>, v: VReg) -> Result<Poly, St
     let of = |a: &Arg<VReg>| match a.operand {
         Operand::Reg(r, Width::W32 | Width::W64) => vars.get(&r.id).cloned().ok_or_else(other),
         Operand::Imm(Imm { value, .. }) => Ok(Poly::int(value.into())),
+        Operand::Mem(Mem { base: Base::Reg(r), index: None, disp, .. }) if grid == Some(r) => {
+            Ok(Poly::atom(Term::Its(Origin::Grid(disp))))
+        }
         Operand::Mem(_) => Err("a value loaded from memory".to_string()),
         _ => Err(other()),
     };
@@ -356,7 +373,8 @@ fn place(p: &Program<Op>, followed: &Followed<Origin>, loops: &[usize], a: &Poly
     if !steps.chain([base.split().1]).all(small) {
         return Err(TOO_BIG.into());
     }
-    Ok(At { base, loops: around })
+    let unknown = base.terms().flat_map(|(atoms, _)| atoms).find(|atom| !matches!(atom, Term::Its(_))).map(why);
+    Ok(At { base, loops: around, unknown })
 }
 
 impl Known<'_> {
@@ -366,6 +384,7 @@ impl Known<'_> {
             Origin::Var(v) => self.p.vreg(v as usize).map_or("", |v| self.p.var_name(v)),
             Origin::Slot(s) => self.p.slots.get(s as usize).map_or("", |s| s.name.as_str()),
             Origin::Static(s) => self.p.statics.get(s as usize).map_or("", String::as_str),
+            Origin::Grid(disp) => (self.grid_name)(disp),
         }
     }
 
@@ -395,27 +414,32 @@ impl Known<'_> {
             Some(s) if s < 0 => format!("{} back", -s),
             Some(s) => format!("{s} on"),
             None => {
-                let atom = |atom: &Term<Origin>| match *atom {
-                    Term::Its(origin) => self.name(origin).to_string(),
-                    Term::Opaque { var, .. } => self.name(Origin::Var(var)).to_string(),
-                    Term::Round(_) | Term::Rounds(_) => "rounds".to_string(),
-                };
                 let back = step.terms().all(|(_, factor)| factor < 0);
-                let terms: Vec<String> = step
-                    .terms()
-                    .map(|(atoms, factor)| {
-                        let atoms: Vec<String> = atoms.iter().map(atom).collect();
-                        let factor = if back { -factor } else { factor };
-                        match factor {
-                            _ if atoms.is_empty() => factor.to_string(),
-                            1 => atoms.join(" * "),
-                            _ => format!("{factor} * {}", atoms.join(" * ")),
-                        }
-                    })
-                    .collect();
-                format!("`{}` bytes {}", terms.join(" + "), if back { "back" } else { "on" })
+                format!("{} bytes {}", self.number(step, back), if back { "back" } else { "on" })
             }
         }
+    }
+
+    /// `sum` as the source would write it, in backticks, each term the other way round where `negated`.
+    fn number(&self, sum: &Poly, negated: bool) -> String {
+        let atom = |atom: &Term<Origin>| match *atom {
+            Term::Its(origin) => self.name(origin).to_string(),
+            Term::Opaque { var, .. } => self.name(Origin::Var(var)).to_string(),
+            Term::Round(_) | Term::Rounds(_) => "rounds".to_string(),
+        };
+        let terms: Vec<String> = sum
+            .terms()
+            .map(|(atoms, factor)| {
+                let atoms: Vec<String> = atoms.iter().map(atom).collect();
+                let factor = if negated { -factor } else { factor };
+                match factor {
+                    _ if atoms.is_empty() => factor.to_string(),
+                    1 => atoms.join(" * "),
+                    _ => format!("{factor} * {}", atoms.join(" * ")),
+                }
+            })
+            .collect();
+        format!("`{}`", terms.join(" + "))
     }
 }
 
@@ -460,7 +484,97 @@ fn says(k: &Known, uses: &[Use], u: &Use) -> String {
     }
     let step = inner.and_then(|s| s.as_ref().ok()?.constant()).filter(|&s| s != 0);
     said.extend(step.filter(|_| u.every).and_then(|step| usage(uses, u, at, step)));
+    said.extend(shared(k, uses, u, at));
     said.join(", ")
+}
+
+/// Whether two threads of a block may write one line that `u`, at `at`, writes, in words, or `None` where each writes
+/// lines of its own, as far as the addresses say: by how far apart the threads are, with each write that moves as `u`
+/// does. A thread's loops are taken to stay between its own first byte and the next thread's.
+fn shared(k: &Known, uses: &[Use], u: &Use, at: &At) -> Option<String> {
+    let thread = Term::Its(Origin::Grid(k.thread?));
+    let own = !u.of.is_empty() && u.of.iter().all(|o| matches!(o, Origin::Slot(_)));
+    // What kernite does not follow round a loop, the line says already.
+    if !u.write || own || at.loops.iter().any(|(_, stride)| stride.is_err()) {
+        return None;
+    }
+    let untold = |why: String| Some(format!("not told whether two threads of a block write one line, as {why}"));
+    let strides = at.loops.iter().filter_map(|(_, stride)| stride.as_ref().ok());
+    if strides.flat_map(Poly::terms).any(|(atoms, _)| atoms.contains(&thread)) {
+        return untold("its step differs from thread to thread".into());
+    }
+    if let Some(why) = &at.unknown {
+        return untold(why.clone());
+    }
+    // How far apart two threads whose numbers are one apart are.
+    let mut apart = Poly::default();
+    for (atoms, factor) in at.base.terms() {
+        // The other numbers of a thread in its block, `tid.y` say, are not counted.
+        let other = atoms.iter().find_map(|&atom| match atom {
+            Term::Its(Origin::Grid(disp)) if atom != thread && (k.grid_name)(disp).starts_with("tid.") => Some(disp),
+            _ => None,
+        });
+        if let Some(disp) = other {
+            return untold(format!("it moves with `{}`", (k.grid_name)(disp)));
+        }
+        match atoms.iter().filter(|&&atom| atom == thread).count() {
+            0 => {}
+            1 => {
+                let rest = atoms.iter().copied().filter(|&atom| atom != thread).collect();
+                match apart.add(&Poly::term(rest, factor)) {
+                    Some(more) => apart = more,
+                    None => return untold("the threads are too far apart to follow".into()),
+                }
+            }
+            _ => return untold("its address moves with the thread's number times itself".into()),
+        }
+    }
+    let n = match apart.constant() {
+        Some(0) => return Some("every thread of a block may write one line".into()),
+        Some(apart) => {
+            let alike = uses.iter().filter(|o| o.write && o.of == u.of);
+            let spans: Vec<(i128, i128)> = alike
+                .filter_map(|o| Some((o.at.as_ref().ok()?.base.split(), o.size)))
+                .filter(|((rest, _), _)| *rest == at.base.split().0)
+                .map(|((_, from), size)| (from, size))
+                .collect();
+            most_a_line(&spans, apart)
+        }
+        None => {
+            return Some(format!(
+                "threads of a block may write one line, {} bytes apart",
+                k.number(&apart, apart.terms().all(|(_, factor)| factor < 0))
+            ));
+        }
+    };
+    (n > 1).then(|| format!("{n} threads of a block may write one line"))
+}
+
+/// The most threads that write bytes of one line, where thread `t` writes `spans`, each a start and a size, `t * apart`
+/// bytes on, and `apart` is not 0. The start of what they are worked out from is taken to be at a line's.
+fn most_a_line(spans: &[(i128, i128)], apart: i128) -> usize {
+    // Threads one apart the other way write the same lines.
+    let apart = apart.abs();
+    // The lines that thread `t` writes lie in their lines as those of thread `t % period` do.
+    let period = LINE / gcd(apart, LINE);
+    let mut most = 0;
+    for &(from, size) in spans {
+        for t in 0..period {
+            let start = from + t * apart;
+            for line in start.div_euclid(LINE)..=(start + size - 1).div_euclid(LINE) {
+                let mut threads = BTreeSet::new();
+                for &(from, size) in spans {
+                    // Thread `u` writes the line where `from + u * apart` is less than its end and `size` bytes
+                    // past that is past its start.
+                    let first = (line * LINE - from - size).div_euclid(apart) + 1;
+                    let last = (line * LINE + LINE - 1 - from).div_euclid(apart);
+                    threads.extend(first..=last);
+                }
+                most = most.max(threads.len());
+            }
+        }
+    }
+    most
 }
 
 /// How much of its lines the loop that `u`, at `at`, is in uses, in words, with each access that moves as it does,

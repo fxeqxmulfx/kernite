@@ -168,12 +168,22 @@ pub(crate) fn primitive(trees: &[Tree]) -> Option<(&'static str, usize)> {
     }
 }
 
+/// The numbers of a thread's place in a grid, by a GPU's names, in their order.
+const IN_GRID: [&str; 12] = [
+    "ctaid.x", "ctaid.y", "ctaid.z", "nctaid.x", "nctaid.y", "nctaid.z", "tid.x", "tid.y", "tid.z", "ntid.x", "ntid.y",
+    "ntid.z",
+];
+
 /// Which number of a thread's place in a grid `register.axis` is, by a GPU's names: of `ctaid`, `nctaid`, `tid` and
 /// `ntid`, each along `x`, `y` and `z`, the one at this index in that order, so `ctaid.x` is 0 and `tid.y` is 7. `None`
 /// for any other name.
 pub fn place_in_grid(register: &str, axis: &str) -> Option<usize> {
-    let register = ["ctaid", "nctaid", "tid", "ntid"].iter().position(|&name| name == register)?;
-    Some(3 * register + ["x", "y", "z"].iter().position(|&name| name == axis)?)
+    IN_GRID.iter().position(|name| name.split_once('.') == Some((register, axis)))
+}
+
+/// The name of the number of a thread's place in a grid at `index`, as [`place_in_grid`] counts them: `tid.y` at 7.
+pub fn name_in_grid(index: usize) -> Option<&'static str> {
+    IN_GRID.get(index).copied()
 }
 
 /// Whether `trees`, at any depth, call one of `helpers`, as `name(..)` or `name::<..>(..)`: each name written raw or

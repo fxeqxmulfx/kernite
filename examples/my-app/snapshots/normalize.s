@@ -5,7 +5,7 @@
 #   tail: vmovaps [tail + i + 32], f: 32 bytes each time round, 128 on, the same round the loop around it, every byte of each line used
 #   tail: vmovaps [tail + i + 64], f: 32 bytes each time round, 128 on, the same round the loop around it, every byte of each line used
 #   tail: vmovaps [tail + i + 96], f: 32 bytes each time round, 128 on, the same round the loop around it, every byte of each line used
-#   x: vmovss f, [p + i * 4]: 4 bytes each time round, 4 on, not followed round the loop around it, as `c` is a number that does not change by one step each time round a loop, may cross a line, every byte of each line used
+#   x: vmovss f, [p + i * 4]: 4 bytes each time round, 4 on, `4096 * grid.threads` bytes on round the loop around it, every byte of each line used
 #   tail: vmovss [tail + i * 4], f: 4 bytes each time round, 4 on, the same round the loop around it, every byte of each line used
 #   vmovups v0, [p]: 32 bytes each time round, at an address not followed, as `p` is a number that depends on the way a thread came
 #   vaddps v0, v0, [p + 1024]: 32 bytes each time round, at an address not followed, as `p` is a number that depends on the way a thread came
@@ -135,18 +135,18 @@
 #   vaddps v3, v3, [p + 2016]: 32 bytes each time round, at an address not followed, as `p` is a number that depends on the way a thread came
 #   vaddps v3, v3, [p + 3040]: 32 bytes each time round, at an address not followed, as `p` is a number that depends on the way a thread came
 #   vaddps v3, v3, [p + 4064]: 32 bytes each time round, at an address not followed, as `p` is a number that depends on the way a thread came
-#   sums: vmovss [sums + c * 4], s: 4 bytes each time round, at an address not followed, as `c` is a number that does not change by one step each time round a loop
+#   sums: vmovss [sums + c * 4], s: 4 bytes each time round, `4 * grid.threads` bytes on, 16 threads of a block may write one line
 #   sums: vaddss s, s, [sums + c * 4]: 4 bytes each time round, 4 on, every byte of each line used
-#   x: vmovups v, [p + i]: 32 bytes each time round, 128 on, not followed round the loop around it, as `c` is a number that does not change by one step each time round a loop, may cross a line, every byte of each line used
-#   x: vmovups [p + i], v: 32 bytes each time round, 128 on, not followed round the loop around it, as `c` is a number that does not change by one step each time round a loop, may cross a line, every byte of each line used
-#   x: vmovups v, [p + i + 32]: 32 bytes each time round, 128 on, not followed round the loop around it, as `c` is a number that does not change by one step each time round a loop, may cross a line, every byte of each line used
-#   x: vmovups [p + i + 32], v: 32 bytes each time round, 128 on, not followed round the loop around it, as `c` is a number that does not change by one step each time round a loop, may cross a line, every byte of each line used
-#   x: vmovups v, [p + i + 64]: 32 bytes each time round, 128 on, not followed round the loop around it, as `c` is a number that does not change by one step each time round a loop, may cross a line, every byte of each line used
-#   x: vmovups [p + i + 64], v: 32 bytes each time round, 128 on, not followed round the loop around it, as `c` is a number that does not change by one step each time round a loop, may cross a line, every byte of each line used
-#   x: vmovups v, [p + i + 96]: 32 bytes each time round, 128 on, not followed round the loop around it, as `c` is a number that does not change by one step each time round a loop, may cross a line, every byte of each line used
-#   x: vmovups [p + i + 96], v: 32 bytes each time round, 128 on, not followed round the loop around it, as `c` is a number that does not change by one step each time round a loop, may cross a line, every byte of each line used
+#   x: vmovups v, [p + i]: 32 bytes each time round, 128 on, `4096 * grid.threads` bytes on round the loop around it, may cross a line, every byte of each line used
+#   x: vmovups [p + i], v: 32 bytes each time round, 128 on, `4096 * grid.threads` bytes on round the loop around it, may cross a line, every byte of each line used
+#   x: vmovups v, [p + i + 32]: 32 bytes each time round, 128 on, `4096 * grid.threads` bytes on round the loop around it, may cross a line, every byte of each line used
+#   x: vmovups [p + i + 32], v: 32 bytes each time round, 128 on, `4096 * grid.threads` bytes on round the loop around it, may cross a line, every byte of each line used
+#   x: vmovups v, [p + i + 64]: 32 bytes each time round, 128 on, `4096 * grid.threads` bytes on round the loop around it, may cross a line, every byte of each line used
+#   x: vmovups [p + i + 64], v: 32 bytes each time round, 128 on, `4096 * grid.threads` bytes on round the loop around it, may cross a line, every byte of each line used
+#   x: vmovups v, [p + i + 96]: 32 bytes each time round, 128 on, `4096 * grid.threads` bytes on round the loop around it, may cross a line, every byte of each line used
+#   x: vmovups [p + i + 96], v: 32 bytes each time round, 128 on, `4096 * grid.threads` bytes on round the loop around it, may cross a line, every byte of each line used
 #   x: vmovss f, [p + i * 4]: 4 bytes each time round, 4 on, every byte of each line used
-#   x: vmovss [p + i * 4], f: 4 bytes each time round, 4 on, every byte of each line used
+#   x: vmovss [p + i * 4], f: 4 bytes each time round, 4 on, every byte of each line used, not told whether two threads of a block write one line, as it goes on from where a loop inside left off
 #   x: not told how many times a byte is read, as a load of it may be of another pointer
 #   sums: each byte is read at most once
 # frame: 4096 bytes aligned to 32, saves []

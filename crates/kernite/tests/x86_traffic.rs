@@ -604,10 +604,18 @@ fn what_is_kernite_s_own_is_not_listed() -> Result {
         "jnz(top);",
     ];
     let src = format!("#[cooperative]\n{}", kernel("out: *mut u32, n: usize", &body));
-    let store = |value: u32| format!("out: mov [out + t * 4], {value}: 4 bytes, the same each time round");
+    let store = |value: u32| {
+        format!(
+            "out: mov [out + t * 4], {value}: 4 bytes, the same each time round, \
+             16 threads of a block may write one line"
+        )
+    };
     assert_eq!(lines(&src)?, [store(1), store(2)]);
     let placed = ["let t: gpr;", "mov(t, ctaid.x);", "add(t, tid.x);", "mov([out], t);"];
-    assert_eq!(of("out: *mut u64", &placed)?, ["out: mov [out], t: 8 bytes"]);
+    assert_eq!(
+        of("out: *mut u64", &placed)?,
+        ["out: mov [out], t: 8 bytes, every thread of a block may write one line"]
+    );
     // `vmaskmovdqu` stores at an address that it does not write out, which its line says all the same.
     let masked = ["let (x, y): (xmm, xmm);", "vmovdqu(x, [v]);", "vmovdqu(y, [m]);", "vmaskmovdqu(x, y, [out]);"];
     assert_eq!(
@@ -835,5 +843,134 @@ fn a_line_says_which_loops_further_out_it_does_not_follow_round() -> Result {
         line(["mov(y, [t]);", ""], ["mov(p, y);", "add(y, 64);"])?,
         format!("{bytes}, 64 on round the loop around it, not followed round those further out, {why}")
     );
+    Ok(())
+}
+
+/// The lines of the writes of the kernel that reads its thread's number, `tid.x`, into `t`, and then does `body`.
+fn writes(body: &[&str]) -> Result<Vec<String>> {
+    let mut all = vec!["let (t, p, n_): (gpr, gpr, gpr);", "let v: ymm;", "vpxor(v, v, v);", "mov(t, tid.x);"];
+    all.extend(body);
+    of("out: *mut u64, n: usize", &all)
+}
+
+/// Whether two threads of a block write one line is told by how far apart their addresses are: 16 of them write each
+/// line of numbers of 4 bytes, one after another, 2 each line of 32 bytes, and none where each writes lines of its
+/// own, as a part of 64 bytes or of 4 096.
+#[test]
+fn a_write_says_how_many_threads_of_a_block_write_one_line() -> Result {
+    let line = |text: &str, bytes: &str, said: &str| format!("out: {text}: {bytes}{said}");
+    let four = ["mov(dword[out + t * 4], 1);"];
+    assert_eq!(writes(&four)?, [line("mov [out + t * 4], 1", "4 bytes", ", 16 threads of a block may write one line")]);
+    let thirty_two = ["shl(t, 5);", "vmovups([out + t], v);"];
+    assert_eq!(
+        writes(&thirty_two)?,
+        [line("vmovups [out + t], v", "32 bytes", ", may cross a line, 2 threads of a block may write one line")]
+    );
+    // Two of 32 bytes make a part of 64, which one thread alone writes.
+    let sixty_four = ["shl(t, 6);", "vmovups([out + t], v);", "vmovups([out + t + 32], v);"];
+    assert_eq!(
+        writes(&sixty_four)?,
+        [
+            line("vmovups [out + t], v", "32 bytes", ", may cross a line"),
+            line("vmovups [out + t + 32], v", "32 bytes", ", may cross a line"),
+        ]
+    );
+    // A part of 4 096 bytes, which a loop writes.
+    let part = [
+        "shl(t, 12);",
+        "lea(p, [out + t]);",
+        "mov(n_, 128);",
+        "label(top);",
+        "vmovups([p], v);",
+        "add(p, 32);",
+        "dec(n_);",
+        "jnz(top);",
+    ];
+    assert_eq!(
+        writes(&part)?,
+        ["out: vmovups [p], v: 32 bytes each time round, 32 on, may cross a line, every byte of each line used"]
+    );
+    // A write goes with each other write of its memory that moves as it does: 8 bytes 4 before the next thread's line
+    // go into it, and two writes of 64 apart make a thread's part overlap the next's.
+    let past = ["shl(t, 6);", "mov(qword[out + t + 60], 1);"];
+    assert_eq!(
+        writes(&past)?,
+        [line("mov [out + t + 60], 1", "8 bytes", ", may cross a line, 2 threads of a block may write one line")]
+    );
+    let two = ["shl(t, 6);", "mov(qword[out + t], 1);", "mov(qword[out + t + 64], 1);"];
+    let said = |at: &str| line(at, "8 bytes", ", 2 threads of a block may write one line");
+    assert_eq!(writes(&two)?, [said("mov [out + t], 1"), said("mov [out + t + 64], 1")]);
+    // Threads one apart the other way write as they do.
+    let back = ["neg(t);", "mov(dword[out + t * 4], 1);"];
+    assert_eq!(writes(&back)?, [line("mov [out + t * 4], 1", "4 bytes", ", 16 threads of a block may write one line")]);
+    // A locked instruction writes, and a load does not; the stack is each thread's own.
+    let locked = ["mov(p, 1);", "lock.xadd(qword[out], p);", "mov(p, [out + t * 8]);"];
+    assert_eq!(
+        writes(&locked)?,
+        [
+            line("lock xadd [out], p", "8 bytes", ", every thread of a block may write one line"),
+            line("mov p, [out + t * 8]", "8 bytes", ""),
+            untold("out", "its loads start apart or move by what kernite does not compare"),
+        ]
+    );
+    let own = ["let s: local<u64>;", "mov([s], t);"];
+    assert_eq!(writes(&own)?, ["s: mov [s], t: 8 bytes"]);
+    Ok(())
+}
+
+/// Where kernite cannot tell how far apart threads write, the line says why, and one that the report does not judge has
+/// nothing of it.
+#[test]
+fn a_write_says_why_kernite_cannot_tell_whether_two_threads_write_one_line() -> Result {
+    let untold = |why: &str| format!(", not told whether two threads of a block write one line, as {why}");
+    let one = |body: &[&str]| -> Result<String> {
+        Ok(writes(body)?.into_iter().find(|line| line.contains("], 1: ")).unwrap_or_default())
+    };
+    let apart = one(&["imul(t, n);", "mov(dword[out + t], 1);"])?;
+    assert_eq!(
+        apart,
+        "out: mov [out + t], 1: 4 bytes, may cross a line, threads of a block may write one line, `n` \
+                       bytes apart"
+    );
+    let squared = one(&["imul(t, t);", "mov(dword[out + t * 4], 1);"])?;
+    assert!(squared.ends_with(&untold("its address moves with the thread's number times itself")), "{squared}");
+    let and = one(&["and(t, 7);", "mov(dword[out + t * 4], 1);"])?;
+    assert!(and.ends_with(&untold("`t` is what `and` works out")), "{and}");
+    let loaded = one(&["mov(p, [out]);", "mov(dword[p + t * 4], 1);"])?;
+    assert!(loaded.ends_with(&untold("`p` is a value loaded from memory")), "{loaded}");
+    // A step that differs from thread to thread.
+    let step = one(&["mov(p, out);", "label(top);", "mov(dword[p], 1);", "add(p, t);", "dec(n);", "jnz(top);"])?;
+    assert!(step.ends_with(&untold("its step differs from thread to thread")), "{step}");
+    let y = one(&["add(t, tid.y);", "mov(dword[out + t * 4], 1);"])?;
+    assert!(y.ends_with(&untold("it moves with `tid.y`")), "{y}");
+    // The block, which is the same for each of its threads, and its length move all of them alike.
+    let block = one(&["add(t, ctaid.x);", "add(t, ntid.x);", "mov(dword[out + t * 4], 1);"])?;
+    assert!(block.ends_with(", 16 threads of a block may write one line"), "{block}");
+    // An address not followed round a loop says that alone.
+    let grows = one(&["label(top);", "mov(dword[out + t], 1);", "shl(t, 1);", "dec(n);", "jnz(top);"])?;
+    assert_eq!(
+        grows,
+        "out: mov [out + t], 1: 4 bytes each time round, at an address not followed, as `t` is a number that does not \
+         change by one step each time round a loop"
+    );
+    // A cooperative kernel's threads take parts in turn, `grid.threads` on, which is the same for each.
+    let turns = [
+        "let c: gpr;",
+        "mov(c, grid.thread);",
+        "label(top);",
+        "mov(dword[out + c * 4], 1);",
+        "add(c, grid.threads);",
+        "dec(n);",
+        "jnz(top);",
+    ];
+    assert_eq!(
+        lines(&format!("#[cooperative]\n{}", kernel("out: *mut u32, n: usize", &turns)))?,
+        ["out: mov [out + c * 4], 1: 4 bytes each time round, `4 * grid.threads` bytes on, 16 threads of a block may \
+          write one line"]
+    );
+    // A kernel of blocks that does not read `tid.x`, and one that is on no grid, say nothing of threads.
+    let blocks = ["let b: gpr;", "mov(b, ctaid.x);", "mov([out], b);"];
+    assert_eq!(of("out: *mut u64", &blocks)?, ["out: mov [out], b: 8 bytes"]);
+    assert_eq!(of("out: *mut u64", &["mov(qword[out], 1);"])?, ["out: mov [out], 1: 8 bytes"]);
     Ok(())
 }

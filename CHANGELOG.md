@@ -7,6 +7,8 @@ release gives it its version.
 
 ## Unreleased
 
+- An x86 kernel's listing says, of each write of a kernel whose threads of a block may write one line of 64 bytes, how
+  many may, or why kernite cannot tell, and follows the numbers of the grid, `ctaid.x` or `grid.threads` say.
 - A GPU kernel that is no `unsafe fn` may use its blocks' shared memory and wait at `bar.sync(0)`: kernite proves each
   access of a shared variable inside it, that between two barriers no two threads of a block reach one byte with one
   writing, and that every thread of a block reaches each barrier. The launcher checks that the launch gives the shared
