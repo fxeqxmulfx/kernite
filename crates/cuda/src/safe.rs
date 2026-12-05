@@ -273,7 +273,7 @@ mod tests {
 
     #[test]
     fn a_launch_that_does_not_hold_what_the_kernel_needs_is_a_cu_launch_kernel_error() {
-        let n = Requirement { terms: &[(1, &[Quantity::Len(0)]), (-1, &[Quantity::Param(1)])], why: Why::Inside(0) };
+        let n = Requirement { sums: &[&[(1, &[Quantity::Len(0)]), (-1, &[Quantity::Param(1)])]], why: Why::Inside(0) };
         assert_eq!(holds(&Grid::new(4, 256), "saxpy", &["x", "n"], &[1000, 1000], &[0; 2], &[n]), Ok(()));
         let e = holds(&Grid::new(4, 256), "saxpy", &["x", "n"], &[999, 1000], &[0; 2], &[n]).err();
         assert_eq!(

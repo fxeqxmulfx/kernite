@@ -2956,6 +2956,116 @@ mod tests {
         Ok(())
     }
 
+    /// GPU kernels whose launches hold one bound or another.
+    #[kernite_macros::kernels]
+    mod either_gpu {
+        /// `y[i] = i` for each thread `i` below `n`, by way of the word of the block's tile of 64 that is the thread's
+        /// own: inside where the block has 64 threads at most, or where `n` is 64 at most.
+        pub extern "ptx-kernel" fn tile_then_store(y: *mut u32, n: u32) {
+            let tile: shared<[u32; 64]>;
+            let (block, size, t, i): (u32, u32, u32, u32);
+            mov.u32(block, ctaid.x);
+            mov.u32(size, ntid.x);
+            mov.u32(t, tid.x);
+            mad.lo.u32(i, block, size, t);
+            let past: pred;
+            setp.ge.u32(past, i, n);
+            if past {
+                ret();
+            }
+            let (base, mine, v): (u32, u32, u32);
+            mov.u32(base, tile);
+            mad.lo.u32(mine, t, 4, base);
+            st.shared.u32([mine], i);
+            ld.shared.u32(v, [mine]);
+            let at: u64;
+            mad.wide.u32(at, i, 4, y);
+            st.global.u32([at], v);
+        }
+
+        /// `y[tid.x] = i` for each thread `i` below `n`: inside where `y` has as many elements as the block has
+        /// threads, or as `n` says.
+        pub extern "ptx-kernel" fn mark_either(y: *mut u32, n: u32) {
+            let (block, size, t, i): (u32, u32, u32, u32);
+            mov.u32(block, ctaid.x);
+            mov.u32(size, ntid.x);
+            mov.u32(t, tid.x);
+            mad.lo.u32(i, block, size, t);
+            let past: pred;
+            setp.ge.u32(past, i, n);
+            if past {
+                ret();
+            }
+            let at: u64;
+            mad.wide.u32(at, t, 4, y);
+            st.global.u32([at], i);
+        }
+    }
+
+    /// The cpu's `mark_either`.
+    #[kernite_macros::kernels]
+    mod either_cpu {
+        /// `y[tid.x] = 1` for each thread `i` below `n`.
+        pub extern "sysv64" fn mark_either(y: &mut [u32], n: usize) {
+            let (i, t): (gpr, gpr);
+            mov(i, ctaid.x);
+            imul(i, ntid.x);
+            add(i, tid.x);
+            cmp(i, n);
+            jae(done);
+            mov(t, tid.x);
+            mov(dword[y + t * 4], 1);
+            label(done);
+        }
+    }
+
+    /// A launch of a safe kernel is refused only where no bound kernite proved it by holds: the tile's store where
+    /// neither the block's threads nor `n` are 64 at most, and `y[tid.x]` where `y` has fewer elements than each. A
+    /// launch that holds either runs, and writes what a scalar loop writes. On a machine with no GPU, the GPU's are
+    /// skipped.
+    #[test]
+    fn a_launch_is_refused_only_where_no_bound_holds() -> Result {
+        for (threads, n, want) in [(4, 100, [1, 1, 1, 1]), (8, 4, [1, 1, 1, 1]), (3, 2, [1, 1, 0, 0])] {
+            let mut y = [0u32; 4];
+            either_cpu::mark_either(kernite_cpu::Grid::new(1, threads), &mut y, n)?;
+            assert_eq!(y, want, "{threads} threads, n = {n}");
+        }
+        let mut y = [7u32; 4];
+        let refused = either_cpu::mark_either(kernite_cpu::Grid::new(1, 8), &mut y, 100).map_err(|e| e.message);
+        let said = "`mark_either` is safe on this launch only if `y.len() >= grid.threads[0]` or `y.len() >= n`, so \
+                    that each element it reaches of `y` is inside it, and that does not hold: `y.len()` is 4, \
+                    `grid.threads[0]` is 8, `n` is 100";
+        assert_eq!(refused, Err(said.to_string()));
+        assert_eq!(y, [7; 4]);
+        let Some(cuda) = first_gpu()? else { return Ok(()) };
+        let kernels = either_gpu::Kernels::load(&cuda)?;
+        for (threads, blocks, n) in [(64, 16, 1000), (128, 1, 64), (16, 2, 20)] {
+            let mut out = cuda.upload(&vec![u32::MAX; n])?;
+            kernels.tile_then_store(Grid::new(blocks, threads), &mut out, n as u32)?;
+            let covered = n.min((blocks * threads) as usize);
+            let want: Vec<u32> = (0..n).map(|i| if i < covered { i as u32 } else { u32::MAX }).collect();
+            assert_eq!(out.read()?, want, "{threads} threads of {blocks} blocks, n = {n}");
+        }
+        let mut out = cuda.upload(&vec![7; 1000])?;
+        let refused = kernels.tile_then_store(Grid::new(1, 128), &mut out, 1000);
+        let said = "cuLaunchKernel: `tile_then_store` is safe on this launch only if `64 >= grid.threads[0]` or `64 >= \
+                    n`, so that each element it reaches of its shared memory is inside it, and that does not hold: \
+                    `grid.threads[0]` is 128, `n` is 1000";
+        assert_eq!(refused.err().map(|e| e.to_string()), Some(said.to_string()));
+        assert_eq!(out.read()?, vec![7; 1000]);
+        let mut out = cuda.upload(&[u32::MAX; 4])?;
+        kernels.mark_either(Grid::new(1, 4), &mut out, 100)?;
+        assert_eq!(out.read()?, [0, 1, 2, 3]);
+        kernels.mark_either(Grid::new(1, 8), &mut out, 4)?;
+        assert_eq!(out.read()?, [0, 1, 2, 3]);
+        let refused = kernels.mark_either(Grid::new(1, 8), &mut out, 100);
+        let said = "cuLaunchKernel: `mark_either` is safe on this launch only if `y.len() >= grid.threads[0]` or \
+                    `y.len() >= n`, so that each element it reaches of `y` is inside it, and that does not hold: \
+                    `y.len()` is 4, `grid.threads[0]` is 8, `n` is 100";
+        assert_eq!(refused.err().map(|e| e.to_string()), Some(said.to_string()));
+        Ok(())
+    }
+
     /// `Kernels::load` on the `Cuda` of each GPU, all held at once on this thread, and `saxpy`
     /// launched on each in turn against `f32::mul_add`, twice around, so that each launch follows
     /// one on another GPU. On a machine with one GPU it runs on that one; with none, skipped.

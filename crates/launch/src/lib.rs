@@ -40,13 +40,13 @@ pub enum Why {
     Along(u8),
 }
 
-/// A condition on a launch of a kernel that is no `unsafe fn`: the sum of its terms is not negative. A term is a factor
-/// and the quantities multiplied by it, none for a number alone. One that is `Why::Aligned` or `Why::Along` has no
-/// terms: it says where the memory is, or which axes the grid runs along.
+/// A condition on a launch of a kernel that is no `unsafe fn`: one at least of its sums is not negative. A sum is of
+/// terms, each a factor and the quantities multiplied by it, none for a number alone. One that is `Why::Aligned` or
+/// `Why::Along` has no sum: it says where the memory is, or which axes the grid runs along.
 #[derive(Clone, Copy, Debug)]
 pub struct Requirement {
-    /// The terms.
-    pub terms: &'static [(i128, &'static [Quantity])],
+    /// The sums: of each, its terms.
+    pub sums: &'static [&'static [(i128, &'static [Quantity])]],
     /// What the condition keeps true.
     pub why: Why,
 }
@@ -100,7 +100,7 @@ impl Launch<'_> {
             Why::Aligned(i, bytes) => self.past(i, bytes) == 0,
             // The grid's sizes along the other axes are held before.
             Why::Along(_) => true,
-            _ => self.sum(r).is_some_and(|sum| sum >= 0),
+            _ => r.sums.iter().any(|terms| self.sum(terms).is_some_and(|sum| sum >= 0)),
         }
     }
 
@@ -114,22 +114,24 @@ impl Launch<'_> {
         parts.join(" * ")
     }
 
-    /// The condition as Rust writes it, in backticks: the terms with a factor above 0 on the left, and the others on
-    /// the right; an alignment in words, with its parameter's name in backticks.
+    /// The condition as Rust writes it, each sum in backticks, `or` between them: the terms with a factor above 0 on
+    /// the left, and the others on the right; an alignment in words, with its parameter's name in backticks.
     fn written(&self, r: &Requirement) -> String {
         if let Why::Aligned(i, bytes) = r.why {
             return format!("`{}` is at a multiple of {bytes} bytes", self.params.get(i).copied().unwrap_or("?"));
         }
-        let side = |above: bool| {
-            let terms: Vec<String> = r
-                .terms
-                .iter()
-                .filter(|(factor, _)| (*factor > 0) == above)
-                .map(|(factor, quantities)| self.term(factor.unsigned_abs(), quantities))
-                .collect();
-            if terms.is_empty() { "0".to_string() } else { terms.join(" + ") }
-        };
-        format!("`{} >= {}`", side(true), side(false))
+        let sums = r.sums.iter().map(|terms| {
+            let side = |above: bool| {
+                let terms: Vec<String> = terms
+                    .iter()
+                    .filter(|(factor, _)| (*factor > 0) == above)
+                    .map(|(factor, quantities)| self.term(factor.unsigned_abs(), quantities))
+                    .collect();
+                if terms.is_empty() { "0".to_string() } else { terms.join(" + ") }
+            };
+            format!("`{} >= {}`", side(true), side(false))
+        });
+        sums.collect::<Vec<_>>().join(" or ")
     }
 
     /// Each quantity the condition names, with its value, in the order the condition is written; where the memory is,
@@ -144,19 +146,21 @@ impl Launch<'_> {
             );
         }
         let mut named: Vec<Quantity> = vec![];
-        let (left, right): (Vec<_>, Vec<_>) = r.terms.iter().partition(|(factor, _)| *factor > 0);
-        for &q in left.iter().chain(&right).flat_map(|(_, quantities)| quantities.iter()) {
-            if !named.contains(&q) {
-                named.push(q);
+        for terms in r.sums {
+            let (left, right): (Vec<_>, Vec<_>) = terms.iter().partition(|(factor, _)| *factor > 0);
+            for &q in left.iter().chain(&right).flat_map(|(_, quantities)| quantities.iter()) {
+                if !named.contains(&q) {
+                    named.push(q);
+                }
             }
         }
         let each: Vec<String> = named.iter().map(|&q| format!("`{}` is {}", self.name(q), self.value(q))).collect();
         each.join(", ")
     }
 
-    /// The sum of the terms of `r`; `None` for one past what a number of 128 bits holds.
-    fn sum(&self, r: &Requirement) -> Option<i128> {
-        r.terms.iter().try_fold(0i128, |sum, (factor, quantities)| {
+    /// The sum of `terms`; `None` for one past what a number of 128 bits holds.
+    fn sum(&self, terms: &[(i128, &[Quantity])]) -> Option<i128> {
+        terms.iter().try_fold(0i128, |sum, (factor, quantities)| {
             let term = quantities.iter().try_fold(*factor, |t, &q| t.checked_mul(self.value(q)))?;
             sum.checked_add(term)
         })
@@ -250,7 +254,7 @@ mod tests {
     const NAMES: [&str; 4] = ["a", "x", "y", "n"];
 
     /// `x.len() >= n`, as the proof of `saxpy` leaves it.
-    const INSIDE: Requirement = Requirement { terms: &[(1, &[X]), (-1, &[N])], why: Why::Inside(1) };
+    const INSIDE: Requirement = Requirement { sums: &[&[(1, &[X]), (-1, &[N])]], why: Why::Inside(1) };
 
     /// `saxpy` launched over `blocks` of `threads`, lent `x` elements for `x` and `y`, with `n`.
     fn saxpy(blocks: [u64; 3], threads: [u64; 3], x: i128, n: i128) -> Result<(), String> {
@@ -291,7 +295,7 @@ mod tests {
         for bytes in [2, 4, 8, 16] {
             for past in 0..16 {
                 let at = base + past;
-                let aligned = Requirement { terms: &[], why: Why::Aligned(1, bytes) };
+                let aligned = Requirement { sums: &[], why: Why::Aligned(1, bytes) };
                 let got = scale4(at, &[INSIDE, aligned]).err();
                 let want = (past % bytes != 0).then(|| {
                     format!(
@@ -330,7 +334,7 @@ mod tests {
     /// it numbers its threads along each in 32 bits.
     #[test]
     fn a_grid_runs_along_the_axes_the_kernel_has_indices_along() {
-        let xy = Requirement { terms: &[], why: Why::Along(0b11) };
+        let xy = Requirement { sums: &[], why: Why::Along(0b11) };
         let of = |blocks, threads| check(blocks, threads, 0, "add", &NAMES, &[0, 4, 4, 4], &[0; 4], &[xy]);
         assert_eq!(of([4, 3, 1], [64, 2, 1]), Ok(()));
         let along = "`add` is safe on a grid that runs along x and y alone, for kernite proves that its threads reach \
@@ -347,10 +351,10 @@ mod tests {
                  the grid has 16777216 blocks of 256 threads along y, 4294967296 in all"
             )
         );
-        let xyz = Requirement { terms: &[], why: Why::Along(0b111) };
+        let xyz = Requirement { sums: &[], why: Why::Along(0b111) };
         assert_eq!(check([2, 3, 4], [5, 6, 7], 0, "k", &NAMES, &[0; 4], &[0; 4], &[xyz]), Ok(()));
         // The sizes along each axis are what a condition names.
-        let rows = Requirement { terms: &[(1, &[Quantity::Threads(1)]), (-1, &[])], why: Why::SharedApart };
+        let rows = Requirement { sums: &[&[(1, &[Quantity::Threads(1)]), (-1, &[])]], why: Why::SharedApart };
         assert_eq!(
             check([1; 3], [1, 0, 1], 0, "k", &NAMES, &[0; 4], &[0; 4], &[xy, rows]).err().as_deref(),
             Some(
@@ -384,7 +388,7 @@ mod tests {
     #[test]
     fn a_term_with_a_factor_and_a_constant_is_written_with_the_rest_to_the_right() {
         let r = Requirement {
-            terms: &[(4, &[X]), (-1, &[Quantity::Blocks(0), Quantity::Threads(0)]), (-4, &[]), (2, &[])],
+            sums: &[&[(4, &[X]), (-1, &[Quantity::Blocks(0), Quantity::Threads(0)]), (-4, &[]), (2, &[])]],
             why: Why::Fits,
         };
         let launch = Launch {
@@ -396,13 +400,13 @@ mod tests {
             addresses: &[],
         };
         assert_eq!(launch.written(&r), "`4 * x.len() + 2 >= grid.blocks[0] * grid.threads[0] + 4`");
-        assert_eq!(launch.sum(&r), Some(4 * 10 - 24 - 4 + 2));
+        assert_eq!(r.sums.first().and_then(|terms| launch.sum(terms)), Some(4 * 10 - 24 - 4 + 2));
         assert_eq!(launch.values(&r), "`x.len()` is 10, `grid.blocks[0]` is 3, `grid.threads[0]` is 8");
     }
 
     #[test]
     fn a_factor_of_the_least_number_128_bits_hold_is_written_as_the_size_it_has() {
-        let r = Requirement { terms: &[(1, &[]), (i128::MIN, &[X])], why: Why::Fits };
+        let r = Requirement { sums: &[&[(1, &[]), (i128::MIN, &[X])]], why: Why::Fits };
         let e = check([1; 3], [1; 3], 0, "k", &NAMES, &[0, 4, 0, 0], &[], &[r]).err();
         assert_eq!(
             e.as_deref(),
@@ -415,7 +419,7 @@ mod tests {
 
     #[test]
     fn a_sum_past_128_bits_does_not_hold() {
-        let big = Requirement { terms: &[(i128::MAX, &[X, X])], why: Why::Fits };
+        let big = Requirement { sums: &[&[(i128::MAX, &[X, X])]], why: Why::Fits };
         let launch = Launch {
             threads: [1; 3],
             blocks: [1; 3],
@@ -424,7 +428,7 @@ mod tests {
             values: &[0, 4, 0, 0],
             addresses: &[],
         };
-        assert_eq!(launch.sum(&big), None);
+        assert_eq!(big.sums.first().and_then(|terms| launch.sum(terms)), None);
         assert!(check([1; 3], [1; 3], 0, "k", &NAMES, &[0, 4, 0, 0], &[], &[big]).is_err());
     }
 }

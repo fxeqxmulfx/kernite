@@ -54,14 +54,14 @@ pub enum Why {
     Along(u8),
 }
 
-/// A condition on a launch of a kernel that is no `unsafe fn`, which the host checks before the kernel runs: the sum of
-/// its terms is not negative. A term is a factor and the quantities multiplied by it, none for a number alone. One
-/// that is `Why::Aligned` or `Why::Along` has no terms: it says where the memory is, or which axes the grid runs
-/// along.
+/// A condition on a launch of a kernel that is no `unsafe fn`, which the host checks before the kernel runs: one at
+/// least of its sums is not negative. A sum is of terms, each a factor and the quantities multiplied by it, none for a
+/// number alone. One that is `Why::Aligned` or `Why::Along` has no sum: it says where the memory is, or which axes the
+/// grid runs along.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Requirement {
-    /// The terms: each a factor, and the quantities multiplied by it.
-    pub terms: Vec<(i128, Vec<Quantity>)>,
+    /// The sums: of each, its terms, each a factor and the quantities multiplied by it.
+    pub sums: Vec<Vec<(i128, Vec<Quantity>)>>,
     /// What it keeps true.
     pub why: Why,
 }
@@ -276,12 +276,14 @@ fn grid(d: u8) -> (Number, i128) {
     (threads.mul(&launch(Quantity::Blocks(d))).and_then(|p| p.scale(-1)).unwrap_or_default(), (1 << 32) - 1)
 }
 
-/// What each launch of a kernel must hold for it to be safe: sums of the launch's numbers that are not less than 0, and
-/// the pointers whose memory is at a multiple of some bytes.
+/// What each launch of a kernel must hold for it to be safe: sums of the launch's numbers that are not less than 0, one
+/// at least of some of them, and the pointers whose memory is at a multiple of some bytes.
 #[derive(Debug)]
 pub struct Conditions {
     /// For each sum that is not less than 0, but for its constant, the least constant.
     needs: BTreeMap<Number, (i128, Why)>,
+    /// The sums of which one at least is not less than 0, each but for its constant, and the constant.
+    either: BTreeMap<Vec<(Number, i128)>, Why>,
     /// The most bytes an access through a pointer parameter, by its place among the parameters, moves at once, where
     /// that is more than the bytes of what it points to: its memory is to be at a multiple of them.
     aligned: BTreeMap<usize, u64>,
@@ -301,34 +303,50 @@ impl Default for Conditions {
             let (grid, most) = grid(d);
             (grid, (most, Why::Fits))
         });
-        let (aligned, along, parted, shared) = (BTreeMap::new(), 0, BTreeMap::new(), false);
-        Conditions { needs: BTreeMap::from(needs), aligned, along, parted, shared }
+        let (either, aligned, along, parted, shared) = (BTreeMap::new(), BTreeMap::new(), 0, BTreeMap::new(), false);
+        Conditions { needs: BTreeMap::from(needs), either, aligned, along, parted, shared }
     }
 }
 
 impl Conditions {
-    /// Makes each launch hold `p >= 0`, a sum of the launch's numbers alone. `false` if no launch can: it does not
-    /// hold, whatever they are.
-    fn need(&mut self, p: Number, why: Why) -> bool {
-        if per_thread(&p) {
-            return false;
+    /// Makes each launch hold that one at least of `sums`, each of the launch's numbers alone, is not less than 0.
+    /// `false` if no launch can: there is none, or none holds, whatever the launch is.
+    fn need(&mut self, sums: impl IntoIterator<Item = Number>, why: Why) -> bool {
+        // Each sum as what is not less than 0, but for its constant, and the constant; none that another covers, as a
+        // launch that holds the one holds the other.
+        let mut kept: Vec<(Number, i128)> = vec![];
+        for p in sums {
+            if per_thread(&p) {
+                continue;
+            }
+            if always(&p) {
+                return true;
+            }
+            let (rest, c) = p.split();
+            let g = rest.terms().fold(0, |g, (_, k)| gcd(g, k));
+            // A number alone that is below 0: no launch holds it.
+            if g == 0 {
+                continue;
+            }
+            // Whole numbers: `g * q + c >= 0` is `q + floor(c / g) >= 0`.
+            let sum = (rest.divide(g), c.div_euclid(g));
+            if !kept.iter().any(|other| covers(other, &sum)) {
+                kept.retain(|other| !covers(&sum, other));
+                kept.push(sum);
+            }
         }
-        let (rest, c) = p.split();
-        let g = rest.terms().fold(0, |g, (_, k)| gcd(g, k));
-        if g == 0 {
-            return c >= 0;
-        }
-        // Whole numbers: `g * q + c >= 0` is `q + floor(c / g) >= 0`.
-        let (rest, c) = (rest.divide(g), c.div_euclid(g));
-        // The numbers are not less than 0.
-        if c >= 0 && rest.terms().all(|(_, f)| f > 0) {
-            return true;
-        }
-        match self.needs.get_mut(&rest) {
-            Some((least, _)) if *least <= c => {}
-            Some(entry) => *entry = (c, why),
-            None => {
-                self.needs.insert(rest, (c, why));
+        match kept.as_slice() {
+            [] => return false,
+            [(rest, c)] => match self.needs.get_mut(rest) {
+                Some((least, _)) if *least <= *c => {}
+                Some(entry) => *entry = (*c, why),
+                None => {
+                    self.needs.insert(rest.clone(), (*c, why));
+                }
+            },
+            _ => {
+                kept.sort();
+                self.either.entry(kept).or_insert(why);
             }
         }
         true
@@ -338,15 +356,18 @@ impl Conditions {
     /// the bits hold, with what each launch must hold for it. `false` if one may whatever the launch is: a number that
     /// a loop moves has no bounds but what the facts say.
     pub fn fits(&mut self, p: &Number, bits: u32, facts: &[Number]) -> bool {
-        let bounds = match p.terms().any(|(atoms, _)| moving(atoms)) {
-            false => spans(p, bits),
+        let (low, high) = match p.terms().any(|(atoms, _)| moving(atoms)) {
+            false => {
+                let Some((low, high)) = spans(p, bits) else { return false };
+                (vec![low], vec![high])
+            }
             true => {
-                let low = least(p, facts, OVER_THE_LAUNCH);
                 let high = Poly::int((1 << bits) - 1).sub(p);
-                low.zip(high.and_then(|slack| least(&slack, facts, OVER_THE_LAUNCH)))
+                let high =
+                    high.map_or_else(Vec::new, |slack| bounds(&slack, facts, over_the_launch, &Number::default()));
+                (bounds(p, facts, over_the_launch, &Number::default()), high)
             }
         };
-        let Some((low, high)) = bounds else { return false };
         let low = self.need(low, Why::Fits);
         self.need(high, Why::Fits) && low
     }
@@ -377,36 +398,69 @@ impl Conditions {
         for (pointer, uses) in std::mem::take(&mut self.parted) {
             for d in beyond().filter(|d| uses & 1 << d == 0) {
                 for q in [Quantity::Threads(d), Quantity::Blocks(d)] {
-                    self.need(one_at_most(q), Why::Apart(pointer));
+                    self.need([one_at_most(q)], Why::Apart(pointer));
                 }
             }
         }
         if self.shared {
             for d in beyond() {
-                self.need(one_at_most(Quantity::Threads(d)), Why::SharedApart);
+                self.need([one_at_most(Quantity::Threads(d))], Why::SharedApart);
             }
         }
+        // A condition of one sum or another that one of one sum alone holds is no condition of its own.
+        let held = |sums: &Vec<(Number, i128)>| {
+            self.needs.iter().any(|(p, (c, _))| sums.iter().any(|sum| covers(sum, &(p.clone(), *c))))
+        };
+        let either: Vec<(Vec<(Number, i128)>, Why)> =
+            std::mem::take(&mut self.either).into_iter().filter(|(sums, _)| !held(sums)).collect();
         let skip = AXES.map(grid);
         let aligned =
-            self.aligned.into_iter().map(|(i, bytes)| Requirement { terms: vec![], why: Why::Aligned(i, bytes) });
-        let axes = (along != 1).then(|| Requirement { terms: vec![], why: Why::Along(along) });
+            self.aligned.into_iter().map(|(i, bytes)| Requirement { sums: vec![], why: Why::Aligned(i, bytes) });
+        let axes = (along != 1).then(|| Requirement { sums: vec![], why: Why::Along(along) });
         self.needs
             .into_iter()
             .filter(|(p, (c, _))| !skip.iter().any(|skip| (p, *c) == (&skip.0, skip.1)))
-            .map(|(p, (c, why))| {
-                // No sum holds an atom of a thread's, for `need` refuses one that varies.
-                let given = |k: &[Term<Atom>]| {
-                    let quantity = |&a: &Term<Atom>| if let Term::Its(Atom::Launch(q)) = a { Some(q) } else { None };
-                    k.iter().filter_map(quantity).collect()
-                };
-                let mut terms: Vec<(i128, Vec<Quantity>)> = p.terms().map(|(k, f)| (f, given(k))).collect();
-                terms.extend((c != 0).then_some((c, vec![])));
-                Requirement { terms, why }
-            })
+            .map(|(p, (c, why))| (vec![(p, c)], why))
+            .chain(either)
+            .map(|(sums, why)| Requirement { sums: sums.into_iter().map(terms).collect(), why })
             .chain(aligned)
             .chain(axes)
             .collect()
     }
+}
+
+/// The terms of `p + c >= 0`, a sum of the launch's numbers alone, as [`Requirement`] has them.
+fn terms((p, c): (Number, i128)) -> Vec<(i128, Vec<Quantity>)> {
+    // No sum holds an atom of a thread's, for `need` refuses one that varies.
+    let given = |k: &[Term<Atom>]| {
+        let quantity = |&a: &Term<Atom>| if let Term::Its(Atom::Launch(q)) = a { Some(q) } else { None };
+        k.iter().filter_map(quantity).collect()
+    };
+    let mut terms: Vec<(i128, Vec<Quantity>)> = p.terms().map(|(k, f)| (f, given(k))).collect();
+    terms.extend((c != 0).then_some((c, vec![])));
+    terms
+}
+
+/// Whether `p`, a sum of the launch's numbers, is not less than 0 on any launch that runs a thread: each of its numbers
+/// is 0 at least, and each size of the grid 1 at least, so that no factor is below 0 once each size is 1 more than a
+/// number.
+fn always(p: &Number) -> bool {
+    let size = |a: &Term<Atom>| matches!(a, Term::Its(Atom::Launch(Quantity::Threads(_) | Quantity::Blocks(_))));
+    let shifted = p.terms().try_fold(Poly::default(), |sum, (atoms, f)| {
+        let term = atoms.iter().try_fold(Poly::int(f), |term, a| {
+            let number = Poly::atom(*a);
+            term.mul(&if size(a) { number.add(&Poly::int(1))? } else { number })
+        });
+        sum.add(&term?)
+    });
+    shifted.is_some_and(|shifted| shifted.terms().all(|(_, f)| f >= 0))
+}
+
+/// Whether `a + c`, a sum of the launch's numbers, is not less than `b + d` on any launch, so that a launch that holds
+/// `b + d >= 0` holds `a + c >= 0`.
+fn covers((a, c): &(Number, i128), (b, d): &(Number, i128)) -> bool {
+    let more = a.sub(b).zip(Poly::int(*c).sub(&Poly::int(*d))).and_then(|(rest, k)| rest.add(&k));
+    more.is_some_and(|more| always(&more))
 }
 
 /// What is not less than 0 where `q`, a count of threads or blocks, is 1 at most.
@@ -420,90 +474,106 @@ const DEPTH: u32 = 8;
 /// How many numbers one search for a bound may try: what it has not found a bound for by then it leaves unproved.
 const TRIES: u32 = 4096;
 
-/// What a thread's number may be taken for where no fact takes it out of a number: where it is taken from the number,
-/// the most it is over a launch, if `most` says; and where it is added to it, 0, the least it is, if `none` says.
-#[derive(Clone, Copy)]
-struct Else {
-    most: fn(&[Term<Atom>]) -> bool,
-    none: fn(&[Term<Atom>]) -> bool,
+/// How many bounds one search keeps, the first it finds: it looks no further, so that a kernel that compares one number
+/// with many costs its proof, and its launches, only so much. One that holds on every launch is all it keeps.
+const BOUNDS: usize = 16;
+
+/// Whether the most `k`, a number of a thread's, is over a launch is one the launch says: that of any but a loop's.
+fn over_the_launch(k: &[Term<Atom>]) -> bool {
+    !moving(k)
 }
 
-/// What a launch says of any number of a thread's, but a loop's: the most it is, or the least.
-const OVER_THE_LAUNCH: Else = Else { most: |k| !moving(k), none: |_| true };
-
-/// Whether `k` is an index of a thread alone, the thread's in its block or the block's in its grid.
+/// Whether `k` is an index of a thread alone, the thread's in its block or the block's in its grid: as many as the
+/// launch says there are, so one counted up or down in an access has its most whatever the launch is.
 fn lone_index(k: &[Term<Atom>]) -> bool {
     matches!(k, [Term::Its(Atom::Thread(_) | Atom::Block(_))])
 }
 
-/// A number of the launch's alone that is not more than `slack` is for any thread where `facts` hold: each thread's
-/// number that is taken from `slack` is taken out by a fact, times numbers of the launch's, and what is left of the
-/// threads' numbers is as `or` says. `None` where [`Search`] finds no such number.
-fn least(slack: &Number, facts: &[Number], or: Else) -> Option<Number> {
-    Search::new(facts, or, |_| true).least(slack, DEPTH)
+/// Each number of the launch's alone that [`Search`] finds that is not more than `slack` is for any thread where
+/// `facts` hold: each thread's number that is taken from `slack` is taken out by a fact, times numbers of the launch's,
+/// or taken for the most it is over a launch, if `most` says; and each one added to it is taken for 0, the least it is.
+/// A launch where one is not less than 0 has `slack` so too.
+///
+/// A number of a thread's that `address` has is not taken for 0, though, where it is left added: only one that a fact
+/// leaves of a bigger number, `ctaid.x * ntid.x` of `ctaid.x * ntid.x + tid.x < n` for the address of `tid.x`, say.
+/// This is not for safety: taking one for 0 is sound, as it is 0 at least. A bound found so asks far more than the
+/// access needs, though, or holds on no launch, and would only make the error of a launch long.
+fn bounds(slack: &Number, facts: &[Number], most: fn(&[Term<Atom>]) -> bool, address: &Number) -> Vec<Number> {
+    let mut search = Search::new(facts, most, address);
+    search.search(slack, DEPTH);
+    search.found
 }
 
-/// Whether `p` is not less than 0 for any thread where `facts` hold, whatever the launch is: whether [`Search`] finds
-/// a number that says so, by one fact or by another.
-fn always(p: &Number, facts: &[Number]) -> bool {
-    Search::new(facts, OVER_THE_LAUNCH, |least| least.terms().all(|(_, f)| f > 0)).least(p, DEPTH).is_some()
-}
-
-/// A search for what [`least`] gives. Facts that put back what others took out lead it to one number by many ways, so
-/// it tries a number again only with more facts to take than before.
+/// A search for what [`bounds`] gives. Facts that put back what others took out lead it to one number by many ways, so
+/// it searches a number again only with more facts to take than before.
 struct Search<'a> {
     facts: &'a [Number],
-    or: Else,
-    /// Whether a number it comes to is one it looks for.
-    wanted: fn(&Number) -> bool,
-    /// The most facts that each number it found nothing for could take.
-    failed: BTreeMap<Number, u32>,
+    most: fn(&[Term<Atom>]) -> bool,
+    address: &'a Number,
+    /// The most facts that each number it has searched could take.
+    searched: BTreeMap<Number, u32>,
     /// How many numbers it may still try.
     tries: u32,
+    /// Which bounds it keeps.
+    wanted: fn(&Number) -> bool,
+    /// What it has found, each once, as it found them.
+    found: Vec<Number>,
 }
 
 impl<'a> Search<'a> {
-    fn new(facts: &'a [Number], or: Else, wanted: fn(&Number) -> bool) -> Self {
-        Self { facts, or, wanted, failed: BTreeMap::new(), tries: TRIES }
+    fn new(facts: &'a [Number], most: fn(&[Term<Atom>]) -> bool, address: &'a Number) -> Self {
+        Self { facts, most, address, searched: BTreeMap::new(), tries: TRIES, wanted: |_| true, found: vec![] }
     }
 
-    /// What [`least`] gives, of `slack`, taking `depth` facts at most.
-    fn least(&mut self, slack: &Number, depth: u32) -> Option<Number> {
-        if self.failed.get(slack).is_some_and(|&most| most >= depth) {
-            return None;
+    /// Finds what [`bounds`] gives, of `slack`, taking `depth` facts at most.
+    fn search(&mut self, slack: &Number, depth: u32) {
+        if self.found.len() == BOUNDS || self.searched.get(slack).is_some_and(|&most| most >= depth) {
+            return;
         }
-        self.tries = self.tries.checked_sub(1)?;
-        let found = self.take(slack, depth);
-        if found.is_none() {
-            self.failed.insert(slack.clone(), depth);
-        }
-        found
+        let Some(tries) = self.tries.checked_sub(1) else { return };
+        self.tries = tries;
+        self.searched.insert(slack.clone(), depth);
+        self.take(slack, depth);
     }
 
-    /// Takes the first of the numbers of a thread's out of `slack`, if it has one.
-    fn take(&mut self, slack: &Number, depth: u32) -> Option<Number> {
-        let or = self.or;
-        let Some((k, c)) = slack.terms().find(|&(k, c)| c < 0 && varies(k)) else {
-            let stays = slack.terms().any(|(k, _)| varies(k) && !(or.none)(k));
-            return if stays { None } else { bound(slack, false).filter(|found| (self.wanted)(found)) };
-        };
-        let depth = depth.checked_sub(1)?;
+    /// Takes the first of the numbers of a thread's out of `slack`, if it has one, in each way there is.
+    fn take(&mut self, slack: &Number, depth: u32) {
         let facts = self.facts;
-        let by_fact = facts.iter().rev().find_map(|f| {
-            f.terms().find_map(|(j, g)| {
-                let times = without(k, j).filter(|times| !varies(times))?;
-                let m = c.checked_div(g).filter(|&m| m > 0 && c % g == 0)?;
-                self.least(&slack.sub(&f.mul(&Poly::term(times, m))?)?, depth)
-            })
-        });
-        by_fact.or_else(|| {
-            if !(or.most)(k) {
-                return None;
+        let Some((k, c)) = slack.terms().find(|&(k, c)| c < 0 && varies(k)) else {
+            let has = |k| self.address.terms().any(|(j, _)| j == k);
+            if !slack.terms().any(|(k, f)| f > 0 && !moving(k) && varies(k) && has(k))
+                && let Some(found) = bound(slack, false)
+                && (self.wanted)(&found)
+                && !self.found.contains(&found)
+            {
+                // One that holds on every launch is as good as all there are.
+                if always(&found) {
+                    (self.tries, self.found) = (0, vec![]);
+                }
+                self.found.push(found);
             }
-            let term = Poly::term(k.to_vec(), c);
-            let at_most = bound(&Poly::term(k.to_vec(), 1), true)?.scale(c)?;
-            self.least(&slack.sub(&term)?.add(&at_most)?, depth)
-        })
+            return;
+        };
+        let Some(depth) = depth.checked_sub(1) else { return };
+        for f in facts.iter().rev() {
+            for (j, g) in f.terms() {
+                let next = without(k, j).filter(|times| !varies(times)).and_then(|times| {
+                    let m = c.checked_div(g).filter(|&m| m > 0 && c % g == 0)?;
+                    slack.sub(&f.mul(&Poly::term(times, m))?)
+                });
+                if let Some(next) = next {
+                    self.search(&next, depth);
+                }
+            }
+        }
+        if !(self.most)(k) {
+            return;
+        }
+        let term = Poly::term(k.to_vec(), c);
+        let most = bound(&Poly::term(k.to_vec(), 1), true).and_then(|p| p.scale(c));
+        if let Some(next) = most.and_then(|most| slack.sub(&term)?.add(&most)) {
+            self.search(&next, depth);
+        }
     }
 }
 
@@ -645,10 +715,7 @@ impl Proof {
         bytes: i128,
         write: bool,
     ) -> Result<Reach, &'static str> {
-        // A block's threads are as many as the launch says, so an index that is the thread's or the block's alone,
-        // counted up or down, has its least and its most whatever the launch is.
-        let alone = Else { most: lone_index, none: |_| true };
-        self.within(c, size, a, bytes, Why::SharedInside, alone)?;
+        self.within(c, size, a, bytes, Why::SharedInside, &Number::default())?;
         c.note(a);
         c.shared = true;
         let (from, to) = self.threads();
@@ -686,17 +753,14 @@ impl Proof {
         bytes: i128,
     ) -> Result<(), &'static str> {
         let size = launch(Quantity::Len(pointer)).scale(target).ok_or(FAR)?;
-        // Or its index is a block's or a thread's alone, as many as the launch says there are. An index that a loop
-        // counts down is least where it has gone round none.
-        let alone = Else { most: lone_index, none: moving };
-        self.within(c, &size, a, bytes, Why::Inside(pointer), alone)?;
+        self.within(c, &size, a, bytes, Why::Inside(pointer), a)?;
         c.note(a);
         Ok(())
     }
 
     /// That `bytes` at `a` bytes from the start of memory of `size` bytes are in it, which a launch holds, so that
-    /// `why`, where kernite cannot prove it at once: for the compares that keep its index inside, or as `or` says; or
-    /// why not.
+    /// `why`, where kernite cannot prove it at once: by the compares that keep its index inside, or by the most an
+    /// index of its thread's or block's alone is over a launch, as [`bounds`] says of `address`; or why not.
     fn within(
         &self,
         c: &mut Conditions,
@@ -704,18 +768,18 @@ impl Proof {
         a: &Number,
         bytes: i128,
         why: Why,
-        or: Else,
+        address: &Number,
     ) -> Result<(), &'static str> {
         let slack = size.sub(a).and_then(|s| s.sub(&Poly::int(bytes))).ok_or(FAR)?;
-        let low = bound(a, false)
-            .or_else(|| least(a, &self.facts, OVER_THE_LAUNCH))
-            .ok_or("reaches an element at an index that no compare keeps from before the memory's start")?;
+        let low = bounds(a, &self.facts, over_the_launch, &Number::default());
+        if low.is_empty() {
+            return Err("reaches an element at an index that no compare keeps from before the memory's start");
+        }
         // Each thread's index is below what a compare says.
-        let high = match per_thread(&slack) {
-            false => slack,
-            true => least(&slack, &self.facts, or)
-                .ok_or("reaches an element at an index that no compare keeps below the memory's length")?,
-        };
+        let high = bounds(&slack, &self.facts, lone_index, address);
+        if high.is_empty() {
+            return Err("reaches an element at an index that no compare keeps below the memory's length");
+        }
         match c.need(low, why) && c.need(high, why) {
             true => Ok(()),
             false => Err("reaches memory before it starts, or past where it ends, whatever the launch is"),
@@ -771,13 +835,13 @@ impl Proof {
             let beyond = |d| used.iter().any(|axis| axis.d == d);
             for (d, (thread, block)) in AXES.into_iter().zip(&axes).filter(|&(d, _)| d == 0 || beyond(d)) {
                 if thread == &zero {
-                    holds &= c.need(one_at_most(Quantity::Threads(d)), Why::Apart(pointer));
+                    holds &= c.need([one_at_most(Quantity::Threads(d))], Why::Apart(pointer));
                 }
                 if block == &zero {
-                    holds &= c.need(one_at_most(Quantity::Blocks(d)), Why::Apart(pointer));
+                    holds &= c.need([one_at_most(Quantity::Blocks(d))], Why::Apart(pointer));
                 } else if thread != &zero {
                     let threads = thread.mul(&launch(Quantity::Threads(d))).ok_or(not)?;
-                    holds &= c.need(block.sub(&threads).ok_or(not)?, Why::Apart(pointer));
+                    holds &= c.need([block.sub(&threads).ok_or(not)?], Why::Apart(pointer));
                 }
             }
             if !holds {
@@ -795,7 +859,7 @@ impl Proof {
             None => true,
             Some(first) => {
                 let rest = first.step.sub(&Poly::int(end)).ok_or(not)?;
-                at >= 0 && c.need(rest, Why::Apart(pointer))
+                at >= 0 && c.need([rest], Why::Apart(pointer))
             }
         };
         if !inside {
@@ -823,11 +887,18 @@ impl Proof {
             let digit = digits.get_mut(place)?;
             *digit = digit.add(&Poly::term(k.to_vec(), f))?;
         }
+        // Whether `p` is not less than 0 for any thread where the facts hold, whatever the launch is.
+        let holds = |p: &Number| {
+            let none = Number::default();
+            let mut search = Search { wanted: always, ..Search::new(&self.facts, over_the_launch, &none) };
+            search.search(p, DEPTH);
+            !search.found.is_empty()
+        };
         let mut lower = Number::default();
         for (axis, digit) in axes.iter().zip(&digits) {
             if axis.d != first.d {
                 let rest = axis.step.sub(&first.step)?.sub(&lower)?;
-                if !(always(&lower, &self.facts) && always(&rest, &self.facts)) {
+                if !(holds(&lower) && holds(&rest)) {
                     return Some(false);
                 }
             }
@@ -1005,17 +1076,18 @@ pub fn unequal<Op>(p: &Program<Op>, splits: &[Split]) -> Result<Vec<Option<usize
 mod tests {
     use super::*;
 
-    /// The search for a bound tries a number again only with more facts to take, so that facts that each put back what
-    /// another took out, as many as a kernel compares, cost it a few tries each; and one that has no end of numbers to
-    /// try stops at [`TRIES`], with no bound.
+    /// The search for bounds searches a number again only with more facts to take, so that facts that each put back
+    /// what another took out, as many as a kernel compares, cost it a few tries each; and one that has no end of
+    /// numbers to try stops at [`TRIES`], with the bounds it has found.
     #[test]
     fn a_search_that_finds_no_bound_tries_a_bounded_number_of_numbers() {
         let (a, b) = (Poly::atom(Term::<Atom>::Round(0)), Poly::atom(Term::<Atom>::Round(1)));
         let slack = Poly::int(100).sub(&b).unwrap_or_default();
         let tries = |facts: &[Number]| {
-            let mut search = Search::new(facts, OVER_THE_LAUNCH, |_| true);
-            let found = search.least(&slack, DEPTH);
-            (found.is_some(), TRIES - search.tries)
+            let none = Number::default();
+            let mut search = Search::new(facts, over_the_launch, &none);
+            search.search(&slack, DEPTH);
+            (!search.found.is_empty(), TRIES - search.tries)
         };
         // `a >= b` and `b >= a`, eight times each, as sixteen compares of a loop's count with another's give.
         let (up, down) = (a.sub(&b), b.sub(&a));

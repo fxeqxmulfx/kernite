@@ -160,12 +160,77 @@ theorem least_le {v : Env} (h : v.Valid) {facts : List Poly} (held : ∀ f ∈ f
     simp only [eval_add, eval_sub, eval_mul, eval_const, eval_cons, eval_nil] at ih
     omega
 
+/-! ## What holds on every launch -/
+
+/-- A product with each count of threads or blocks, which is 1 at least where a thread runs, written as 1 and more:
+the count it keeps is of those past the first. -/
+def shiftedProduct : List Atom → Poly
+  | [] => const 1
+  | .launch (.threads d) :: as => mul (add (atom (.launch (.threads d))) (const 1)) (shiftedProduct as)
+  | .launch (.blocks d) :: as => mul (add (atom (.launch (.blocks d))) (const 1)) (shiftedProduct as)
+  | a :: as => mul (atom a) (shiftedProduct as)
+
+def shift : Poly → Poly
+  | [] => []
+  | m :: p => add (mul (const m.coef) (shiftedProduct m.atoms)) (shift p)
+
+/-- Each count of threads or blocks less 1: what `shift` takes it for. -/
+def less (v : Env) : Env
+  | .launch (.threads d) => v (.launch (.threads d)) - 1
+  | .launch (.blocks d) => v (.launch (.blocks d)) - 1
+  | a => v a
+
+theorem eval_shiftedProduct (v : Env) (as : List Atom) : eval (less v) (shiftedProduct as) = product v as := by
+  induction as with
+  | nil => simp [shiftedProduct, product]
+  | cons a as ih =>
+    cases a with
+    | launch q => cases q <;> simp [shiftedProduct, less, product, ih, Int.sub_add_cancel]
+    | _ => simp [shiftedProduct, less, product, ih]
+
+theorem eval_shift (v : Env) (p : Poly) : eval (less v) (shift p) = eval v p := by
+  induction p with
+  | nil => rfl
+  | cons m p ih => simp [shift, eval_shiftedProduct, ih]
+
+theorem less_nonneg {v : Env} (h : v.Valid) : ∀ a, 0 ≤ less v a := by
+  intro a
+  cases a with
+  | launch q =>
+    cases q with
+    | threads d => have := h.thread_lt d; have := h.nonneg (.thread d); simp only [less]; omega
+    | blocks d => have := h.block_lt d; have := h.nonneg (.block d); simp only [less]; omega
+    | _ => exact h.nonneg _
+  | _ => exact h.nonneg _
+
+/-- `always` of `proof.rs`: a number none of whose factors is below 0, once each count of threads or blocks is taken
+for 1 and as many more, is not below 0 on any launch that runs a thread. A condition that holds so is left out. -/
+theorem always_nonneg {v : Env} (h : v.Valid) {p : Poly} (hp : Nonneg (shift p)) : 0 ≤ eval v p := by
+  rw [← eval_shift v p]
+  exact eval_nonneg (less_nonneg h) hp
+
 /-- GUIDE.md, "A safe GPU kernel": "what the axes before one add stays within one step of it, which the compares keep,
-`col < cols` here, or the steps themselves do". A number taken for one none of whose factors is below 0 is not below 0
-for any thread: `always` of `proof.rs`. -/
+`col < cols` here, or the steps themselves do". A number taken for one that holds on every launch, as `always` says,
+is not below 0 for any thread. -/
 theorem always_sound {v : Env} (h : v.Valid) {facts : List Poly} (held : ∀ f ∈ facts, 0 ≤ eval v f) {p r : Poly}
-    (least : Least facts p r) (factors : Nonneg r) : 0 ≤ eval v p :=
-  Int.le_trans (eval_nonneg h.nonneg factors) (least_le h held least)
+    (least : Least facts p r) (holds : Nonneg (shift r)) : 0 ≤ eval v p :=
+  Int.le_trans (always_nonneg h holds) (least_le h held least)
+
+/-- GUIDE.md, "A safe GPU kernel": "the launch holds it where one of them holds". Each bound the search keeps is one
+`s` is taken for, so a launch that holds any of them has `s` not below 0. -/
+theorem any_sound {v : Env} (h : v.Valid) {facts : List Poly} (held : ∀ f ∈ facts, 0 ≤ eval v f) {s : Poly}
+    {bounds : List Poly} (found : ∀ r ∈ bounds, Least facts s r) (one : ∃ r ∈ bounds, 0 ≤ eval v r) :
+    0 ≤ eval v s := by
+  obtain ⟨r, among, holds⟩ := one
+  exact Int.le_trans holds (least_le h held (found r among))
+
+/-- `covers` of `proof.rs`: where `a` less `b` holds on every launch, a launch that holds `b` holds `a` too. So a
+condition of one bound or another is left out where a launch holds what covers one of them anyway. -/
+theorem covers_sound {v : Env} (h : v.Valid) {a b : Poly} (more : Nonneg (shift (sub a b))) (holds : 0 ≤ eval v b) :
+    0 ≤ eval v a := by
+  have := always_nonneg h more
+  simp only [eval_sub] at this
+  omega
 
 /-! ## What the launcher checks -/
 
@@ -194,12 +259,6 @@ theorem need_divided {g q c : Int} (hg : 0 < g) : 0 ≤ g * q + c ↔ 0 ≤ q + 
 
 /-- Of two conditions that differ in their constant alone, the one with the least says both. -/
 theorem need_least {q c c' : Int} (le : c ≤ c') (holds : 0 ≤ q + c) : 0 ≤ q + c' := by omega
-
-/-- A condition whose factors and constant are not below 0 holds on every launch, and is left out. -/
-theorem need_trivial {v : Env} (h : ∀ a, 0 ≤ v a) {p : Poly} (hp : Nonneg p) {c : Int} (hc : 0 ≤ c) :
-    0 ≤ eval v p + c := by
-  have := eval_nonneg h hp
-  omega
 
 /-! ## Inside the memory -/
 

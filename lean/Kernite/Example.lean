@@ -186,14 +186,14 @@ theorem tiled_holds {l : Launch} (fits : Fits l) :
 theorem column_in_row {v : Env} (valid : v.Valid) (held : ∀ f ∈ [in_cols, in_rows], 0 ≤ eval v f) :
     0 ≤ eval v (mul (const 4) column)
       ∧ eval v (mul (const 4) column) ≤ 4 * v (.launch (.param 0)) - 4 := by
-  have low := always_sound valid held (p := mul (const 4) column) (r := []) (.bound (by rfl)) (by simp [Nonneg])
+  have low := always_sound valid held (p := mul (const 4) column) (r := []) (.bound (by rfl)) (by simp [Nonneg, shift])
   have rest := always_sound valid held (p := sub (sub (mul (const 4) (atom (.launch (.param 0)))) (const 4))
       (mul (const 4) column)) (r := [])
     (.fact (f := in_cols) (q := const 4) (by simp) (by simp [Nonneg, const])
       (.same (s' := []) (fun v => by
         simp only [in_cols, column, index, eval_sub, eval_mul, eval_const, eval_atom, eval_cons, eval_nil, product]
         grind) (.bound rfl)))
-    (by simp [Nonneg])
+    (by simp [Nonneg, shift])
   simp only [eval_sub, eval_mul, eval_const, eval_atom] at rest low ⊢
   omega
 

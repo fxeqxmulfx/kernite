@@ -768,7 +768,8 @@ pub(crate) fn stub(f: &Fn, top: &[TokenTree], places: TokenStream) -> TokenStrea
 }
 
 /// What a launch must hold, `requires`, as the expression of Rust that is the `&[Requirement]` of the crate `of`, which
-/// the launcher checks; each a sum of terms, which are a factor and the quantities multiplied by it.
+/// the launcher checks; each sums of which one at least holds, each sum of terms, which are a factor and the quantities
+/// multiplied by it.
 pub(crate) fn requirements_table(requires: &[Requirement], of: &str) -> String {
     if requires.is_empty() {
         return "&[]".to_string();
@@ -783,13 +784,14 @@ pub(crate) fn requirements_table(requires: &[Requirement], of: &str) -> String {
     let written: Vec<String> = requires
         .iter()
         .map(|r| {
-            let terms: Vec<String> = r
-                .terms
+            let term = |(factor, quantities): &(i128, Vec<Quantity>)| {
+                let each: Vec<String> = quantities.iter().map(quantity).collect();
+                format!("({factor}, &[{}])", each.join(", "))
+            };
+            let sums: Vec<String> = r
+                .sums
                 .iter()
-                .map(|(factor, quantities)| {
-                    let each: Vec<String> = quantities.iter().map(quantity).collect();
-                    format!("({factor}, &[{}])", each.join(", "))
-                })
+                .map(|sum| format!("&[{}]", sum.iter().map(term).collect::<Vec<_>>().join(", ")))
                 .collect();
             let why = match r.why {
                 Why::Fits => "Fits".to_string(),
@@ -800,7 +802,7 @@ pub(crate) fn requirements_table(requires: &[Requirement], of: &str) -> String {
                 Why::SharedApart => "SharedApart".to_string(),
                 Why::Along(axes) => format!("Along({axes})"),
             };
-            format!("{of}::Requirement {{ terms: &[{}], why: {of}::Why::{why} }}", terms.join(", "))
+            format!("{of}::Requirement {{ sums: &[{}], why: {of}::Why::{why} }}", sums.join(", "))
         })
         .collect();
     format!("{{ const __REQUIRES: &[{of}::Requirement] = &[{}]; __REQUIRES }}", written.join(", "))
