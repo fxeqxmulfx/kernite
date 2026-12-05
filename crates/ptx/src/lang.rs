@@ -2067,7 +2067,7 @@ impl Target for Kernel {
             self.may_leave();
         }
         self.traffic.step(&self.numbers, &step, &line);
-        self.numbers.follow(&step);
+        self.numbers.follow(&step, self.proof.is_some());
         self.push(line, w.args, guard, flow);
         Ok(())
     }

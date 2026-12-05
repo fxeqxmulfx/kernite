@@ -101,7 +101,7 @@ extern "ptx-func" fn one(a: u64) {}
     let got = report(&src)?;
     let counted = |line: &str, sectors: &str| format!("{line}: {sectors}, all used");
     let missed = |line: &str, why: &str| format!("{line}: not counted, as {why}");
-    let loaded = "its address comes from a value loaded from memory";
+    let loaded = "its address comes from what each thread loads from memory";
     let followed = "kernite does not follow a function a kernel calls";
     let untold = |q: &str| format!("{q}: not told how many times a byte is read, as a load of it is not counted");
     assert_eq!(
@@ -452,6 +452,152 @@ fn an_access_that_kernite_cannot_follow_says_why() -> Result {
             "  st.shared.f32 [%s], 0f3F800000: once through the banks",
         ]
     );
+    Ok(())
+}
+
+/// A base that the threads of a warp load at one address is followed, `bank + slot * size`, so that a warp's reads at
+/// it are counted as reads at a pointer are, whatever block's slot it is; and how many times the launch reads a byte of
+/// `bank` is not told, as two blocks may load one slot. A load that each thread makes at an address of its own, a
+/// gather, leaves what is read at it not counted.
+#[test]
+fn a_base_that_the_threads_of_a_warp_load_alike_is_followed() -> Result {
+    // The slot at `ma` plus the block's index times `step`, and then each thread's float at the slot it says.
+    let at_slot = |step: u32| {
+        let slot = format!("mad.wide.u32(sa, ke, {step}, ma);");
+        whole(
+            "ma: *const i32, bank: *const f32, size: u64",
+            &[
+                "let (i, ke, sl, v): (u32, u32, s32, f32);",
+                "global_index(i);",
+                "mov.u32(ke, ctaid.x);",
+                "let (sa, wide, base, at): (u64, u64, u64, u64);",
+                &slot,
+                "ld.global.s32(sl, [sa]);",
+                "cvt.u64.s32(wide, sl);",
+                "mul.lo.u64(wide, wide, size);",
+                "add.u64(base, bank, wide);",
+                "mad.wide.u32(at, i, 4, base);",
+                "ld.global.f32(v, [at]);",
+            ],
+        )
+    };
+    let reads = "bank: ld.global.f32 %v, [%at]: 4 sectors for 128 bytes, all used";
+    let untold = "bank: not told how many times a byte is read, as its loads start at a number loaded from memory, \
+         which kernite does not compare";
+    for (step, slots) in [(0, "by every thread"), (4, "by every thread of a block")] {
+        assert_eq!(
+            lines(&at_slot(step)?),
+            [
+                "ma: ld.global.s32 %sl, [%sa]: 1 sector for 4 bytes, an eighth used".to_string(),
+                reads.to_string(),
+                format!("ma: each byte is read at most once {slots}"),
+                untold.to_string(),
+            ]
+        );
+    }
+    let gather = whole(
+        "x: *const f32, index: *const u32",
+        &[
+            "let (i, n, v): (u32, u32, f32);",
+            "global_index(i);",
+            "let (from, at): (u64, u64);",
+            "mad.wide.u32(from, i, 4, index);",
+            "ld.global.u32(n, [from]);",
+            "mad.wide.u32(at, n, 4, x);",
+            "ld.global.f32(v, [at]);",
+        ],
+    )?;
+    assert_eq!(
+        lines(&gather),
+        [
+            "index: ld.global.u32 %n, [%from]: 4 sectors for 128 bytes, all used",
+            "x: ld.global.f32 %v, [%at]: not counted, as its address comes from what each thread loads from memory",
+            "x: not told how many times a byte is read, as a load of it is not counted",
+            "index: each byte is read at most once",
+        ]
+    );
+    Ok(())
+}
+
+/// Which loads give a number that the threads of a warp see alike: `ld` and `ldu` of global, shared and constant
+/// memory, and at a generic address of a pointer's, at an address that `tid.x` is no part of, even one that holds a
+/// number loaded so; and what follows such a number: the signed instructions as the unsigned.
+#[test]
+fn a_number_loaded_at_one_address_is_followed_where_a_warp_loads_one() -> Result {
+    // Each thread's float at the index `i` from `x` plus `off` bytes, which `load` makes: the line of its load.
+    let read = |load: &[&str]| -> Result<String> {
+        let mut body = vec![
+            "let (i, o, k, s, v): (u32, u32, u32, s32, f32);",
+            "global_index(i);",
+            "let (off, base, at, sa, n): (u64, u64, u64, u64, u64);",
+            "let tile: shared<[u32; 4]>;",
+            "let own: local<[u32; 4]>;",
+        ];
+        body.extend(load);
+        body.extend(["add.u64(base, x, off);", "mad.wide.u32(at, i, 4, base);", "ld.global.f32(v, [at]);"]);
+        let table = "static TABLE: constant<[u32; 4]> = [0, 1, 2, 3];\n";
+        let got = report(&format!("{table}{}", kernel("x: *const f32, table: *const u32", &body)))?;
+        let line = got.iter().find(|l| l.contains("[%at]")).ok_or("no line of the load at `at`")?;
+        Ok(line.trim_start().to_string())
+    };
+    let times_4 = "mul.wide.u32(off, o, 4);";
+    let counted = "x: ld.global.f32 %v, [%at]: 4 sectors for 128 bytes, all used".to_string();
+    let past = "x: ld.global.f32 %v, [%at]: 5 sectors for 128 bytes".to_string();
+    let missed = |why: &str| format!("x: ld.global.f32 %v, [%at]: not counted, as {why}");
+    let each = missed("its address comes from what each thread loads from memory");
+    let cases: [(&[&str], &String); 13] = [
+        (&["ld.global.u32(o, [table]);", times_4], &counted),
+        (&["ldu.global.u32(o, [table]);", times_4], &counted),
+        (&["ld.u32(o, [table + 4]);", times_4], &counted),
+        (&["ld.shared.u32(o, [tile]);", times_4], &counted),
+        (&["ld.const.u32(o, [TABLE + 8]);", times_4], &counted),
+        // At an address made of a number loaded so.
+        (
+            &["ld.global.u32(k, [table]);", "mad.wide.u32(sa, k, 4, table);", "ld.global.u32(o, [sa]);", times_4],
+            &counted,
+        ),
+        // Taken not to wrap, though it would where the number loaded is 0: the warp starts 4 bytes before it.
+        (&["ld.global.u32(o, [table]);", "sub.u32(o, o, 1);", times_4], &past),
+        // Each thread's own: of local memory, at an address of its own, and at a number that may be of local memory.
+        (&["ld.local.u32(o, [own]);", times_4], &each),
+        (&["mad.wide.u32(sa, i, 4, table);", "ld.global.u32(o, [sa]);", times_4], &each),
+        (&["mov.u64(n, 4096);", "ld.u32(o, [n]);", times_4], &each),
+        // Signed: a product of 64 bits, of 32 bits to 64, and a sign extended.
+        (&["ld.global.s32(s, [table]);", "cvt.s64.s32(off, s);", "mul.lo.s64(off, off, 4);"], &counted),
+        (&["ld.global.s32(s, [table]);", "mul.wide.s32(off, s, 4);"], &counted),
+        (&["ld.global.s32(s, [table]);", "cvt.u64.s32(off, s);", "shl.b64(off, off, 2);"], &counted),
+    ];
+    for (load, line) in cases {
+        assert_eq!(&read(load)?, line, "{load:?}");
+    }
+    // What kernite does not follow of the number, it says as it does of any loaded.
+    let not_followed = ["ld.global.u32(o, [table]);", "and.b32(o, o, 7);", times_4];
+    assert_eq!(read(&not_followed)?, missed("its address comes from a value loaded from memory"));
+    // Under a guard, a thread may have another.
+    let guarded = [
+        "mov.u32(o, 0);",
+        "let p: pred;",
+        "setp.lt.u32(p, i, 8);",
+        "if p {",
+        "ld.global.u32(o, [table]);",
+        "}",
+        times_4,
+    ];
+    assert_eq!(read(&guarded)?, missed("its address comes from an instruction under a guard"));
+    // A step from one thread to the next that is a number loaded, of which kernite does not count sectors.
+    let strided = whole(
+        "x: *const f32, table: *const u32",
+        &[
+            "let (i, o, v): (u32, u32, f32);",
+            "global_index(i);",
+            "ld.global.u32(o, [table]);",
+            "let at: u64;",
+            "mad.wide.u32(at, i, o, x);",
+            "ld.global.f32(v, [at]);",
+        ],
+    )?;
+    let step = "its step from one thread to the next is a number loaded from memory";
+    assert!(strided.iter().any(|l| l.trim_start() == missed(step)), "{strided:#?}");
     Ok(())
 }
 

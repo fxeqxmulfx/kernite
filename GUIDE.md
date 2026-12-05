@@ -2040,14 +2040,15 @@ A kernel is an `unsafe fn` when it:
 
 - writes at an address that is not only its thread's, `[y + (i + 1) * 4]`, or reads memory the kernel may write at one
   that is not, so that a thread may race with another;
-- reaches an element at an index that no compare keeps below the memory's length, or one that a compare keeps below it
-  only after the access, or reaches memory before it starts, `[at - 4]`;
-- reaches an address that kernite cannot follow to a pointer of the kernel's, as a number or a loaded word is, one that
-  is not a multiple of the bytes it moves from its pointer, `ld.global.v4.f32` at `[x + i * 16 + 4]` or at
-  `[x + i * 8]`, where a thread's part holds fewer bytes than it moves, part of an element, `ld.global.u16` through a
-  `*const u32`, or more bytes by one access than the type its pointer is to has, `ld.global.u64` through a `*const u32`,
-  as the host may store each element by its atomics while the kernel runs; or writes through a `*const` pointer, which
-  is memory lent to be read;
+- reaches an element at an index that no compare keeps below the memory's length, as a compare with a number loaded from
+  memory keeps none, or one that a compare keeps below it only after the access, or reaches memory before it starts,
+  `[at - 4]`;
+- reaches an address that kernite cannot follow to a pointer of the kernel's, as a number is, or one worked out from a
+  loaded word; one that is not a multiple of the bytes it moves from its pointer, `ld.global.v4.f32` at
+  `[x + i * 16 + 4]` or at `[x + i * 8]`, where a thread's part holds fewer bytes than it moves, part of an element,
+  `ld.global.u16` through a `*const u32`, or more bytes by one access than the type its pointer is to has,
+  `ld.global.u64` through a `*const u32`, as the host may store each element by its atomics while the kernel runs; or
+  writes through a `*const` pointer, which is memory lent to be read;
 - loads or stores more than plainly, `st.volatile.global.f32`, or reaches memory by a generic address, `st.f32`, which
   may be shared or local memory, or any memory but global;
 - names shared memory, the kernel's own or the launch's, local memory, or a static of the module's, which the threads of
@@ -2103,10 +2104,19 @@ What the report counts is what kernite takes as given of a launch:
 - A warp is 32 threads of consecutive `tid.x`, which run an access together. A block's threads are whole warps. A
   thread that a guard may stop is counted as if it ran the access, and a copy as if it read all it copies, though its
   fourth operand may have it read fewer.
-- A warp starts at a multiple of 32 bytes from its pointer where kernite knows no better, and it knows no better of
-  the pointer, of `ntid.x`, or of a number the launch gives, as `n` in `[x + (i + n) * 4]`. It knows the bytes the
-  kernel adds, `+ 4`. A warp whose start moves from one block to the next by bytes that are no multiple of 32,
-  `[x + (ctaid.x + tid.x) * 4]`, is not counted, and says so.
+- A warp starts at a multiple of 32 bytes from its pointer where kernite knows no better, and it knows no better of the
+  pointer, of `ntid.x`, of a number the launch gives, as `n` in `[x + (i + n) * 4]`, or of one loaded at one address, as
+  below. It knows the bytes the kernel adds, `+ 4`. A warp whose start moves from one block to the next by bytes that
+  are no multiple of 32, `[x + (ctaid.x + tid.x) * 4]`, is not counted, and says so.
+- The threads of a warp that load at one address, which `tid.x` is no part of, load together, and so see the same
+  number: `ld.global.s32(sl, [slots + ctaid.x * 4])`, after which the warp's floats at `[bank + sl * size + i * 4]` are
+  `4 sectors for 128 bytes, all used`, as at a pointer. So it is with what `ld` or `ldu` loads from global, shared or
+  constant memory, or at a generic address of a pointer's. What a thread loads at an address of its own, of local
+  memory, or under a guard is its own. A number worked out from one loaded at one address is taken not to wrap, and so
+  the signed instructions on it are followed as the unsigned, `cvt.s64.s32` and `mul.wide.s32`. No launch is told such a
+  number, so no kernel with no `unsafe` reaches memory at an address that holds one. Two blocks, or two warps, may load
+  one number or two, so a pointer whose loads' addresses hold one is not told how many times a byte of it is read. Tests
+  of `crates/kernite/tests/traffic.rs` and `safe_gpu.rs` hold each of these.
 - Sectors are as NVIDIA's CUDA C++ Best Practices Guide says memory serves a warp, and as Nsight Compute counts them,
   which PTX's ISA does not say. A test of `examples/my-app` runs kernels of the shapes of access that the listing counts
   under `ncu`, where `ncu` and a GPU are here, and holds `l1tex__t_sectors_pipe_lsu_mem_global_op_ld.sum` and its `_st`,
@@ -2123,17 +2133,20 @@ What the report counts is what kernite takes as given of a launch:
   of the same file holds it, with `i + n` and `i - 1`.
 
 Where kernite does not follow an access to a pointer and a step of the thread's index, it does not count it, and says
-why in its line, `not counted, as its address comes from a value loaded from memory`. The address is not followed where
-it comes from a load, from what a function returns, from an instruction under a guard, from `tid.y` or from an
-instruction kernite does not work out; where it is a number, or a product of the thread's index and the block's; where
-its step from one thread to the next is a number the launch gives; and where it is a generic address, which may be
-shared or local memory as well as global, or in memory the module declares. The loads and stores of `wmma` are not
-counted yet: its line says ``not counted, as kernite does not count what `wmma.load` moves yet``. A pointer that a
-load is not counted of, or a call is passed, is not told how many times a byte of it is read, and says so, as does one
-whose loads step differently, whose loads start apart by a number the launch gives, or whose blocks may read the same
-bytes. What reaches global memory and has no line: `prefetch`, `prefetchu`, `applypriority` and `discard`, which move
-no value, and `tex`, `tld4`, `suld`, `sust` and `sured`, which reach it by a handle that is no pointer of the kernel's.
-What reaches local or constant memory has no line either.
+why in its line, `not counted, as its address comes from what each thread loads from memory`, of a gather. The address
+is not followed where it comes from what each thread loads from memory; where it is a pointer that is loaded, or one
+worked out from a number loaded at one address by an instruction kernite does not work out, which the line calls
+`a value loaded from memory`; where it comes from what a function returns, from an instruction under a guard, from
+`tid.y` or from another instruction kernite does not work out; where it is a number, or a product of the thread's index
+and the block's; where its step from one thread to the next is a number the launch gives, or one loaded from memory; and
+where it is a generic address, which may be shared or local memory as well as global, or in memory the module declares.
+The loads and stores of `wmma` are not counted yet: its line says
+``not counted, as kernite does not count what `wmma.load` moves yet``. A pointer that a load is not counted of, or a
+call is passed, is not told how many times a byte of it is read, and says so, as does one whose loads step differently,
+whose loads start apart by a number the launch gives, whose loads' addresses hold a number loaded from memory, or
+whose blocks may read the same bytes. What reaches global memory and has no line: `prefetch`, `prefetchu`,
+`applypriority` and `discard`, which move no value, and `tex`, `tld4`, `suld`, `sust` and `sured`, which reach it by a
+handle that is no pointer of the kernel's. What reaches local or constant memory has no line either.
 
 A program holds a kernel to what the report says of a pointer by a test of its own, which reads the module's `PTX`.
 kernite has no item for it, as this function is all it takes, for a kernel with no generic parameter:

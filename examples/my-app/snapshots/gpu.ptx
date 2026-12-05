@@ -614,7 +614,7 @@
 
 // A warp of 32 threads moves, in sectors of 32 bytes:
 //   x: ld.global.u32 %bin, [%at]: 4 sectors for 128 bytes, all used
-//   red.global.add.u32 [%at], 1: not counted, as its address comes from a value loaded from memory
+//   red.global.add.u32 [%at], 1: not counted, as its address comes from what each thread loads from memory
 //   x: each byte is read at most once
 .visible .entry _ZN7kernite6my_app3gpu9histogramE(
 	.param .u64 _ZN7kernite6my_app3gpu9histogramE_param_0,
