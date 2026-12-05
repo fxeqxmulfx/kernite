@@ -132,7 +132,7 @@ use std::collections::BTreeSet;
 use std::ops::Range;
 
 use kernite_build::taken;
-use kernite_compile::{Atom, Quantity, Requirement, Spill, grid_atom};
+use kernite_compile::{Atom, Quantity, Spill, grid_atom};
 use kernite_core::Access::{self, Ignored, Read, ReadWrite, Write};
 use kernite_core::Width::{self, W8, W32, W64, W128, W256};
 use kernite_core::{
@@ -1418,12 +1418,12 @@ impl Kernel {
     }
 
     /// Proves what a kernel that is no `unsafe fn` reaches in its slices: inside each, and, on a grid, in a part of its
-    /// own, which leaves what each launch must hold. It is an error at the first address it cannot prove: where it is
-    /// in the source, if the source said, and what is wrong. A kernel that is an `unsafe fn` proves nothing. It goes
-    /// before [`finish`](Kernel::finish), as [`unowned`](Kernel::unowned) does.
-    pub(crate) fn prove(&self) -> Result<Vec<Requirement>, (Option<Span>, String)> {
+    /// own, which leaves what each launch must hold, with its certificate. It is an error at the first address it
+    /// cannot prove: where it is in the source, if the source said, and what is wrong. A kernel that is an `unsafe fn`
+    /// proves nothing. It goes before [`finish`](Kernel::finish), as [`unowned`](Kernel::unowned) does.
+    pub(crate) fn prove(&self) -> Result<grid::Proved, (Option<Span>, String)> {
         if !self.safe {
-            return Ok(vec![]);
+            return Ok((vec![], None));
         }
         let said = |(at, operand, message): (usize, usize, String)| {
             let place = self.written_at(at).map(|(_, span, operands)| operands.get(operand).copied().unwrap_or(*span));
@@ -1433,7 +1433,7 @@ impl Kernel {
             return grid::prove(&self.p, self.places(), &self.launched, &self.inside).map_err(said);
         }
         if self.slices.is_empty() {
-            return Ok(vec![]);
+            return Ok((vec![], None));
         }
         let lengths: Vec<_> = self
             .slices
@@ -1442,7 +1442,7 @@ impl Kernel {
             .collect();
         match bounds::unproven(&self.p, &lengths, &self.inside) {
             Some(wrong) => Err(said(wrong)),
-            None => Ok(vec![]),
+            None => Ok((vec![], None)),
         }
     }
 
@@ -2140,7 +2140,9 @@ impl Kernel {
                     && let Some(width) = kind.size()
                 {
                     let write = matches!(access, Write | ReadWrite);
-                    let inside = self.inside_slice((reg, *len, slice, *param), index, disp, width, write, name, arg)?;
+                    let need = if let Kind::Aligned(_) = kind { u64::from(width.bytes()) } else { 1 };
+                    let to = (reg, *len, slice, *param);
+                    let inside = self.inside_slice(to, index, disp, (width, need), write, name, arg)?;
                     self.inside.push(inside);
                 }
                 return Ok(Mem { base: Base::Reg(reg), index, disp, width });
@@ -2181,7 +2183,7 @@ impl Kernel {
         (ptr, len, slice, param): (VReg, VReg, &Slice, usize),
         index: Option<(VReg, u8)>,
         disp: i32,
-        width: Width,
+        (width, need): (Width, u64),
         write: bool,
         name: &str,
         arg: usize,
@@ -2240,6 +2242,8 @@ impl Kernel {
             reaches,
             message,
             size,
+            align: slice.elem.align,
+            need,
             writable: slice.write,
             write,
             disp,

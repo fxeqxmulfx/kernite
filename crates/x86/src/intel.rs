@@ -59,6 +59,8 @@ pub struct Listing {
     pub(crate) requires: Vec<Requirement>,
     /// What each of its blocks needs, as [`Naked::block`](kernite_build::Naked::block) says.
     pub(crate) block: Option<(u32, u32)>,
+    /// For a safe kernel of a grid, its certificate, which Lean checks against the rules of `lean/`.
+    pub(crate) certificate: Option<String>,
     /// Each variable's name and its register's.
     pub regs: Vec<(String, String)>,
     /// The frame.
@@ -326,6 +328,7 @@ pub fn print(c: &Allocated<Op>, reach: Vec<String>, sanitize: Option<Sanitizer>)
         traffic: vec![],
         requires: vec![],
         block: None,
+        certificate: None,
         regs,
         frame: c.frame.clone(),
         padding: lowered.padding,

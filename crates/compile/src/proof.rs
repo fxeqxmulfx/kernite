@@ -704,6 +704,12 @@ pub struct Proof {
 }
 
 impl Proof {
+    /// The part of each pointer's memory that a thread has for itself, by its place among the parameters: the shift,
+    /// what multiplies the thread's index and the block's along each axis, and the order the axes are in.
+    pub(crate) fn parts(&self) -> impl Iterator<Item = (usize, &Number, &[(Number, Number); 3], &[u8])> {
+        self.frames.iter().map(|(&pointer, f)| (pointer, &f.shift, &f.axes, f.order.as_slice()))
+    }
+
     /// That `bytes` at `a` bytes into array `array` of the block's shared memory, which is `size` bytes, are inside it,
     /// as an access that [`races`] holds apart from those of other threads; or why not.
     pub fn shared(

@@ -15,7 +15,7 @@
 
 use std::collections::BTreeMap;
 
-use kernite_compile::{Proof, Quantity, Reach, Split, facts, launch, races, unequal, wraps};
+use kernite_compile::{Certificate, Lent, Proof, Quantity, Reach, Split, facts, launch, races, unequal, wraps};
 use kernite_core::VReg;
 use kernite_lang::{Fault, Operand as Given};
 
@@ -116,15 +116,24 @@ fn instruction(records: &BTreeMap<usize, Record>, at: usize) -> Option<&Step> {
     }
 }
 
+/// What a load or a store that is proved reaches.
+enum Reached {
+    /// Global memory, for the certificate.
+    Global(Lent),
+    /// Shared memory, to be held apart from what other threads reach.
+    Shared(Reach),
+}
+
 /// Proves the kernel that `traced` follows, whose instructions are `records` and whose memory is `memory`, safe: each
 /// load and store, each barrier, and each number that arithmetic works out for an address or a compare. What each
-/// launch must hold goes into `numbers`. The error is at the first instruction that the proof fails at.
+/// launch must hold goes into `numbers`, and what is proved into the certificate and the [`Proof`]. The error is at the
+/// first instruction that the proof fails at.
 pub(crate) fn prove(
     records: &BTreeMap<usize, Record>,
     traced: &Traced,
     numbers: &mut Numbers,
     memory: &[Memory],
-) -> Result<(), Unproved> {
+) -> Result<(Certificate, Proof), Unproved> {
     let whole = |e: kernite_compile::Error| (None, Fault::new(e.to_string()));
     // The threads that go on past a guarded end did not meet its guard, and each way of a jump says what it did.
     let says = |at: usize| {
@@ -138,6 +147,10 @@ pub(crate) fn prove(
         }
     };
     let held = facts(&traced.program, says).map_err(whole)?;
+    let mut certificate = Certificate::new(&traced.program, says, &held);
+    for (&i, p) in numbers.pointers.iter().filter(|(_, p)| p.bytes > 0) {
+        certificate.pointer(i, p.bytes, p.bytes, p.writable);
+    }
     // Which instructions the threads of a block may not all run as often: after a jump or an end they take apart.
     let splits: Vec<Split> = records
         .keys()
@@ -168,9 +181,12 @@ pub(crate) fn prove(
             let checked = if matches!(step.bound.form.op, "ld" | "st") {
                 // The instruction runs only where its guard holds.
                 let own = step.guard.and_then(|(p, negated)| compare(records, traced, at, p, !negated));
-                proof.facts = held.iter().cloned().chain(own).collect();
-                access(&mut proof, numbers, traced, memory, at, step).map(|reach| {
-                    reaches.extend(reach.map(|reach| (at, reach)));
+                proof.facts = held.iter().cloned().chain(own.clone()).collect();
+                access(&mut proof, numbers, traced, memory, at, step).map(|reached| match reached {
+                    Reached::Global(lent) => certificate.access(Lent { guard: own, ..lent }),
+                    Reached::Shared(reach) => {
+                        reaches.insert(at, reach);
+                    }
                 })
             } else {
                 Ok(())
@@ -179,7 +195,11 @@ pub(crate) fn prove(
                 Some((p, bits)) if !numbers.conditions.fits(p, *bits, held) => {
                     Err(cannot(&step.name, &wraps("works out", *bits)))
                 }
-                _ => Ok(()),
+                Some((p, bits)) => {
+                    certificate.works(&step.name, at, p, *bits);
+                    Ok(())
+                }
+                None => Ok(()),
             })
         };
         if let Err(fault) = done {
@@ -198,7 +218,7 @@ pub(crate) fn prove(
     }
     match first {
         Some((at, fault)) => Err((Some(at), fault)),
-        None => Ok(()),
+        None => Ok((certificate, proof)),
     }
 }
 
@@ -244,7 +264,7 @@ fn barrier(records: &BTreeMap<usize, Record>, i: &Step, apart: Option<usize>) ->
 }
 
 /// A load or a store, `i` at item `at`: each of its checks is an error at the instruction, or a condition on the
-/// launch. One of shared memory is also an access that no other may race with.
+/// launch. One of shared memory is also an access that no other may race with. What it reaches says no guard.
 fn access(
     proof: &mut Proof,
     numbers: &mut Numbers,
@@ -252,14 +272,14 @@ fn access(
     memory: &[Memory],
     at: usize,
     i: &Step,
-) -> Result<Option<Reach>, Fault> {
+) -> Result<Reached, Fault> {
     let name = &i.name;
     if let Some(w) = i.bound.words().find(|w| !plain(w)) {
         return Err(cannot(name, &format!("has `.{w}`, which a plain load or store has not")));
     }
     match i.bound.spaces().first().copied().unwrap_or(Space::Generic) {
         Space::Global => {}
-        Space::Shared => return shared(proof, numbers, traced, memory, at, i).map(Some),
+        Space::Shared => return shared(proof, numbers, traced, memory, at, i).map(Reached::Shared),
         Space::Generic => {
             let any = "reaches memory by a generic address, which may be shared or local memory as well as global";
             return Err(cannot(name, any));
@@ -274,9 +294,12 @@ fn access(
     let lost = || here("reaches memory at an address that kernite cannot follow to a pointer of the kernel's");
     let known = traced.before(at).ok_or_else(lost)?;
     let (pointer, a) = known.address(m).map_err(|_| lost())?;
-    let Some(&Pointer { bytes: target, writable, .. }) = numbers.pointers.get(&pointer).filter(|p| p.bytes > 0) else {
+    let Some(&Pointer { name: ref parameter, bytes: target, writable }) =
+        numbers.pointers.get(&pointer).filter(|p| p.bytes > 0)
+    else {
         return Err(lost());
     };
+    let said = format!("`{name}` of `{parameter}`");
     let write = i.bound.form.op == "st";
     if write && !writable {
         return Err(here("writes through a `*const` pointer, memory lent to be read"));
@@ -308,7 +331,8 @@ fn access(
     if bytes > target {
         numbers.conditions.align(pointer, i.reach);
     }
-    Ok(None)
+    let lent = Lent { name: said, at, guard: None, pointer, offset: a, bytes, need: bytes, write };
+    Ok(Reached::Global(lent))
 }
 
 /// A load or a store of the kernel's shared memory: whole bytes inside a variable of it, at an address that is a

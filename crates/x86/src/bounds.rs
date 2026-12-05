@@ -45,6 +45,9 @@ pub(crate) struct Inside {
     pub(crate) message: String,
     /// The bytes of an element of the slice.
     pub(crate) size: u64,
+    /// What the slice's address is a multiple of, and what the address the instruction reaches must be one of.
+    pub(crate) align: u64,
+    pub(crate) need: u64,
     /// Whether the kernel may write the slice, and whether this instruction does.
     pub(crate) writable: bool,
     pub(crate) write: bool,

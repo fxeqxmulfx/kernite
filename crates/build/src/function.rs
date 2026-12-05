@@ -1,6 +1,9 @@
 //! The use cases for a function of a module, whatever machine compiles it: the module's
 //! statics laid out, what every kernel is told, and an instance compiled.
 
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::path::Path;
+
 use kernite_lang::{Error, Expr, Fn, ItemKind, Module, Static, Value};
 
 use crate::classify::{attributes, function};
@@ -155,5 +158,25 @@ fn build<B: Backend>(
     let code = backend
         .finish(kernel, done)
         .map_err(|u| within(&name, args, Error { span: u.at.unwrap_or(f.span), message: u.message }))?;
+    if let Some(dir) = std::env::var_os(CERTIFY)
+        && let Some(certificate) = backend.certificate(&code)
+    {
+        certify(Path::new(&dir), &name, certificate).map_err(|e| {
+            let message = format!("cannot write the certificate of `{name}`, as `{CERTIFY}` asks: {e}");
+            within(&name, args, Error { span: f.span, message })
+        })?;
+    }
     Ok(Compiled { code, mentions: run.mentions })
+}
+
+/// The environment variable that asks for the certificate of each kernel proved safe, in the directory it names.
+const CERTIFY: &str = "KERNITE_CERTIFY";
+
+/// Writes `certificate`, of the kernel `name`, into `dir`, in a file named after it and by what it holds.
+fn certify(dir: &Path, name: &str, certificate: &str) -> std::io::Result<()> {
+    let mut hash = DefaultHasher::new();
+    certificate.hash(&mut hash);
+    let name: String = name.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect();
+    std::fs::create_dir_all(dir)?;
+    std::fs::write(dir.join(format!("{name}-{:016x}.lean", hash.finish())), certificate)
 }

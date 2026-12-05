@@ -3,6 +3,7 @@ The build fails where a theorem of `Kernite` rests on an axiom beyond Lean's own
 rests on `sorryAx`: what `#print axioms` would say of each.
 -/
 import Lean
+import Kernite.Certificate
 import Kernite.Example
 import Kernite.Phases
 import Kernite.X86
