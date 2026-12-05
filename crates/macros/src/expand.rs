@@ -122,9 +122,11 @@ pub(crate) fn expand(
     out.extend(made.owner.as_ref().map(said));
     out.extend(free);
     out.extend(unknown);
-    // Rust records that the module reads the variable, so that Cargo builds the crate again when it changes.
-    let reads = format!("::core::option::Option<&::core::primitive::str> = ::core::option_env!(\"{SANITIZE}\");");
-    out.extend(parse(&format!("const _: {reads}")));
+    // Rust records that the module reads each variable, so that Cargo builds the crate again when it changes.
+    for variable in [SANITIZE, kernite::CERTIFY] {
+        let reads = format!("::core::option::Option<&::core::primitive::str> = ::core::option_env!(\"{variable}\");");
+        out.extend(parse(&format!("const _: {reads}")));
+    }
     let conds: Vec<Cond> = cfgs.iter().map(Cond::of).collect();
     // Where `cfg` keeps what a part of the GPU's module is of: the code of an item, or a static of the GPU's.
     let kept = |device: &DeviceOut, it: Kept| {

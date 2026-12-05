@@ -25,8 +25,8 @@ mod proof;
 mod spill;
 
 pub use allocated::{Allocated, Frame};
-pub use certificate::{Certificate, Lent};
-pub use cfg::{Sources, derived, forward, on_every_path};
+pub use certificate::{Certificate, Lent, integer};
+pub use cfg::{Sources, derived, edges, forward, on_every_path};
 pub use error::Error;
 use kernite_core::{Arg, Inst, Item, PReg, Program};
 pub use numbers::{

@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 mod common;
 
@@ -833,6 +834,40 @@ fn a_build_that_asks_for_addresssanitizer_has_each_bad_access_of_a_kernel_report
     let (built, said) = cargo_in(&unknown, &dir)?;
     let want = "error: `KERNITE_SANITIZE` is `address`, `thread`, or unset, not \"memory\"";
     assert!(!built && said.iter().any(|line| line.ends_with(want)), "{}", said.join("\n"));
+    Ok(())
+}
+
+/// A build with `KERNITE_CERTIFY` set writes the certificate of a crate's safe kernel in the directory it names, and
+/// Cargo builds the crate again when the variable names another, which then gets it.
+#[test]
+fn a_crate_is_built_again_when_certificates_are_asked_for_elsewhere() -> Result {
+    let source = "#![forbid(unsafe_code)]\n\
+                  #[kernite_macros::kernels]\n\
+                  pub mod cpu {\n\
+                  /// The first float of `xs`, or 0.\n\
+                  pub extern \"sysv64\" fn first(xs: &[f32]) -> f32 {\n\
+                  let v: xmm;\n\
+                  vxorps(v, v, v);\n\
+                  cmp(xs.len, 0);\n\
+                  je(done);\n\
+                  vmovss(v, [xs]);\n\
+                  label(done);\n\
+                  ret(v);\n\
+                  }\n\
+                  }\n";
+    let dir = generated("certified", source)?;
+    // Directories no build before this run has asked for, so that Cargo has not built the crate with either.
+    let run = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos().to_string();
+    for name in ["one", "two"] {
+        let into = Path::new(ROOT).join("certified").join(&run).join(name);
+        let value = format!("env.KERNITE_CERTIFY.value={:?}", into.display().to_string());
+        let asked = ["build", "--config", &value, "--config", "env.KERNITE_CERTIFY.force=true"];
+        let (built, said) = cargo_in(&asked, &dir)?;
+        assert!(built && said.is_empty(), "built {built}, and Cargo said:\n{}", said.join("\n"));
+        let files = fs::read_dir(&into).map_err(|e| format!("no certificate was written in {name}: {e}"))?;
+        let files: Vec<_> = files.map(|file| Ok(file?.file_name())).collect::<Result<_>>()?;
+        assert!(files.len() == 1 && files.iter().all(|f| f.to_string_lossy().starts_with("first-")), "{files:?}");
+    }
     Ok(())
 }
 

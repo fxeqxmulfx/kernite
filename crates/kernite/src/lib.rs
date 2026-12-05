@@ -51,6 +51,10 @@ pub use kernite_build::{
 };
 pub use kernite_lang as lang;
 
+/// The environment variable `KERNITE_CERTIFY`, which the macros have Cargo watch.
+#[doc(hidden)]
+pub use kernite_build::CERTIFY;
+
 use kernite_build::{Absent, all, compile, one, prepare, statics};
 use kernite_lang::{Fn, Module, Value};
 use kernite_ptx::{Entry, Ptx, Static};

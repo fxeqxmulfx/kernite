@@ -170,7 +170,7 @@ fn build<B: Backend>(
 }
 
 /// The environment variable that asks for the certificate of each kernel proved safe, in the directory it names.
-const CERTIFY: &str = "KERNITE_CERTIFY";
+pub const CERTIFY: &str = "KERNITE_CERTIFY";
 
 /// Writes `certificate`, of the kernel `name`, into `dir`, in a file named after it and by what it holds.
 fn certify(dir: &Path, name: &str, certificate: &str) -> std::io::Result<()> {

@@ -2513,8 +2513,21 @@ is on another GPU than the kernels are loaded on``. The code of a safe kernel is
 Lean proves sound the rules of this section, of [A safe kernel](#a-safe-kernel) and of
 [A safe kernel on a grid](#a-safe-kernel-on-a-grid), in [`lean/`](lean): a kernel that meets them reaches only inside
 the memory it is lent, at the alignment its accesses need, and no two of its threads reach one byte where one of them
-writes it, unless a barrier of their block is between. What is proved are the rules, not that kernite's own code holds
-each kernel to them.
+writes it, unless a barrier of their block is between.
+
+That kernite's own code holds a kernel to the rules, Lean checks too, on request: with `KERNITE_CERTIFY` set to a
+directory, by its path from the root, each safe kernel on a grid, and each safe x86 kernel off the grid that takes a
+slice, writes there the certificate of what kernite proved of it, a module of Lean in a file named after the kernel,
+`saxpy-1b2c3d4e5f607182.lean`. The kernels of a crate write theirs as it is built, Cargo building them again when the
+variable changes, and those that `x86_str` and `ptx_str` compile as they compile. `lake env lean` run in `lean/` on a
+certificate checks it: that every load and store of the memory a grid's kernel is lent, and of a block's shared memory,
+and every address of an x86 kernel's in a slice, stays inside it, at its alignment, and that no two threads of a grid
+race. A certificate that passes proves its kernel safe by the theorems of `lean/`; one that fails names the claim that
+does not hold, which is a bug of kernite's. What the certificate says the kernel is, its instructions and what each
+does, is as kernite reads it: what Lean checks is the proof, not the reading. It does not say what kernite checks as it
+reads the kernel, an address of an array, of the stack or of a static at a number known now. A kernel's listing is the
+same, byte for byte, whether a certificate is asked for or not, and a certificate that cannot be written is an error at
+the kernel, `` cannot write the certificate of `saxpy`, as `KERNITE_CERTIFY` asks: `` and why.
 
 What kernite cannot prove it refuses: an instruction it does not follow where it is, and else, once the kernel is all
 in, the first load, store or number it cannot prove, at its instruction or operand. The error says what kernite cannot

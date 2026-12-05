@@ -61,6 +61,32 @@ pub(crate) fn blocks<Op, R>(body: &[Item<Op, R>]) -> Result<Vec<Block>, Error> {
     Ok(blocks)
 }
 
+/// Each way from an item of `p` to the one that may run next: the item, the next, and whether the way is a jump to a
+/// label the item names; else it is to the item after it. A label that `p` does not have leads nowhere.
+pub fn edges<Op>(p: &Program<Op>) -> Vec<(usize, usize, bool)> {
+    let labels: BTreeMap<u32, usize> = p
+        .body
+        .iter()
+        .enumerate()
+        .filter_map(|(i, item)| match item {
+            Item::Label(l) => Some((l.0, i)),
+            _ => None,
+        })
+        .collect();
+    let mut edges = vec![];
+    for (i, item) in p.body.iter().enumerate() {
+        let (jumps, falls) = match item {
+            Item::Inst(inst) => (inst.flow.labels(), inst.flow.falls_through()),
+            _ => (&[][..], true),
+        };
+        edges.extend(jumps.iter().filter_map(|l| labels.get(&l.0)).map(|&to| (i, to, true)));
+        if falls && i + 1 < p.body.len() {
+            edges.push((i, i + 1, false));
+        }
+    }
+    edges
+}
+
 /// The loops of `blocks`: for each block that a jump goes back to, its head, the last block that jumps there. A loop is
 /// the blocks from its head to that one.
 pub(crate) fn loops(blocks: &[Block]) -> BTreeMap<usize, usize> {

@@ -141,7 +141,7 @@ use kernite_core::{
 };
 use kernite_lang::{Fault, Guard, Operand as Given, Span, Target, Value, pointer, with_article};
 
-use crate::bounds::{self, Inside, Length};
+use crate::bounds::{self, Inside, SliceArg};
 use crate::bytes;
 use crate::forms::{self, Feature, Form, Kind, Miss, Shape};
 use crate::grid;
@@ -1435,15 +1435,18 @@ impl Kernel {
         if self.slices.is_empty() {
             return Ok((vec![], None));
         }
-        let lengths: Vec<_> = self
+        let slices: Vec<_> = self
             .slices
             .iter()
-            .map(|(_, var, slice, _)| Length { var: *var, most: isize::MAX.unsigned_abs() as u64 / slice.elem.size })
+            .map(|(_, var, slice, _)| SliceArg {
+                var: *var,
+                size: slice.elem.size,
+                align: slice.elem.align,
+                writable: slice.write,
+            })
             .collect();
-        match bounds::unproven(&self.p, &lengths, &self.inside) {
-            Some(wrong) => Err(said(wrong)),
-            None => Ok((vec![], None)),
-        }
+        let certificate = bounds::prove(&self.p.name, &self.p, &slices, &self.inside).map_err(said)?;
+        Ok((vec![], certificate))
     }
 
     /// What a block of it needs, if it waits at `bar.sync(0)` or has shared memory: the bytes of shared memory of its

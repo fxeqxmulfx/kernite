@@ -6,6 +6,7 @@ import Lean
 import Kernite.Certificate
 import Kernite.Example
 import Kernite.Phases
+import Kernite.Registers
 import Kernite.X86
 
 open Lean Elab Command

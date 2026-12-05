@@ -6,10 +6,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 
-use kernite_core::{Item, Program};
+use kernite_core::{Flow, Item, Program};
 
 use crate::Error;
-use crate::cfg::meets_at;
+use crate::cfg::{self, meets_at};
 use crate::numbers::{Poly, Term};
 use crate::proof::{Atom, Proof, Quantity, Reach, Requirement, Split, Why, affine};
 
@@ -91,15 +91,6 @@ impl Certificate {
         held: &[Option<Vec<Number>>],
     ) -> Certificate {
         let items = p.body.len();
-        let labels: BTreeMap<u32, usize> = p
-            .body
-            .iter()
-            .enumerate()
-            .filter_map(|(i, item)| match item {
-                Item::Label(l) => Some((l.0, i)),
-                _ => None,
-            })
-            .collect();
         // What holds at each item: at a label or a note, what holds at the instruction after it.
         let mut at: Vec<Option<&Vec<Number>>> = vec![None; items];
         let mut next = None;
@@ -111,26 +102,19 @@ impl Certificate {
                 *slot = next;
             }
         }
-        let mut edges: BTreeMap<(usize, usize), Vec<Number>> = BTreeMap::new();
-        let mut way = |from: usize, to: usize, said: Option<Number>| ways(&mut edges, 2 * from, 2 * to, said);
-        for (i, item) in p.body.iter().enumerate() {
+        let mut edges = BTreeMap::new();
+        for (i, to, jumps) in cfg::edges(p) {
             if at.get(i).is_none_or(Option::is_none) {
                 continue;
             }
-            let Item::Inst(inst) = item else {
-                way(i, i + 1, None);
-                continue;
-            };
-            let [taken, on] = says(i);
-            let branch = matches!(inst.flow, kernite_core::Flow::Branch(_));
-            for label in inst.flow.labels() {
-                if let Some(&to) = labels.get(&label.0) {
-                    way(i, to, taken.clone().filter(|_| branch));
+            let said = match p.body.get(i) {
+                Some(Item::Inst(inst)) => {
+                    let [taken, on] = says(i);
+                    if jumps { taken.filter(|_| matches!(inst.flow, Flow::Branch(_))) } else { on }
                 }
-            }
-            if inst.flow.falls_through() && i + 1 < items {
-                way(i, i + 1, on);
-            }
+                _ => None,
+            };
+            ways(&mut edges, 2 * i, 2 * to, said);
         }
         let facts = at.iter().enumerate().filter_map(|(i, held)| Some((2 * i, (*held)?.clone()))).collect();
         let (pointers, accesses, numbers) = (BTreeMap::new(), vec![], vec![]);
@@ -257,7 +241,7 @@ impl Certificate {
         let together = self.together().map_or_else(String::new, |t| format!("  together := {t}\n"));
         let _ = write!(
             out,
-            "import Kernite.Certificate\nopen Kernite Kernite.Certificate\n\n\
+            "import Kernite.Certificate\nopen Kernite Kernite.Certificate\nset_option maxRecDepth 100000\n\n\
              /- `{name}`, as kernite proved it. -/\n\
              namespace Certified\n\n\
              def certificate : Grid := {{\n\
@@ -432,7 +416,7 @@ impl Certificate {
 }
 
 /// `n` as Lean writes it where a number of it goes: in parentheses if it is below 0.
-fn integer(n: i128) -> String {
+pub fn integer(n: i128) -> String {
     match n < 0 {
         true => format!("({n})"),
         false => n.to_string(),

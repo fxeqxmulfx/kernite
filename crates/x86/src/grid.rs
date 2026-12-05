@@ -21,7 +21,7 @@ use crate::bounds::{Inside, compared, condition, keeps_flags};
 use crate::numbers::{self, read, value};
 use crate::op::Op;
 
-/// What a safe kernel's proof gives: what each launch must hold, and the certificate of a kernel of a grid.
+/// What a safe kernel's proof gives: what each launch must hold, and its certificate, if it has one.
 pub(crate) type Proved = (Vec<Requirement>, Option<String>);
 
 /// A number of a thread's.
@@ -141,10 +141,10 @@ fn flags(p: &Program<Op>) -> Vec<Option<usize>> {
 
 /// Proves that the threads of the grid kernel `p` keep each address it reaches in a slice, `accesses`, inside it, and
 /// in a part of their own where the kernel may write the slice, and gives what each launch must hold for that, with
-/// the certificate of it; or the first it cannot prove, as the item of the body, the operand and the error. `place` is the register the thread's
-/// place in the grid is at, with each number of it at its displacement, and `launched` the register of each integer and
-/// length the kernel takes, with the number of the launch it is. A body that is not whole proves nothing: allocating
-/// registers says what is wrong with it.
+/// the certificate of it; or the first it cannot prove, as the item of the body, the operand and the error. `place` is
+/// the register the thread's place in the grid is at, with each number of it at its displacement, and `launched` the
+/// register of each integer and length the kernel takes, with the number of the launch it is. A body that is not whole
+/// proves nothing: allocating registers says what is wrong with it.
 pub(crate) fn prove(
     p: &Program<Op>,
     place: Place,

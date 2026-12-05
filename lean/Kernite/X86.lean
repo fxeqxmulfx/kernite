@@ -585,7 +585,8 @@ structure Given {Place : Type} (k : Kernel Place) (r : Regs) : Prop where
 /-- What kernite proves of a kernel. -/
 structure Proved {Place : Type} (k : Kernel Place) where
   known : Place → Known
-  first : ∀ r, r.Valid → Sat (known k.entry) r
+  /-- What is known as the kernel starts: each gpr is a number from 0 up, and each length is as short as Rust's. -/
+  first : ∀ r, Given k r → Sat (known k.entry) r
   each : ∀ u r w r', k.step u r w r' → Sat (known u) r → Sat (known w) r'
   /-- GUIDE.md, "A safe kernel": "an instruction that writes `xs.len` is an error". -/
   lengths : ∀ u r w r', k.step u r w r' → ∀ s, r' (k.slices s).len = r (k.slices s).len
@@ -616,7 +617,7 @@ theorem x86_safe {Place : Type} {k : Kernel Place} (proved : Proved k) {r0 r : R
           ≤ (k.slices x.slice).base + (k.slices x.slice).elements * (k.slices x.slice).size
       ∧ x.address k r % x.need = 0 ∧ (x.write = true → (k.slices x.slice).writable = true) := by
   have sat : Sat (proved.known x.place) r :=
-    known_holds (fun r is => proved.first r (by rw [is]; exact given.valid)) proved.each run
+    known_holds (fun r is => proved.first r (by rw [is]; exact given)) proved.each run
   have length : r (k.slices x.slice).len = (k.slices x.slice).elements := by
     have kept : ∀ {place : Place} {r : Regs}, Run k.entry (· = r0) k.step place r →
         r (k.slices x.slice).len = r0 (k.slices x.slice).len := by

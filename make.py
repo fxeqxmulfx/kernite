@@ -4,7 +4,7 @@
 # ///
 """Everything this repository runs, one target each.
 
-    ./make.py check                 formatting, clippy, every test, the docs and the Lean proofs
+    ./make.py check                 formatting, clippy, every test, the docs, the Lean proofs and certificates
     ./make.py fmt                   formats every crate
     ./make.py publish               publishes each crate crates.io lacks at its version, one at a time
 
@@ -21,8 +21,10 @@ import shutil
 import signal
 import subprocess
 import sys
+import time
 import urllib.error
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
@@ -76,7 +78,7 @@ def usage():
 
 @target("check")
 def check():
-    """formatting, clippy on every target, every test, the docs and the Lean proofs, without a warning"""
+    """formatting, clippy, every test, the docs, the Lean proofs and each test kernel's certificate, with no warning"""
     # `build.warnings` denies every warning of a build, Cargo's own too, an unused dependency say, where `-D warnings`
     # reaches only the compiler's, clippy's and rustdoc's. It is on these two command lines and not in the environment,
     # which the fixture builds of `cargo test` would see. It goes after the subcommand: Cargo does not hand on a
@@ -85,25 +87,45 @@ def check():
     sh(["cargo", "fmt", "--check"])
     sh([*RUSTFMT, "--check", *INCLUDED])
     sh(["cargo", "clippy", "-q", "--all-targets", *deny])
-    sh(["cargo", "test", "-q", "--all-targets"])
+    # Each safe kernel the tests and doctests build writes its certificate, for `certify`. The directory is a new one
+    # each run, so that Cargo builds again each crate whose kernels read the variable.
+    certificates = ROOT / "target/certificates"
+    shutil.rmtree(certificates, ignore_errors=True)
+    asked = {"KERNITE_CERTIFY": str(certificates / str(time.time_ns()))}
+    sh(["cargo", "test", "-q", "--all-targets"], env=asked)
     # Rustdoc checks the error code of a `compile_fail,E0502` doctest only as a nightly build, which `RUSTC_BOOTSTRAP=1`
     # makes it: on stable it passes the doctest on any error, a typo's too. The doctests alone run so: the other tests,
     # and the crates their fixtures build, see the stable rustc a user has, and a nightly words some errors otherwise.
     # Cargo leaves the variable out of a build's fingerprint, so nothing is built twice.
-    sh(["cargo", "test", "-q", "--doc"], env={"RUSTC_BOOTSTRAP": "1"})
+    sh(["cargo", "test", "-q", "--doc"], env={**asked, "RUSTC_BOOTSTRAP": "1"})
     sh(["cargo", "doc", "-q", "--no-deps", "--workspace", *deny])
-    lean()
-
-
-def lean():
-    """Builds lean/, where a warning, a `sorry` say, and a theorem that rests on an axiom beyond Lean's own fail."""
     elan = Path.home() / ".elan/bin/lake"
     lake = os.environ.get("LAKE") or shutil.which("lake") or (elan if elan.exists() else None)
     if lake is None:
         print("no lake here: skipped; set LAKE to run it")
         return
-    # elan takes the toolchain that `lean-toolchain` names where lake runs.
+    # Builds lean/, where a warning, a `sorry` say, and a theorem that rests on an axiom beyond Lean's own fail. elan
+    # takes the toolchain that `lean-toolchain` names where lake runs.
     sh([lake, "build", "-q", "--wfail"], cwd=LEAN)
+    certify(lake, certificates)
+
+
+def certify(lake: str | Path, certificates: Path):
+    """Checks with Lean, a few at a time, each certificate in certificates, and fails on one Lean refuses."""
+    files = sorted(certificates.rglob("*.lean"))
+    print(f"lake env lean, of {len(files)} certificates")
+    if not files:
+        sys.exit("no kernel wrote a certificate")
+
+    def checked(file: Path) -> subprocess.CompletedProcess:
+        return subprocess.run([lake, "env", "lean", file], cwd=LEAN, capture_output=True, text=True)
+
+    with ThreadPoolExecutor(max(1, (os.cpu_count() or 2) // 2)) as pool:
+        refused = [(file, said) for file, said in zip(files, pool.map(checked, files)) if said.returncode]
+    for file, said in refused:
+        print(f"{file.name}: {said.stdout}{said.stderr}")
+    if refused:
+        sys.exit(f"Lean refused {len(refused)} of {len(files)} certificates")
 
 
 @target("fmt")

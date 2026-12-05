@@ -4,7 +4,8 @@ proved sound: a kernel that meets them reaches only inside the memory it is lent
 and no two threads of it reach one byte with one of them writing, unless a barrier of their block is between.
 
 What is proved here are the rules. That kernite's Rust code applies them to a kernel as they say is what a kernel's
-certificate shows, which `Certificate` checks: kernite writes one for each safe kernel it is asked to.
+certificate shows, which `Certificate` checks for a grid's kernel and `Registers` for one off the grid: kernite writes
+one for each safe kernel it is asked to.
 -/
 import Kernite.Poly
 import Kernite.Bounds
@@ -16,5 +17,6 @@ import Kernite.Grid
 import Kernite.X86
 import Kernite.Check
 import Kernite.Certificate
+import Kernite.Registers
 import Kernite.Example
 import Kernite.Axioms
