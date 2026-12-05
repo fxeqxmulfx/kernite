@@ -7,7 +7,7 @@ use std::sync::{Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use kernite_cpu::{Grid, SPIN};
+use kernite_cpu::{Grid, SPIN, acquire, release};
 
 use crate::error::{AnyError, Error};
 use crate::plan::{First, Step};
@@ -69,6 +69,7 @@ impl Cpu {
 
     /// Gives the place's thread the calls of a run to make.
     pub(crate) fn give(&self, lane: Lane) {
+        release(lane.running.progress());
         // The thread ends when the place is dropped, and not before: no call's panic gets past `Lane::run`.
         let _ = self.lanes.send(lane);
     }
@@ -141,6 +142,7 @@ impl Lane {
     /// Makes the calls in order, each once those it waits for have ended, until one fails, here or at another place.
     fn run(self) {
         let progress = self.running.progress();
+        acquire(progress);
         let made = panic::catch_unwind(AssertUnwindSafe(|| {
             // SAFETY: both are there until `self.running` is dropped, which is after this, there are as many calls as
             // steps, and nothing else reaches the calls: the caller's of `new`.

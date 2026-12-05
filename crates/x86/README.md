@@ -27,8 +27,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     asm.ret_f32(v.xmm());
 
     // The allocator gives the variables registers, and the printer writes the lines that `naked_asm!` takes.
-    // `vec![]` lists the functions that a call at an address may reach: none.
-    let listing = intel::print(&compile(&asm.finish()?, &SysV)?, vec![], false)?;
+    // `vec![]` lists the functions that a call at an address may reach: none. `None`: no sanitizer checks it.
+    let listing = intel::print(&compile(&asm.finish()?, &SysV)?, vec![], None)?;
     let want = [
         "vmovups ymm0, ymmword ptr [rdi]",
         "vextractf128 xmm1, ymm0, 1",

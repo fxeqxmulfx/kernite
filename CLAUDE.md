@@ -107,16 +107,16 @@ list of crates in the repository's `README.md`, and a `LICENSE` that links to th
   An older rustc or edition may refuse the Rust the macros write: that is no finding, and no test
   builds with one.
 - `unsafe_code` is forbidden everywhere but in kernite-cuda; in kernite-cpu's `affinity` module, which calls the C
-  library to read and set the CPUs a thread may run on, in its `post` module, which lends a kernel that borrows from its
-  caller to threads that outlast it, in its `split` module, which lends the threads of a launch parts of a slice, in its
-  `Global::cells`, which reads the elements of a static kept as bytes for Rust to check at once, and in its test of
-  where pages are, `tests/nodes.rs`; in kernite-graph's `cpu`, `gpu`, `graph`, `memory` and `queue` modules, which lend
-  a graph's memory to calls on several threads and give the calls to threads that outlast it, and in its tests of a
-  queue and a GPU, `tests/queue.rs` and `tests/gpu.rs`; in kernite-graph-engine's `near` module, which calls the C
-  library to take memory on a NUMA node and gives it out, and in its test of which node memory is on, `tests/near.rs`;
-  and in the examples, which call kernels. Each `unsafe` block says why it holds. kernite-cuda, kernite-cpu,
-  kernite-graph and kernite-graph-engine keep lints of their own for this, as a workspace's lints cannot be eased for a
-  part of a crate.
+  library to read and set the CPUs a thread may run on, in its `order` module, which calls ThreadSanitizer's runtime,
+  in its `post` module, which lends a kernel that borrows from its caller to threads that outlast it, in its `split`
+  module, which lends the threads of a launch parts of a slice, in its `Global::cells`, which reads the elements of a
+  static kept as bytes for Rust to check at once, and in its test of where pages are, `tests/nodes.rs`; in
+  kernite-graph's `cpu`, `gpu`, `graph`, `memory` and `queue` modules, which lend a graph's memory to calls on several
+  threads and give the calls to threads that outlast it, and in its tests of a queue and a GPU, `tests/queue.rs` and
+  `tests/gpu.rs`; in kernite-graph-engine's `near` module, which calls the C library to take memory on a NUMA node and
+  gives it out, and in its test of which node memory is on, `tests/near.rs`; and in the examples, which call kernels.
+  Each `unsafe` block says why it holds. kernite-cuda, kernite-cpu, kernite-graph and kernite-graph-engine keep lints of
+  their own for this, as a workspace's lints cannot be eased for a part of a crate.
 - Every public item has a doc comment: `missing_docs` warns, and `./make.py check` denies warnings.
 - PTX: take what `ptxas` takes beyond PTX's ISA where it reads it as the ISA reads the rest. Refuse every
   value `ptxas` or the instruction would cut, every value the ISA leaves undefined, and anything that looks
@@ -132,11 +132,11 @@ list of crates in the repository's `README.md`, and a `LICENSE` that links to th
 - Tests that need `ptxas` (`$PTXAS`, the path, or `/usr/local/*/bin`), Nsight Compute's `ncu` (`$NCU`, the path, or
   `/usr/local/*/bin`, and the driver's leave to read the GPU's counters), Nsight Systems' `nsys` (`$NSYS`, the same),
   Compute Sanitizer (`$COMPUTE_SANITIZER`, the path, or `/usr/local/*/compute-sanitizer/compute-sanitizer`),
-  `llvm-mc` (`$LLVM_MC`), GNU `as` (`$GNU_AS`), a clang with AddressSanitizer's or LeakSanitizer's runtime (`$CLANG`,
-  or the newest `/usr/lib/llvm-*/bin/clang` that has it), `strace` (`$STRACE`), rust-analyzer (`$RUST_ANALYZER`, or the
-  stable toolchain's, which the hover tests of kernite-macros ask what an editor shows) or a GPU skip where it is
-  missing, and say so. This machine has them all: CUDA 13.5 and an RTX 3050, `sm_86`, with 4 GB, whose counters a user
-  may read.
+  `llvm-mc` (`$LLVM_MC`), GNU `as` (`$GNU_AS`), a clang with AddressSanitizer's, LeakSanitizer's or ThreadSanitizer's
+  runtime (`$CLANG`, or the newest `/usr/lib/llvm-*/bin/clang` that has it), `strace` (`$STRACE`), rust-analyzer
+  (`$RUST_ANALYZER`, or the stable toolchain's, which the hover tests of kernite-macros ask what an editor shows) or a
+  GPU skip where it is missing, and say so. This machine has them all: CUDA 13.5 and an RTX 3050, `sm_86`, with 4 GB,
+  whose counters a user may read.
 
 ## How to work here
 

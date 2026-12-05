@@ -10,6 +10,8 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, Thread};
 use std::time::{Duration, Instant};
 
+use kernite_cpu::{acquire, release};
+
 use crate::error::Error;
 use crate::plan::{First, Step};
 
@@ -143,12 +145,17 @@ impl Progress {
 
     /// Whether the calls `first` says have ended.
     pub fn has_ended(&self, first: &First) -> bool {
-        self.ended.get(first.place).is_some_and(|ended| ended.0.load(SeqCst) >= first.calls)
+        self.ended.get(first.place).is_some_and(|ended| {
+            let calls = ended.0.load(SeqCst);
+            acquire(ended);
+            calls >= first.calls
+        })
     }
 
     /// The calls `first` says have ended.
     pub fn end(&self, first: First) {
         if let Some(ended) = self.ended.get(first.place) {
+            release(ended);
             ended.0.store(first.calls, SeqCst);
             self.wake();
         }
@@ -185,6 +192,7 @@ impl Progress {
         while !none_is() {
             thread::park();
         }
+        acquire(&self.running);
     }
 
     /// Waits until `now` says so, or a call has failed: spinning for `spin`, and then asleep until something moves.
@@ -226,6 +234,7 @@ impl Running {
 
 impl Drop for Running {
     fn drop(&mut self) {
+        release(&self.0.running);
         if self.0.running.fetch_sub(1, SeqCst) == 1 {
             self.0.runner.unpark();
         }

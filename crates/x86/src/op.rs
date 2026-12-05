@@ -68,6 +68,7 @@ ops! {
     Test = "test",
     Ud2 = "ud2",
     Xor = "xor",
+    Xchg = "xchg",
     Vaddps = "vaddps",
     Vaddss = "vaddss",
     Vbroadcastf128 = "vbroadcastf128",

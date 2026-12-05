@@ -24,7 +24,7 @@ pub use classify::{Abi, Owner, abi, cooperative, function, instance, owner};
 pub use docs::texts;
 pub use dto::{
     Bytes, Call, Compiled, DeviceFnOut, DeviceOut, DeviceStatic, Documented, Done, Failed, Given, HostStatic, ItemOut,
-    Launch, Launcher, ModuleOut, Naked, NativeInstance, NativeOut, Quantity, Requirement, Why,
+    Launch, Launcher, ModuleOut, Naked, NativeInstance, NativeOut, Quantity, Requirement, Sanitizer, Why,
 };
 pub use facade::{Absent, all, one};
 pub use function::{Prepared, compile, prepare, statics, taken};

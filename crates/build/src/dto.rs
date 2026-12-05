@@ -4,6 +4,16 @@ use kernite_lang::{Error, Mention, Module, Span, Value};
 
 use crate::Assembly;
 
+/// A sanitizer a build asks for, whose runtime, LLVM's compiler-rt, which the program then links, the host's kernels
+/// tell of their accesses of memory.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Sanitizer {
+    /// AddressSanitizer, which reports an access of memory that is no live block's.
+    Address,
+    /// ThreadSanitizer, which reports two threads' accesses of one memory, one a write, that nothing orders.
+    Thread,
+}
+
 /// A kernel compiled, or a static, and where it named the items of its module. Rust never sees
 /// a kernel's body run, so whatever writes the module out for Rust has to say what it named.
 #[derive(Clone, Debug, PartialEq)]

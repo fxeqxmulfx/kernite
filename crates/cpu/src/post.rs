@@ -20,6 +20,7 @@ use std::sync::atomic::{
 use std::thread::{self, Thread};
 use std::time::{Duration, Instant};
 
+use crate::order::{acquire, release};
 use crate::{Barrier, Worker};
 
 /// What a launch gives each of its threads: on the line that says there is one, so that a thread reads it with that.
@@ -126,6 +127,7 @@ pub fn run(workers: &mut [Worker], id: u64, launch: Launch, open: bool) -> threa
     let mine = launch.run(0);
     for worker in &*workers {
         worker.post.close(launch.spin);
+        acquire(&worker.post.0.up.ended);
     }
     workers.iter_mut().map(|worker| worker.post.take_panicked()).fold(mine, thread::Result::and)
 }
@@ -135,6 +137,7 @@ impl Callers {
     fn leave(&mut self, id: u64, launch: Launch<'static>) {
         // SAFETY: `left` is `ended`, as `close` saw to for the launch before, and this is the caller's half.
         unsafe { *self.0.down.launch.get() = Some(launch) };
+        release(&self.0.down.left);
         self.0.down.left.store(id, Release);
     }
 
@@ -209,6 +212,7 @@ impl Kept {
         {
             return None;
         }
+        acquire(&down.left);
         // SAFETY: `left` is not `ended`, and is open no more, and this is the thread's half.
         let launch = unsafe { *down.launch.get() }?;
         self.spin = launch.spin;
@@ -216,6 +220,7 @@ impl Kept {
             // SAFETY: as above.
             unsafe { *up.panicked.get() = Some(payload) };
         }
+        release(&up.ended);
         up.ended.store(id, SeqCst);
         if up.awaited.load(SeqCst) {
             self.caller.unpark();

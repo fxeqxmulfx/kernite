@@ -697,6 +697,8 @@ pub struct Kernel {
     cooperative: bool,
     /// Whether it reads where it is in a grid, `ctaid.x` say, and so runs on one, its blocks waiting for none.
     placed: bool,
+    /// Whether `grid.sync()` stores to the barrier by `xchg`, for ThreadSanitizer, to which a plain store is no atomic.
+    sync_by_xchg: bool,
     /// Whether it is no `unsafe fn`, so that it does only what kernite can prove safe.
     pub(crate) safe: bool,
     /// The pointers it takes, each by the register it arrives in, with what its address is a multiple of: the bytes of
@@ -761,6 +763,7 @@ impl Kernel {
             statics: vec![],
             cooperative: false,
             placed: false,
+            sync_by_xchg: false,
             safe: false,
             pointers: vec![],
             own: vec![],
@@ -1266,6 +1269,11 @@ impl Kernel {
         }
     }
 
+    /// Writes each `grid.sync()` to store to the barrier by `xchg`.
+    pub(crate) fn sync_by_xchg(&mut self) {
+        self.sync_by_xchg = true;
+    }
+
     /// Stack memory declared as `let name: ty`, `ty` being `local<[f32; 64], 32>`.
     fn new_memory(&mut self, name: &str, ty: &str) -> Result<SlotId, String> {
         let (elem, size, len, align) = shape(ty, "local")?;
@@ -1548,9 +1556,19 @@ impl Kernel {
         self.push(Op::Cmp, vec![reg(arrived, Read), mem(grid, THREADS, Read)], vec![], Flow::Next);
         self.push(Op::Jnz, to(wait), vec![], Flow::Branch(wait));
         self.p.body.push(Item::Note("the last to come lets the others go".into()));
-        self.push(Op::Mov, vec![mem(barrier, ARRIVED, Write), int(0)], vec![], Flow::Next);
+        if self.sync_by_xchg {
+            self.push(Op::Mov, vec![reg(arrived, Write), int(0)], vec![], Flow::Next);
+            self.push(Op::Xchg, vec![mem(barrier, ARRIVED, ReadWrite), reg(arrived, ReadWrite)], vec![], Flow::Next);
+        } else {
+            self.push(Op::Mov, vec![mem(barrier, ARRIVED, Write), int(0)], vec![], Flow::Next);
+        }
         self.push(Op::Inc, vec![reg(generation, ReadWrite)], vec![], Flow::Next);
-        self.push(Op::Mov, vec![mem(barrier, GENERATION, Write), reg(generation, Read)], vec![], Flow::Next);
+        if self.sync_by_xchg {
+            let args = vec![mem(barrier, GENERATION, ReadWrite), reg(generation, ReadWrite)];
+            self.push(Op::Xchg, args, vec![], Flow::Next);
+        } else {
+            self.push(Op::Mov, vec![mem(barrier, GENERATION, Write), reg(generation, Read)], vec![], Flow::Next);
+        }
         self.push(Op::Jmp, to(done), vec![], Flow::Jump(done));
         self.p.body.push(Item::Label(wait));
         self.p.body.push(Item::Note("the others wait for it".into()));

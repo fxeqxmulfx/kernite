@@ -90,6 +90,21 @@ pub mod kernels {
         bts(qword[p], i);
     }
 
+    /// Bit `i` of those at `p`, plus 2 where the flag that the kernel set before it read the bit is set still, plus 4
+    /// times `i`: what is told of a load keeps the flags and the registers.
+    pub unsafe extern "sysv64" fn test_bit(p: *const u64, i: u64) -> u64 {
+        let (bit, still): (gpr, gpr);
+        mov(bit, 0);
+        mov(still, 0);
+        cmp(i, i);
+        bt(qword[p], i);
+        sete(still.r8);
+        adc(bit, 0);
+        lea(bit, [bit + still * 2]);
+        lea(bit, [bit + i * 4]);
+        ret(bit);
+    }
+
     /// The four `u32` at `p` that the sign bits of `m` say, and zeros for the others, to `out`.
     pub unsafe extern "sysv64" fn masked(p: *const u32, m: *const [u32; 4], out: *mut u32) {
         let (mask, x): (ymm, ymm);
@@ -286,12 +301,14 @@ mod tests {
         for name in ["proven", "safe_sum", "safe_get"] {
             assert!(!listing(name).contains("__asan"), "{}", listing(name));
         }
-        // Where a kernel holds a vector, each check saves all 16 and restores them: the runtime may change any.
+        // Where a kernel holds a vector, each check saves all 16 and restores them: the runtime may change any, as
+        // ThreadSanitizer's may, which this fixture also runs its kernels with.
+        let sanitized = matches!(option_env!("KERNITE_SANITIZE"), Some("address" | "thread"));
         for (name, i) in ["vectors", "keeps"].into_iter().flat_map(|name| (0..16).map(move |i| (name, i))) {
             let saved = format!("vmovups ymmword ptr [rsp + {}], ymm{i}", 32 * i);
             let restored = format!("vmovups ymm{i}, ymmword ptr [rsp + {}]", 32 * i);
             let text = listing(name);
-            assert_eq!((text.contains(&saved), text.contains(&restored)), (asked(), asked()), "{name}: {text}");
+            assert_eq!((text.contains(&saved), text.contains(&restored)), (sanitized, sanitized), "{name}: {text}");
         }
     }
 
@@ -322,6 +339,8 @@ mod tests {
             assert_eq!(wide[0], 6 << 64 | 5);
             set_bit(v.as_mut_ptr(), 64 * 2 + 5);
             assert_eq!(v[2], 32);
+            assert_eq!(test_bit(v.as_ptr(), 64 * 2 + 5), 1 + 2 + 4 * (64 * 2 + 5));
+            assert_eq!(test_bit(v.as_ptr(), 64 * 2 + 4), 2 + 4 * (64 * 2 + 4));
 
             let three = [10u32, 11, 12];
             let mut got = [9u32; 4];

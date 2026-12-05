@@ -5918,7 +5918,7 @@ fn a_static_of_global_memory_is_outside_where_it_makes_the_module_4_gb() -> Resu
 fn a_file_name_is_written_with_what_ptxas_takes_in_a_name() -> Result {
     let module = kernite::lang::parse(r#"pub unsafe extern "ptx-kernel" fn k() {}"#)?;
     let places = vec![("é \"q\"\t\\.rs".to_string(), 1, 2); 64];
-    let made = kernite::module(module, None, false, "", places, false);
+    let made = kernite::module(module, None, false, "", places, None);
     let ptx = made.device.ok_or("no module for the GPU")?.assembly.text(&|_| true)?;
     assert!(ptx.contains("\n.file 1 \"? ?q??\\.rs\"\n") && ptx.contains("\t.loc 1 1 2\n"), "{ptx}");
     if let Some(ptxas) = ptxas() {

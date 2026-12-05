@@ -1221,7 +1221,7 @@ KERNITE_SANITIZE=address CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER=clang \
 `--target` keeps the runtime out of the build scripts and the proc macros, which run in the build. Cargo builds the
 kernels again when `KERNITE_SANITIZE` changes, and the program needs nothing in its environment to run. The runtime
 gives each block Rust allocates red zones, and Rust compiles no check of its own accesses on a stable toolchain.
-`KERNITE_SANITIZE` set to anything else is an error.
+`KERNITE_SANITIZE` is `address`, or `thread`, below; set to anything else, it is an error.
 
 The runtime does more than the checks, and a program may need some of it off, in `ASAN_OPTIONS`:
 
@@ -1278,6 +1278,38 @@ The first two are of nsys 2026.5 here, the last of ncu 2026.4. A suppression kee
 library on the stack that allocated it, and a leak of the program's own is still reported under either tool. With
 `handle_segv=0:handle_sigfpe=0` and these, my-app's tests, one of which runs ncu, microgpt's and matmul's pass, and the
 one report is of a slice that a test of my-app's leaks on purpose.
+
+## ThreadSanitizer
+
+A build that asks for it has ThreadSanitizer, LLVM's compiler-rt, report two threads whose x86 kernels reach one word,
+one writing it, with nothing that orders them, each access with its kernel by its Rust name, on a stable toolchain.
+kernite tells the runtime of each access of memory of every x86 kernel, the safe ones too, but of the stack: of a
+pointer, a slice, an array or the module's memory. A load of 8 bytes or fewer at a multiple of them, which x86 makes
+atomic, a locked instruction and an `xchg` with memory are atomics to it, which order what threads do as x86 does: in
+such a build `grid.sync()` stores to its barrier by `xchg`. kernite-cpu tells it that a launch's threads go after what
+the caller did, and the caller after what they did; kernite-graph, that a call goes after those it waits for, and a
+run's calls between what the caller does before it and after. So it reports nothing of threads that write each its own
+part, count by `lock.xadd` or `lock.cmpxchg`, wait by loads for what another says by a locked instruction, wait at
+`grid.sync()`, or run one launch after another, or the calls of a graph.
+
+What it sees no part of it cannot order, so it may report what is no race:
+
+- Rust code is not instrumented on a stable toolchain: the order that a `Mutex`, a channel or an atomic of Rust's makes
+  is not seen, and two kernels that only that orders are reported.
+- A store by `mov` is a plain store to it, though x86 orders it: a kernel that hands over to another by a flag it writes
+  by `mov`, which the other waits for, is reported. Write the flag by `xchg` or a locked instruction.
+- `mfence`, `lfence` and `sfence` order nothing to it.
+
+Nor does it see what Rust reads and writes, or a GPU kernel's threads, which Compute Sanitizer's racecheck sees.
+
+```sh
+KERNITE_SANITIZE=thread CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER=clang \
+  RUSTFLAGS=-Clink-arg=-fsanitize=thread RUSTDOCFLAGS=-Clink-arg=-fsanitize=thread \
+  TSAN_OPTIONS=ignore_interceptors_accesses=1 cargo test --target x86_64-unknown-linux-gnu
+```
+
+Without `ignore_interceptors_accesses=1`, the runtime reports what std copies between threads, whose order it does not
+see. The kernels, kernite-cpu and kernite-graph are built again when `KERNITE_SANITIZE` changes.
 
 ## What an x86 kernel's memory moves
 

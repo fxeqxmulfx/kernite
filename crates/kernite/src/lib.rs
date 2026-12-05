@@ -46,7 +46,7 @@
 pub use kernite_build::{
     Abi, Assembly, Call, Compiled, ConstItem, DeviceFnOut, DeviceOut, DeviceStatic, Documented, Failed, Given,
     HostStatic, ItemOut, Kept, Launcher, ModuleOut, Naked, NativeInstance, NativeOut, Owner, Quantity, Requirement,
-    When, Why, abi, consts, cooperative, function, instance, owner,
+    Sanitizer, When, Why, abi, consts, cooperative, function, instance, owner,
 };
 pub use kernite_lang as lang;
 
@@ -87,17 +87,17 @@ pub fn x86_statics(module: &Module) -> Vec<Result<Compiled<X86Static>, kernite_l
 /// in the file, line and column `places[i]`. What is wrong is said where it can be
 /// mended, and each item of the module is what [`ModuleOut`] says, for whatever writes the
 /// module out for Rust. A module that is `refused` whole, at its attribute, is not compiled, and
-/// nothing is said of its items: each is what it is otherwise. With `asan`, its x86 kernels check
-/// their accesses by AddressSanitizer's runtime, as [`X86::asan`](kernite_x86::X86::asan) says.
+/// nothing is said of its items: each is what it is otherwise. With `sanitize`, its x86 kernels tell that sanitizer's
+/// runtime of their accesses, as [`X86::sanitize`](kernite_x86::X86::sanitize) says.
 pub fn module(
     module: Module,
     given: Option<Given>,
     refused: bool,
     scope: &str,
     places: Vec<(String, u32, u32)>,
-    asan: bool,
+    sanitize: Option<Sanitizer>,
 ) -> ModuleOut {
-    kernite_build::module(module, given, refused, &X86 { asan }, &Ptx::new(scope, places))
+    kernite_build::module(module, given, refused, &X86 { sanitize }, &Ptx::new(scope, places))
 }
 
 /// Kernel `name` of the module in `src`, for x86-64, or its instance `tile::<4>`; an error reads
