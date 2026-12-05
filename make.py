@@ -4,7 +4,7 @@
 # ///
 """Everything this repository runs, one target each.
 
-    ./make.py check                 formatting, clippy, every test, and the docs
+    ./make.py check                 formatting, clippy, every test, the docs and the Lean proofs
     ./make.py fmt                   formats every crate
     ./make.py publish               publishes each crate crates.io lacks at its version, one at a time
 
@@ -17,6 +17,7 @@ import json
 import os
 import re
 import shlex
+import shutil
 import signal
 import subprocess
 import sys
@@ -30,6 +31,9 @@ ROOT = Path(__file__).resolve().parent
 INCLUDED = [f"examples/my-app/src/{name}.rs" for name in ["ampere", "gpu", "once", "once_x86", "pascal"]]
 RUSTFMT = ["rustfmt", "--edition", "2024"]
 
+# The Lean project that proves sound the rules kernite's proof of a safe kernel rests on.
+LEAN = ROOT / "lean"
+
 TARGETS = {}
 
 
@@ -41,15 +45,15 @@ def target(name: str):
     return register
 
 
-def sh(cmd: list, env: dict | None = None, capture: bool = False, echo: bool = True) -> str:
-    """Runs cmd in a process group of its own, killed if this script ends first. cmd failing ends
-    this script with its status. Returns what it printed, stderr included, when capture is set."""
+def sh(cmd: list, env: dict | None = None, capture: bool = False, echo: bool = True, cwd: Path | None = None) -> str:
+    """Runs cmd, in cwd if one is given, in a process group of its own, killed if this script ends first. cmd failing
+    ends this script with its status. Returns what it printed, stderr included, when capture is set."""
     if echo:
         print(shlex.join([*(f"{k}={v}" for k, v in (env or {}).items()), *map(str, cmd)]))
     sys.stdout.flush()
     out = subprocess.PIPE if capture else None
     child = subprocess.Popen(cmd, env=dict(os.environ, **(env or {})), stdin=subprocess.DEVNULL, stdout=out,
-                             stderr=subprocess.STDOUT if capture else None, text=True, process_group=0)
+                             stderr=subprocess.STDOUT if capture else None, text=True, process_group=0, cwd=cwd)
     try:
         said, _ = child.communicate()
     except BaseException:
@@ -72,7 +76,7 @@ def usage():
 
 @target("check")
 def check():
-    """formatting, clippy on every target, every test, and the docs, without a warning"""
+    """formatting, clippy on every target, every test, the docs and the Lean proofs, without a warning"""
     # `build.warnings` denies every warning of a build, Cargo's own too, an unused dependency say, where `-D warnings`
     # reaches only the compiler's, clippy's and rustdoc's. It is on these two command lines and not in the environment,
     # which the fixture builds of `cargo test` would see. It goes after the subcommand: Cargo does not hand on a
@@ -88,6 +92,18 @@ def check():
     # Cargo leaves the variable out of a build's fingerprint, so nothing is built twice.
     sh(["cargo", "test", "-q", "--doc"], env={"RUSTC_BOOTSTRAP": "1"})
     sh(["cargo", "doc", "-q", "--no-deps", "--workspace", *deny])
+    lean()
+
+
+def lean():
+    """Builds lean/, where a warning, a `sorry` say, and a theorem that rests on an axiom beyond Lean's own fail."""
+    elan = Path.home() / ".elan/bin/lake"
+    lake = os.environ.get("LAKE") or shutil.which("lake") or (elan if elan.exists() else None)
+    if lake is None:
+        print("no lake here: skipped; set LAKE to run it")
+        return
+    # elan takes the toolchain that `lean-toolchain` names where lake runs.
+    sh([lake, "build", "-q", "--wfail"], cwd=LEAN)
 
 
 @target("fmt")

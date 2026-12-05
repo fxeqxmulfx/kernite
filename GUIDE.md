@@ -2367,6 +2367,12 @@ threads in 32 bits, so its grid has fewer than 4294967296 of them: the grid has 
 is on another GPU than the kernels are loaded on``. The code of a safe kernel is that of the same kernel written with
 `unsafe`: kernite adds none to the kernel, and the launcher's checks run on the host.
 
+Lean proves sound the rules of this section, of [A safe kernel](#a-safe-kernel) and of
+[A safe kernel on a grid](#a-safe-kernel-on-a-grid), in [`lean/`](lean): a kernel that meets them reaches only inside
+the memory it is lent, at the alignment its accesses need, and no two of its threads reach one byte where one of them
+writes it, unless a barrier of their block is between. What is proved are the rules, not that kernite's own code holds
+each kernel to them.
+
 What kernite cannot prove it refuses: an instruction it does not follow where it is, and else, once the kernel is all
 in, the first load, store or number it cannot prove, at its instruction or operand. The error says what kernite cannot
 prove there, and that a kernel that does it is an `unsafe fn`, which compiles as it always has, and whose launcher takes

@@ -42,9 +42,9 @@ Every change serves these nine.
 
 ## Commands
 
-- `./make.py check`: formatting, clippy on every target, every test, and the docs. Clippy and the docs
-  run with Cargo's `build.warnings` set to deny: any warning fails the check, Cargo's own too, an unused
-  dependency say. It passes before every commit. It takes about a minute here.
+- `./make.py check`: formatting, clippy on every target, every test, the docs, and the Lean proofs of `lean/`.
+  Clippy and the docs run with Cargo's `build.warnings` set to deny: any warning fails the check, Cargo's own
+  too, an unused dependency say. It passes before every commit. It takes about a minute here.
 - `./make.py fmt` formats every crate.
 - `./make.py publish` publishes each crate that crates.io lacks at its version, one at a time, those
   it needs first. Publishing is the user's call alone.
@@ -88,6 +88,9 @@ list of crates in the repository's `README.md`, and a `LICENSE` that links to th
 - `examples/my-app`, `examples/microgpt`, `examples/matmul`: kernite used as a crate outside it
   would be. Their tests hold each kernel to a scalar reference, bit for bit, and each listing to
   `snapshots/`.
+- `lean/`: Lean 4 proofs that the rules kernite's proof of a safe kernel rests on are sound, each modeled beside the
+  sentence of GUIDE.md it models. Core Lean only, at the toolchain `lean-toolchain` names. A rule added to the proof is
+  added there too. `./make.py check` builds it, where no warning, `sorry` or axiom beyond Lean's own is taken.
 - `examples/readmes`: runs the example of each crate's `README.md` and of the repository's as a
   doctest, all together, built against the crates as a crate of a user's is. kernite-cpu's,
   kernite-cuda's, kernite-graph's and kernite-graph-engine's cannot run in their own crates: they
@@ -137,8 +140,9 @@ list of crates in the repository's `README.md`, and a `LICENSE` that links to th
   `llvm-mc` (`$LLVM_MC`), GNU `as` (`$GNU_AS`), a clang with AddressSanitizer's, LeakSanitizer's or ThreadSanitizer's
   runtime (`$CLANG`, or the newest `/usr/lib/llvm-*/bin/clang` that has it), `strace` (`$STRACE`), Valgrind
   (`$VALGRIND`, or `valgrind` on the path), rust-analyzer (`$RUST_ANALYZER`, or the stable toolchain's, which the hover
-  tests of kernite-macros ask what an editor shows) or a GPU skip where it is missing, and say so. This machine has them
-  all: CUDA 13.5 and an RTX 3050, `sm_86`, with 4 GB, whose counters a user may read.
+  tests of kernite-macros ask what an editor shows), Lean's `lake` (`$LAKE`, the path, or `~/.elan/bin/lake`, for
+  `lean/`) or a GPU skip where it is missing, and say so. This machine has them all: CUDA 13.5 and an RTX 3050,
+  `sm_86`, with 4 GB, whose counters a user may read.
 
 ## How to work here
 
