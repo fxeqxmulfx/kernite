@@ -1162,6 +1162,52 @@ kernel, as each has one.
 A crate may `forbid(unsafe_code)` and have safe kernels, and call them: the Rust the macro writes for one is no
 `unsafe` of the crate's.
 
+## AddressSanitizer
+
+A build that asks for it has its x86 kernels checked by AddressSanitizer, on a stable toolchain: LLVM's compiler-rt,
+linked into the program, reports a kernel's access past a heap block's end, or after it is freed, with the kernel by its
+Rust name. Rust instruments no naked function, so kernite writes the checks itself: before each access through a pointer
+of an `unsafe fn` kernel, a call of `__asan_loadN` or `__asan_storeN` with the address and the size. A masked move and a
+gather check each lane their mask takes, and `bt`, `bts`, `btr` and `btc` at an offset in a register the operand the bit
+is in. An address on the stack or of a static of the module's is not checked, and no access of a safe kernel's, which
+kernite proves. A check keeps the flags, every register and every vector the kernel holds, so the kernel gives what it
+does unchecked, more slowly.
+
+Ask by `KERNITE_SANITIZE=address` in the build's environment, and link the runtime with clang:
+
+```sh
+KERNITE_SANITIZE=address CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER=clang \
+  RUSTFLAGS=-Clink-arg=-fsanitize=address cargo test --target x86_64-unknown-linux-gnu
+```
+
+`--target` keeps the runtime out of the build scripts and the proc macros, which run in the build. Cargo builds the
+kernels again when `KERNITE_SANITIZE` changes, and the program needs nothing in its environment to run. The runtime
+gives each block Rust allocates red zones, and Rust compiles no check of its own accesses on a stable toolchain.
+`KERNITE_SANITIZE` set to anything else is an error.
+
+The runtime does more than the checks, and a program may need some of it off, in `ASAN_OPTIONS`:
+
+- It guards a range of addresses that the CUDA driver needs, its shadow gap: `cuInit` fails with
+  `CUDA_ERROR_OUT_OF_MEMORY`, and a program with GPU kernels finds no GPU, without `protect_shadow_gap=0`.
+- It reports, as the program ends, each block the program leaked, a slice leaked to lend or register it for good among
+  them, unless `detect_leaks=0`.
+- It takes `SIGSEGV` and `SIGFPE` to report them: a program that is to be stopped by a fault itself, at a stack's guard
+  page say, needs `handle_segv=0:handle_sigfpe=0`.
+
+Nsight Compute did not end here on a program built so and run with `protect_shadow_gap=0`, and held the GPU's counters
+while it ran: profile a build that does not ask. A GPU kernel is not checked; NVIDIA's Compute Sanitizer checks it. A
+test that compares a listing finds the checks in it.
+
+So the tests of my-app, microgpt and matmul pass, the kernels of both machines run, as:
+
+```sh
+KERNITE_SANITIZE=address CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER=clang \
+  RUSTFLAGS=-Clink-arg=-fsanitize=address \
+  ASAN_OPTIONS=protect_shadow_gap=0:detect_leaks=0:handle_segv=0:handle_sigfpe=0 \
+  cargo test --target x86_64-unknown-linux-gnu -p my-app -p microgpt -p matmul -- \
+  --skip listings_match_their_snapshots --skip scale_is_scale_counted_with_a_pointer_and_a_count --skip ncu_counts
+```
+
 ## On a GPU
 
 An `extern "ptx-kernel"` function is compiled to PTX. The module's kernels are one PTX module, `PTX`, which

@@ -758,6 +758,46 @@ fn the_tools_that_watch_a_gpu_kernel_name_its_lines() -> Result {
     Ok(())
 }
 
+/// The newest clang here that has AddressSanitizer's runtime, LLVM's compiler-rt, or `$CLANG`; or none.
+fn clang_with_asan() -> Option<PathBuf> {
+    if let Some(clang) = std::env::var_os("CLANG") {
+        return Some(clang.into());
+    }
+    let newest = fs::read_dir("/usr/lib").ok()?.flatten().filter_map(|entry| {
+        let version: u32 = entry.file_name().to_str()?.strip_prefix("llvm-")?.parse().ok()?;
+        let releases = fs::read_dir(entry.path().join("lib/clang")).ok()?;
+        let mut releases = releases.flatten().map(|release| release.path().join("lib/linux"));
+        let runtime = releases.any(|lib| lib.join("libclang_rt.asan-x86_64.a").is_file());
+        runtime.then(|| (version, entry.path().join("bin/clang")))
+    });
+    newest.max().map(|(_, clang)| clang)
+}
+
+/// A build that asks for AddressSanitizer's checks, `KERNITE_SANITIZE=address`, linked by clang with LLVM's runtime,
+/// has each bad access of an x86 kernel reported, as fixtures/asan.rs says; and Cargo builds it again when it asks no
+/// more, with no check.
+#[test]
+fn a_build_that_asks_for_addresssanitizer_has_each_bad_access_of_a_kernel_reported() -> Result {
+    let Some(clang) = clang_with_asan() else {
+        eprintln!("no clang with AddressSanitizer's runtime here: skipped; set CLANG to run it");
+        return Ok(());
+    };
+    let target = "x86_64-unknown-linux-gnu";
+    let linker = format!("target.{target}.linker={:?}", clang.display().to_string());
+    let flags = format!("target.{target}.rustflags=[\"-Clink-arg=-fsanitize=address\"]");
+    let unasked = ["test", "--target", target, "--config", &linker, "--config", &flags];
+    let asked = [&unasked[..], &["--config", "env.KERNITE_SANITIZE=\"address\""]].concat();
+    let dir = written("asan")?;
+    runs_quietly_in(&asked, "asan", &dir)?;
+    runs_quietly_in(&unasked, "asan", &dir)?;
+    // A value kernite does not know is an error.
+    let unknown = [&unasked[..], &["--config", "env.KERNITE_SANITIZE=\"thread\""]].concat();
+    let (built, said) = cargo_in(&unknown, &dir)?;
+    let want = "error: `KERNITE_SANITIZE` is `address`, or unset, not \"thread\"";
+    assert!(!built && said.iter().any(|line| line.ends_with(want)), "{}", said.join("\n"));
+    Ok(())
+}
+
 #[test]
 fn a_crate_is_built_again_when_its_workspace_is_renamed() -> Result {
     // The crate is a member of a workspace one directory up, as a user's is, each example among

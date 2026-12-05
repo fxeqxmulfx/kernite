@@ -87,7 +87,8 @@ pub(crate) fn expand(
         .map(|(_, path)| kernite::Given { before: n, from: path.iter().map(TokenTree::to_string).collect() });
     // Where each span is, for the GPU kernels' lines.
     let places = spans.iter().map(|s| (s.file(), s.line() as u32, s.column() as u32)).collect();
-    let made = kernite::module(module, consts, refused, &scope, places);
+    let (asan, unknown) = sanitize();
+    let made = kernite::module(module, consts, refused, &scope, places, asan);
     let module = &made.module;
     // The `cfg` of each item, what is kept of its attributes, and the condition it says. An item says
     // what is wrong with it under its `cfg`, as what is written for it is: Rust says nothing of a
@@ -120,6 +121,10 @@ pub(crate) fn expand(
     }
     out.extend(made.owner.as_ref().map(said));
     out.extend(free);
+    out.extend(unknown);
+    // Rust records that the module reads the variable, so that Cargo builds the crate again when it changes.
+    let reads = format!("::core::option::Option<&::core::primitive::str> = ::core::option_env!(\"{SANITIZE}\");");
+    out.extend(parse(&format!("const _: {reads}")));
     let conds: Vec<Cond> = cfgs.iter().map(Cond::of).collect();
     // Where `cfg` keeps what a part of the GPU's module is of: the code of an item, or a static of the GPU's.
     let kept = |device: &DeviceOut, it: Kept| {
@@ -612,4 +617,21 @@ fn runs(made: &ModuleOut, conds: &[Cond], i: usize, c: usize, way: &[usize]) -> 
 /// The condition of item `i` that `conds` says, one for each item of the module: never for an item the module has not.
 fn cond_of(conds: &[Cond], i: usize) -> Cond {
     conds.get(i).cloned().unwrap_or(Cond::Never)
+}
+
+/// The environment variable by which a build asks that its x86 kernels be checked by a sanitizer's runtime.
+const SANITIZE: &str = "KERNITE_SANITIZE";
+
+/// Whether the build asks for AddressSanitizer's checks, by [`SANITIZE`] set to `address`; or the error of what else it
+/// is set to. Unset, or empty, it asks for none.
+fn sanitize() -> (bool, Option<TokenStream>) {
+    match std::env::var_os(SANITIZE) {
+        None => (false, None),
+        Some(value) if value.is_empty() => (false, None),
+        Some(value) if value == "address" => (true, None),
+        Some(value) => {
+            let message = format!("`{SANITIZE}` is `address`, or unset, not {value:?}");
+            (false, Some(error(site(), &message)))
+        }
+    }
 }

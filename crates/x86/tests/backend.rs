@@ -5,6 +5,9 @@ use kernite_build::{Backend, Bytes, Called, Compiled, HostStatic, Naked, Native,
 use kernite_core::{Class, PReg};
 use kernite_lang::{ItemKind, Memory, Module, parse};
 use kernite_x86::X86;
+
+/// The machine whose kernels check nothing.
+const X86: X86 = X86 { asan: false };
 use kernite_x86::intel::Listing;
 use kernite_x86::lang::{Callee, Static};
 

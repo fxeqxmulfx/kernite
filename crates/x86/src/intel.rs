@@ -6,6 +6,7 @@ use std::fmt;
 use kernite_compile::{Allocated, Frame};
 use kernite_core::{Arg, Base, Class, Const, Item, Label, Mem, Operand, PReg, Signature, Width};
 
+use crate::asan;
 use crate::forms::Feature;
 use crate::frame;
 use crate::op::Op;
@@ -196,21 +197,19 @@ pub fn taken(name: &str) -> bool {
 /// `.p2align 6` first and so starts at a multiple of 64: each instruction of it is at the same place in a line wherever
 /// the linker puts the kernel.
 ///
-/// `reach` is what a call at an address may reach, which `c` does not name: the listing keeps it.
-pub fn print(c: &Allocated<Op>, reach: Vec<String>) -> Result<Listing, String> {
-    let lowered = frame::lower(c)?;
+/// `reach` is what a call at an address may reach, which `c` does not name: the listing keeps it. With `asan`, each
+/// access through a pointer is checked first by AddressSanitizer's runtime, as [`X86::asan`](crate::X86::asan) says.
+pub fn print(c: &Allocated<Op>, reach: Vec<String>, asan: bool) -> Result<Listing, String> {
+    let mut lowered = frame::lower(c)?;
     let from = -i64::from(lowered.below);
     let mut numbers = BTreeMap::new();
     let mut places = BTreeMap::new();
-    let mut next = 2;
+    let mut next = after(1);
     for (i, item) in lowered.body.iter().enumerate() {
         if let Item::Label(l) = item {
-            while next.to_string().chars().all(|d| d == '0' || d == '1') {
-                next += 1;
-            }
             numbers.insert(*l, next);
             places.insert(*l, i);
-            next += 1;
+            next = after(next);
         }
     }
     let tops: BTreeSet<Label> = lowered
@@ -227,6 +226,8 @@ pub fn print(c: &Allocated<Op>, reach: Vec<String>) -> Result<Listing, String> {
             _ => None,
         })
         .collect();
+    let vectors = holds_vectors(c, &lowered.body);
+    let mut checked = false;
     let mut lines = Vec::with_capacity(lowered.body.len());
     // A call of itself that is a jump goes back to the kernel's start, which is then a top too.
     let own = |a: &Arg<PReg>| matches!(a.operand, Operand::Func(f) if c.funcs.get(f.0 as usize) == Some(&c.name));
@@ -240,6 +241,19 @@ pub fn print(c: &Allocated<Op>, reach: Vec<String>) -> Result<Listing, String> {
             && tops.contains(l)
         {
             lines.push(Line::Code(".p2align 5".into()));
+        }
+        // The lines that check what the instruction reaches, before it.
+        if let Item::Inst(inst) = item
+            && asan
+        {
+            let address = |m: &Mem<PReg>| memory(m, c, from, false, None);
+            let check = asan::check(inst, address, name, vectors, || {
+                let label = next;
+                next = after(next);
+                label
+            })?;
+            checked |= !check.is_empty();
+            lines.extend(check.into_iter().map(Line::Code));
         }
         lines.push(match item {
             Item::Label(l) => Line::Code(format!("{}:", number(&numbers, *l)?)),
@@ -279,6 +293,12 @@ pub fn print(c: &Allocated<Op>, reach: Vec<String>) -> Result<Listing, String> {
             regs.push((info.name.clone(), name(r, full(r.class)?)?));
         }
     }
+    // A check saves and restores the vectors with AVX's `vmovups`.
+    let implies_avx = [Feature::Avx, Feature::Avx2, Feature::Fma, Feature::F16c];
+    if checked && vectors && !lowered.features.iter().any(|f| implies_avx.contains(f)) {
+        lowered.features.push(Feature::Avx);
+        lowered.features.sort_by_key(|f| f.name());
+    }
     Ok(Listing {
         name: c.name.clone(),
         signature: c.signature.clone(),
@@ -298,6 +318,26 @@ pub fn print(c: &Allocated<Op>, reach: Vec<String>) -> Result<Listing, String> {
         clears_upper: lowered.clears_upper,
         reaches_sse: lowered.reaches_sse,
     })
+}
+
+/// The number of a local label after `n`, one not made of ones and zeros alone, as [`print`] says.
+fn after(n: u32) -> u32 {
+    let mut next = n + 1;
+    while next.to_string().chars().all(|d| d == '0' || d == '1') {
+        next += 1;
+    }
+    next
+}
+
+/// Whether the kernel holds a vector: it takes or gives one, or an instruction of its body names one.
+fn holds_vectors(c: &Allocated<Op>, body: &[Item<Op, PReg>]) -> bool {
+    let signature = c.signature.params.iter().chain(&c.signature.result).any(|&class| class == Class::Vec);
+    let named = body.iter().any(|item| match item {
+        Item::Inst(inst) => (inst.args.iter().chain(&inst.implicit))
+            .any(|a| matches!(a.operand, Operand::Reg(r, _) if r.class == Class::Vec)),
+        Item::Label(_) | Item::Note(_) => false,
+    });
+    signature || named
 }
 
 /// The number local label `l` has, or why none: a jump to a label never placed.
@@ -325,7 +365,7 @@ fn full(class: Class) -> Result<Width, String> {
 }
 
 /// A register's name at a width, or why it has none: the file has no such view of it.
-fn name(r: PReg, width: Width) -> Result<String, String> {
+pub(crate) fn name(r: PReg, width: Width) -> Result<String, String> {
     const GPR64: [&str; 16] =
         ["rax", "rcx", "rdx", "rbx", "rsp", "rbp", "rsi", "rdi", "r8", "r9", "r10", "r11", "r12", "r13", "r14", "r15"];
     const GPR32: [&str; 16] = [

@@ -16,6 +16,7 @@
 //! - [`intel::print`] turns an allocated kernel into Intel-syntax lines, as `naked_asm!`
 //!   takes them, and a listing for people.
 
+mod asan;
 mod asm;
 mod backend;
 mod bounds;

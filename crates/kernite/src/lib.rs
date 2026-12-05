@@ -67,7 +67,8 @@ use kernite_x86::lang::Static as X86Static;
 /// module's memory, its statics, as [`x86_statics`] has them, which its listing names in
 /// [`Listing::statics`].
 pub fn x86(module: &Module, f: &Fn, args: &[Value]) -> Result<Compiled<Listing>, kernite_lang::Error> {
-    compile(module, &prepare(module, &X86), &X86, f, args, &mut vec![])
+    let machine = X86::default();
+    compile(module, &prepare(module, &machine), &machine, f, args, &mut vec![])
 }
 
 /// The statics of `module`, its memory in the process's, in order, for its x86 kernels to name
@@ -75,7 +76,7 @@ pub fn x86(module: &Module, f: &Fn, args: &[Value]) -> Result<Compiled<Listing>,
 /// none, where it can be mended: at its type, at what it holds, or at its name, if a listing
 /// names a constant or a function so, `c0` or `f0`.
 pub fn x86_statics(module: &Module) -> Vec<Result<Compiled<X86Static>, kernite_lang::Error>> {
-    statics(module, &X86)
+    statics(module, &X86::default())
 }
 
 /// `module`, a module of kernels, compiled: each function `extern "sysv64"` for x86-64, as
@@ -86,15 +87,17 @@ pub fn x86_statics(module: &Module) -> Vec<Result<Compiled<X86Static>, kernite_l
 /// in the file, line and column `places[i]`. What is wrong is said where it can be
 /// mended, and each item of the module is what [`ModuleOut`] says, for whatever writes the
 /// module out for Rust. A module that is `refused` whole, at its attribute, is not compiled, and
-/// nothing is said of its items: each is what it is otherwise.
+/// nothing is said of its items: each is what it is otherwise. With `asan`, its x86 kernels check
+/// their accesses by AddressSanitizer's runtime, as [`X86::asan`](kernite_x86::X86::asan) says.
 pub fn module(
     module: Module,
     given: Option<Given>,
     refused: bool,
     scope: &str,
     places: Vec<(String, u32, u32)>,
+    asan: bool,
 ) -> ModuleOut {
-    kernite_build::module(module, given, refused, &X86, &Ptx::new(scope, places))
+    kernite_build::module(module, given, refused, &X86 { asan }, &Ptx::new(scope, places))
 }
 
 /// Kernel `name` of the module in `src`, for x86-64, or its instance `tile::<4>`; an error reads
@@ -105,7 +108,7 @@ pub fn module(
 /// kernel has it.
 pub fn x86_str(src: &str, name: &str) -> Result<Listing, String> {
     let module = kernite_lang::parse(src).map_err(|e| e.at(src))?;
-    let found = one(&module, &X86, name).map_err(|e| e.at(src))?;
+    let found = one(&module, &X86::default(), name).map_err(|e| e.at(src))?;
     found.map(|k| k.code).map_err(|absent| match absent {
         Absent::Gpu(f) => format!("`{f}` runs on the GPU: `ptx_str` compiles it"),
         Absent::Instance(f) => format!("`{f}` has no instance `{name}`"),
