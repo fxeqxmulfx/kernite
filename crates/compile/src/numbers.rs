@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use kernite_core::{Inst, Item, Program, VReg};
 
 use crate::Error;
-use crate::cfg::{Block, blocks};
+use crate::cfg::{Block, blocks, loops};
 
 /// A whole number, as a sum of products of atoms, each with its factor. No sum has a factor of 0, nor of
 /// `i128::MIN`, whose negation and absolute value are past `i128`: each factor can be negated and divided by another.
@@ -224,14 +224,7 @@ pub fn follow<Op, A: Clone + Ord>(
     value: impl Fn(usize, &Inst<Op, VReg>, &Vars<A>, VReg) -> Result<Poly<Term<A>>, String>,
 ) -> Result<Result<Followed<A>, usize>, Error> {
     let blocks = blocks(&p.body)?;
-    // The last block of each loop, by its head's.
-    let mut ends: BTreeMap<usize, usize> = BTreeMap::new();
-    for (b, block) in blocks.iter().enumerate() {
-        for &to in block.succs.iter().filter(|&&to| to <= b) {
-            let end = ends.entry(to).or_insert(b);
-            *end = (*end).max(b);
-        }
-    }
+    let ends = loops(&blocks);
     // A loop is entered at its head alone: a block ends at each jump, which is its last item.
     let entered = ends.iter().find_map(|(&head, &end)| {
         let inside = |b: usize| head <= b && b <= end;
@@ -242,7 +235,7 @@ pub fn follow<Op, A: Clone + Ord>(
     if let Some(jump) = entered {
         return Ok(Err(jump));
     }
-    let loops: Vec<Vec<usize>> = blocks
+    let around: Vec<Vec<usize>> = blocks
         .iter()
         .enumerate()
         .flat_map(|(b, block)| {
@@ -258,7 +251,12 @@ pub fn follow<Op, A: Clone + Ord>(
         ends,
         value,
         outs: BTreeMap::new(),
-        followed: Followed { before: p.body.iter().map(|_| None).collect(), loops, every_round, why: BTreeMap::new() },
+        followed: Followed {
+            before: p.body.iter().map(|_| None).collect(),
+            loops: around,
+            every_round,
+            why: BTreeMap::new(),
+        },
         start,
     };
     walk.region(0, blocks.len());

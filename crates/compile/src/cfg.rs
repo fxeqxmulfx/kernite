@@ -61,6 +61,19 @@ pub(crate) fn blocks<Op, R>(body: &[Item<Op, R>]) -> Result<Vec<Block>, Error> {
     Ok(blocks)
 }
 
+/// The loops of `blocks`: for each block that a jump goes back to, its head, the last block that jumps there. A loop is
+/// the blocks from its head to that one.
+pub(crate) fn loops(blocks: &[Block]) -> BTreeMap<usize, usize> {
+    let mut ends: BTreeMap<usize, usize> = BTreeMap::new();
+    for (b, block) in blocks.iter().enumerate() {
+        for &to in block.succs.iter().filter(|&&to| to <= b) {
+            let end = ends.entry(to).or_insert(b);
+            *end = (*end).max(b);
+        }
+    }
+    ends
+}
+
 /// For each item of `p`'s body, whether every path from the start to the end runs it: whether it
 /// post-dominates the start. It fails, as [`check`](crate::check) does, if control leaves the
 /// body or a jump has no label.
@@ -145,9 +158,13 @@ fn post_dominators(blocks: &[Block], leaves: impl Fn(&Block) -> bool) -> Vec<Bit
 /// them in `splits` that parts them there: an item where a jump is taken, or a thread ends, by some threads and not
 /// others. What parts them is what a way from it runs before the first place that every way from it runs, where they
 /// come together again. A thread that ends comes together with none, and any of the items `leaves` may end one.
+///
+/// A loop's head is such an item too where the ways of a jump in the loop meet there and one of them leaves the loop:
+/// it comes back from outside, and starts the loop again while the others go round it.
 pub(crate) fn parted<Op>(p: &Program<Op>, splits: &[usize], leaves: &[usize]) -> Result<Vec<Option<usize>>, Error> {
     let blocks = blocks(&p.body)?;
     let after = post_dominators(&blocks, |b| leaves.iter().any(|leave| b.items.contains(leave)));
+    let loops = loops(&blocks);
     let mut parted = vec![None; p.body.len()];
     for &split in splits {
         let Some(b) = blocks.iter().position(|b| b.items.contains(&split)) else { continue };
@@ -168,14 +185,25 @@ pub(crate) fn parted<Op>(p: &Program<Op>, splits: &[usize], leaves: &[usize]) ->
         }
         let mut seen = Bits::new(blocks.len());
         let mut todo = block.succs.clone();
+        // Where the ways meet again: the one block that each of them stops at.
+        let mut meet = None;
         while let Some(to) = todo.pop() {
             let Some(next) = blocks.get(to) else { continue };
-            if together(to) || seen.contains(to) {
-                continue;
+            if together(to) {
+                meet = Some(to);
+            } else if !seen.contains(to) {
+                seen.insert(to);
+                mark(next.items.clone());
+                todo.extend(&next.succs);
             }
-            seen.insert(to);
-            mark(next.items.clone());
-            todo.extend(&next.succs);
+        }
+        let again = meet.and_then(|head| Some((head, head..=*loops.get(&head)?)));
+        if let Some((head, inside)) = again
+            && inside.contains(&b)
+            && seen.iter().any(|at| !inside.contains(&at))
+            && let Some(head) = blocks.get(head)
+        {
+            mark(head.items.start..head.items.start + 1);
         }
     }
     Ok(parted)

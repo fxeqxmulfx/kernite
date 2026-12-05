@@ -1555,6 +1555,69 @@ fn a_barrier_in_a_loop_is_reached_by_every_thread_as_often() -> Result {
     Ok(())
 }
 
+/// A jump in a loop that parts the threads of a block, one way going round again while the other leaves the loop and
+/// comes back from an outer one, starts the loop again for some of them: they count its rounds apart. One whose ways
+/// meet at the loop's start without leaving it does not.
+#[test]
+fn a_loop_that_some_threads_leave_and_enter_again_is_not_one_they_go_round_as_often() -> Result {
+    let often = "`bar.sync` is on the way of a jump that not every thread of its block takes alike, so that they may \
+                 not all reach it as often";
+    // Thread 0 writes word 0 in its rounds. The first time round the outer loop it then leaves the inner one and starts
+    // it again, so that it waits at the barrier once more than the others.
+    let again = words(&[
+        "mov.u32(v, 0);",
+        "label(outer);",
+        "mov.u32(k, 0);",
+        "label(top);",
+        "setp.ge.u32(past, k, n);",
+        "if past {",
+        "    bra(done);",
+        "}",
+        "bar.sync(0);",
+        "setp.lt.u32(skip, t, 1);",
+        "if skip {",
+        "    st.shared.u32([base], k);",
+        "}",
+        "add.u32(k, k, 1);",
+        "or.b32(other, t, v);",
+        "setp.eq.u32(skip, other, 0);",
+        "if skip {",
+        "    bra(again);",
+        "}",
+        "bra(top);",
+        "label(again);",
+        "mov.u32(v, 1);",
+        "bra(outer);",
+        "label(done);",
+    ]);
+    // The others read the word after what they take to be the same barrier.
+    let read = words(&["bar.sync(0);", "ld.shared.u32(other, [base]);"]);
+    for lines in [[again.clone(), read].concat(), again] {
+        refused(&exchange(&lines), "sync(0)", often)?;
+    }
+    // Each way of the jump goes round once: the threads count the rounds as one.
+    let stays = words(&[
+        "label(top);",
+        "setp.ge.u32(past, k, n);",
+        "if past {",
+        "    bra(done);",
+        "}",
+        "bar.sync(0);",
+        "setp.lt.u32(skip, t, 1);",
+        "if skip {",
+        "    bra(first);",
+        "}",
+        "add.u32(k, k, 1);",
+        "bra(top);",
+        "label(first);",
+        "add.u32(v, v, 1);",
+        "add.u32(k, k, 1);",
+        "bra(top);",
+        "label(done);",
+    ]);
+    proved(&exchange(&stays))
+}
+
 /// A barrier in a loop parts what its rounds do, but what a round does after its last barrier and what the next does
 /// before its first run in one phase, and so do all the rounds of a loop with none. An access of one that may meet an
 /// access of another in one phase is refused, whichever way each is on, as is a write at an address of shared memory

@@ -2332,11 +2332,12 @@ of the launch's ends a block's threads together. A kernel that waits at a barrie
 of ending the threads past `n`. A jump that compares numbers that differ between the threads of a block parts them until
 their ways come together again, and no barrier may be on the way: a loop that a thread's index counts, `k < tid.x`, has
 none inside it, and may have one after it. A loop that every thread of a block goes round as often, as one that counts
-to what the launch gives, may have one inside, and each round's phases run on into the next round's: what a thread does
-after the last barrier of a round and before the first of the next is one phase, so a round that writes and then reads
-what another thread wrote ends with a barrier too. A read of shared memory and a write that may meet it across a round,
-with no barrier between, are refused, and so is a write at an address that a loop moves, `tile[4 * t + k]`, which
-kernite does not tell apart from another thread's.
+to what the launch gives, may have one inside. A loop in which a jump parts them, one way going round it again while
+another leaves it and comes back from an outer loop, is not one: they then count its rounds apart. Each round's phases
+run on into the next round's: what a thread does after the last barrier of a round and before the first of the next is
+one phase, so a round that writes and then reads what another thread wrote ends with a barrier too. A read of shared
+memory and a write that may meet it across a round, with no barrier between, are refused, and so is a write at an
+address that a loop moves, `tile[4 * t + k]`, which kernite does not tell apart from another thread's.
 
 This one reverses each block's floats of `x` into `y`, as many as the launch gives threads, with no `unsafe`:
 
