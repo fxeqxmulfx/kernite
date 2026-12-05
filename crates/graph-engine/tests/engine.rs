@@ -139,10 +139,11 @@ fn a_node_of_no_core_is_an_error() -> Result {
 /// A GPU joins the engine's graph as it joins any, and reaches what its places do by common memory.
 #[test]
 fn a_gpu_is_one_more_place_of_the_graph() -> Result {
-    let Ok(cuda) = kernite_cuda::Cuda::new() else {
+    if kernite_cuda::Cuda::count()? == 0 {
         eprintln!("no GPU: skipped");
         return Ok(());
-    };
+    }
+    let cuda = kernite_cuda::Cuda::new()?;
     let mut e = Engine::on(nodes::<1>()?, SPIN)?;
     let ([cpu0], gpu0) = (e.cpus, e.graph.queue(Gpu::new(&cuda)));
     let mut x = e.graph.memory(Box::new(kernite_graph::Common::<u32>::new(Some(&cuda), 100)?))?;

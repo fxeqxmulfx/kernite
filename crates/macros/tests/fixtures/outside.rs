@@ -80,7 +80,10 @@ mod tests {
     /// where it has not, the load is an error that names the static and its bytes, and the run is skipped.
     #[test]
     fn the_module_loads_where_the_gpu_has_the_memory_of_the_static_outside_it() {
-        let Ok(cuda) = Cuda::new().inspect_err(|e| eprintln!("no GPU: skipped. {e}")) else { return };
+        if Cuda::count().unwrap() == 0 {
+            return eprintln!("no GPU: skipped");
+        }
+        let cuda = Cuda::new().unwrap();
         let kernels = match big::Kernels::load(&cuda) {
             Ok(kernels) => kernels,
             Err(error) => {

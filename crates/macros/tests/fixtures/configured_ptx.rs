@@ -160,7 +160,11 @@ mod tests {
     /// runs, as the one it is: it writes its number to a buffer and to its static, which the host reads.
     #[test]
     fn each_kernel_that_is_there_loads_and_runs() -> Result<(), Box<dyn std::error::Error>> {
-        let Ok(cuda) = Cuda::new().inspect_err(|e| eprintln!("no GPU: skipped. {e}")) else { return Ok(()) };
+        if Cuda::count()? == 0 {
+            eprintln!("no GPU: skipped");
+            return Ok(());
+        }
+        let cuda = Cuda::new()?;
         let kernels = Kernels::load(&cuda)?;
         let out = cuda.alloc::<u32>(1)?;
         let grid = Grid::new(1, 1);
@@ -221,7 +225,11 @@ mod tests {
     /// on an older GPU, where the module cannot load.
     #[test]
     fn a_module_of_the_header_it_needs_loads_and_runs() -> Result<(), Box<dyn std::error::Error>> {
-        let Ok(cuda) = Cuda::new().inspect_err(|e| eprintln!("no GPU: skipped. {e}")) else { return Ok(()) };
+        if Cuda::count()? == 0 {
+            eprintln!("no GPU: skipped");
+            return Ok(());
+        }
+        let cuda = Cuda::new()?;
         if cfg!(feature = "new") && cuda.sm() < 80 {
             eprintln!("the {} is older than Ampere, sm_80: skipped", cuda.name());
             return Ok(());

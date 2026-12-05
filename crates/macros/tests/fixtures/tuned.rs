@@ -121,7 +121,11 @@ mod tests {
 
     /// The GPU and the kernels on it, or none where there is no GPU.
     fn gpu() -> Result<Option<(Cuda, gpu::Kernels)>, Error> {
-        let Ok(cuda) = Cuda::new().map_err(|e| eprintln!("no GPU: skipped. {e}")) else { return Ok(None) };
+        if Cuda::count()? == 0 {
+            eprintln!("no GPU: skipped");
+            return Ok(None);
+        }
+        let cuda = Cuda::new()?;
         let kernels = gpu::Kernels::load(&cuda)?;
         Ok(Some((cuda, kernels)))
     }

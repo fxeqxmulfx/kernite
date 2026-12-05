@@ -115,7 +115,10 @@ fn race(
 fn a_launcher_goes_to_the_current_stream_and_to_the_null_stream_where_there_is_none() {
     const A_SECOND: u64 = 1_000_000_000;
     const A_TENTH: u64 = 100_000_000;
-    let Ok(cuda) = kernite_cuda::Cuda::new().inspect_err(|e| eprintln!("no GPU: skipped. {e}")) else { return };
+    if kernite_cuda::Cuda::count().unwrap() == 0 {
+        return eprintln!("no GPU: skipped");
+    }
+    let cuda = kernite_cuda::Cuda::new().unwrap();
     let kernels = gpu::Kernels::load(&cuda).unwrap();
     let (a, b) = (cuda.stream().unwrap(), cuda.stream().unwrap());
     // `waits` on `a` sees the flag that `sets` writes on `b`: the launcher put each on its stream.

@@ -207,7 +207,11 @@ mod tests {
 
     #[test]
     fn a_gpu_kernel_written_raw_runs() -> Result<(), Box<dyn std::error::Error>> {
-        let Ok(cuda) = Cuda::new().map_err(|e| eprintln!("no GPU: skipped. {e}")) else { return Ok(()) };
+        if Cuda::count()? == 0 {
+            eprintln!("no GPU: skipped");
+            return Ok(());
+        }
+        let cuda = Cuda::new()?;
         let kernels = gpu::Kernels::load(&cuda)?;
         let (word, float, longs) = (cuda.alloc::<u32>(1)?, cuda.alloc::<f32>(1)?, cuda.alloc::<u64>(2)?);
         let grid = Grid::new(1, 1);

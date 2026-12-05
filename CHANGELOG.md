@@ -72,6 +72,9 @@ release gives it its version.
 - kernite-cuda's `Cuda::count()` is 0 where there is no CUDA driver, as where the driver shows no GPU, and an error
   only where the driver fails, so that a program tells a machine with no GPU from a GPU that fails by the count, as
   GUIDE.md shows. kernite's own tests skip where it is 0, and a GPU that faults fails them.
+- kernite-graph's example of `Common` memory takes the GPU only where `Cuda::count()` is more than 0, so that a GPU
+  that fails is an error there and not taken as none; kernite-graph's, kernite-graph-engine's and the macros' tests
+  skip only where there is no GPU, and a GPU that faults fails them.
 - An x86 kernel that names where it is, `ctaid`, `nctaid`, `tid` or `ntid` along x, y or z, runs on a grid of blocks of
   threads as a GPU kernel does, with no attribute: its launcher takes a `kernite_cpu::Grid`, `Grid::new(blocks,
   threads)`, and each thread of each block runs it once. It is an `unsafe fn`; a safe kernel runs on a grid by

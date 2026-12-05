@@ -439,9 +439,11 @@ mod tests {
     /// Copies, launchers with no `unsafe` and launchers of addresses go to the GPU, beside calls at two CPUs.
     #[test]
     fn launchers_and_copies_are_called_at_a_gpu() -> Result {
-        let Ok(cuda) = kernite_cuda::Cuda::new().inspect_err(|e| eprintln!("no GPU: skipped. {e}")) else {
+        if kernite_cuda::Cuda::count()? == 0 {
+            eprintln!("no GPU: skipped");
             return Ok(());
-        };
+        }
+        let cuda = kernite_cuda::Cuda::new()?;
         let (gpu, [mut cpu0, mut cpu1], mut gpu0) = (gpu::Kernels::load(&cuda)?, places()?, Gpu::new(&cuda));
         let (mut x, mut y) = (cuda.pinned::<u32>(64)?, cuda.pinned::<u32>(64)?);
         let (mut a, mut b, mut sums) = (cuda.alloc::<u32>(64)?, cuda.alloc::<u32>(64)?, [0u32; 2]);

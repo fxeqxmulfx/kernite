@@ -113,16 +113,13 @@ static ALONE: Mutex<()> = Mutex::new(());
 /// The GPU, with the kernels and the lock that keeps the other tests off it; or a line that says the test is skipped.
 fn gpu() -> Result<Option<(Cuda, Module, MutexGuard<'static, ()>)>> {
     let alone = ALONE.lock().unwrap_or_else(PoisonError::into_inner);
-    match Cuda::new() {
-        Ok(cuda) => {
-            let module = Module::load(&cuda, PTX, KERNELS, &[])?;
-            Ok(Some((cuda, module, alone)))
-        }
-        Err(e) => {
-            eprintln!("no GPU: skipped. {e}");
-            Ok(None)
-        }
+    if Cuda::count()? == 0 {
+        eprintln!("no GPU: skipped");
+        return Ok(None);
     }
+    let cuda = Cuda::new()?;
+    let module = Module::load(&cuda, PTX, KERNELS, &[])?;
+    Ok(Some((cuda, module, alone)))
 }
 
 /// The kernel `kernel` over `grid`, launched with `args`.

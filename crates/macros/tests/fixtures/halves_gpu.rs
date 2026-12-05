@@ -27,7 +27,11 @@ mod tests {
     /// Launches `store`, or `store_raw` if `raw`, and gives back the bits of what it wrote and of what it was
     /// given: the half written, the half given, the brain written, the brain given.
     fn stored(raw: bool) -> Result<Option<[u16; 4]>, Box<dyn std::error::Error>> {
-        let Ok(cuda) = Cuda::new().map_err(|e| eprintln!("no GPU: skipped. {e}")) else { return Ok(None) };
+        if Cuda::count()? == 0 {
+            eprintln!("no GPU: skipped");
+            return Ok(None);
+        }
+        let cuda = Cuda::new()?;
         let kernels = gpu::Kernels::load(&cuda)?;
         let (out, other) = (cuda.alloc::<f16>(1)?, cuda.alloc::<bf16>(1)?);
         let (half, brain) = (f16::from_f32(1.5), bf16::from_f32(-2.5));

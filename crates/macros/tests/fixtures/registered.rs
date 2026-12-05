@@ -30,11 +30,15 @@ pub mod gpu {
 
 #[test]
 fn a_launcher_takes_a_slice_registered_for_good() {
-    let Ok(cuda) = kernite_cuda::Cuda::new().inspect_err(|e| eprintln!("no GPU: skipped. {e}")) else { return };
+    if kernite_cuda::Cuda::count().unwrap() == 0 {
+        return eprintln!("no GPU: skipped");
+    }
+    let cuda = kernite_cuda::Cuda::new().unwrap();
     let kernels = gpu::Kernels::load(&cuda).unwrap();
-    let Ok(mut ys) =
-        cuda.register(Vec::leak(vec![1u32, 2, 3])).inspect_err(|e| eprintln!("the GPU cannot: skipped. {e}"))
-    else {
+    let Ok(mut ys) = cuda.register(Vec::leak(vec![1u32, 2, 3])).map_err(|e| {
+        assert!(e.to_string().starts_with("cuMemHostRegister: the GPU cannot "), "{e}");
+        eprintln!("the GPU cannot: skipped. {e}");
+    }) else {
         return;
     };
     kernels.bump(kernite_cuda::Grid::new(1, 32), &mut ys, 3).unwrap();

@@ -206,7 +206,11 @@ fn each_x86_kernel_reads_what_comes_after_the_parameters_named_underscore() -> R
 
 #[test]
 fn each_gpu_kernel_reads_what_comes_after_the_parameters_named_underscore() -> Result<(), Box<dyn std::error::Error>> {
-    let Ok(cuda) = kernite_cuda::Cuda::new().inspect_err(|e| eprintln!("no GPU: skipped. {e}")) else { return Ok(()) };
+    if kernite_cuda::Cuda::count()? == 0 {
+        eprintln!("no GPU: skipped");
+        return Ok(());
+    }
+    let cuda = kernite_cuda::Cuda::new()?;
     let kernels = gpu::Kernels::load(&cuda)?;
     let (junk, mut written) = (cuda.upload(&[999u32])?, cuda.alloc::<u32>(1)?);
     let grid = kernite_cuda::Grid::new(1, 1);
