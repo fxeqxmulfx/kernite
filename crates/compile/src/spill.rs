@@ -5,7 +5,7 @@ use kernite_core::{
     Arg, Base, Clobber, Flow, Inst, Item, Mem, Operand, PReg, Program, RegInfo, Slot, SlotId, VReg, Width,
 };
 
-use crate::cfg::{self, Block, forward};
+use crate::cfg::{self, Block, forward, loops};
 use crate::live::{Live, before, liveness};
 use crate::{Error, Spill};
 
@@ -46,18 +46,10 @@ pub(crate) fn may<Op>(p: &Program<Op>, v: usize) -> bool {
 /// blocks from a label to the last jump back to it. Of two that cost the same, the one later
 /// in [`Program::regs`]; none if there are no candidates.
 pub(crate) fn choose<Op>(p: &Program<Op>, blocks: &[Block], live: &Live, candidates: &[usize]) -> Option<usize> {
-    // For each block a jump goes back to, the last block that jumps there.
-    let mut back: Vec<Option<usize>> = vec![None; blocks.len()];
-    for (b, block) in blocks.iter().enumerate() {
-        for &s in block.succs.iter().filter(|&&s| s <= b) {
-            if let Some(last) = back.get_mut(s) {
-                *last = Some(last.map_or(b, |e| e.max(b)));
-            }
-        }
-    }
+    let loops = loops(blocks);
     let often: Vec<u128> = Vec::from_fn(blocks.len(), |b| {
-        let loops = back.iter().enumerate().filter(|&(top, end)| top <= b && end.is_some_and(|e| b <= e)).count();
-        10u128.saturating_pow(loops as u32)
+        let around = loops.range(..=b).filter(|&(_, &end)| b <= end).count();
+        10u128.saturating_pow(around as u32)
     });
     // Each candidate, with what it costs and how many instructions it is live after. A parameter costs a store on
     // entry.
