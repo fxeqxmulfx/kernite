@@ -28,8 +28,8 @@ pub mod cpu {
         mov(qword[p], n);
     }
 
-    #[cooperative]
     pub unsafe extern "sysv64" fn c_str_together(p: *const core::ffi::CStr, n: usize) {
+        bar.sync(0);
         mov(qword[p], n);
     }
 
@@ -43,8 +43,8 @@ pub mod cpu {
         mov(qword[p], n);
     }
 
-    #[cooperative]
     pub unsafe extern "sysv64" fn str_path_together(p: *const core::primitive::str, n: usize) {
+        bar.sync(0);
         mov(qword[p], n);
     }
 
@@ -58,8 +58,8 @@ pub mod cpu {
         mov(qword[p], n);
     }
 
-    #[cooperative]
     pub unsafe extern "sysv64" fn floats_together(p: *const crate::Floats, n: usize) {
+        bar.sync(0);
         mov(qword[p], n);
     }
 
@@ -73,8 +73,8 @@ pub mod cpu {
         mov(qword[p], n);
     }
 
-    #[cooperative]
     pub unsafe extern "sysv64" fn tail_together(p: *const crate::Tail, n: usize) {
+        bar.sync(0);
         mov(qword[p], n);
     }
 
@@ -100,9 +100,9 @@ pub mod cpu {
         mov(qword[p], n);
     }
 
-    #[cooperative]
     #[instances(1, 2)]
     pub unsafe extern "sysv64" fn tuple_together_tiles<const N: u64>(p: *const (u8, core::ffi::CStr), n: usize) {
+        bar.sync(0);
         add(n, N);
         mov(qword[p], n);
     }
@@ -116,8 +116,8 @@ pub mod cpu {
         mov(qword[p], y);
     }
 
-    #[cooperative]
     pub unsafe extern "sysv64" fn refused_together(p: *const core::ffi::CStr, n: usize) {
+        bar.sync(0);
         mov(qword[p], y);
     }
 
@@ -148,8 +148,8 @@ pub mod cpu {
         mov(qword[p], n);
     }
 
-    #[cooperative]
     pub unsafe extern "sysv64" fn array_of_c_str_together(p: *const [core::ffi::CStr; 3], n: usize) {
+        bar.sync(0);
         mov(qword[p], n);
     }
 
@@ -175,8 +175,8 @@ pub mod cpu {
         mov(qword[p], n);
     }
 
-    #[cooperative]
     pub unsafe extern "sysv64" fn tuple_c_str_first_together(p: *const (core::ffi::CStr, u8), n: usize) {
+        bar.sync(0);
         mov(qword[p], n);
     }
 
@@ -193,8 +193,8 @@ pub mod cpu {
         mov(qword[p], n);
     }
 
-    #[cooperative]
     pub unsafe extern "sysv64" fn tuple_ends_in_array_together(p: *const (u8, [core::ffi::CStr; 3]), n: usize) {
+        bar.sync(0);
         mov(qword[p], n);
     }
 

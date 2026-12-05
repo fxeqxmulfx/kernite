@@ -21,8 +21,8 @@ pub mod kernels {
     pub const UNROLL: usize = 4;
 
     /// `c = a b`, of `a`, `m` rows of `k` floats, and `b`, `k` rows of `n`, into `c`, `m` rows
-    /// of `n`, on the threads of a grid: each element of `c` a chain of fused multiply-adds over
-    /// `k` in order, from +0. `m` and `n` are 1 or more.
+    /// of `n`, on any number of threads that run it at once: each element of `c` a chain of fused
+    /// multiply-adds over `k` in order, from +0. `m` and `n` are 1 or more.
     ///
     /// `shape` points at six words: `m`, `n` and `k`; how many parts of `PACK` rows `a` has; how
     /// many pieces `c` has; and where the counters are. The pieces follow, four words each: the
@@ -46,7 +46,6 @@ pub mod kernels {
     /// packs over `a`'s. A thread waits for work to be done, not for threads to come: one that
     /// comes late, or is kept back, holds up only the part or the piece it took. Past the edges of
     /// `c` the slivers hold zeros, and of a tile there only what lies in `c` is read and written.
-    #[cooperative]
     pub unsafe extern "sysv64" fn sgemm(
         c: *mut f32,
         a: *const f32,
@@ -464,14 +463,20 @@ pub fn sgemm(
     // behind `c`, as `shape` says; room for `a`'s slivers in `packed`, from a multiple of 64
     // bytes; the pieces lie inside `c` and share no element; four counters, zero, a line each,
     // for each block of `k`; and the CPU has what the kernel needs.
-    unsafe {
+    let [c, a, b, shape, packed] = [
+        c.as_mut_ptr().expose_provenance(),
+        a.as_ptr().expose_provenance(),
+        b.as_ptr().expose_provenance(),
+        work.as_ptr().expose_provenance(),
+        packed.as_mut_ptr().expose_provenance(),
+    ];
+    kernite_cpu::launch(kernite_cpu::Grid::new(1, threads), move |_| unsafe {
         kernels::sgemm(
-            kernite_cpu::Grid::new(1, threads),
-            c.as_mut_ptr(),
-            a.as_ptr(),
-            b.as_ptr(),
-            work.as_ptr(),
-            packed.as_mut_ptr().cast(),
+            std::ptr::with_exposed_provenance_mut(c),
+            std::ptr::with_exposed_provenance(a),
+            std::ptr::with_exposed_provenance(b),
+            std::ptr::with_exposed_provenance(shape),
+            std::ptr::with_exposed_provenance_mut(packed),
         )
-    }
+    })
 }

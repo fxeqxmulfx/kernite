@@ -13,14 +13,14 @@ pub mod halves {
         mov(qword[x], N);
     }
 
-    #[cooperative]
     pub unsafe extern "sysv64" fn together(x: *mut f16) {
+        bar.sync(0);
         mov(qword[x], 0);
     }
 
-    #[cooperative]
     #[instances(1, 2)]
     pub unsafe extern "sysv64" fn together_tiles<const N: u64>(x: *mut f16) {
+        bar.sync(0);
         mov(qword[x], N);
     }
 

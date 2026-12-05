@@ -15,14 +15,14 @@ pub mod half {
         ret();
     }
 
-    #[cooperative]
     pub unsafe extern "sysv64" fn together(x: r#f16) {
+        bar.sync(0);
         ret();
     }
 
-    #[cooperative]
     #[instances(1, 2)]
     pub unsafe extern "sysv64" fn together_tiles<const N: u64>(x: r#f16) {
+        bar.sync(0);
         ret();
     }
 
@@ -47,14 +47,14 @@ pub mod array {
         ret();
     }
 
-    #[cooperative]
     pub unsafe extern "sysv64" fn together(x: [r#f16; 4]) {
+        bar.sync(0);
         ret();
     }
 
-    #[cooperative]
     #[instances(1, 2)]
     pub unsafe extern "sysv64" fn together_tiles<const N: u64>(x: [r#f16; 4]) {
+        bar.sync(0);
         ret();
     }
 }
@@ -70,14 +70,14 @@ pub mod wide {
         ret();
     }
 
-    #[cooperative]
     pub unsafe extern "sysv64" fn together(x: r#f128) {
+        bar.sync(0);
         ret();
     }
 
-    #[cooperative]
     #[instances(1, 2)]
     pub unsafe extern "sysv64" fn together_tiles<const N: u64>(x: r#f128) {
+        bar.sync(0);
         ret();
     }
 }
@@ -130,14 +130,14 @@ pub mod gpu_array {
 
 #[kernite_macros::kernels]
 pub mod results {
-    #[cooperative]
     pub unsafe extern "sysv64" fn together(x: u64) -> r#f16 {
+        bar.sync(0);
         ret(x);
     }
 
-    #[cooperative]
     #[instances(1, 2)]
     pub unsafe extern "sysv64" fn together_tiles<const N: u64>(x: u64) -> r#f128 {
+        bar.sync(0);
         ret(x);
     }
 
@@ -155,8 +155,8 @@ pub mod results {
         st.global.u32([p], n);
     }
 
-    #[cooperative]
     pub unsafe extern "sysv64" fn together_number(x: u64) -> r#u64 {
+        bar.sync(0);
         ret(x);
     }
 }

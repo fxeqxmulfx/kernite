@@ -1,5 +1,5 @@
 //! A `mut` before a parameter's name, in a function of every kind: an x86 kernel, plain, of compile-time arguments,
-//! cooperative, and cooperative of arguments, and a helper; and the same for a GPU, with an `extern "ptx-func"`
+//! on a grid, and on a grid of arguments, and a helper; and the same for a GPU, with an `extern "ptx-func"`
 //! function. Rust builds the crate without a word, under `#![deny(warnings)]`, and the tests run each kernel, the GPU's
 //! on the GPU if there is one: each does what it does without the `mut`, for an instruction writes any variable.
 
@@ -38,16 +38,16 @@ pub mod cpu {
     }
 
     /// Every thread writes `a + b` through `p`.
-    #[cooperative]
     pub unsafe extern "sysv64" fn together(mut a: u64, p: *mut u64, mut b: u64) {
+        bar.sync(0);
         add(a, b);
         mov(qword[p], a);
     }
 
     /// Every thread writes `a + N` through `p`.
-    #[cooperative]
     #[instances(10, 20)]
     pub unsafe extern "sysv64" fn together_tiles<const N: u64>(mut a: u64, p: *mut u64) {
+        bar.sync(0);
         add(a, N);
         mov(qword[p], a);
     }
@@ -119,7 +119,7 @@ fn each_x86_kernel_does_what_it_does_without_a_mut() {
         assert_eq!(cpu::tiles::<10>(32), 42);
         assert_eq!(cpu::tiles::<20>(22), 42);
         assert_eq!(cpu::helped(41), 42);
-        // That `$launch`, a cooperative kernel, writes 42 through `written`.
+        // That `$launch`, a kernel on a grid, writes 42 through `written`.
         macro_rules! writes {
             ($launch:expr) => {{
                 *written = 0;

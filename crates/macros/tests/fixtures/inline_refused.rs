@@ -65,21 +65,19 @@ pub mod x86_instances_after {
 }
 
 #[kernite_macros::kernels]
-pub mod x86_cooperative_before {
+pub mod x86_grid_before {
     #[inline(never)]
-    #[cooperative]
     pub unsafe extern "sysv64" fn k(p: *mut u64) {
-        grid.sync();
+        bar.sync(0);
         mov(qword[p], 1);
     }
 }
 
 #[kernite_macros::kernels]
-pub mod x86_cooperative_after {
-    #[cooperative]
+pub mod x86_grid_after {
     #[inline(never)]
     pub unsafe extern "sysv64" fn k(p: *mut u64) {
-        grid.sync();
+        bar.sync(0);
         mov(qword[p], 1);
     }
 }

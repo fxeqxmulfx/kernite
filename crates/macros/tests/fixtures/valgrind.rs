@@ -1,7 +1,7 @@
 //! A program of kernite's kernels under Valgrind: memcheck reports a kernel's access past a heap block's end, one after
 //! the block is freed and a branch on memory never written, each with the kernel in frame #0, and nothing of the same
 //! kernels on their blocks, written; helgrind and DRD report two threads of a grid that write one word, and accesses
-//! that a launch or a `grid.sync()` orders, whose atomics they do not see; and Valgrind changes OF at an `rcl` by a
+//! that a launch or a `bar.sync(0)` orders, whose atomics they do not see; and Valgrind changes OF at an `rcl` by a
 //! count that cuts to 0, which a CPU keeps.
 
 #![deny(warnings)]
@@ -31,14 +31,13 @@ pub mod kernels {
         ret(r);
     }
 
-    /// Stores 1 at the thread's word of two, then, past `grid.sync()`, copies the other thread's to its word of two
+    /// Stores 1 at the thread's word of two, then, past `bar.sync(0)`, copies the other thread's to its word of two
     /// more.
-    #[cooperative]
     pub unsafe extern "sysv64" fn exchange(words: *mut u64) {
         let (t, other, v): (gpr, gpr, gpr);
-        mov(t, grid.thread);
+        mov(t, tid.x);
         mov(qword[words + t * 8], 1);
-        grid.sync();
+        bar.sync(0);
         mov(other, 1);
         sub(other, t);
         mov(v, [words + other * 8]);
@@ -155,10 +154,10 @@ mod tests {
     }
 
     /// A grid of two threads that store at one word, or each at its own; or, `between` two launches, the caller writes
-    /// the words and each thread of the second loads its own; or, `synced`, each loads the other's past `grid.sync()`.
+    /// the words and each thread of the second loads its own; or, `synced`, each loads the other's past `bar.sync(0)`.
     /// Neither helgrind nor DRD sees the atomics that kernite-cpu's threads wait by, so each reports accesses of
     /// `launch` itself whatever the kernel does, a kernel's load of what another thread wrote before its launch, and
-    /// one of what another stored before a `grid.sync()`.
+    /// one of what another stored before a `bar.sync(0)`.
     #[test]
     fn helgrind_and_drd_report_two_threads_that_write_one_word() -> Result {
         if let Ok(case) = std::env::var(CASE) {

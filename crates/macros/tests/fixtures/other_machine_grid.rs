@@ -1,30 +1,30 @@
-//! x86 kernels that run on a grid, which only an x86-64 build keeps, in a crate that takes kernite-cpu on every
-//! machine: cooperative ones, a plain one, one whose code holds a constant, and one of compile-time arguments, and
-//! one that reads where it is. Checked for another machine,
-//! which has no `extern "sysv64"`, the crate says nothing; built for x86-64, it keeps the kernels, and they run on
-//! a grid.
+//! x86 kernels that run on a grid, which only an x86-64 build keeps, in a crate that takes kernite-cpu on
+//! every machine: ones that wait at `bar.sync(0)`, a plain one, one whose code holds a constant, and one of
+//! compile-time arguments, and one that reads where it is. Checked for another machine, which has no
+//! `extern "sysv64"`, the crate says nothing; built for x86-64, it keeps the kernels, and they run on a
+//! grid.
 #![deny(warnings)]
 
 #[kernite_macros::kernels]
 pub mod cpu {
     #[cfg(target_arch = "x86_64")]
-    #[cooperative]
     pub unsafe extern "sysv64" fn together(p: *mut u64) {
+        bar.sync(0);
         mov(qword[p], 3);
     }
 
     #[cfg(target_arch = "x86_64")]
-    #[cooperative]
     pub unsafe extern "sysv64" fn quarter(x: *mut f32) {
+        bar.sync(0);
         let v: ymm;
         vbroadcastss(v, [0.25]);
         vmovups([x], v);
     }
 
     #[cfg(target_arch = "x86_64")]
-    #[cooperative]
     #[instances(1, 2)]
     pub unsafe extern "sysv64" fn tiles<const N: u64>(p: *mut u64) {
+        bar.sync(0);
         mov(qword[p], N);
     }
 

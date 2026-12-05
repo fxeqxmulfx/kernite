@@ -32,14 +32,14 @@ pub mod cpu {
         ret(y);
     }
 
-    #[cooperative]
     pub unsafe extern "sysv64" fn together(a: f32, b: u64) {
+        bar.sync(0);
         ret(y);
     }
 
-    #[cooperative]
     #[instances(1, 2)]
     pub unsafe extern "sysv64" fn together_tiles<const N: usize>(a: f64) {
+        bar.sync(0);
         ret(y);
     }
 

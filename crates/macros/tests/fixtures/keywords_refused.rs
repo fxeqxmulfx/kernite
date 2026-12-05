@@ -38,8 +38,8 @@ pub mod by_value {
         ret();
     }
 
-    #[cooperative]
     pub unsafe extern "sysv64" fn together(x: r#mut) {
+        bar.sync(0);
         ret();
     }
 

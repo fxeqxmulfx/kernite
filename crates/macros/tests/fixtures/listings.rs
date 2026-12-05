@@ -13,8 +13,8 @@ pub mod kernels {
     }
 
     /// One at `x`, from each thread of the grid.
-    #[cooperative]
     pub unsafe extern "sysv64" fn together(x: *mut u32) {
+        bar.sync(0);
         mov(dword[x], 1);
     }
 
@@ -67,7 +67,31 @@ const fn listings() {
 # A thread moves, in lines of 64 bytes:
 #   x: mov [x], 1: 4 bytes, every thread of a block may write one line
 # frame: 0 bytes aligned to 0, saves []
-# x=rdi grid=rsi
+# x=rdi grid=rsi meet=rax count=rcx line=rdx
+    .p2align 6
+    # bar.sync(0)
+    mov rax, qword ptr [rsi + 112]
+    mov rcx, qword ptr [rax]
+    inc rcx
+    mov qword ptr [rax], rcx
+    add rax, 8
+    .p2align 5
+2:
+    mov rdx, qword ptr [rax]
+    test rdx, rdx
+    jz 5f
+    mov qword ptr [rdx], rcx
+    mov rdx, qword ptr [rax + 8]
+    .p2align 5
+3:
+    cmp qword ptr [rdx], rcx
+    jae 4f
+    pause
+    jmp 3b
+4:
+    add rax, 16
+    jmp 2b
+5:
     mov dword ptr [rdi], 1
     ret
 "

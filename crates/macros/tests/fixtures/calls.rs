@@ -57,19 +57,18 @@ mod tests {
             ret(s.r32);
         }
 
-        /// `x[i] += 1` for each `i < n` of the thread's, which are each `grid.threads`th from its own number on.
-        #[cooperative]
+        /// `x[i] += 1` for each `i < n` of the thread's, which are each `ntid.x`th from its own number on.
         pub unsafe extern "sysv64" fn bump(x: *mut u32, n: u64) {
             let i: gpr;
-            mov(i, grid.thread);
+            mov(i, tid.x);
             label(top);
             cmp(i, n);
             jae(done);
             inc(dword[x + i * 4]);
-            add(i, grid.threads);
+            add(i, ntid.x);
             jmp(top);
             label(done);
-            grid.sync();
+            bar.sync(0);
         }
     }
 

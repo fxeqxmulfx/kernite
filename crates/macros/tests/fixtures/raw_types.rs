@@ -1,6 +1,6 @@
 //! Kernels whose types are written raw, `r#u64`, which Rust reads as `u64`. The x86 ones are the same kernels as
 //! the plain ones beside them, but for the `r#`: a number as a parameter and as the result, an `f32` and an `f64`,
-//! a pointer, a kernel of compile-time arguments and a cooperative one, variables and a static. Rust builds the
+//! a pointer, a kernel of compile-time arguments and one on a grid, variables and a static. Rust builds the
 //! crate without a word, each raw kernel has the listing of its plain twin, and the tests run both and find the
 //! same. The GPU ones, which are raw alone, run on the GPU: a launcher takes the types Rust reads, and the static
 //! is read back as `u32`s. They skip where there is none.
@@ -41,8 +41,8 @@ pub mod plain {
     }
 
     /// Every thread writes 1 through `p`.
-    #[cooperative]
     pub unsafe extern "sysv64" fn together(p: *mut u32) {
+        bar.sync(0);
         mov(dword[p], 1);
     }
 
@@ -101,8 +101,8 @@ pub mod raw {
     }
 
     /// Every thread writes 1 through `p`.
-    #[cooperative]
     pub unsafe extern "sysv64" fn together(p: *mut r#u32) {
+        bar.sync(0);
         mov(dword[p], 1);
     }
 

@@ -1,6 +1,6 @@
 //! A crate that depends on `kernite-macros`, `kernite-cuda` and `kernite-cpu` under other names, `km`,
 //! `cuda` and `cpu`, in its manifest, with a module of GPU kernels and a static in it, and a static and
-//! a cooperative kernel in a module of x86 kernels: each is said once, where it is, as for a crate that
+//! a kernel on a grid in a module of x86 kernels: each is said once, where it is, as for a crate that
 //! has none of them, and nothing else is said of them, nor of the code that uses them as Rust does. A
 //! module whose statics `cfg` leaves out says nothing, and one with a static there only with the feature
 //! `more` says what it says with it. So does a module of kernels given consts, at its attribute.
@@ -18,9 +18,8 @@ pub mod gpu {
 pub mod x86 {
     pub static COUNTS: global<[u32; 4]>;
 
-    #[cooperative]
     pub unsafe extern "sysv64" fn together(x: *mut u32) {
-        grid.sync();
+        bar.sync(0);
         mov(dword[x], 1);
     }
 }

@@ -33,9 +33,8 @@ pub mod cpu {
         mov([WORD], n);
     }
 
-    /// A cooperative kernel whose docs say `# Safety` in a sentence, and have no such heading.
-    #[cooperative]
-    pub unsafe extern "sysv64" fn joined() {}
+    /// A kernel on a grid whose docs say `# Safety` in a sentence, and have no such heading.
+    pub unsafe extern "sysv64" fn joined() { bar.sync(0); }
 
     /// Names `WORD` and needs `popcnt`, with a `# Safety` and an `# Examples` after it.
     ///
@@ -120,7 +119,7 @@ pub mod cpu {
         mov([WORD], n);
     }
 
-    /// A cooperative kernel that names `WORD` and needs `popcnt`, with a `# Safety` and an `# Examples` after it.
+    /// A kernel on a grid that names `WORD` and needs `popcnt`, with a `# Safety` and an `# Examples` after it.
     ///
     /// # Safety
     ///
@@ -129,8 +128,8 @@ pub mod cpu {
     /// # Examples
     ///
     /// Run it on two threads.
-    #[cooperative]
     pub unsafe extern "sysv64" fn ordered_together() {
+        bar.sync(0);
         let n: gpr;
         mov(n, [WORD]);
         popcnt(n, n);
@@ -176,7 +175,7 @@ pub mod cpu {
         mov([WORD], n);
     }
 
-    /// A cooperative kernel that names `WORD`; its `# Safety` ends in code, and a title with `=` under it follows.
+    /// A kernel on a grid that names `WORD`; its `# Safety` ends in code, and a title with `=` under it follows.
     ///
     /// # Safety
     ///
@@ -189,8 +188,8 @@ pub mod cpu {
     /// ========
     ///
     /// Call it once.
-    #[cooperative]
     pub unsafe extern "sysv64" fn titled_after_code_together() {
+        bar.sync(0);
         let n: gpr;
         mov(n, [WORD]);
         inc(n);
@@ -211,72 +210,66 @@ pub mod cpu {
         mov([WORD], n);
     }
 
-    /// A cooperative kernel whose docs end with an example.
+    /// A kernel on a grid whose docs end with an example.
     ///
     /// # Examples
     ///
     /// Run it on two threads.
-    #[cooperative]
-    pub unsafe extern "sysv64" fn gathered() {}
+    pub unsafe extern "sysv64" fn gathered() { bar.sync(0); }
 
     /// # Examples
     ///
-    /// A cooperative kernel whose docs begin with a heading.
-    #[cooperative]
-    pub unsafe extern "sysv64" fn headed() {}
+    /// A kernel on a grid whose docs begin with a heading.
+    pub unsafe extern "sysv64" fn headed() { bar.sync(0); }
 
     /// Examples
     /// ========
     ///
-    /// A cooperative kernel whose docs begin with a title that has a line of `=` under it.
-    #[cooperative]
-    pub unsafe extern "sysv64" fn titled() {}
+    /// A kernel on a grid whose docs begin with a title that has a line of `=` under it.
+    pub unsafe extern "sysv64" fn titled() { bar.sync(0); }
 
-    /// A cooperative kernel whose first heading is a title with a line of `=` in a list item.
+    /// A kernel on a grid whose first heading is a title with a line of `=` in a list item.
     ///
     /// - Item
     ///
     ///   Title
     ///   =====
-    #[cooperative]
-    pub unsafe extern "sysv64" fn listed_title() {}
+    pub unsafe extern "sysv64" fn listed_title() { bar.sync(0); }
 
-    /// A cooperative kernel that names `WORD`, whose first heading is a `# Safety` in a list item.
+    /// A kernel on a grid that names `WORD`, whose first heading is a `# Safety` in a list item.
     ///
     /// - Item
     ///
     ///   # Safety
     ///
     ///   The kernel reads nothing.
-    #[cooperative]
     pub unsafe extern "sysv64" fn listed() {
+        bar.sync(0);
         let n: gpr;
         mov(n, [WORD]);
         inc(n);
         mov([WORD], n);
     }
 
-    /// A cooperative kernel whose first heading is a `# Safety` in a block quote.
+    /// A kernel on a grid whose first heading is a `# Safety` in a block quote.
     ///
     /// > Quoted.
     /// >
     /// > # Safety
     /// >
     /// > The kernel reads nothing.
-    #[cooperative]
-    pub unsafe extern "sysv64" fn quoted() {}
+    pub unsafe extern "sysv64" fn quoted() { bar.sync(0); }
 
-    /// A cooperative kernel whose first heading is a `# Safety` in a block quote, after a block quote of code.
+    /// A kernel on a grid whose first heading is a `# Safety` in a block quote, after a block quote of code.
     ///
     /// >     code
     ///
     /// > # Safety
     /// >
     /// > The kernel reads nothing.
-    #[cooperative]
-    pub unsafe extern "sysv64" fn quoted_code() {}
+    pub unsafe extern "sysv64" fn quoted_code() { bar.sync(0); }
 
-    /// A cooperative kernel whose docs have a line of `#` in a code block before their first heading.
+    /// A kernel on a grid whose docs have a line of `#` in a code block before their first heading.
     ///
     /// ```text
     /// # Not a heading
@@ -285,8 +278,7 @@ pub mod cpu {
     /// # Examples
     ///
     /// Run it on two threads.
-    #[cooperative]
-    pub unsafe extern "sysv64" fn blocked() {}
+    pub unsafe extern "sysv64" fn blocked() { bar.sync(0); }
 
     /**
         Names `WORD` and needs `popcnt`, in block docs indented as code, with a `# Safety` and an `# Examples`.
@@ -382,7 +374,7 @@ pub mod cpu {
     }
 
     /**
-        A cooperative kernel that names `WORD`, in block docs indented as code, with a `# Safety` and an `# Examples`.
+        A kernel on a grid that names `WORD`, in block docs indented as code, with a `# Safety` and an `# Examples`.
 
         # Safety
 
@@ -392,8 +384,8 @@ pub mod cpu {
 
         Run it on two threads.
     */
-    #[cooperative]
     pub unsafe extern "sysv64" fn indented_together() {
+        bar.sync(0);
         let n: gpr;
         mov(n, [WORD]);
         popcnt(n, n);
@@ -401,14 +393,14 @@ pub mod cpu {
     }
 
     /**
-        A cooperative kernel that names `WORD`, in block docs indented as code, with an `# Examples` alone.
+        A kernel on a grid that names `WORD`, in block docs indented as code, with an `# Examples` alone.
 
         # Examples
 
         Run it on two threads.
     */
-    #[cooperative]
     pub unsafe extern "sysv64" fn indented_together_own() {
+        bar.sync(0);
         let n: gpr;
         mov(n, [WORD]);
         popcnt(n, n);

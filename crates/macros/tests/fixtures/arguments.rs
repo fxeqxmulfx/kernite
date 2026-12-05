@@ -51,13 +51,13 @@ pub mod gpu_shared {
     }
 }
 
-/// A cooperative x86 kernel whose compile-time argument is the launcher's `__kernite_grid`.
+/// An x86 kernel on a grid whose compile-time argument is the launcher's `__kernite_grid`.
 #[kernite_macros::kernels]
 pub mod cpu_grid {
     #[instances(1, 2)]
-    #[cooperative]
     #[allow(non_upper_case_globals)]
     pub unsafe extern "sysv64" fn k<const __kernite_grid: u64>(x: *mut u64) {
+        bar.sync(0);
         mov(qword[x], 1);
     }
 }
@@ -66,9 +66,9 @@ pub mod cpu_grid {
 #[kernite_macros::kernels]
 pub mod cpu_raw_grid {
     #[instances(1, 2)]
-    #[cooperative]
     #[allow(non_upper_case_globals)]
     pub unsafe extern "sysv64" fn k<const r#__kernite_grid: u64>(x: *mut u64) {
+        bar.sync(0);
         mov(qword[x], 1);
     }
 }

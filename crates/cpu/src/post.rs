@@ -21,7 +21,7 @@ use std::thread::{self, Thread};
 use std::time::{Duration, Instant};
 
 use crate::order::{acquire, release};
-use crate::{Barrier, Worker};
+use crate::{At, Worker};
 
 /// How many turns of a wait that spins pause before its first that gives the CPU to any other thread that wants it, by
 /// a call of the system: a wait sees at once what it waits for, but where that comes during such a call.
@@ -46,10 +46,13 @@ pub fn turn(turns: &mut u32) {
 #[derive(Clone, Copy)]
 pub struct Launch<'k> {
     /// What each runs, given which thread of the launch it is, from 0, and the two that follow.
-    pub part: &'k (dyn Fn(usize, usize, &Barrier) + Sync),
-    /// How many threads each block has, and what those of one meet at: a part needs no copy of its own of them.
+    pub part: &'k (dyn Fn(usize, usize, &At) + Sync),
+    /// How many threads each block has: a part needs no copy of its own of it.
     pub threads: usize,
-    pub barrier: &'k Barrier,
+    /// Where the memory of a kernel that waits or shares is, [`At::NONE`] for any other. A thread reads it with the
+    /// launch: read off the caller's stack, which the caller writes as it runs its own part, it cost a launch of 2
+    /// threads some 50 ns.
+    pub at: &'k At,
     /// How long a kept thread waits spinning for the launch after this one, and the caller for each of them to end.
     pub spin: Duration,
 }
@@ -57,7 +60,7 @@ pub struct Launch<'k> {
 impl Launch<'_> {
     /// Runs the part of `thread`, and says how it ended.
     fn run(&self, thread: usize) -> thread::Result<()> {
-        panic::catch_unwind(AssertUnwindSafe(|| (self.part)(thread, self.threads, self.barrier)))
+        panic::catch_unwind(AssertUnwindSafe(|| (self.part)(thread, self.threads, self.at)))
     }
 }
 
@@ -82,6 +85,9 @@ struct Down {
     /// Whether the thread is to end.
     over: AtomicBool,
 }
+
+// The thread reads the launch with the line that says there is one.
+const _: () = assert!(size_of::<Down>() == 64);
 
 /// What the caller looks at as it waits.
 #[derive(Default)]

@@ -1985,7 +1985,7 @@ fn unit(ty: &[TokenTree]) -> bool {
 /// signature as it reads a plain kernel's, and says what it says of any function's result, once, at the type;
 /// an import that only the type names is used. Rust says nothing of a call of the launcher, which a crate
 /// writes as it writes any: it takes the name for a type it has reported. A `&` in a launcher's result takes a
-/// lifetime from what the launcher takes, a cooperative kernel's grid or a GPU kernel's `self`, where a plain
+/// lifetime from what the launcher takes, an x86 grid or a GPU kernel's `self`, where a plain
 /// kernel's has none to take.
 pub(crate) fn launcher_result(f: &Fn, top: &[TokenTree], launched: TokenStream) -> TokenStream {
     match f.ret.as_ref().map(|r| within(top, &r.tokens)) {

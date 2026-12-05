@@ -38,9 +38,9 @@ pub mod cpu {
 
     // A compile-time argument named as the parameter of the launcher.
     #[instances(1)]
-    #[cooperative]
     #[allow(non_upper_case_globals)]
     pub unsafe extern "sysv64" fn together<const __kernite_grid: u64>(x: *mut u64) {
+        bar.sync(0);
         mov(qword[x], 1);
     }
 }

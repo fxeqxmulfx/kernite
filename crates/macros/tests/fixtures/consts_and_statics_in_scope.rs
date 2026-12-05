@@ -13,7 +13,7 @@ pub const threads: usize = 2;
 pub const shared: usize = 3;
 
 /// x86 kernels: `plain` takes a pointer, which the macro asks Rust of; `tiles` is of instances; and `together` is
-/// cooperative, so its launcher binds the grid, beside the module's static `grid`.
+/// on a grid, so its launcher binds the grid, beside the module's static `grid`.
 #[kernite_macros::kernels]
 pub mod cpu {
     use super::{__0, shared, threads};
@@ -29,8 +29,8 @@ pub mod cpu {
         mov(qword[x], N);
     }
 
-    #[cooperative]
     pub unsafe extern "sysv64" fn together(x: *mut [u64; threads], y: *mut [u64; shared]) {
+        bar.sync(0);
         mov(qword[x], 1);
         mov(qword[y], 1);
     }

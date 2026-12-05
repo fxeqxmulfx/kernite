@@ -1,6 +1,6 @@
 //! A kernel's parameter named by a name Rust lets be written raw in no place, `r#self`, `r#Self`, `r#super`,
 //! `r#crate` or `r#_`, in a kernel of every kind: a GPU kernel, alone, of compile-time arguments and cooperative; an
-//! x86 kernel, plain, of compile-time arguments and cooperative. Rust refuses each at each place it is written, in its
+//! x86 kernel, plain, of compile-time arguments and on a grid. Rust refuses each at each place it is written, in its
 //! own words. The macros make it say no more of the name: not again at the module's attribute, where the macros
 //! would write the name as text, and not of the `&self` and `Self` that the launcher of a GPU kernel is written with.
 
@@ -50,7 +50,7 @@ pub mod gpu {
     }
 }
 
-/// x86 kernels. The macros write Rust of their own for those of compile-time arguments and the cooperative ones,
+/// x86 kernels. The macros write Rust of their own for those of compile-time arguments and those on a grid,
 /// an instance for each value and a call that picks it, and only a copy of the signature for the others.
 #[kernite_macros::kernels]
 pub mod cpu {
@@ -81,14 +81,14 @@ pub mod cpu {
         ret(r#crate);
     }
 
-    #[cooperative]
     pub unsafe extern "sysv64" fn together(r#crate: *mut u64) {
+        bar.sync(0);
         mov(qword[r#crate], 1);
     }
 
-    #[cooperative]
     #[instances(1, 2)]
     pub unsafe extern "sysv64" fn together_of_arguments<const N: u64>(r#Self: *mut u64, r#_: u64) {
+        bar.sync(0);
         mov(qword[r#Self], N);
     }
 }

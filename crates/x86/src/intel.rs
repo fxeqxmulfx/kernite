@@ -57,6 +57,8 @@ pub struct Listing {
     /// What a launch must hold, for a safe kernel of a grid, as [`Naked::requires`](kernite_build::Naked::requires)
     /// says.
     pub(crate) requires: Vec<Requirement>,
+    /// What each of its blocks needs, as [`Naked::block`](kernite_build::Naked::block) says.
+    pub(crate) block: Option<(u32, u32)>,
     /// Each variable's name and its register's.
     pub regs: Vec<(String, String)>,
     /// The frame.
@@ -323,6 +325,7 @@ pub fn print(c: &Allocated<Op>, reach: Vec<String>, sanitize: Option<Sanitizer>)
         aligned: BTreeSet::new(),
         traffic: vec![],
         requires: vec![],
+        block: None,
         regs,
         frame: c.frame.clone(),
         padding: lowered.padding,

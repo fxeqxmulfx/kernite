@@ -63,13 +63,13 @@ fn a_module_of_x86_kernels_owns_its_statics() -> Result {
     Ok(())
 }
 
-/// `#[cooperative]` goes on a kernel alone, of either kind: a helper, or a function the kernels
+/// `#[cooperative]` goes on a GPU kernel alone: an x86 kernel, a helper, or a function the kernels
 /// call, that says it is refused where it says so. A function of an ABI kernite knows nothing of is
 /// no kernel, whatever it says, and one that says nothing is not cooperative.
 #[test]
 fn a_cooperative_helper_is_refused() -> Result {
     let src = "#[cooperative] unsafe extern \"ptx-kernel\" fn k() { grid.sync(); }\n\
-               #[cooperative] unsafe extern \"sysv64\" fn x() { grid.sync(); ret(); }\n\
+               #[cooperative] unsafe extern \"sysv64\" fn x() { bar.sync(0); ret(); }\n\
                #[cooperative] fn h() {}\n\
                #[cooperative] extern \"ptx-func\" fn f() {}\n\
                #[cooperative] extern \"C\" fn c() {}\n\
@@ -78,10 +78,12 @@ fn a_cooperative_helper_is_refused() -> Result {
     let said = |name| -> Result<_> {
         Ok(cooperative(function(&module, name).ok_or("function gave None")?).map_err(|e| e.at(src)))
     };
-    let not = "`#[cooperative]` goes on a kernel whose blocks or threads wait for each other, `extern \"ptx-kernel\"` \
-               or `extern \"sysv64\"`";
+    let not = "`#[cooperative]` goes on a GPU kernel whose blocks wait for each other, `extern \"ptx-kernel\"`";
     assert_eq!(said("k")?, Ok(true));
-    assert_eq!(said("x")?, Ok(true));
+    let x86 = "`#[cooperative]` is a GPU kernel's: the threads of an x86 kernel's block wait for each other at \
+               `bar.sync(0)`, so a kernel whose threads all wait says no attribute, and runs on a grid of one block, \
+               `Grid::new(1, threads)`";
+    assert_eq!(said("x")?, Err(format!("2:3: {x86}")));
     assert_eq!(said("h")?, Err(format!("3:3: {not}; `h` is a helper, inlined where it is called")));
     let called = "a function the kernels call, which runs as the kernel that calls it is launched";
     assert_eq!(said("f")?, Err(format!("4:3: {not}; `f` is {called}")));
@@ -383,6 +385,7 @@ impl Native for Echo {
             statics: code.statics.clone(),
             aligned: vec![],
             requires: vec![],
+            block: None,
         }
     }
 
@@ -665,7 +668,7 @@ fn a_kernel_hears_of_its_statics_and_callees_in_order() -> Result {
                unsafe extern \"ptx-kernel\" fn g() {}\n\
                extern \"C\" fn c() {}\n\
                static C: global<[u32; 4]>;\n\
-               #[cooperative] unsafe extern \"sysv64\" fn k(x: u64) { add(x, ONE); }";
+               #[cooperative] unsafe extern \"ptx-kernel\" fn k(x: u64) { add(x, ONE); }";
     let module = parse(src)?;
     let prepared = prepare(&module, &Echo);
     assert_eq!(prepared.made, [laid("A", "u32"), laid("C", "[u32; 4]")]);
@@ -679,12 +682,12 @@ fn a_kernel_hears_of_its_statics_and_callees_in_order() -> Result {
         "callee tile::<2>: tile [2] PtxFunc",
         "callee tile::<4>: tile [4] PtxFunc",
         "callee g: g [] PtxKernel",
-        "callee k: k [] Sysv64",
+        "callee k: k [] PtxKernel",
         "param x u64",
         "inst add x 1",
         "end",
     ];
-    assert_eq!(told, Ok((heard.map(String::from).to_vec(), vec!["10:61: ONE".to_string()])));
+    assert_eq!(told, Ok((heard.map(String::from).to_vec(), vec!["10:65: ONE".to_string()])));
     Ok(())
 }
 
@@ -733,9 +736,8 @@ fn an_instance_says_which_when_it_fails() -> Result {
     assert_eq!(compiled(k, &none), Err("5:41: a bool is no operand".into()));
     let (f, one, _) = named("f::<1>")?;
     assert_eq!(compiled(f, &[]), Err("6:53: `f` takes 1 compile-time arguments; this gives 0".into()));
-    let not = "`#[cooperative]` goes on a kernel whose blocks or threads wait for each other, `extern \"ptx-kernel\"` \
-               or `extern \"sysv64\"`; `f` is a function the kernels call, which runs as the kernel that calls it is \
-               launched";
+    let not = "`#[cooperative]` goes on a GPU kernel whose blocks wait for each other, `extern \"ptx-kernel\"`; `f` is \
+               a function the kernels call, which runs as the kernel that calls it is launched";
     assert_eq!(compiled(f, &one), Err(format!("6:3: {not}")));
     Ok(())
 }
@@ -838,8 +840,8 @@ fn all_compiles_each_instance_in_order() -> Result {
     assert_eq!(all(&parse(src)?, &Echo), Ok(Ok(format!("static A\n{}\n", codes.join("\n")))));
     let x86 = "unsafe extern \"sysv64\" fn x() {}";
     assert_eq!(all(&parse(x86)?, &Echo), Ok(Err("nothing to load".into())));
-    let not = "`#[cooperative]` goes on a kernel whose blocks or threads wait for each other, `extern \"ptx-kernel\"` \
-               or `extern \"sysv64\"`; `h` is a helper, inlined where it is called";
+    let not = "`#[cooperative]` goes on a GPU kernel whose blocks wait for each other, `extern \"ptx-kernel\"`; `h` is \
+               a helper, inlined where it is called";
     let helper = "a helper is compiled where it is called, for what `::<..>` gives it there: `#[instances(..)]` lists \
                   what a function that names an ABI is compiled for";
     let two = "a static is memory of the module's kernels: the GPU's, for PTX kernels, or the process's, for x86 \
@@ -982,7 +984,7 @@ fn a_module_refused_whole_is_not_compiled_and_says_nothing() -> Result {
                #[instances(1)] fn h() {}\n\
                extern \"C\" fn c() {}\n\
                unsafe extern \"sysv64\" fn k(x: u64) { add(x, ONE); }\n\
-               #[cooperative] extern \"sysv64\" fn bare(x: u64) { add(x, ONE); }\n\
+               #[cooperative] unsafe extern \"sysv64\" fn bare(x: u64) { add(x, ONE); }\n\
                #[instances(1)] unsafe extern \"sysv64\" fn once(x: u64) {}\n\
                #[instances(2, 4)] unsafe extern \"sysv64\" fn tile<const N: u64>(x: u64) { lea(x, [A]); }\n\
                struct S;";
@@ -1004,7 +1006,7 @@ fn a_module_refused_whole_is_not_compiled_and_says_nothing() -> Result {
     else {
         return Err(format!("{:?}", out.items).into());
     };
-    assert!(!h.is_empty() && bare.not_unsafe.is_some() && once.said.is_some());
+    assert!(!h.is_empty() && bare.said.is_some() && once.said.is_some());
     assert!(k.written && tile.written && tile.instances.len() == 2);
     let out = refused(src)?;
     let [
@@ -1028,7 +1030,7 @@ fn a_module_refused_whole_is_not_compiled_and_says_nothing() -> Result {
     let host = |held: &str| HostStatic { elem: held.into(), size: 0, len: 1, align: 1, far: false, init: vec![] };
     assert_eq!((&a.stub, &u.stub, &w.stub), (&Some(host("[u32; 4]")), &Some(host("u32")), &None));
     for kernel in [k, bare, once, tile] {
-        assert!(kernel.not_unsafe.is_none() && kernel.said.is_none() && kernel.errors.is_empty());
+        assert!(kernel.said.is_none() && kernel.errors.is_empty());
         assert_eq!((kernel.written, kernel.count, kernel.instances.len()), (false, 0, 0));
         assert!(kernel.mentions.is_empty() && kernel.listings.is_empty() && kernel.touched.is_empty());
     }
@@ -1263,34 +1265,21 @@ fn a_module_refused_whole_says_nothing_of_an_item_named_as_a_const_given() -> Re
 }
 
 /// A kernel that is not an `unsafe fn` is refused where it is named, though it is compiled, if it is one that kernite
-/// cannot prove safe: a kernel on the threads of a grid, which the process runs, is not written, and a kernel on the
-/// blocks of one, which the GPU runs, is never launched, though its code is in the GPU's module. Any other kernel is as
-/// safe as its machine proves it, which the machine says. A function the kernels call promises Rust nothing, so it
-/// need not be one.
+/// cannot prove safe: a kernel on the blocks of a grid, which wait for each other and which the GPU runs, is never
+/// launched, though its code is in the GPU's module. Any other kernel is as safe as its machine proves it, which the
+/// machine says. A function the kernels call promises Rust nothing, so it need not be one.
 #[test]
 fn a_kernel_that_is_not_unsafe_is_refused() -> Result {
-    let src = "#[cooperative] extern \"sysv64\" fn k(x: u64) { add(x, 1); }";
-    let out = echoed(src)?;
-    let [ItemOut::Native(k)] = &out.items[..] else { return Err(format!("{:?}", out.items).into()) };
-    let grid = "the threads of a grid run at once, and kernite cannot prove that they reach memory apart, so a \
-                `#[cooperative]` kernel is an `unsafe fn`";
-    assert_eq!(k.not_unsafe.as_ref().map(|e| e.at(src)), Some(format!("1:3: {grid}")));
-    assert_eq!((k.instances.len(), k.count, k.written), (1, 1, false));
-    assert!(k.listings.is_empty());
-    let src = "extern \"sysv64\" fn k(x: u64) { add(x, 1); }";
-    let out = echoed(src)?;
-    let [ItemOut::Native(k)] = &out.items[..] else { return Err(format!("{:?}", out.items).into()) };
-    assert!(k.not_unsafe.is_none() && k.written && k.listings.len() == 1);
-    // An x86 kernel that reads where it is in a grid runs on one, and its machine proves it where it is compiled, as it
-    // does any other.
-    let src = "extern \"sysv64\" fn k(x: u64) { mov(x, ctaid.x); }";
-    let out = echoed(src)?;
-    let [ItemOut::Native(k)] = &out.items[..] else { return Err(format!("{:?}", out.items).into()) };
-    assert!(k.not_unsafe.is_none() && k.written && k.listings.len() == 1);
-    let src = "unsafe extern \"sysv64\" fn k(x: u64) { mov(x, ntid.z); }";
-    let out = echoed(src)?;
-    let [ItemOut::Native(k)] = &out.items[..] else { return Err(format!("{:?}", out.items).into()) };
-    assert!(k.not_unsafe.is_none() && k.written && k.listings.len() == 1);
+    // An x86 kernel is its machine's to prove where it is compiled, on a grid or not.
+    for src in [
+        "extern \"sysv64\" fn k(x: u64) { add(x, 1); }",
+        "extern \"sysv64\" fn k(x: u64) { mov(x, ctaid.x); }",
+        "unsafe extern \"sysv64\" fn k(x: u64) { mov(x, ntid.z); }",
+    ] {
+        let out = echoed(src)?;
+        let [ItemOut::Native(k)] = &out.items[..] else { return Err(format!("{:?}", out.items).into()) };
+        assert!(k.written && k.listings.len() == 1, "{src}");
+    }
     // A GPU kernel reads where it is as any may.
     let src = "extern \"ptx-kernel\" fn g() { mov.u32(x, ctaid.x); }";
     let out = echoed(src)?;
@@ -1364,8 +1353,8 @@ fn a_helper_says_what_is_wrong_with_it_whether_called_or_not() -> Result {
     let said = |errors: &[Error]| errors.iter().map(|e| e.at(src)).collect::<Vec<_>>();
     let not = |name| {
         format!(
-            "`#[cooperative]` goes on a kernel whose blocks or threads wait for each other, `extern \"ptx-kernel\"` \
-             or `extern \"sysv64\"`; `{name}` is a helper, inlined where it is called"
+            "`#[cooperative]` goes on a GPU kernel whose blocks wait for each other, `extern \"ptx-kernel\"`; `{name}` \
+             is a helper, inlined where it is called"
         )
     };
     let helper = "a helper is compiled where it is called, for what `::<..>` gives it there: `#[instances(..)]` lists \
@@ -1397,7 +1386,8 @@ fn a_kernel_names_the_statics_its_callees_reach() -> Result {
                unsafe extern \"sysv64\" fn four(x: u64) { call(tile::<4>, x); }\n\
                unsafe extern \"sysv64\" fn ping(x: u64) { call(pong, x); }\n\
                unsafe extern \"sysv64\" fn pong(x: u64) { call(ping, x); lea(x, [A]); }\n\
-               #[cooperative] extern \"sysv64\" fn plain(x: u64) { lea(x, [A]); }";
+               #[instances(1, 2)] unsafe extern \"sysv64\" fn plain<const N: u64>(x: u64) {\n\
+               lea(x, [A]); if N == 2 { nop(true); } }";
     let out = echoed(src)?;
     let [
         _,
@@ -1513,7 +1503,7 @@ fn an_x86_kernel_of_a_module_of_both_kinds_is_written_unless_it_names_a_static()
     else {
         return Err(format!("{:?}", out.items).into());
     };
-    assert!(a.not_unsafe.is_none() && a.errors.is_empty() && a.touched.is_empty());
+    assert!(a.errors.is_empty() && a.touched.is_empty());
     assert_eq!(a.instances[1].naked.statics, ["S"]);
     assert_eq!((a.written, b.written), (false, true));
     let src = "unsafe extern \"sysv64\" fn c(x: u64) { add(x, 1); }\nunsafe extern \"ptx-kernel\" fn g() {}";
@@ -1624,7 +1614,8 @@ fn a_call_reaches_the_instance_its_code_names() -> Result {
                unsafe extern \"sysv64\" fn address(x: u64) { lea(x, [tile::<4>]); lea(x, [tile::<4>]); }\n\
                extern \"sysv64\" fn safe(x: u64) { add(x, 1); }\n\
                unsafe extern \"sysv64\" fn user(x: u64) { call(safe, x); }\n\
-               #[cooperative] extern \"sysv64\" fn plain(x: u64) { call(step, x); }";
+               #[instances(1, 2)] unsafe extern \"sysv64\" fn plain<const N: u64>(x: u64) {\n\
+               call(step, x); if N == 2 { nop(true); } }";
     let out = echoed(src)?;
     let [_, _, ItemOut::Native(twice), ItemOut::Native(address), _, ItemOut::Native(user), ItemOut::Native(plain)] =
         &out.items[..]

@@ -713,8 +713,8 @@ fn a_vector_of_indices_is_no_index_kernite_keeps_inside_a_slice() -> Result {
 }
 
 /// A kernel is given slices and arrays together, and numbers. A slice is no memory a call passes to another kernel,
-/// which takes the address and the length as two numbers, and the error says so. A `#[cooperative]` kernel, which is an
-/// `unsafe fn`, takes one as any kernel does.
+/// which takes the address and the length as two numbers, and the error says so. A kernel that runs on a grid, whose
+/// threads share one memory, takes one as any kernel does.
 #[test]
 fn a_slice_is_given_to_a_kernel_alone() -> Result {
     let both = "pub extern \"sysv64\" fn k(xs: &[f32], out: &mut [f32; 8]) {\nlet (i, j): (gpr, gpr);\nlet v: ymm;\n\
@@ -733,7 +733,7 @@ fn a_slice_is_given_to_a_kernel_alone() -> Result {
     assert_eq!(error(&src)?, want);
     // The kernel that takes one is called by Rust, as any kernel is.
     assert!(kernite::x86_str(&src, "first").is_ok());
-    code(&trusted("#[cooperative]\npub extern \"sysv64\" fn k(xs: &[f32]) {\n}\n"))?;
+    code(&trusted("pub extern \"sysv64\" fn k(xs: &[f32]) {\nbar.sync(0);\n}\n"))?;
     Ok(())
 }
 

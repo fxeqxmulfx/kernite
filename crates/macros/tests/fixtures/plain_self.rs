@@ -25,9 +25,9 @@ pub mod cpu_instances {
 }
 
 #[kernite_macros::kernels]
-pub mod cpu_cooperative {
-    #[cooperative]
+pub mod cpu_grid {
     pub unsafe extern "sysv64" fn f(self: *mut u64) {
+        bar.sync(0);
         mov(qword[self], 1);
     }
 }

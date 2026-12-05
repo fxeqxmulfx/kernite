@@ -15,14 +15,14 @@ pub mod wide {
         ret();
     }
 
-    #[cooperative]
     pub unsafe extern "sysv64" fn together(x: f128) {
+        bar.sync(0);
         ret();
     }
 
-    #[cooperative]
     #[instances(1, 2)]
     pub unsafe extern "sysv64" fn together_tiles<const N: u64>(x: f128) {
+        bar.sync(0);
         ret();
     }
 }
@@ -38,14 +38,14 @@ pub mod array {
         ret();
     }
 
-    #[cooperative]
     pub unsafe extern "sysv64" fn together(x: [f16; 4]) {
+        bar.sync(0);
         ret();
     }
 
-    #[cooperative]
     #[instances(1, 2)]
     pub unsafe extern "sysv64" fn together_tiles<const N: u64>(x: [f16; 4]) {
+        bar.sync(0);
         ret();
     }
 }
@@ -61,14 +61,14 @@ pub mod tuple {
         ret();
     }
 
-    #[cooperative]
     pub unsafe extern "sysv64" fn together(x: (f16, u64)) {
+        bar.sync(0);
         ret();
     }
 
-    #[cooperative]
     #[instances(1, 2)]
     pub unsafe extern "sysv64" fn together_tiles<const N: u64>(x: (f16, u64)) {
+        bar.sync(0);
         ret();
     }
 }
@@ -84,14 +84,14 @@ pub mod reference {
         ret();
     }
 
-    #[cooperative]
     pub unsafe extern "sysv64" fn together(x: &f16) {
+        bar.sync(0);
         ret();
     }
 
-    #[cooperative]
     #[instances(1, 2)]
     pub unsafe extern "sysv64" fn together_tiles<const N: u64>(x: &f16) {
+        bar.sync(0);
         ret();
     }
 }
@@ -107,14 +107,14 @@ pub mod never {
         ret();
     }
 
-    #[cooperative]
     pub unsafe extern "sysv64" fn together(x: !) {
+        bar.sync(0);
         ret();
     }
 
-    #[cooperative]
     #[instances(1, 2)]
     pub unsafe extern "sysv64" fn together_tiles<const N: u64>(x: !) {
+        bar.sync(0);
         ret();
     }
 }
@@ -130,14 +130,14 @@ pub mod slice {
         ret();
     }
 
-    #[cooperative]
     pub unsafe extern "sysv64" fn together(x: [u64]) {
+        bar.sync(0);
         ret();
     }
 
-    #[cooperative]
     #[instances(1, 2)]
     pub unsafe extern "sysv64" fn together_tiles<const N: u64>(x: [u64]) {
+        bar.sync(0);
         ret();
     }
 }
@@ -153,14 +153,14 @@ pub mod text {
         ret();
     }
 
-    #[cooperative]
     pub unsafe extern "sysv64" fn together(x: str) {
+        bar.sync(0);
         ret();
     }
 
-    #[cooperative]
     #[instances(1, 2)]
     pub unsafe extern "sysv64" fn together_tiles<const N: u64>(x: str) {
+        bar.sync(0);
         ret();
     }
 }
@@ -176,14 +176,14 @@ pub mod object {
         ret();
     }
 
-    #[cooperative]
     pub unsafe extern "sysv64" fn together(x: dyn Fn()) {
+        bar.sync(0);
         ret();
     }
 
-    #[cooperative]
     #[instances(1, 2)]
     pub unsafe extern "sysv64" fn together_tiles<const N: u64>(x: dyn Fn()) {
+        bar.sync(0);
         ret();
     }
 }

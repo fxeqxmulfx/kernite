@@ -157,9 +157,8 @@ pub mod kernels {
     pub static FOUR: global<[f32; 4], 16>;
 
     /// How many bits are set of the word at `x`, once every thread of the grid is there.
-    #[cooperative]
     pub unsafe extern "sysv64" fn together(x: *mut u64) {
-        grid.sync();
+        bar.sync(0);
         let v: xmm;
         vmovdqa(v, [x]);
         let g: gpr;

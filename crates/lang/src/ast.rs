@@ -133,10 +133,10 @@ pub struct Fn {
     pub cooperative: Option<Cooperative>,
     /// Its tuning directives, `#[maxntid(..)]` and the like, among them, in the order written.
     pub directives: Vec<Directive>,
-    /// Whether its body, or that of a helper it calls, at any depth, names where a thread of a grid is, `ctaid.x` say,
-    /// as [`place_in_grid`](crate::place_in_grid) has the names: wherever it is written, whatever runs. An x86 kernel
-    /// that does runs on a grid.
-    pub names_place: bool,
+    /// Whether its body, or that of a helper it calls, at any depth, names what only the threads of a grid have, where
+    /// one is, `ctaid.x` say, as [`place_in_grid`](crate::place_in_grid) has the names, their barrier, `bar.sync`, or
+    /// shared memory: wherever it is written, whatever runs. An x86 kernel that does runs on a grid.
+    pub names_grid: bool,
     /// What comes before `fn`: visibility, `unsafe`, `extern "abi"`.
     pub head: Range<usize>,
     /// The ABI it names, which makes it a kernel for the machine that ABI belongs to.
@@ -189,8 +189,8 @@ pub struct Directive {
     pub tokens: Range<usize>,
 }
 
-/// `#[cooperative]`: a kernel whose parts wait for each other at `grid.sync()`, the blocks of
-/// a GPU kernel or the threads of an x86 one, so that its machine runs them all at once.
+/// `#[cooperative]`: a GPU kernel whose blocks wait for each other at `grid.sync()`, so that the GPU runs them all at
+/// once.
 #[derive(Clone, Debug)]
 pub struct Cooperative {
     /// Where `cooperative` is.

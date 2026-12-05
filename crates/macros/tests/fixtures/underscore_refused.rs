@@ -22,14 +22,14 @@ pub mod cpu {
         ret(y);
     }
 
-    #[cooperative]
     pub unsafe extern "sysv64" fn together(_: u64, x: usize, _: *mut usize) {
+        bar.sync(0);
         ret(y);
     }
 
-    #[cooperative]
     #[instances(1, 2)]
     pub unsafe extern "sysv64" fn together_tiles<const N: u64>(_: u64, x: usize, _: *mut usize) {
+        bar.sync(0);
         ret(y);
     }
 
@@ -78,14 +78,14 @@ pub mod cpu_aliased {
         ret(y);
     }
 
-    #[cooperative]
     pub unsafe extern "sysv64" fn together(_: u64, x: usize, _: *mut usize) {
+        bar.sync(0);
         ret(y);
     }
 
-    #[cooperative]
     #[instances(1, 2)]
     pub unsafe extern "sysv64" fn together_tiles<const N: u64>(_: u64, x: usize, _: *mut usize) {
+        bar.sync(0);
         ret(y);
     }
 

@@ -51,9 +51,9 @@ pub mod cpu {
 
     /// Names `BIG` at one place alone, the operand's.
     #[expect(deprecated)]
-    #[cooperative]
     #[instances(2, 3)]
     pub unsafe extern "sysv64" fn once<const N: u64>(last: u64) {
+        bar.sync(0);
         let p: gpr;
         lea(p, [BIG]);
         mov(byte[p + last], N);

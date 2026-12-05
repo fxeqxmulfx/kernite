@@ -53,19 +53,13 @@ pub(crate) fn abi_or_error(f: &Fn) -> Result<Option<Abi>, Error> {
 }
 
 /// Why `f`, of ABI `abi`, must be an `unsafe fn` and is not, if so, as the error at the place it is mended. A
-/// `#[cooperative]` kernel runs all the threads of its grid at once, or all the blocks, which wait for each other and
-/// reach one memory together, and kernite does not prove that safe. Any other kernel is proved where it is compiled,
-/// and its machine says what it cannot prove. A function the kernels call is called by nothing else, so it promises
-/// Rust nothing, and need not be one.
+/// `#[cooperative]` GPU kernel runs all the blocks of its grid at once, which wait for each other and reach one memory
+/// together, and kernite does not prove that safe. Any other kernel is proved where it is compiled, and its machine
+/// says what it cannot prove. A function the kernels call is called by nothing else, so it promises Rust nothing, and
+/// need not be one.
 pub(crate) fn must_be_unsafe(f: &Fn, abi: Abi) -> Option<Error> {
-    if f.unsafe_fn {
-        return None;
-    }
-    match (abi, &f.cooperative) {
-        (Abi::PtxFunc | Abi::PtxKernel | Abi::Sysv64, None) | (Abi::PtxFunc, _) => None,
-        (Abi::Sysv64, Some(c)) => Some(said(Refusal::Grid, c.span)),
-        (Abi::PtxKernel, Some(c)) => Some(said(Refusal::Blocks, c.span)),
-    }
+    let c = f.cooperative.as_ref().filter(|_| abi == Abi::PtxKernel && !f.unsafe_fn)?;
+    Some(said(Refusal::Blocks, c.span))
 }
 
 /// Whose memory a module's statics are: its kernels'.
@@ -106,14 +100,14 @@ pub fn owner(module: &Module) -> Result<Owner, kernite_lang::Error> {
     }
 }
 
-/// Whether `f` is a kernel whose parts wait for each other, `#[cooperative]`, which every
-/// launch runs all at once: a GPU kernel's blocks, or an x86 kernel's threads. Or why it may
-/// not say so, if it says so and is no kernel. One of an ABI kernite knows nothing of is none,
-/// whatever it says.
+/// Whether `f` is a GPU kernel whose blocks wait for each other, `#[cooperative]`, which every
+/// launch runs all at once. Or why it may not say so, if it says so and is no GPU kernel. One of
+/// an ABI kernite knows nothing of is none, whatever it says.
 pub fn cooperative(f: &Fn) -> Result<bool, kernite_lang::Error> {
     let Some(c) = &f.cooperative else { return Ok(false) };
     let of = match (abi(f), &f.abi) {
-        (Some(Abi::PtxKernel | Abi::Sysv64), _) => return Ok(true),
+        (Some(Abi::PtxKernel), _) => return Ok(true),
+        (Some(Abi::Sysv64), _) => Of::Native,
         (Some(Abi::PtxFunc), _) => Of::Func,
         (None, Some(_)) => return Ok(false),
         (None, None) => Of::Helper,

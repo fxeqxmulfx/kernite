@@ -1,6 +1,6 @@
 //! Kernels of compile-time arguments whose types name one: a pointer to an array of the length an
 //! argument gives, a type of the crate's that takes it as its own argument, each in braces as well, in a
-//! parameter and in a result, with one argument, two and a `bool`, in a kernel that is cooperative.
+//! parameter and in a result, with one argument, two and a `bool`, in a kernel on a grid.
 //! There are kernels that call an instance of one argument, of two, of a `bool`, of a negative
 //! number and of the caller's own, and one whose code holds a constant. A type in a kernel means in
 //! each of its instances what it means in the kernel. Rust builds the crate without a word, and the
@@ -27,7 +27,7 @@ pub struct Pair<const N: usize>(pub [u8; N]);
 #[repr(C)]
 pub struct Flag<const B: bool>(pub u8);
 
-/// x86 kernels: each is of instances, as its name says, and `together` is cooperative as well.
+/// x86 kernels: each is of instances, as its name says, and `together` runs on a grid as well.
 #[kernite_macros::kernels]
 pub mod cpu {
     use super::{Flag, Pair};
@@ -86,9 +86,9 @@ pub mod cpu {
     }
 
     /// Every thread writes its length through `p`.
-    #[cooperative]
     #[instances(2, 3)]
     pub unsafe extern "sysv64" fn together<const N: usize>(p: *mut [u8; N]) {
+        bar.sync(0);
         mov(byte[p], N);
     }
 
@@ -223,7 +223,7 @@ fn a_bool_argument() {
 }
 
 #[test]
-fn a_cooperative_kernel() -> Result<(), Box<dyn std::error::Error>> {
+fn a_kernel_on_a_grid() -> Result<(), Box<dyn std::error::Error>> {
     let (mut two, mut three) = ([0u8; 2], [0u8; 3]);
     let grid = kernite_cpu::Grid::new(1, 1);
     unsafe {

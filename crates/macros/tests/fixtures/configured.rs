@@ -60,19 +60,19 @@ pub mod cpu {
         ret(x);
     }
 
-    /// A cooperative kernel.
+    /// A kernel on a grid.
     #[cfg(feature = "cpu")]
-    #[cooperative]
     pub unsafe extern "sysv64" fn together(p: *mut u64) {
+        bar.sync(0);
         mov(qword[p], y);
     }
 
-    /// A cooperative kernel with a compile-time argument named as a parameter of its launcher.
+    /// A kernel on a grid with a compile-time argument named as a parameter of its launcher.
     #[cfg(feature = "cpu")]
-    #[cooperative]
     #[instances(1, 2)]
     #[allow(non_upper_case_globals)]
     pub unsafe extern "sysv64" fn taken<const __kernite_grid: u64>(p: *mut u64) {
+        bar.sync(0);
         mov(qword[p], 1);
     }
 

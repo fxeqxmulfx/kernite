@@ -1,4 +1,4 @@
-//! Kernels of instances, and a cooperative one, whose types hold braces Rust finds unnecessary,
+//! Kernels of instances, and one on a grid, whose types hold braces Rust finds unnecessary,
 //! `[u8; { N }]`, and which set the lint's level: `deny`, `forbid`, `warn`, `expect`, or `allow` in
 //! a `cfg_attr`. Rust says the lint once, at the braces, at the level the kernel sets, as of any
 //! function; an `expect` of it that is met says nothing, and one that is not says so, once.
@@ -12,9 +12,9 @@ pub mod cpu {
     }
 
     #[forbid(unused_braces)]
-    #[cooperative]
     #[instances(2, 3)]
     pub unsafe extern "sysv64" fn forbidden<const N: usize>(p: *mut [u8; { N }]) {
+        bar.sync(0);
         mov(byte[p], N);
     }
 

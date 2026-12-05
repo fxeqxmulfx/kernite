@@ -253,7 +253,6 @@ pub(crate) fn expand(
                 out.extend(stub(f, &top, TokenStream::new()));
             }
             (ItemKind::Fn(f), ItemOut::Native(k)) => {
-                out.extend(k.not_unsafe.as_ref().map(said));
                 out.extend(k.said.as_ref().map(said));
                 // The kernel writes what its code names; the macro's call site stands for what it does not.
                 let first = |name: &str| firsts.iter().find(|m| m.name == name).map_or_else(site, |m| place(m.span));

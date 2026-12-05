@@ -1,5 +1,5 @@
 //! A crate that does not depend on `kernite-cpu`, with a static in a module of x86 kernels, three
-//! cooperative kernels, one of a compile-time argument and one with a result, and one that reads
+//! kernels that wait at `bar.sync(0)`, one of a compile-time argument and one with a result, and one that reads
 //! where it is in a grid: each is said where it
 //! is, and nothing else is said of them, but Rust's word that the result's type has no size, nor of
 //! the kernels that need no crate, nor of the code that calls them as Rust calls them.
@@ -18,21 +18,19 @@ pub mod cpu {
         lea(at, [COUNTS]);
     }
 
-    #[cooperative]
     pub unsafe extern "sysv64" fn together(x: *mut u32) {
-        grid.sync();
+        bar.sync(0);
         mov(dword[x], 1);
     }
 
     #[instances(1, 2)]
-    #[cooperative]
     pub unsafe extern "sysv64" fn tile<const N: u64>(x: *mut u32) {
-        grid.sync();
+        bar.sync(0);
         mov(dword[x], N);
     }
 
-    #[cooperative]
     pub unsafe extern "sysv64" fn counts(x: *mut u32) -> *const core::ffi::CStr {
+        bar.sync(0);
         ret(x);
     }
 

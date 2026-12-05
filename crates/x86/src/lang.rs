@@ -65,30 +65,30 @@
 //! `lea`; a non-temporal store that the kernel may return after with no `sfence` between; a call of an `unsafe fn`, or
 //! at an address; and a `bool` given back.
 //!
-//! A `#[cooperative]` kernel runs on the threads of a grid, each the same code, as a GPU kernel
-//! runs on blocks. A thread reads where it is as memory, 8 bytes each: `grid.thread`, its index
-//! from 0, and `grid.threads`, how many there are, as in `mov(t, grid.thread)` or
-//! `cmp(i, grid.threads)`. `grid.sync()` waits until every thread has come to it, so that what
-//! each wrote before, every one reads after. It is code of the kernel's own, which calls
-//! nothing: a thread counts itself in with `lock xadd`, and the last to come lets the others
-//! go, who spin with `pause` until it does, so each thread needs a core. Every thread comes to
-//! each `grid.sync()`, or the others wait for ever. kernite refuses one under an `if`, and a
-//! jump around one is the kernel's to see to: every thread takes it, or none does.
+//! A kernel that reads where it is by a GPU's names, `ctaid`, `nctaid`, `tid` or `ntid`, each
+//! along `x`, `y` or `z`, as in `mov(b, ctaid.x)` or `cmp(i, ntid.x)`, that waits at
+//! `bar.sync(0)` or that has shared memory, itself or by a helper it calls, runs on a grid, as
+//! [`Kernel::placed`] says: once for each thread of each block, the threads of a block at
+//! once, and no block waits for another. Where a thread is is memory, 8 bytes each. It is an
+//! `unsafe fn`, takes five integers at most and no slice, and returns nothing, but writes what
+//! it computes to memory.
+//!
+//! Shared memory is declared as stack memory is, `shared<[f32; 256], 64>`, or `shared<[f32]>`,
+//! as much as the launch gives, and reached by its name: each variable's address is past the
+//! block's, at an offset known now, the launch's all at the start of what the launch gives.
+//! `bar.sync(0)` waits until every thread of the block has come to it, so that what each wrote
+//! before, every one reads after. It is a dissemination barrier of the kernel's own code,
+//! which calls nothing: at each step a thread stores how many times it has come in a line
+//! another waits on, and waits for its own, spinning with `pause`, so each thread needs a
+//! core. Every thread comes to each, or the others wait for ever: kernite refuses one under an
+//! `if`, and a jump around one is the kernel's to see to.
 //!
 //! The launcher gives each thread the address of its place in the grid, in the register after
-//! the kernel's parameters, as SysV passes the next integer, so a cooperative kernel takes five
-//! integers at most; and its threads return nothing, but write what they compute to memory.
-//! The place begins with three words: the thread's index in its block, how many threads the
-//! block has, and the address of the block's barrier, which is two: how many threads have come
-//! to it, and how many times all have. Then come its numbers by a GPU's names, `ctaid`,
-//! `nctaid`, `tid` and `ntid`, each along `x`, `y` and `z`, as [`kernite_lang::place_in_grid`]
-//! counts them.
-//!
-//! A kernel that reads one of those numbers, as in `mov(b, ctaid.x)`, itself or by a helper it calls,
-//! runs on a grid as well, as [`Kernel::placed`] says, once for each thread of each block: its blocks wait
-//! for none, so it has no `grid.sync()`, and it reads no `grid.thread` or `grid.threads`. As a
-//! cooperative one, it takes five integers at most, a slice being two of them, and returns
-//! nothing. One that is no `unsafe fn` is proved to keep its threads apart, as GUIDE.md says.
+//! the kernel's parameters, as SysV passes the next integer. The place begins with its numbers
+//! by a GPU's names, `ctaid`, `nctaid`, `tid` and `ntid`, each along `x`, `y` and `z`, as
+//! [`kernite_lang::place_in_grid`] counts them; then, of a kernel that waits at `bar.sync(0)`
+//! or has shared memory, the addresses of its block's shared memory of its own, of what the
+//! launch gives it and of what the thread waits with at the barrier.
 //!
 //! A kernel calls the functions of its module `extern "sysv64"`, itself among them, but those
 //! that run on a grid; [`Kernel::callee`] gives each, or each instance,
@@ -174,27 +174,27 @@ const SIZE: u64 = 1 << 61;
 /// array's address, of 32 bits, signed.
 const ARRAY: u64 = i32::MAX as u64;
 
-/// Where a thread's place in the grid has each of its words: its index in its block, how many threads a block has, and
-/// the barrier's address, then, from `PLACE` on, each number that [`kernite_lang::place_in_grid`] names. kernite-cpu
-/// lays it out so.
-const THREAD: i32 = 0;
-const THREADS: i32 = 8;
-const BARRIER: i32 = 16;
-const PLACE: i32 = 24;
+/// Where a thread's place in the grid has each of its words: from 0, each number that [`kernite_lang::place_in_grid`]
+/// names, then, of a kernel that waits or shares, the address of its block's shared memory of its own, that of the
+/// launch's, and that of the thread's barrier. kernite-cpu lays it out so.
+const SHARED: i32 = 96;
+const LAUNCHED: i32 = 104;
+const MEET: i32 = 112;
 
-/// What a kernel calls the word at `disp` of a thread's place in the grid.
+/// What a kernel calls the word at `disp` of a thread's place in the grid, one of its numbers.
 fn grid_name(disp: i32) -> &'static str {
-    match disp {
-        THREAD => "grid.thread",
-        THREADS => "grid.threads",
-        _ => usize::try_from((disp - PLACE) / 8).ok().and_then(kernite_lang::name_in_grid).unwrap_or_default(),
-    }
+    usize::try_from(disp / 8).ok().and_then(kernite_lang::name_in_grid).unwrap_or_default()
 }
 
-/// Where the barrier has each of its words: how many threads have come to it, and how many
-/// times all have, its generation.
-const ARRIVED: i32 = 0;
-const GENERATION: i32 = 8;
+/// Where a thread's place in the grid has `register`'s number along x.
+fn along_x(register: &str) -> Option<i32> {
+    Some(8 * i32::try_from(kernite_lang::place_in_grid(register, "x")?).ok()?)
+}
+
+/// Where a thread's barrier has each of its words: how many times it has come, and then, for each step, the line it
+/// tells and the line it waits on, 16 bytes a step; the line it tells is 0 after the last.
+const COUNT: i32 = 0;
+const STEPS: i32 = 8;
 
 /// Rust's numbers, which stack memory holds, and the bytes of each.
 const HELD: &[(&str, u64)] = &[
@@ -229,6 +229,23 @@ enum Place {
     Array(VReg),
     /// A slice the kernel is given by reference, `&[f32]`, by the register its address arrives in.
     Slice(VReg),
+    /// Shared memory of the kernel's block, by its index among the variables it declares.
+    Shared(usize),
+}
+
+/// A variable of shared memory.
+#[derive(Debug)]
+struct Shared {
+    /// What stands for its address until [`Kernel::finish`] gives it its place.
+    var: VReg,
+    /// Its place in the block's shared memory of the kernel's own; none for the launch's, which is at its start.
+    offset: Option<u64>,
+    /// Its bytes; none for the launch's, which the kernel does not know.
+    bytes: Option<u64>,
+    /// What its address is a multiple of.
+    align: u64,
+    /// Its type, as declared: `shared<[f32; 64], 32>`.
+    ty: String,
 }
 
 impl Var {
@@ -236,7 +253,7 @@ impl Var {
     fn reg(self) -> Option<(VReg, View)> {
         match self.0 {
             Place::Reg(reg, view) => Some((reg, view)),
-            Place::Stack(_) | Place::Static(_) | Place::Array(_) | Place::Slice(_) => None,
+            Place::Stack(_) | Place::Static(_) | Place::Array(_) | Place::Slice(_) | Place::Shared(_) => None,
         }
     }
 
@@ -503,9 +520,7 @@ pub enum Callee {
     /// One that is an `unsafe fn`, which takes and gives back what the prototype says, and which a kernel calls if it
     /// is an `unsafe fn` as well.
     Unsafe(Prototype),
-    /// A cooperative kernel, whose threads run on a grid its launcher starts.
-    Cooperative,
-    /// A kernel that reads where it is in a grid, which its launcher starts.
+    /// A kernel that runs on a grid, which its launcher starts.
     Placed,
     /// One that does not compile, which says why where it is declared.
     Broken,
@@ -695,7 +710,7 @@ pub struct Kernel {
     /// What it gives back.
     returns: Returns,
     /// The functions it may call, each by what the source calls it, with its prototype; `None`
-    /// for a cooperative kernel, which it may not.
+    /// for a kernel that runs on a grid, which it may not.
     callees: Vec<(String, Callee)>,
     /// Each slot's type as declared, `local<[f32; 64], 32>`, by [`SlotId`].
     declared: Vec<String>,
@@ -703,18 +718,20 @@ pub struct Kernel {
     module: Vec<Static>,
     /// The memory of the module's it names, by [`StaticId`], as the program names them.
     statics: Vec<Static>,
-    /// Whether it runs on the threads of a grid, `#[cooperative]`.
-    cooperative: bool,
-    /// Whether it reads where it is in a grid, `ctaid.x` say, and so runs on one, its blocks waiting for none.
+    /// Whether it runs on a grid: it reads where it is, `ctaid.x` say, waits at `bar.sync(0)` or has shared memory.
     placed: bool,
-    /// Whether `grid.sync()` stores to the barrier by `xchg`, for ThreadSanitizer, to which a plain store is no atomic.
+    /// Whether it waits at `bar.sync(0)`.
+    meets: bool,
+    /// Whether `bar.sync(0)` tells the others by `xchg`, for ThreadSanitizer, to which a plain store is no atomic.
     sync_by_xchg: bool,
+    /// Its block's shared memory, each variable as declared.
+    shared: Vec<Shared>,
     /// Whether it is no `unsafe fn`, so that it does only what kernite can prove safe.
     pub(crate) safe: bool,
     /// The pointers it takes, each by the register it arrives in, with what its address is a multiple of: the bytes of
     /// the numbers it points to, which its caller keeps, and 1 where kernite does not read them.
     pointers: Vec<(VReg, u64)>,
-    /// The items of the body that are code of kernite's own, `grid.sync()`'s.
+    /// The items of the body that are code of kernite's own, `bar.sync(0)`'s.
     own: Vec<Range<usize>>,
     /// What the memory it reaches at an address kernite does not check must be a multiple of, where an instruction
     /// faults otherwise: each the pointer the address is built on, if one of [`pointers`](Kernel::pointers), the bytes,
@@ -734,7 +751,7 @@ pub struct Kernel {
     launched: Vec<(VReg, Quantity)>,
     /// The variable a thread's place in the grid arrives in, once there is one.
     grid: Option<VReg>,
-    /// The next label of the kernel's own code, `grid.sync()`'s. They count down from the
+    /// The next label of the kernel's own code, `bar.sync(0)`'s. They count down from the
     /// last, and the evaluator's up from 0, so that the two never meet.
     labels: u32,
     /// Where the caller's MXCSR is kept, once the kernel loads its own.
@@ -777,9 +794,10 @@ impl Kernel {
             declared: vec![],
             module: vec![],
             statics: vec![],
-            cooperative: false,
             placed: false,
+            meets: false,
             sync_by_xchg: false,
+            shared: vec![],
             safe: false,
             pointers: vec![],
             own: vec![],
@@ -832,6 +850,10 @@ impl Kernel {
                 let (_, _, slice, _) = self.slices.iter().find(|(r, ..)| *r == reg)?;
                 Some((self.p.var_name(reg), Cow::Owned(slice.ty())))
             }
+            Place::Shared(at) => {
+                let s = self.shared.get(at)?;
+                Some((self.p.var_name(s.var), Cow::Borrowed(s.ty.as_str())))
+            }
         }
     }
 
@@ -853,17 +875,9 @@ impl Kernel {
             Some((_, Callee::Unsafe(_))) => {
                 Err(Fault::at(at, format!("`{f}` is an `unsafe fn`, so a kernel that calls it is an `unsafe fn`")))
             }
-            Some((_, Callee::Cooperative)) => Err(Fault::at(
-                at,
-                format!(
-                    "`{f}` is `#[cooperative]`: its threads run on a grid, which its launcher starts, so no kernel \
-                     calls it"
-                ),
-            )),
-            Some((_, Callee::Placed)) => Err(Fault::at(
-                at,
-                format!("`{f}` reads where it is in a grid, which its launcher starts, so no kernel calls it"),
-            )),
+            Some((_, Callee::Placed)) => {
+                Err(Fault::at(at, format!("`{f}` runs on a grid, which its launcher starts, so no kernel calls it")))
+            }
             Some((_, Callee::Broken)) => Err(Fault::at(at, format!("`{f}` does not compile, so no kernel calls it"))),
             None => Err(Fault::at(
                 at,
@@ -1262,34 +1276,46 @@ impl Kernel {
         Ok((tys, kept))
     }
 
-    /// Makes the kernel one that runs on the threads of a grid, `#[cooperative]`, before its
-    /// parameters are declared: each thread is given its place in the grid after them, and
-    /// may wait for the others at `grid.sync()`.
-    pub fn cooperative(&mut self) {
-        self.cooperative = true;
-    }
-
-    /// Makes the kernel one that reads where it is in a grid, as its body names it, `ctaid.x` say, and so runs on one,
-    /// before its parameters are declared: each thread is given its place in the grid after them, and its blocks wait
-    /// for none.
+    /// Makes the kernel one that runs on a grid, as its body reads where it is, `ctaid.x` say, waits at `bar.sync(0)`
+    /// or has shared memory, before its parameters are declared: each thread is given its place in the grid after them.
     pub fn placed(&mut self) {
         self.placed = true;
     }
 
-    /// What an error calls the kernel, and its threads, if it runs on a grid.
-    fn on_grid(&self) -> Option<(&'static str, &'static str)> {
-        if self.cooperative {
-            Some(("a cooperative kernel", "a cooperative kernel's threads"))
-        } else if self.placed {
-            Some(("a kernel that runs on a grid", "the threads of a kernel that runs on a grid"))
-        } else {
-            None
-        }
-    }
-
-    /// Writes each `grid.sync()` to store to the barrier by `xchg`.
+    /// Writes each `bar.sync(0)` to tell the others by `xchg`.
     pub(crate) fn sync_by_xchg(&mut self) {
         self.sync_by_xchg = true;
+    }
+
+    /// Shared memory declared as `let name: ty`, `ty` being `shared<[f32; 64], 32>`, or `shared<[f32]>`, the launch's.
+    /// A variable of the kernel's own stands for its address in the block's, which [`finish`](Kernel::finish) gives it
+    /// a place in; the launch's are all at its start.
+    fn new_shared(&mut self, name: &str, ty: &str) -> Result<usize, String> {
+        if self.safe {
+            return Err("kernite does not prove a kernel whose threads share memory safe, so one that has shared \
+                        memory is an `unsafe fn`"
+                .into());
+        }
+        let (_, size, len, align) = shape(ty, "shared")?;
+        let offset = match len {
+            Some(len) => {
+                let end = self.shared.iter().filter_map(|s| Some(s.offset? + s.bytes?)).max().unwrap_or(0);
+                let offset = end.next_multiple_of(align);
+                // Within the most an address reaches past the block's.
+                if len.checked_mul(size).and_then(|bytes| offset.checked_add(bytes)).is_none_or(|end| end > FRAME) {
+                    return Err(format!(
+                        "this makes the kernel's shared memory more than {FRAME} bytes, the most an address reaches \
+                         past its start"
+                    ));
+                }
+                Some(offset)
+            }
+            None => None,
+        };
+        let var = self.new_var(Class::Gpr, name);
+        let bytes = len.map(|len| len * size);
+        self.shared.push(Shared { var, offset, bytes, align, ty: ty.to_string() });
+        Ok(self.shared.len() - 1)
     }
 
     /// Stack memory declared as `let name: ty`, `ty` being `local<[f32; 64], 32>`.
@@ -1340,6 +1366,7 @@ impl Kernel {
         traffic::report(&traffic::Known {
             p: &self.p,
             pointers: pointers.chain(arrays).chain(slices).collect(),
+            shared: self.shared.iter().map(|s| (s.var.id, s.align)).collect(),
             statics: self.statics.iter().map(|s| s.align).collect(),
             own: &self.own,
             grid: self.grid,
@@ -1349,16 +1376,16 @@ impl Kernel {
         })
     }
 
-    /// Where a thread's place in the grid has its number, of a kernel whose threads of a block may write one line:
-    /// `grid.thread` of a cooperative one, and `tid.x` of one that reads it.
+    /// Where a thread's place in the grid has `tid.x`, its number, of a kernel whose block shows that it has several
+    /// threads: it reads `tid.x`, or waits at `bar.sync(0)`. Its report says whether two of them may write one line.
     fn thread(&self) -> Option<i32> {
-        if self.cooperative { Some(THREAD) } else { self.reads("tid") }
+        let meets = || self.meets.then(|| along_x("tid")).flatten();
+        self.reads("tid").or_else(meets)
     }
 
     /// Where a thread's place in the grid has `register`'s number along x, of a kernel that reads it.
     fn reads(&self, register: &str) -> Option<i32> {
-        let place = PLACE + 8 * i32::try_from(kernite_lang::place_in_grid(register, "x")?).ok()?;
-        let grid = self.grid?;
+        let (place, grid) = (along_x(register)?, self.grid?);
         let reads =
             |a: &Arg<VReg>| matches!(a.operand, Operand::Mem(m) if m.base == Base::Reg(grid) && m.disp == place);
         let read = self.p.body.iter().any(|item| matches!(item, Item::Inst(inst) if inst.args.iter().any(reads)));
@@ -1419,7 +1446,20 @@ impl Kernel {
         }
     }
 
-    /// The kernel as written. A cooperative one takes its place in the grid, read or not, as
+    /// What a block of it needs, if it waits at `bar.sync(0)` or has shared memory: the bytes of shared memory of its
+    /// own, up to the next multiple of their address's, and that, which the launch's memory is at as well.
+    pub(crate) fn block(&self) -> Option<(u32, u32)> {
+        if !self.meets && self.shared.is_empty() {
+            return None;
+        }
+        let align = self.shared.iter().map(|s| s.align).max().unwrap_or(1);
+        let end = self.shared.iter().filter_map(|s| Some(s.offset? + s.bytes?)).max().unwrap_or(0);
+        // Within the frame's bytes, and a page's multiple of them within a `u32`.
+        let end = u32::try_from(end.next_multiple_of(align)).unwrap_or(u32::MAX);
+        Some((end, u32::try_from(align).unwrap_or(1)))
+    }
+
+    /// The kernel as written. One that runs on a grid takes its place in it, read or not, as
     /// the launcher passes it; and one that loads MXCSR gives the caller's back. A call does to registers what
     /// `changes` says of the functions it may reach; where that is `None`, or the call may reach any function, it
     /// changes every register a callee may.
@@ -1435,9 +1475,10 @@ impl Kernel {
         changes: impl Fn(&[String]) -> Option<Vec<Clobber>>,
         sse: impl Fn(&str) -> bool,
     ) -> Program<Op> {
-        if self.on_grid().is_some() {
+        if self.placed {
             self.grid();
         }
+        self.place_shared();
         if let Some(s) = self.mxcsr {
             self.keep_mxcsr(s);
         }
@@ -1470,6 +1511,49 @@ impl Kernel {
             })
             .collect();
         self.p
+    }
+
+    /// Gives each address of shared memory its place: past the register that holds the block's own, or the launch's,
+    /// which the kernel loads from its place in the grid as it starts.
+    fn place_shared(&mut self) {
+        if self.shared.is_empty() {
+            return;
+        }
+        let grid = self.grid();
+        let (mut own, mut launch) = (None, None);
+        let shared = std::mem::take(&mut self.shared);
+        for item in &mut self.p.body {
+            let Item::Inst(inst) = item else { continue };
+            for a in inst.args.iter_mut().chain(&mut inst.implicit) {
+                let Operand::Mem(m) = &mut a.operand else { continue };
+                let Base::Reg(r) = m.base else { continue };
+                let Some(var) = shared.iter().find(|s| s.var == r) else { continue };
+                let (base, offset, name) = match var.offset {
+                    Some(offset) => (&mut own, offset, "shared"),
+                    None => (&mut launch, 0, "launched"),
+                };
+                let base = *base.get_or_insert_with(|| {
+                    let id = self.p.regs.len() as u32;
+                    self.p.regs.push(RegInfo { class: Class::Gpr, name: name.into() });
+                    VReg { id, class: Class::Gpr }
+                });
+                m.base = Base::Reg(base);
+                // The address was checked to fit past its variable, and the variable past the block's.
+                m.disp = i32::try_from(offset).map_or(m.disp, |offset| m.disp.saturating_add(offset));
+            }
+        }
+        let load = |to: VReg, at: i32| {
+            let args = vec![
+                Arg { operand: Operand::Reg(to, W64), access: Write },
+                Arg {
+                    operand: Operand::Mem(Mem { base: Base::Reg(grid), index: None, disp: at, width: W64 }),
+                    access: Read,
+                },
+            ];
+            Item::Inst(Inst { op: Op::Mov, args, implicit: vec![], flow: Flow::Next, clobbers: vec![] })
+        };
+        let loads = [(own, SHARED), (launch, LAUNCHED)].into_iter().filter_map(|(base, at)| Some(load(base?, at)));
+        self.p.body = loads.chain(std::mem::take(&mut self.p.body)).collect();
     }
 
     /// Stores the caller's MXCSR in `s` as the kernel starts, and loads it back before each
@@ -1518,7 +1602,7 @@ impl Kernel {
         let names = (0..).map_while(kernite_lang::name_in_grid);
         let numbers = (0..).zip(names).filter_map(|(at, name): (i32, &str)| {
             let (register, axis) = name.split_once('.')?;
-            Some((PLACE + 8 * at, grid_atom(register, axis)?))
+            Some((8 * at, grid_atom(register, axis)?))
         });
         self.grid.map(|grid| (grid, numbers.collect()))
     }
@@ -1529,77 +1613,58 @@ impl Kernel {
         Label(self.labels + 1)
     }
 
-    /// The memory that `name`, which is no variable, is if it is the grid's: `grid.thread` or `grid.threads` of a
-    /// cooperative kernel, or a number of where a thread is, `ctaid.x` say, of one that reads it, each 8 bytes in the
-    /// place its thread is given. `None` for a name that is not the grid's.
+    /// The memory that `name`, which is no variable, is if it is a number of where a thread is in the grid, `ctaid.x`
+    /// say, 8 bytes in the place its thread is given. `None` for a name that is not the grid's.
     fn grid_value(&mut self, name: &str) -> Result<Option<Given<Var>>, String> {
-        let kernel = &self.p.name;
+        if let Some(of) = name.strip_prefix("grid.") {
+            let instead = match of {
+                "thread" => "a thread's place in its block is `tid.x`",
+                "threads" => "how many threads a block has is `ntid.x`",
+                _ => "a thread of a grid reads where it is as `ctaid`, `nctaid`, `tid` and `ntid`",
+            };
+            return Err(format!("`{name}` is none of x86's: {instead}"));
+        }
         let place = name.split_once('.').and_then(|(register, axis)| kernite_lang::place_in_grid(register, axis));
-        let disp = match name {
-            "grid.thread" | "grid.threads" if !self.cooperative => {
-                let but = if self.placed { ": it reads where it is by `tid.x` and `ntid.x`" } else { "" };
-                return Err(format!(
-                    "`{name}` is of the grid a kernel runs on when it is `#[cooperative]`, and `{kernel}` is not{but}"
-                ));
-            }
-            "grid.thread" => THREAD,
-            "grid.threads" => THREADS,
-            _ if name.starts_with("grid.") => {
-                return Err(format!(
-                    "a thread reads `grid.thread`, its index in the grid, and `grid.threads`, how many there are; \
-                     not `{name}`"
-                ));
-            }
-            _ => match place {
-                Some(_) if self.cooperative => {
-                    return Err(format!(
-                        "`{name}` is of a kernel that waits for no other block, and `{kernel}` is `#[cooperative]`: \
-                         its threads read `grid.thread` and `grid.threads`"
-                    ));
-                }
-                Some(at) => PLACE + 8 * i32::try_from(at).map_err(|e| e.to_string())?,
-                None => return Ok(None),
-            },
-        };
+        let Some(at) = place else { return Ok(None) };
+        let disp = 8 * i32::try_from(at).map_err(|e| e.to_string())?;
         let base = Var(Place::Reg(self.grid(), View::R64));
         let place = Given::Mem(kernite_lang::Mem { base: Some(base), index: None, disp: disp.into() });
         Ok(Some(Given::Sized(forms::word(W64).into(), Box::new(place))))
     }
 
-    /// `grid.sync()`, which waits until every thread of the grid has come to it: code of the
-    /// kernel's own, for it calls nothing. A thread reads the barrier's generation, then counts
-    /// itself in with `lock xadd`, which first makes what it wrote seen by every thread. The last
-    /// to come resets the count for the next time, then moves the generation on, which lets the
-    /// others go; they wait for it with `pause`, as Intel asks of a loop that spins. x86 makes a
-    /// thread's stores seen in the order it makes them, so one that sees the new generation sees
-    /// the count reset, and what every thread wrote before it came.
-    fn sync(&mut self, name: &str, args: &[Given<Var>], guard: bool) -> Result<(), Fault> {
-        if name != "grid.sync" {
-            return Err(Fault::new(format!("kernite's barrier for the grid is `grid.sync()`; not `{name}`")));
-        }
-        if !args.is_empty() {
-            return Err(Fault::new(format!("`{name}` takes no operands, not {}", args.len())));
-        }
-        if !self.cooperative {
-            let but = if self.placed { ": its blocks wait for none" } else { "" };
-            return Err(Fault::new(format!(
-                "`grid.sync()` waits for every thread of the grid, which runs all at once only if `{}` is \
-                 `#[cooperative]`{but}",
-                self.p.name
-            )));
+    /// `bar.sync(0)`, which waits until every thread of the block has come to it: code of the kernel's own, for it
+    /// calls nothing. It is a dissemination barrier, as kernite-cpu's `Meet` says: the thread counts one more time,
+    /// then at each step stores that in the line it tells, and waits until the line it waits on holds as much,
+    /// spinning with `pause`, as Intel asks of a loop that spins. x86 makes a thread's stores seen in the order it
+    /// makes them, and what one thread has seen, those that see its stores see, so a thread past the last step sees
+    /// what every thread wrote before it came.
+    fn meet(&mut self, name: &str, args: &[Given<Var>], guard: bool) -> Result<(), Fault> {
+        if name != "bar.sync" || !matches!(args, [Given::Int(0)]) {
+            return Err(Fault::new(
+                "a block of x86 threads has one barrier, of all of them, `bar.sync(0)`: a kernel makes others of \
+                 shared memory and `lock.xadd`, as GUIDE.md shows",
+            ));
         }
         if guard {
             return Err(Fault::new(
-                "`grid.sync()` is for every thread of the grid, under no `if`: kernite writes it with no guard, and a \
-                 kernel that wants it under a condition the same in every thread jumps around it",
+                "`bar.sync(0)` is for every thread of the block, under no `if`: kernite writes it with no guard, and a \
+                 kernel that wants it under a condition the same in every thread of a block jumps around it",
             ));
         }
+        if self.safe {
+            return Err(Fault::new(
+                "kernite does not prove a kernel whose threads wait at `bar.sync(0)` safe, so one that does is an \
+                 `unsafe fn`",
+            ));
+        }
+        self.meets = true;
         let from = self.p.body.len();
         let grid = self.grid();
-        let (wait, done) = (self.own_label(), self.own_label());
-        let barrier = self.new_var(Class::Gpr, "barrier");
-        let generation = self.new_var(Class::Gpr, "generation");
-        let arrived = self.new_var(Class::Gpr, "arrived");
+        let (step, wait, told, done) = (self.own_label(), self.own_label(), self.own_label(), self.own_label());
+        // The thread's barrier, then each step of it in turn; and the address of each of a step's lines.
+        let meet = self.new_var(Class::Gpr, "meet");
+        let count = self.new_var(Class::Gpr, "count");
+        let line = self.new_var(Class::Gpr, "line");
         let reg = |v: VReg, access: Access| Arg { operand: Operand::Reg(v, W64), access };
         let mem = |base: VReg, disp: i32, access: Access| Arg {
             operand: Operand::Mem(Mem { base: Base::Reg(base), index: None, disp, width: W64 }),
@@ -1607,34 +1672,32 @@ impl Kernel {
         };
         let int = |value: i64| Arg { operand: Operand::Imm(Imm { value, hex: false }), access: Read };
         let to = |l: Label| vec![Arg { operand: Operand::Label(l), access: Read }];
-        self.p.body.push(Item::Note("grid.sync()".into()));
-        self.push(Op::Mov, vec![reg(barrier, Write), mem(grid, BARRIER, Read)], vec![], Flow::Next);
-        self.push(Op::Mov, vec![reg(generation, Write), mem(barrier, GENERATION, Read)], vec![], Flow::Next);
-        self.push(Op::Mov, vec![reg(arrived, Write), int(1)], vec![], Flow::Next);
-        self.push(Op::LockXadd, vec![mem(barrier, ARRIVED, ReadWrite), reg(arrived, ReadWrite)], vec![], Flow::Next);
-        self.push(Op::Inc, vec![reg(arrived, ReadWrite)], vec![], Flow::Next);
-        self.push(Op::Cmp, vec![reg(arrived, Read), mem(grid, THREADS, Read)], vec![], Flow::Next);
-        self.push(Op::Jnz, to(wait), vec![], Flow::Branch(wait));
-        self.p.body.push(Item::Note("the last to come lets the others go".into()));
+        self.p.body.push(Item::Note("bar.sync(0)".into()));
+        self.push(Op::Mov, vec![reg(meet, Write), mem(grid, MEET, Read)], vec![], Flow::Next);
+        self.push(Op::Mov, vec![reg(count, Write), mem(meet, COUNT, Read)], vec![], Flow::Next);
+        self.push(Op::Inc, vec![reg(count, ReadWrite)], vec![], Flow::Next);
+        self.push(Op::Mov, vec![mem(meet, COUNT, Write), reg(count, Read)], vec![], Flow::Next);
+        self.push(Op::Add, vec![reg(meet, ReadWrite), int(STEPS.into())], vec![], Flow::Next);
+        self.p.body.push(Item::Label(step));
+        self.push(Op::Mov, vec![reg(line, Write), mem(meet, 0, Read)], vec![], Flow::Next);
+        self.push(Op::Test, vec![reg(line, Read), reg(line, Read)], vec![], Flow::Next);
+        self.push(Op::Jz, to(done), vec![], Flow::Branch(done));
         if self.sync_by_xchg {
-            self.push(Op::Mov, vec![reg(arrived, Write), int(0)], vec![], Flow::Next);
-            self.push(Op::Xchg, vec![mem(barrier, ARRIVED, ReadWrite), reg(arrived, ReadWrite)], vec![], Flow::Next);
+            let sent = self.new_var(Class::Gpr, "sent");
+            self.push(Op::Mov, vec![reg(sent, Write), reg(count, Read)], vec![], Flow::Next);
+            self.push(Op::Xchg, vec![mem(line, 0, ReadWrite), reg(sent, ReadWrite)], vec![], Flow::Next);
         } else {
-            self.push(Op::Mov, vec![mem(barrier, ARRIVED, Write), int(0)], vec![], Flow::Next);
+            self.push(Op::Mov, vec![mem(line, 0, Write), reg(count, Read)], vec![], Flow::Next);
         }
-        self.push(Op::Inc, vec![reg(generation, ReadWrite)], vec![], Flow::Next);
-        if self.sync_by_xchg {
-            let args = vec![mem(barrier, GENERATION, ReadWrite), reg(generation, ReadWrite)];
-            self.push(Op::Xchg, args, vec![], Flow::Next);
-        } else {
-            self.push(Op::Mov, vec![mem(barrier, GENERATION, Write), reg(generation, Read)], vec![], Flow::Next);
-        }
-        self.push(Op::Jmp, to(done), vec![], Flow::Jump(done));
+        self.push(Op::Mov, vec![reg(line, Write), mem(meet, 8, Read)], vec![], Flow::Next);
         self.p.body.push(Item::Label(wait));
-        self.p.body.push(Item::Note("the others wait for it".into()));
+        self.push(Op::Cmp, vec![mem(line, 0, Read), reg(count, Read)], vec![], Flow::Next);
+        self.push(Op::Jae, to(told), vec![], Flow::Branch(told));
         self.push(Op::Pause, vec![], vec![], Flow::Next);
-        self.push(Op::Cmp, vec![reg(generation, Read), mem(barrier, GENERATION, Read)], vec![], Flow::Next);
-        self.push(Op::Jz, to(wait), vec![], Flow::Branch(wait));
+        self.push(Op::Jmp, to(wait), vec![], Flow::Jump(wait));
+        self.p.body.push(Item::Label(told));
+        self.push(Op::Add, vec![reg(meet, ReadWrite), int(16)], vec![], Flow::Next);
+        self.push(Op::Jmp, to(step), vec![], Flow::Jump(step));
         self.p.body.push(Item::Label(done));
         self.own.push(from..self.p.body.len());
         Ok(())
@@ -1643,13 +1706,10 @@ impl Kernel {
     /// A new variable `name` for the next integer the kernel takes, in the register SysV passes it in; or why there is
     /// none.
     fn next_int(&mut self, name: &str) -> Result<VReg, String> {
-        if let Some((kernel, _)) = self.on_grid()
-            && self.ints == INT_PARAMS.len() - 1
-        {
-            return Err(format!(
-                "{kernel} takes five integers at most: SysV passes six in registers, and the sixth is the thread's \
-                 place in the grid"
-            ));
+        if self.placed && self.ints == INT_PARAMS.len() - 1 {
+            return Err("a kernel that runs on a grid takes five integers at most: SysV passes six in registers, and \
+                        the sixth is the thread's place in the grid"
+                .into());
         }
         let at = *INT_PARAMS.get(self.ints).ok_or(SEVENTH)?;
         self.ints += 1;
@@ -2036,6 +2096,16 @@ impl Kernel {
                 }
                 return Ok(Mem { base: Base::Static(s), index: None, disp, width });
             }
+            Some(Place::Shared(at)) if let Some(s) = self.shared.get(at) => {
+                let name_of = self.p.var_name(s.var);
+                let memory = Region { name: name_of, bytes: s.bytes, align: s.align, ty: Some(&s.ty) };
+                self.within(memory, index, m.disp, kind, access, name)?;
+                let disp = i32::try_from(m.disp).ok().filter(|_| {
+                    s.offset.is_none_or(|offset| offset.checked_add_signed(m.disp).is_some_and(|at| at <= FRAME))
+                });
+                let disp = disp.ok_or_else(far)?;
+                return Ok(Mem { base: Base::Reg(s.var), index, disp, width });
+            }
             Some(Place::Array(reg)) if let Some((_, array)) = self.arrays.iter().find(|(r, _)| *r == reg) => {
                 let given = self.p.var_name(reg);
                 if !array.write && kind != Kind::Addr && matches!(access, Write | ReadWrite) {
@@ -2333,7 +2403,11 @@ fn shape(ty: &str, word: &str) -> Result<(&'static str, u64, Option<u64>, u64), 
         )
     };
     // What the memory is, in words.
-    let what = if word == "local" { "stack memory" } else { "a static" };
+    let what = match word {
+        "local" => "stack memory",
+        "shared" => "shared memory",
+        _ => "a static",
+    };
     let args = ty.strip_prefix(word).and_then(|t| t.strip_prefix('<')).and_then(|t| t.strip_suffix('>'));
     let args = args.ok_or_else(wrong)?;
     let (array, align) = match args.rsplit_once(", ") {
@@ -2450,6 +2524,7 @@ fn given(a: &Given<Var>) -> String {
             Place::Static(_) => "memory of the module's".into(),
             Place::Array(_) => "an array".into(),
             Place::Slice(_) => "a slice".into(),
+            Place::Shared(_) => "shared memory".into(),
         },
         Given::Special(name) => format!("`{name}`"),
         Given::Int(x) => format!("the integer {x}"),
@@ -2550,10 +2625,10 @@ impl Target for Kernel {
                         one back is an `unsafe fn`"
                 .into());
         }
-        if let Some((_, threads)) = self.on_grid()
-            && returns != Returns::Nothing
-        {
-            return Err(format!("{threads} return nothing: they write what they compute to memory"));
+        if self.placed && returns != Returns::Nothing {
+            return Err("the threads of a kernel that runs on a grid return nothing: they write what they compute to \
+                        memory"
+                .into());
         }
         if let Returns::Value(t) = &returns {
             self.p.signature.result = Some(t.class());
@@ -2566,8 +2641,8 @@ impl Target for Kernel {
         if ty.starts_with("local<") {
             return self.new_memory(name, ty).map(|slot| Var(Place::Stack(slot)));
         }
-        if let Some(rest) = ty.strip_prefix("shared<") {
-            return Err(format!("`shared<..>` is a GPU's memory; an x86 kernel has stack memory, `local<{rest}`"));
+        if ty.starts_with("shared<") {
+            return self.new_shared(name, ty).map(|at| Var(Place::Shared(at)));
         }
         if ty.starts_with("global<") || ty.starts_with("constant<") {
             return Err(format!(
@@ -2580,7 +2655,9 @@ impl Target for Kernel {
             "ymm" => (Class::Vec, View::Ymm),
             "xmm" => (Class::Vec, View::Xmm),
             _ => {
-                return Err(format!("x86 variables are `gpr`, `ymm`, `xmm` and stack memory, `local<..>`; not `{ty}`"));
+                return Err(format!(
+                    "x86 variables are `gpr`, `ymm`, `xmm` and memory, `local<..>` or `shared<..>`; not `{ty}`"
+                ));
             }
         };
         Ok(Var(Place::Reg(self.new_var(class, name), view)))
@@ -2623,7 +2700,7 @@ impl Target for Kernel {
             (Class::Gpr, "r32") => View::R32,
             (Class::Gpr, "r16") => View::R16,
             (Class::Gpr, "r8") => View::R8,
-            _ if ["local<", "global<", "constant<"].iter().any(|w| view.starts_with(w)) => {
+            _ if ["local<", "shared<", "global<", "constant<"].iter().any(|w| view.starts_with(w)) => {
                 return Err(format!("{} is no memory, `{view}`", from.name()));
             }
             (Class::Vec, _) => return Err(format!("a vector is seen as `ymm`, `xmm` or `vec`, not `{view}`")),
@@ -2653,7 +2730,12 @@ impl Target for Kernel {
 
     fn inst(&mut self, name: &str, args: &[Given<Var>], guard: Option<Guard<Var>>) -> Result<(), Fault> {
         if name == "grid" || name.starts_with("grid.") {
-            return self.sync(name, args, guard.is_some());
+            return Err(Fault::new(format!(
+                "`{name}` is none of x86's: the threads of a kernel's block wait for each other at `bar.sync(0)`"
+            )));
+        }
+        if ["bar", "barrier"].iter().any(|bar| name.split('.').next() == Some(bar)) {
+            return self.meet(name, args, guard.is_some());
         }
         if guard.is_some() {
             return Err(Fault::new("x86 runs an instruction whatever a predicate says; jump around it"));

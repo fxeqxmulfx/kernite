@@ -3,7 +3,7 @@
 //! _ = 1; 3 }>`; an argument of a macro, `[u8; len!(_)]` or `text!(_)`, which drops it; a pattern in an array's
 //! length that is no block, `[u8; if let Some(_) = Some(1) { 3 } else { 4 }]`; and the name of a function
 //! pointer's parameter, `fn(_: u8)`. Rust says that the size cannot be known, once, at the type, as it does of
-//! one with none of these: in an x86 kernel, plain, of compile-time arguments and cooperative, and in a GPU
+//! one with none of these: in an x86 kernel, plain, of compile-time arguments and on a grid, and in a GPU
 //! kernel.
 
 /// A macro that drops what it is given: `len!(_)` is 3.
@@ -42,8 +42,8 @@ pub mod cpu {
         mov(qword[p], n);
     }
 
-    #[cooperative]
     pub unsafe extern "sysv64" fn block_together(p: *const ([u8; { let _ = 1; 3 }], core::ffi::CStr), n: usize) {
+        bar.sync(0);
         mov(qword[p], n);
     }
 
@@ -57,8 +57,8 @@ pub mod cpu {
         mov(qword[p], n);
     }
 
-    #[cooperative]
     pub unsafe extern "sysv64" fn macro_args_together(p: *const ([u8; len!(_)], core::ffi::CStr), n: usize) {
+        bar.sync(0);
         mov(qword[p], n);
     }
 

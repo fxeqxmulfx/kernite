@@ -2,7 +2,7 @@
 //! item written in plain Rust, and not at the module's `#[kernite_macros::kernels]`, where nothing can be mended. Each
 //! is told of at its own place: the statics of GPU kernels, which are methods of `Kernels`; the statics of x86 kernels,
 //! near `rip` and far from it; and the x86 kernels, plain, giving back a number, a pointer or `()`, and of instances.
-//! What has a doc is not told of, nor is a GPU kernel or a cooperative x86 kernel, whose launcher the macros write with
+//! What has a doc is not told of, nor is a GPU kernel or an x86 kernel on a grid, whose launcher the macros write with
 //! a doc, nor an x86 kernel that names a static of its module, whose safety contract they write as a doc, nor one that
 //! needs a CPU feature past x86-64's own, `avx` here, whose doc names it: an `unsafe fn` or not, plain or of instances.
 
@@ -65,8 +65,7 @@ pub mod cpu {
         lea(p, [NEAR]);
     }
 
-    #[cooperative]
-    pub unsafe extern "sysv64" fn together() {}
+    pub unsafe extern "sysv64" fn together() { bar.sync(0); }
 
     pub unsafe extern "sysv64" fn needs(p: *mut f32) {
         let v: ymm;

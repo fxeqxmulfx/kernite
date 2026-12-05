@@ -477,6 +477,28 @@ fn a_line_says_whether_a_load_may_cross_a_line_of_64_bytes() -> Result {
             "TABLE: vmovd x, [TABLE + 4]: 4 bytes, the same each time round",
         ]
     );
+    // Shared memory is aligned as it says too, a pointer's elements' where it says no more, and no line says how many
+    // times a byte of it is read.
+    let body = [
+        "let tile: shared<[u8; 256], 64>;",
+        "let rest: shared<[f32]>;",
+        "let (i, v): (gpr, ymm);",
+        "zero(i);",
+        "label(top);",
+        "vmovups(v, [tile + i + 48]);",
+        "vmovups([rest + i], v);",
+        "add(i, 64);",
+        "cmp(i, n);",
+        "jb(top);",
+    ];
+    assert_eq!(
+        of("n: usize", &body)?,
+        [
+            "tile: vmovups v, [tile + i + 48]: 32 bytes each time round, 64 on, crosses a line each time round, \
+             half of each line used",
+            "rest: vmovups [rest + i], v: 32 bytes each time round, 64 on, may cross a line, half of each line used",
+        ]
+    );
     Ok(())
 }
 
@@ -589,21 +611,21 @@ fn a_pointer_s_line_says_how_many_times_at_most_a_byte_is_read() -> Result {
     Ok(())
 }
 
-/// A kernel's reads of the grid, of `ctaid.x` say or of `grid.thread`, and `grid.sync()`'s code, are kernite's own, and
-/// not listed; a kernel that reaches no memory has no report.
+/// A kernel's reads of the grid, of `ctaid.x` say, and `bar.sync(0)`'s code are kernite's own, and not listed; a
+/// kernel that reaches no memory has no report.
 #[test]
 fn what_is_kernite_s_own_is_not_listed() -> Result {
     let body = [
         "let t: gpr;",
-        "mov(t, grid.thread);",
+        "mov(t, tid.x);",
         "label(top);",
         "mov(dword[out + t * 4], 1);",
-        "grid.sync();",
+        "bar.sync(0);",
         "mov(dword[out + t * 4], 2);",
         "dec(n);",
         "jnz(top);",
     ];
-    let src = format!("#[cooperative]\n{}", kernel("out: *mut u32, n: usize", &body));
+    let src = kernel("out: *mut u32, n: usize", &body);
     let store = |value: u32| {
         format!(
             "out: mov [out + t * 4], {value}: 4 bytes, the same each time round, \
@@ -978,20 +1000,20 @@ fn a_write_says_why_kernite_cannot_tell_whether_two_threads_write_one_line() -> 
         "out: mov [out + t], 1: 4 bytes each time round, at an address not followed, as `t` is a number that does not \
          change by one step each time round a loop"
     );
-    // A cooperative kernel's threads take parts in turn, `grid.threads` on, which is the same for each.
+    // Threads that take parts in turn, `ntid.x` on, which is the same for each.
     let turns = [
         "let c: gpr;",
-        "mov(c, grid.thread);",
+        "mov(c, tid.x);",
         "label(top);",
         "mov(dword[out + c * 4], 1);",
-        "add(c, grid.threads);",
+        "add(c, ntid.x);",
         "dec(n);",
         "jnz(top);",
     ];
     assert_eq!(
-        lines(&format!("#[cooperative]\n{}", kernel("out: *mut u32, n: usize", &turns)))?,
-        ["out: mov [out + c * 4], 1: 4 bytes each time round, `4 * grid.threads` bytes on, 16 threads of a block may \
-          write one line"]
+        of("out: *mut u32, n: usize", &turns)?,
+        ["out: mov [out + c * 4], 1: 4 bytes each time round, `4 * ntid.x` bytes on, 16 threads of a block may write \
+          one line"]
     );
     // A kernel of blocks that does not read `tid.x`, and one that is on no grid, say nothing of threads.
     let blocks = ["let b: gpr;", "mov(b, ctaid.x);", "mov([out], b);"];

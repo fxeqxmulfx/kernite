@@ -9,9 +9,9 @@
 # frame: 0 bytes aligned to 0, saves []
 # x=rdi x.len=rsi y=rdx y.len=rcx a=ymm0 i=rax
 # v=ymm0 grid=r8
-    mov rax, qword ptr [r8 + 24]
-    imul rax, qword ptr [r8 + 96]
-    add rax, qword ptr [r8 + 72]
+    mov rax, qword ptr [r8]
+    imul rax, qword ptr [r8 + 72]
+    add rax, qword ptr [r8 + 48]
     cmp rax, rcx
     jae 2f
     vmulss xmm0, xmm0, dword ptr [rdi + rax*4]

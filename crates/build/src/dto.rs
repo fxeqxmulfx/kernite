@@ -66,6 +66,9 @@ pub struct Naked {
     pub aligned: Vec<(Option<String>, u32, String)>,
     /// What each launch of it must hold, for a kernel of a grid that is no `unsafe fn`, which its launcher checks.
     pub requires: Vec<Requirement>,
+    /// What each of its blocks needs, if its threads wait at their block's barrier or reach its shared memory: the
+    /// bytes of shared memory of its own, up to the next multiple of what its address is to be, and that multiple.
+    pub block: Option<(u32, u32)>,
 }
 
 /// A constant's bytes, and what its address is a multiple of.
@@ -210,8 +213,6 @@ impl ItemOut {
 /// A function the process runs, compiled.
 #[derive(Debug)]
 pub struct NativeOut {
-    /// Why it is not a kernel Rust may call: it is not an `unsafe fn`.
-    pub not_unsafe: Option<Error>,
     /// What is wrong with its `#[instances(..)]`; then nothing of it is compiled.
     pub said: Option<Error>,
     /// The types of its parameters, worked out, as its first instance that compiled has them; none if none did.

@@ -10,11 +10,11 @@
 # x=rdi x.len=rsi y=rdx y.len=rcx a=ymm0 i=rax
 # step=rsi v=ymm1 grid=r8
     .p2align 6
-    mov rax, qword ptr [r8 + 24]
-    imul rax, qword ptr [r8 + 96]
-    add rax, qword ptr [r8 + 72]
-    mov rsi, qword ptr [r8 + 48]
-    imul rsi, qword ptr [r8 + 96]
+    mov rax, qword ptr [r8]
+    imul rax, qword ptr [r8 + 72]
+    add rax, qword ptr [r8 + 48]
+    mov rsi, qword ptr [r8 + 24]
+    imul rsi, qword ptr [r8 + 72]
     .p2align 5
 2:
     cmp rax, rcx

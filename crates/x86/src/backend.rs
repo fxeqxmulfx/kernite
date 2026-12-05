@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 
 use kernite_build::{
-    Abi, Backend, Bytes, Called, Done, HostStatic, Naked, Native, Sanitizer, StaticError, Unfinished, abi, cooperative,
+    Abi, Backend, Bytes, Called, Done, HostStatic, Naked, Native, Sanitizer, StaticError, Unfinished, abi,
 };
 use kernite_core::Clobber;
 use kernite_lang::{Fn, Memory, Value};
@@ -22,7 +22,7 @@ pub struct X86 {
     /// register they may change kept. AddressSanitizer checks each access through a pointer of an `unsafe fn` kernel
     /// before it: not a safe kernel's, which kernite proves, nor one on the stack or at a static of the module's.
     /// ThreadSanitizer is told of each access of every kernel, but those on the stack, each locked instruction an
-    /// atomic, `grid.sync()`'s among them.
+    /// atomic, `bar.sync(0)`'s among them.
     pub sanitize: Option<Sanitizer>,
 }
 
@@ -55,10 +55,7 @@ impl Backend for X86 {
         if abi(g) != Some(Abi::Sysv64) {
             return None;
         }
-        if cooperative(g) == Ok(true) {
-            return Some(Callee::Cooperative);
-        }
-        if g.names_place {
+        if g.names_grid {
             return Some(Callee::Placed);
         }
         // One of no prototype says why where it is compiled; a kernel that calls it, that it
@@ -72,7 +69,7 @@ impl Backend for X86 {
         f: &Fn,
         name: &str,
         _: &[Value],
-        cooperative: bool,
+        _: bool,
         statics: &[Static],
         callees: &[Called<Callee>],
     ) -> Kernel {
@@ -80,9 +77,7 @@ impl Backend for X86 {
         if !f.unsafe_fn {
             kernel.safe();
         }
-        if cooperative {
-            kernel.cooperative();
-        } else if f.names_place {
+        if f.names_grid {
             kernel.placed();
         }
         if self.sanitize == Some(Sanitizer::Thread) {
@@ -112,7 +107,7 @@ impl Backend for X86 {
             return Err(Unfinished { at, message });
         }
         let requires = kernel.prove().map_err(|(at, message)| Unfinished { at, message })?;
-        let traffic = kernel.traffic();
+        let (traffic, block) = (kernel.traffic(), kernel.block());
         let program = kernel.finish(|called| changed_by(called, done), |name| may_run_sse(name, done));
         let allocated = kernite_compile::compile(&program, &SysV)
             .map_err(|e| Unfinished::blaming(e.var(), &decls, e.to_string()))?;
@@ -124,6 +119,7 @@ impl Backend for X86 {
         listing.aligned = aligned;
         listing.traffic = traffic;
         listing.requires = requires;
+        listing.block = block;
         needed_by(&mut listing, done);
         Ok(listing)
     }
@@ -191,6 +187,7 @@ impl Native for X86 {
             statics: code.statics.clone(),
             aligned: code.aligned.iter().cloned().collect(),
             requires: code.requires.clone(),
+            block: code.block,
         }
     }
 

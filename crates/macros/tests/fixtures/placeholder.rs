@@ -3,8 +3,8 @@
 //! is no pointer, `-> [_; 3]`, which kernite refuses. Rust does not allow a `_` in a signature, and
 //! says so, once, at the `_`, in a kernel of every kind, and nothing else: nothing at the module's
 //! attribute, nor that it cannot tell the type of the `_`. An x86 kernel, plain, of compile-time
-//! arguments, cooperative, and one kernite refuses for another reason, and a GPU kernel, plain, of
-//! compile-time arguments, cooperative, and one kernite refuses. A result of a cooperative x86 kernel
+//! arguments, on a grid, and one kernite refuses for another reason, and a GPU kernel, plain, of
+//! compile-time arguments, cooperative, and one kernite refuses. A result of an x86 kernel on a grid
 //! or of a GPU kernel is kernite's error, and Rust says its own beside it, at the `_`, once.
 
 #[kernite_macros::kernels]
@@ -39,13 +39,13 @@ pub mod cpu {
         ret(p);
     }
 
-    #[cooperative]
     pub unsafe extern "sysv64" fn together(p: *const [_; 3], n: usize) {
+        bar.sync(0);
         mov(qword[p], n);
     }
 
-    #[cooperative]
     pub unsafe extern "sysv64" fn together_returns(p: *const u8) -> *const _ {
+        bar.sync(0);
         ret(p);
     }
 

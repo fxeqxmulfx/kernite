@@ -1,5 +1,5 @@
 //! A crate that forbids each lint the macro used to `allow` builds its kernels without a word: a
-//! module of each kind of kernel, x86 and GPU, of instances and not, cooperative, with a static,
+//! module of each kind of kernel, x86 and GPU, of instances and not, on a grid and cooperative, with a static,
 //! and with consts given, in private modules, where Rust says what is never used. `k_` is a
 //! cooperative kernel whose `_blocks` method has two underscores. The `forbid` is of every lint
 //! but Clippy's, which Rust does not check. `deprecated` is in it for the `global_asm!` that names each static of x86
@@ -116,18 +116,16 @@ mod cpu {
         ret(x);
     }
 
-    #[cooperative]
     pub unsafe extern "sysv64" fn together(x: *mut u32) {
-        grid.sync();
+        bar.sync(0);
         let counts: gpr;
         lea(counts, [COUNTS]);
         mov(dword[x], 1);
     }
 
     #[instances(1, 2)]
-    #[cooperative]
     pub unsafe extern "sysv64" fn rounds<const N: u64>(x: *mut u32) {
-        grid.sync();
+        bar.sync(0);
         mov(dword[x], N);
     }
 }
@@ -212,18 +210,16 @@ mod cpu_taking {
         ret(x);
     }
 
-    #[cooperative]
     pub unsafe extern "sysv64" fn together(x: *mut u32) {
-        grid.sync();
+        bar.sync(0);
         let counts: gpr;
         lea(counts, [COUNTS]);
         mov(dword[x], 1);
     }
 
     #[instances(1, 2)]
-    #[cooperative]
     pub unsafe extern "sysv64" fn rounds<const N: u64>(x: *mut u32) {
-        grid.sync();
+        bar.sync(0);
         mov(dword[x], N);
     }
 }

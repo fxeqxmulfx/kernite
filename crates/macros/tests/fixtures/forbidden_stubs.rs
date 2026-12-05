@@ -28,8 +28,8 @@ pub mod cpu {
         ret(y);
     }
 
-    #[cooperative]
     pub unsafe extern "sysv64" fn together(x: *mut u64) {
+        bar.sync(0);
         mov([x], y);
     }
 }
@@ -52,8 +52,8 @@ pub mod cpu_taking {
         ret(y);
     }
 
-    #[cooperative]
     pub unsafe extern "sysv64" fn together(x: *mut u64) {
+        bar.sync(0);
         mov([x], y);
     }
 }
