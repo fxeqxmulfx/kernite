@@ -7,6 +7,9 @@ release gives it its version.
 
 ## Unreleased
 
+- A launch of a safe kernel is refused only where no bound kernite proved an access by holds: one proved inside by
+  the compares or by the grid's shape asks either, of the first 16 it finds, and the error says each. kernite-launch's
+  `Requirement` has `sums`, one of which must hold, in place of `terms`.
 - A safe kernel, on a GPU or a CPU, may run on a grid along y and z too: kernite proves its threads apart by their
   index along each axis, so that a thread of each row and column of a matrix writes its own element. Its launcher checks
   that the grid runs along no other axis, and that no index wraps. kernite-launch's `Quantity::Threads` and `Blocks`

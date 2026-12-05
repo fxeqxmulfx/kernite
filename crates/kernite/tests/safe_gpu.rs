@@ -4,7 +4,7 @@
 //! kernel runs, and the kernel's code says it. What kernite cannot prove it refuses, at the first instruction or
 //! operand it cannot, and says that the kernel is then an `unsafe fn`, which compiles as it always has.
 
-use kernite::{Requirement, Why};
+use kernite::{Quantity, Requirement, Why};
 
 type Result<T = (), E = Box<dyn std::error::Error + Send + Sync>> = std::result::Result<T, E>;
 
@@ -80,20 +80,20 @@ fn cannot(what: &str) -> String {
     format!("{what}, and kernite cannot prove that this is safe, so a kernel that does is an `unsafe fn`")
 }
 
-/// A condition on a launch as one line: its terms, each a factor and the quantities multiplied by it, and what it
-/// keeps.
+/// A condition on a launch as one line: its sums, `or` between them, each of terms, a factor and the quantities
+/// multiplied by it, and what it keeps.
 fn show(r: &Requirement) -> String {
-    let terms: Vec<String> = r
-        .terms
-        .iter()
-        .map(|(factor, quantities)| {
+    let sum = |terms: &Vec<(i128, Vec<Quantity>)>| {
+        let terms = terms.iter().map(|(factor, quantities)| {
             let each = quantities.iter().map(|q| format!("{q:?}"));
             std::iter::once(factor.to_string()).chain(each).collect::<Vec<_>>().join("*")
-        })
-        .collect();
+        });
+        format!("{} >= 0", terms.collect::<Vec<_>>().join(" + "))
+    };
+    let sums: Vec<String> = r.sums.iter().map(sum).collect();
     match r.why {
         Why::Aligned(..) | Why::Along(_) => format!("{:?}", r.why),
-        why => format!("{} >= 0 ({why:?})", terms.join(" + ")),
+        why => format!("{} ({why:?})", sums.join(" or ")),
     }
 }
 
@@ -122,6 +122,43 @@ fn saxpy_is_safe_and_its_launch_holds_what_it_reaches() -> Result {
     // The PTX is that of the kernel with `unsafe`: kernite adds nothing to it.
     assert_eq!(kernite::ptx_str(&src)?, kernite::ptx_str(&trusted(&src))?);
     Ok(())
+}
+
+/// A launch holds an access where one of the bounds the proof found of it holds, and the proof keeps the first 16 of
+/// them: of an element at an index that 17 compares keep below 17 parameters, the compares that come last, so that a
+/// launch where only the first compare's parameter is in the memory is refused.
+#[test]
+fn a_launch_is_held_to_16_of_the_bounds_of_an_access() -> Result {
+    let params: Vec<String> = (0..17).map(|j| format!("n{j}: u32")).collect();
+    let mut lines: Vec<String> = [
+        "let (b, s, t, i): (u32, u32, u32, u32);",
+        "mov.u32(b, ctaid.x);",
+        "mov.u32(s, ntid.x);",
+        "mov.u32(t, tid.x);",
+    ]
+    .map(String::from)
+    .to_vec();
+    lines.extend(["mad.lo.u32(i, b, s, t);".to_string(), "let past: pred;".to_string()]);
+    for j in 0..17 {
+        lines.extend([format!("setp.ge.u32(past, i, n{j});"), "if past { ret(); }".to_string()]);
+    }
+    lines.extend(["let at: u64;", "mad.wide.u32(at, i, 4, y);", "st.global.u32([at], i);"].map(String::from));
+    let src =
+        kernel(&format!("y: *mut u32, {}", params.join(", ")), &lines.iter().map(String::as_str).collect::<Vec<_>>());
+    // `y.len() >= n16`, ..., `y.len() >= n1`: `y` is parameter 0, and `nj` parameter j + 1.
+    let ways: Vec<String> = (2..18).map(|param| format!("-1*Param({param}) + 1*Len(0) >= 0")).collect();
+    assert_eq!(requires(&src, "k")?, [format!("{} (Inside(0))", ways.join(" or "))]);
+    Ok(())
+}
+
+/// Threads are kept apart by a compare that holds on every launch, which the 16 do not count: of a matrix whose column
+/// is compared with the row's step, `cols`, and then with 16 other numbers, whose compares the proof takes first.
+#[test]
+fn a_compare_that_keeps_threads_apart_is_found_past_16_others() -> Result {
+    let mut bounds: Vec<String> = within("cols").into();
+    bounds.extend((100..116).map(|n| format!("setp.ge.u32(past, col, {n}); if past {{ ret(); }}")));
+    let bounds: Vec<&str> = bounds.iter().map(String::as_str).collect();
+    proved(&matrix(&bounds, "cols"))
 }
 
 /// A kernel that loads and stores each element whole, by one access of its size, is proved safe whatever the size of
@@ -1250,10 +1287,11 @@ fn a_safe_kernel_may_loop_and_branch() -> Result {
             &matvec,
             &[
                 "-1*Param(3) + 1*Len(2) >= 0 (Inside(2))",
-                "-1*Param(3)*Param(4) + 4294967296 >= 0 (Fits)",
                 "-1*Param(3)*Param(4) + 1*Len(0) >= 0 (Inside(0))",
-                "-1*Param(4) + 4294967295 >= 0 (Fits)",
                 "-1*Param(4) + 1*Len(1) >= 0 (Inside(1))",
+                "-1*Param(4) + 4294967295 >= 0 (Fits)",
+                // A row's start, `i * m`, fits by the compare of `i` with `n`, or by the most `i` is over the grid.
+                "-1*Threads(0)*Blocks(0)*Param(4) + 4294967296 >= 0 or -1*Param(3)*Param(4) + 4294967296 >= 0 (Fits)",
             ],
         ),
         (

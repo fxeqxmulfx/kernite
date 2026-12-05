@@ -1268,7 +1268,9 @@ round moves a thread's element by whole grids, `stride_saxpy` of [`examples/my-a
 Any thread reads any element of a `&[f32]`, and of an array it takes, `&[f32; 8]`, which it may pass to a safe kernel
 that reads it. An array it writes, `&mut [f32; 8]`, is an error, as every thread would write the same elements of it,
 and so is a static of the module's. A condition may say how many threads or blocks the grid has: a kernel whose threads
-all store at `[y]` is safe on a grid of one block of one thread.
+all store at `[y]` is safe on a grid of one block of one thread. As on a GPU, a launch is refused only where no way
+that kernite proved an access inside holds: an element of `y` at the thread's index in its block, of a kernel whose
+threads past `n` end, is inside where the block has no more threads than `y` has elements, or where `n` is no more.
 
 The launcher is a safe function, with the kernel's name and parameters after the grid. It checks that the grid runs
 along x, and along y and z where an address has an index along them, fewer than 2^32 threads along each, and that each
@@ -2322,7 +2324,20 @@ through at once is at a multiple of the most bytes it moves; and that no number 
 checks each of them, and the grid, before the kernel runs. An error says which does not hold, as Rust writes it, with
 the value of each number in it, and no kernel runs: ``cuLaunchKernel: `saxpy` is safe on this launch only if
 `x.len() >= n`, so that each element it reaches of `x` is inside it, and that does not hold: `x.len()` is 999, `n` is
-1000``. The proof holds each factor of a number in 127 bits and a sign, and does not follow a number that needs a
+1000``.
+
+Where kernite proves an access inside, or a number not to wrap, in more than one way, by a compare and by the grid's
+shape say, the launch holds it where one of them holds, and an error says each. A store at `4 * tid.x` bytes into a
+`shared<[u32; 64]>`, after `if i >= n { ret(); }` of the thread's index `i`, is inside where the block has 64 threads at
+most or where `n` is 64 at most, and a launch that holds neither is refused: ``cuLaunchKernel: `tile_then_store` is safe
+on this launch only if `64 >= grid.threads[0]` or `64 >= n`, so that each element it reaches of its shared memory is
+inside it, and that does not hold: `grid.threads[0]` is 128, `n` is 1000``. kernite keeps at most 16 ways for each bound
+it looks for, the least and the most an index is, say: a launch that holds none of those is refused, though a way past
+the 16th would hold, as of an element that 17 compares keep inside. A compare that keeps threads apart on every launch,
+as one of a matrix's column against the row's step, is not counted among the 16: kernite finds it with 16 other compares
+of the column after it.
+
+The proof holds each factor of a number in 127 bits and a sign, and does not follow a number that needs a
 bigger one: the least of `-2^126 * ntid.x - 2^126 * tid.x` over a launch is `-2^127 * ntid.x + 2^126`, so an address
 made of it is an error at the address, as for any number kernite does not follow.
 

@@ -292,7 +292,9 @@ impl Device for Echo {
     /// A kernel that is no `unsafe fn` requires a grid of a block or more.
     fn requires(&self, code: &Told) -> Vec<Requirement> {
         match code.safe {
-            true => vec![Requirement { terms: vec![(1, vec![Quantity::Blocks(0)]), (-1, vec![])], why: Why::Fits }],
+            true => {
+                vec![Requirement { sums: vec![vec![(1, vec![Quantity::Blocks(0)]), (-1, vec![])]], why: Why::Fits }]
+            }
             false => vec![],
         }
     }
@@ -1316,7 +1318,7 @@ fn a_safe_gpu_kernel_is_launched_with_what_its_machine_requires() -> Result {
         return Err(format!("{:?}", out.items).into());
     };
     assert!(tile.not_unsafe.is_none() && raw.not_unsafe.is_none());
-    let grid = Requirement { terms: vec![(1, vec![Quantity::Blocks(0)]), (-1, vec![])], why: Why::Fits };
+    let grid = Requirement { sums: vec![vec![(1, vec![Quantity::Blocks(0)]), (-1, vec![])]], why: Why::Fits };
     let n = |n| vec![Value::Int(n, Some(IntTy::U32))];
     let want = Launcher::Of(vec![
         Launch { args: n(2), symbol: 0, requires: vec![grid.clone()] },

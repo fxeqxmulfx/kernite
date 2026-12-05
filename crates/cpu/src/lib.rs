@@ -898,7 +898,7 @@ mod tests {
 
     #[test]
     fn a_launch_that_does_not_hold_what_the_kernel_needs_says_what_does_not_hold() {
-        let n = Requirement { terms: &[(1, &[Quantity::Len(0)]), (-1, &[Quantity::Param(1)])], why: Why::Inside(0) };
+        let n = Requirement { sums: &[&[(1, &[Quantity::Len(0)]), (-1, &[Quantity::Param(1)])]], why: Why::Inside(0) };
         assert_eq!(holds(&Grid::new(4, 2), "saxpy", &["x", "n"], &[8, 8], &[0; 2], &[n]), Ok(()));
         let e = holds(&Grid::new(4, 2), "saxpy", &["x", "n"], &[7, 8], &[0; 2], &[n]).err();
         assert_eq!(
