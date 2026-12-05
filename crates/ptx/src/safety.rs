@@ -15,7 +15,7 @@
 
 use std::collections::BTreeMap;
 
-use kernite_compile::{Proof, Quantity, Reach, Split, facts, launch, races, unequal};
+use kernite_compile::{Proof, Quantity, Reach, Split, facts, launch, races, unequal, wraps};
 use kernite_core::VReg;
 use kernite_lang::{Fault, Operand as Given};
 
@@ -69,11 +69,9 @@ fn why_not(op: &str) -> Option<&'static str> {
     )
 }
 
-/// The error for `name`, which does `what`, where it cannot be proved safe: a kernel that does is an `unsafe fn`.
+/// The error for `name`, which does `what`, where it cannot be proved safe, as [`kernite_compile::cannot`] says it.
 pub(crate) fn cannot(name: &str, what: &str) -> Fault {
-    Fault::new(format!(
-        "`{name}` {what}, and kernite cannot prove that this is safe, so a kernel that does is an `unsafe fn`"
-    ))
+    Fault::new(kernite_compile::cannot(name, what))
 }
 
 /// The error for `name`, an instruction of `op` that the proof does not follow.
@@ -179,8 +177,7 @@ pub(crate) fn prove(
             };
             checked.and_then(|()| match traced.worked.get(&at) {
                 Some((p, bits)) if !numbers.conditions.fits(p, *bits, held) => {
-                    let what = format!("works out a number that a loop may wrap past what {bits} bits hold");
-                    Err(cannot(&step.name, &what))
+                    Err(cannot(&step.name, &wraps("works out", *bits)))
                 }
                 _ => Ok(()),
             })

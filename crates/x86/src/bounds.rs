@@ -19,7 +19,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use kernite_compile::forward;
+use kernite_compile::{Cmp, forward};
 use kernite_core::Access::{ReadWrite, Write};
 use kernite_core::{Arg, Base, Class, Imm, Inst, Item, Mem, Operand, Program, VReg, Width};
 
@@ -34,8 +34,8 @@ pub(crate) struct Inside {
     pub(crate) operand: usize,
     /// The variable that holds the slice's length.
     pub(crate) len: VReg,
-    /// The variable that holds the index, if the address has one.
-    pub(crate) index: Option<VReg>,
+    /// The variable that holds the index and what it is scaled by, if the address has one.
+    pub(crate) index: Option<(VReg, u8)>,
     /// How many times the element's number the variable holds, where the element has more bytes than x86 scales an
     /// index by: 1 where it holds the number.
     pub(crate) times: u64,
@@ -43,6 +43,19 @@ pub(crate) struct Inside {
     pub(crate) reaches: u64,
     /// What is wrong if it is not kept inside, as the error says it.
     pub(crate) message: String,
+    /// The bytes of an element of the slice.
+    pub(crate) size: u64,
+    /// Whether the kernel may write the slice, and whether this instruction does.
+    pub(crate) writable: bool,
+    pub(crate) write: bool,
+    /// Where the address is from the index, times its scale, and how many bytes the instruction reaches there.
+    pub(crate) disp: i32,
+    pub(crate) bytes: u32,
+    /// The instruction.
+    pub(crate) name: String,
+    /// The variable that holds the slice's address, and its place among the parameters.
+    pub(crate) slice: VReg,
+    pub(crate) param: usize,
 }
 
 /// A slice's length: the variable that holds it, and the most it can be, as long as memory.
@@ -73,42 +86,33 @@ enum Flags {
     Cmp { a: usize, b: usize, k: i128 },
 }
 
-/// How a condition compares the first of two numbers with the second, as unsigned numbers.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Rel {
-    Eq,
-    Ne,
-    Lt,
-    Le,
-    Gt,
-    Ge,
+/// How the condition code `cc`, of a jump or a move, compares the first of two numbers with the second, as unsigned
+/// numbers; none for one of the signed or the other flags.
+pub(crate) fn condition(cc: &str) -> Option<Cmp> {
+    Some(match cc {
+        "e" | "z" => Cmp::Eq,
+        "ne" | "nz" => Cmp::Ne,
+        "b" | "c" | "nae" => Cmp::Lt,
+        "ae" | "nb" | "nc" => Cmp::Ge,
+        "be" | "na" => Cmp::Le,
+        "a" | "nbe" => Cmp::Gt,
+        _ => return None,
+    })
 }
 
-impl Rel {
-    /// The condition code `cc` says, of a jump or a move; none for one of the signed or the other flags.
-    fn of(cc: &str) -> Option<Rel> {
-        Some(match cc {
-            "e" | "z" => Rel::Eq,
-            "ne" | "nz" => Rel::Ne,
-            "b" | "c" | "nae" => Rel::Lt,
-            "ae" | "nb" | "nc" => Rel::Ge,
-            "be" | "na" => Rel::Le,
-            "a" | "nbe" => Rel::Gt,
-            _ => return None,
-        })
+/// The two operands that `name` compares, whose flags a condition reads: `cmp`'s, or `test`'s of one gpr with itself,
+/// whose second is 0, as a number known now.
+pub(crate) fn compared<'a>(name: &str, args: &'a [Arg<VReg>]) -> Option<(&'a Arg<VReg>, Option<&'a Arg<VReg>>)> {
+    match (name, args) {
+        ("cmp", [a, b]) => Some((a, Some(b))),
+        ("test", [a, b]) if a.operand == b.operand => Some((a, None)),
+        _ => None,
     }
+}
 
-    /// The one that holds where this does not.
-    fn not(self) -> Rel {
-        match self {
-            Rel::Eq => Rel::Ne,
-            Rel::Ne => Rel::Eq,
-            Rel::Lt => Rel::Ge,
-            Rel::Ge => Rel::Lt,
-            Rel::Le => Rel::Gt,
-            Rel::Gt => Rel::Le,
-        }
-    }
+/// Whether `name` leaves the flags as they were: `mov`, `lea`, the jumps and the moves on a condition.
+pub(crate) fn keeps_flags(name: &str) -> bool {
+    matches!(name, "mov" | "lea") || name.starts_with('j') || name.starts_with("cmov")
 }
 
 /// What is known of the variables at a place of the body.
@@ -296,19 +300,19 @@ impl State {
     /// What the compare of `flags` says on the way a jump `cc` goes, `taken`, or on the way it falls through.
     fn refine(&mut self, cc: &str, taken: bool) {
         let Flags::Cmp { a, b, k } = self.flags else { return };
-        let Some(rel) = Rel::of(cc) else { return };
-        match if taken { rel } else { rel.not() } {
-            Rel::Eq => {
+        let Some(rel) = condition(cc) else { return };
+        match if taken { rel } else { !rel } {
+            Cmp::Eq => {
                 self.limit(a, b, k);
                 self.limit(b, a, -k);
             }
-            Rel::Lt => self.limit(a, b, k - 1),
-            Rel::Le => self.limit(a, b, k),
-            Rel::Gt => self.limit(b, a, -k - 1),
-            Rel::Ge => self.limit(b, a, -k),
+            Cmp::Lt => self.limit(a, b, k - 1),
+            Cmp::Le => self.limit(a, b, k),
+            Cmp::Gt => self.limit(b, a, -k - 1),
+            Cmp::Ge => self.limit(b, a, -k),
             // Not equal says more where `a` is known to be on one side of `b + k`, as a count that reaches its end
             // by steps of 1 is.
-            Rel::Ne => {
+            Cmp::Ne => {
                 if self.at(b, a) <= -k {
                     self.limit(b, a, -k - 1);
                 } else if self.at(a, b) <= k {
@@ -392,7 +396,7 @@ impl Bounds {
     /// what the address reaches. It is the number the index is `o.times` times, and, where `o.times` is 1, the index
     /// itself as well, whatever it is a multiple of.
     fn holds(&self, now: &State, o: &Inside) -> bool {
-        let index = o.index.map_or(Some(ZERO), |i| self.node(i));
+        let index = o.index.map_or(Some(ZERO), |(i, _)| self.node(i));
         let numbers = [index.and_then(|i| now.root_of(i, o.times)), index.filter(|_| o.times == 1)];
         now.dead
             || self
@@ -466,17 +470,15 @@ impl Bounds {
             *now = moved.join(&stayed);
             return;
         }
-        let compared = match (name, args) {
-            ("cmp", [a, b]) => match (self.whole(a), self.whole(b), Self::imm(b)) {
-                (Some(a), Some(b), _) => Some(Flags::Cmp { a, b, k: 0 }),
-                (Some(a), None, Some(value)) => Some(Flags::Cmp { a, b: ZERO, k: i128::from(value as u64) }),
-                _ => Some(Flags::Unknown),
+        let flags = compared(name, args).map(|(a, b)| match (self.whole(a), b) {
+            (Some(a), None) => Flags::Cmp { a, b: ZERO, k: 0 },
+            (Some(a), Some(b)) => match (self.whole(b), Self::imm(b)) {
+                (Some(b), _) => Flags::Cmp { a, b, k: 0 },
+                (None, Some(value)) => Flags::Cmp { a, b: ZERO, k: i128::from(value as u64) },
+                _ => Flags::Unknown,
             },
-            ("test", [a, b]) if a.operand == b.operand => {
-                Some(self.whole(a).map_or(Flags::Unknown, |a| Flags::Cmp { a, b: ZERO, k: 0 }))
-            }
-            _ => None,
-        };
+            (None, _) => Flags::Unknown,
+        });
         if !self.model(name, args, now) {
             for arg in inst.operands() {
                 if let (Operand::Reg(v, _), Write | ReadWrite) = (arg.operand, arg.access)
@@ -486,11 +488,9 @@ impl Bounds {
                 }
             }
         }
-        // The instructions that leave the flags as they were: `mov`, `lea`, the jumps and the moves on a condition.
-        let keeps = matches!(name, "mov" | "lea") || name.starts_with('j') || name.starts_with("cmov");
-        match compared {
+        match flags {
             Some(flags) => now.flags = flags,
-            None if !keeps => now.flags = Flags::Unknown,
+            None if !keeps_flags(name) => now.flags = Flags::Unknown,
             None => {}
         }
     }
@@ -524,7 +524,8 @@ fn needed(p: &Program<Op>, lengths: &[Length], inside: &[Inside]) -> BTreeSet<VR
             related.entry(b).or_default().push(a);
         }
     }
-    let mut todo: Vec<VReg> = lengths.iter().map(|l| l.var).chain(inside.iter().filter_map(|o| o.index)).collect();
+    let indices = inside.iter().filter_map(|o| o.index.map(|(i, _)| i));
+    let mut todo: Vec<VReg> = lengths.iter().map(|l| l.var).chain(indices).collect();
     let mut needed = BTreeSet::new();
     while let Some(v) = todo.pop() {
         if needed.insert(v) {

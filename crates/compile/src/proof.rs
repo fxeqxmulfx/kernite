@@ -82,6 +82,20 @@ pub enum Atom {
 /// rounds of a loop, say.
 type Number = Poly<Term<Atom>>;
 
+/// What is wrong with a jump into a loop past its head, which [`follow`](crate::follow) does not follow.
+pub const ENTERS_MIDDLE: &str = "enters a loop in its middle, which kernite does not follow";
+
+/// What is wrong with an instruction that `does`, "works out" say, a number that a loop may wrap past what `bits` bits
+/// hold, where [`Conditions::fits`] says it may.
+pub fn wraps(does: &str, bits: u32) -> String {
+    format!("{does} a number that a loop may wrap past what {bits} bits hold")
+}
+
+/// The error for `name`, which does `what`, where it cannot be proved safe: a kernel that does is an `unsafe fn`.
+pub fn cannot(name: &str, what: &str) -> String {
+    format!("`{name}` {what}, and kernite cannot prove that this is safe, so a kernel that does is an `unsafe fn`")
+}
+
 /// The number the launch gives, `q`.
 pub fn launch(q: Quantity) -> Number {
     Poly::atom(Term::Its(Atom::Launch(q)))
@@ -185,6 +199,22 @@ pub enum Cmp {
     Eq,
     /// `!=`.
     Ne,
+}
+
+/// The one that holds where this does not.
+impl std::ops::Not for Cmp {
+    type Output = Cmp;
+
+    fn not(self) -> Cmp {
+        match self {
+            Cmp::Lt => Cmp::Ge,
+            Cmp::Le => Cmp::Gt,
+            Cmp::Gt => Cmp::Le,
+            Cmp::Ge => Cmp::Lt,
+            Cmp::Eq => Cmp::Ne,
+            Cmp::Ne => Cmp::Eq,
+        }
+    }
 }
 
 impl Cmp {

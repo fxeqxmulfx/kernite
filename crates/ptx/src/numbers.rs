@@ -10,7 +10,7 @@
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 
-use kernite_compile::{Atom, Cmp, Conditions, Followed, Quantity, Term, Vars, follow, launch, may_fit};
+use kernite_compile::{Atom, Cmp, Conditions, Followed, Quantity, Term, Vars, follow, launch, may_fit, sources};
 use kernite_core::{Flow, Item, Program, VReg};
 use kernite_lang::{Mem, Operand as Given, Span};
 
@@ -282,20 +282,7 @@ fn read(p: &Program<Op>, records: &BTreeMap<usize, Record>) -> BTreeSet<u32> {
             }
         }
     }
-    // An instruction comes after those that give it what it reads, but round a loop.
-    loop {
-        let before = read.len();
-        for &at in records.keys().rev() {
-            if let Some(inst) = instruction(at)
-                && inst.writes().any(|v| read.contains(&v.id))
-            {
-                read.extend(inst.reads().map(|v| v.id));
-            }
-        }
-        if read.len() == before {
-            return read;
-        }
-    }
+    sources(p, read)
 }
 
 /// What the variables hold before one instruction.

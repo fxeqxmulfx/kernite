@@ -8,6 +8,7 @@ use std::ops::Range;
 use proc_macro::{Delimiter, Group, Ident, Literal, Spacing, Span, TokenStream, TokenTree};
 
 use kernite::lang::{self, Delim, Fn, ItemKind, Tree, Value};
+use kernite::{Quantity, Requirement, Why};
 
 thread_local! {
     /// The span of each token the macro writes, which says where Rust resolves its names, and
@@ -764,6 +765,43 @@ pub(crate) fn stub(f: &Fn, top: &[TokenTree], places: TokenStream) -> TokenStrea
     body.extend(parse("::core::unreachable!()"));
     out.extend([TokenTree::Group(Group::new(Delimiter::Brace, body))]);
     out
+}
+
+/// What a launch must hold, `requires`, as the expression of Rust that is the `&[Requirement]` of the crate `of`, which
+/// the launcher checks; each a sum of terms, which are a factor and the quantities multiplied by it.
+pub(crate) fn requirements_table(requires: &[Requirement], of: &str) -> String {
+    if requires.is_empty() {
+        return "&[]".to_string();
+    }
+    let quantity = |q: &Quantity| match q {
+        Quantity::Threads => format!("{of}::Quantity::Threads"),
+        Quantity::Blocks => format!("{of}::Quantity::Blocks"),
+        Quantity::Param(i) => format!("{of}::Quantity::Param({i})"),
+        Quantity::Len(i) => format!("{of}::Quantity::Len({i})"),
+        Quantity::Shared => format!("{of}::Quantity::Shared"),
+    };
+    let written: Vec<String> = requires
+        .iter()
+        .map(|r| {
+            let terms: Vec<String> = r
+                .terms
+                .iter()
+                .map(|(factor, quantities)| {
+                    let each: Vec<String> = quantities.iter().map(quantity).collect();
+                    format!("({factor}, &[{}])", each.join(", "))
+                })
+                .collect();
+            let why = match r.why {
+                Why::Fits => "Fits".to_string(),
+                Why::Inside(i) => format!("Inside({i})"),
+                Why::Apart(i) => format!("Apart({i})"),
+                Why::Aligned(i, bytes) => format!("Aligned({i}, {bytes})"),
+                Why::SharedInside => "SharedInside".to_string(),
+            };
+            format!("{of}::Requirement {{ terms: &[{}], why: {of}::Why::{why} }}", terms.join(", "))
+        })
+        .collect();
+    format!("{{ const __REQUIRES: &[{of}::Requirement] = &[{}]; __REQUIRES }}", written.join(", "))
 }
 
 /// What a body of `f`'s parameters does when it never runs, for a kernel that does not compile: it

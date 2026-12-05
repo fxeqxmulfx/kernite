@@ -38,8 +38,6 @@ pub(crate) enum Refusal<'a> {
     Grid,
     /// A GPU kernel on the blocks of a grid, which wait for each other, that is not an `unsafe fn`.
     Blocks,
-    /// An x86 kernel that reads where it is in a grid, and is not an `unsafe fn`.
-    Placed,
     /// An item of the module's own named `name`, as a const it takes from module `from` is.
     GivenTwice { name: &'a str, from: &'a str },
 }
@@ -73,11 +71,6 @@ pub(crate) fn said(r: Refusal<'_>, span: Span) -> Error {
         Refusal::Blocks => {
             "the blocks of a grid run at once and wait for each other, and kernite cannot prove that they reach memory \
              apart, so a `#[cooperative]` kernel is an `unsafe fn`"
-                .to_string()
-        }
-        Refusal::Placed => {
-            "the threads of a grid run at once, and kernite cannot prove that they reach memory apart, so a kernel \
-             that reads where it is, `ctaid.x` say, is an `unsafe fn`"
                 .to_string()
         }
         Refusal::GivenTwice { name, from } => {

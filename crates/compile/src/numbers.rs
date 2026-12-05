@@ -164,6 +164,25 @@ pub fn fraction(part: i128, whole: i128) -> Option<String> {
     })
 }
 
+/// The variables of `p` that those of `of` are worked out from, and `of` with them: what each instruction that writes
+/// one of them reads, and so on.
+pub fn sources<Op>(p: &Program<Op>, mut of: BTreeSet<u32>) -> BTreeSet<u32> {
+    // An instruction comes after those that give it what it reads, but round a loop.
+    loop {
+        let before = of.len();
+        for item in p.body.iter().rev() {
+            if let Item::Inst(inst) = item
+                && inst.writes().any(|v| of.contains(&v.id))
+            {
+                of.extend(inst.reads().map(|v| v.id));
+            }
+        }
+        if of.len() == before {
+            return of;
+        }
+    }
+}
+
 /// An atom of what a variable holds, as [`follow`] follows it. The atoms of a machine's, `A`, are numbers that are
 /// the same all through a run of the program, as a parameter is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]

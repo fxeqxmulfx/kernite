@@ -8,10 +8,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
 use kernite_compile::{Followed, Term, Vars, follow, forward, fraction, gcd, most_read, times};
-use kernite_core::{Access, Arg, Base, Class, Imm, Inst, Item, Mem, Operand, Program, VReg, Width};
+use kernite_core::{Access, Arg, Base, Class, Inst, Item, Mem, Operand, Program, VReg, Width};
 
 use crate::bit_at;
 use crate::forms::{self, Kind};
+use crate::numbers::{sum, value};
 use crate::op::Op;
 
 /// The bytes of a line, which memory moves whole.
@@ -138,7 +139,13 @@ fn uses(k: &Known) -> Option<Result<Vec<Use>, String>> {
     }
     let params = k.p.params.iter().filter(|(v, _)| v.class == Class::Gpr);
     let start: Vars<Origin> = params.map(|&(v, _)| (v.id, Poly::atom(Term::Its(Origin::Var(v.id))))).collect();
-    let Ok(followed) = follow(k.p, start, |_, inst, vars, v| value(inst, vars, v, k.grid)).ok()? else {
+    // A word of the thread's place in the grid, which `k.grid` has the address of, is a number the kernel does not
+    // change.
+    let grid = |m: &Mem<VReg>| match m.base {
+        Base::Reg(r) if k.grid == Some(r) && m.index.is_none() => Some(Origin::Grid(m.disp)),
+        _ => None,
+    };
+    let Ok(followed) = follow(k.p, start, |_, inst, vars, v| value(inst, vars, v, &grid, &origin)).ok()? else {
         return Some(Err("kernite does not follow a loop that a jump enters in its middle: what its memory moves is \
                          not counted"
             .into()));
@@ -191,7 +198,9 @@ fn uses(k: &Known) -> Option<Result<Vec<Use>, String>> {
                 _ if bit_at(inst.op.name(), &inst.args).is_some() => Err("it reaches the bit at the offset its \
                                                                           register says, which may lie anywhere"
                     .into()),
-                _ => sum(&m, vars).ok_or_else(|| TOO_BIG.to_string()).and_then(|a| place(k.p, &followed, loops, &a)),
+                _ => sum(&m, vars, &origin)
+                    .ok_or_else(|| TOO_BIG.to_string())
+                    .and_then(|a| place(k.p, &followed, loops, &a)),
             };
             let size = i128::from(m.width.bytes());
             let forms = forms::of(inst.op.name()).unwrap_or_default();
@@ -251,69 +260,13 @@ fn derived(k: &Known) -> Option<Vec<Option<From>>> {
     forward(k.p, start, meet, step, |_, _, _| {}).ok()
 }
 
-/// What `inst` gives the variable `v`, from what its variables held, or why kernite does not work it out. A word of
-/// the place in the grid, which `grid` has the address of, is a number the kernel does not change.
-fn value(inst: &Inst<Op, VReg>, vars: &Vars<Origin>, v: VReg, grid: Option<VReg>) -> Result<Poly, String> {
-    let op = inst.op.name();
-    let other = || {
-        if op == "call" {
-            return "what a function returns".to_string();
-        }
-        let loads = |a: &Arg<VReg>| matches!(a.operand, Operand::Mem(_)) && a.access == Access::Read;
-        match inst.args.iter().any(loads) {
-            true => "a value loaded from memory".to_string(),
-            false => format!("what `{}` works out", inst.op.mnemonic()),
-        }
-    };
-    let of = |a: &Arg<VReg>| match a.operand {
-        Operand::Reg(r, Width::W32 | Width::W64) => vars.get(&r.id).cloned().ok_or_else(other),
-        Operand::Imm(Imm { value, .. }) => Ok(Poly::int(value.into())),
-        Operand::Mem(Mem { base: Base::Reg(r), index: None, disp, .. }) if grid == Some(r) => {
-            Ok(Poly::atom(Term::Its(Origin::Grid(disp))))
-        }
-        Operand::Mem(_) => Err("a value loaded from memory".to_string()),
-        _ => Err(other()),
-    };
-    // A write of all of the register, which the first operand is: `imul` of `rdx` and `rax` writes neither of its
-    // first.
-    let to = |a: &Arg<VReg>| {
-        matches!(a.operand, Operand::Reg(r, Width::W32 | Width::W64) if r == v) && a.access != Access::Read
-    };
-    let Some((first, rest)) = inst.args.split_first().filter(|(first, _)| to(first)) else { return Err(other()) };
-    let big = || "a number too big to follow".to_string();
-    // An idiom reads nothing, and writes 0 where it is `xor` or `sub`.
-    let idiom = rest.first().is_some_and(|a| a.access == Access::Ignored);
-    let value = match (op, rest) {
-        ("xor" | "sub", [_]) if idiom => Some(Poly::int(0)),
-        ("mov" | "movsxd", [from]) => Some(of(from)?),
-        ("lea", [Arg { operand: Operand::Mem(m), .. }]) => Some(sum(m, vars).ok_or_else(other)?),
-        ("add", [by]) => of(first)?.add(&of(by)?),
-        ("sub", [by]) => of(first)?.sub(&of(by)?),
-        ("inc", []) => of(first)?.add(&Poly::int(1)),
-        ("dec", []) => of(first)?.sub(&Poly::int(1)),
-        ("neg", []) => of(first)?.scale(-1),
-        ("shl", [Arg { operand: Operand::Imm(Imm { value: by @ 0..=63, .. }), .. }]) => of(first)?.scale(1 << by),
-        ("imul", [by]) => of(first)?.mul(&of(by)?),
-        ("imul", [from, by]) => of(from)?.mul(&of(by)?),
-        _ => return Err(other()),
-    };
-    value.ok_or_else(big)
-}
-
-/// The address `m` stands for, from what its variables hold: `None` if it is a number too big to follow, or one holds
-/// nothing, which a kernel that compiles reads of no variable.
-fn sum(m: &Mem<VReg>, vars: &Vars<Origin>) -> Option<Poly> {
-    let mut at = match m.base {
-        Base::None => Poly::default(),
-        Base::Reg(r) => vars.get(&r.id)?.clone(),
-        Base::Slot(s) => Poly::atom(Term::Its(Origin::Slot(s.0))),
-        Base::Static(s) => Poly::atom(Term::Its(Origin::Static(s.0))),
-        Base::Const(_) | Base::Func(_) => return None,
-    };
-    if let Some((r, scale)) = m.index {
-        at = at.add(&vars.get(&r.id)?.scale(scale.into())?)?;
+/// The address of `base`, memory of the stack or of the module's, as the number the report follows.
+fn origin(base: Base<VReg>) -> Option<Origin> {
+    match base {
+        Base::Slot(s) => Some(Origin::Slot(s.0)),
+        Base::Static(s) => Some(Origin::Static(s.0)),
+        _ => None,
     }
-    at.add(&Poly::int(m.disp.into()))
 }
 
 /// `a`, the address of an instruction in `loops`, as the report takes it: or why it is none.
