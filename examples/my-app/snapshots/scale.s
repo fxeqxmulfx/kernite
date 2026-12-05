@@ -1,5 +1,9 @@
 # scale(gpr, gpr, vec) -> ()
 # needs: avx, avx2
+# A thread moves, in lines of 64 bytes:
+#   xs: vmovaps v, [xs + o * 4]: 32 bytes each time round, 32 on, every byte of each line used
+#   xs: vmovaps [xs + o * 4], v: 32 bytes each time round, 32 on, every byte of each line used
+#   xs: each byte is read at most once
 # frame: 0 bytes aligned to 0, saves []
 # xs=rdi xs.len=rsi s=ymm0 i=rax o=rcx v=ymm1
 # k=ymm0

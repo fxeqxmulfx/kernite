@@ -1353,6 +1353,9 @@ fn main() -> Run {
 }
 
 #[cfg(test)]
+mod lines;
+
+#[cfg(test)]
 mod traffic;
 
 #[cfg(test)]

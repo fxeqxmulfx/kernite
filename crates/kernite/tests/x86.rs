@@ -10,8 +10,11 @@ use kernite_core::{Access, Class};
 use kernite_x86::forms::{self, Form, Kind};
 use kernite_x86::{Asm, Feature, SysV, intel};
 
+#[path = "common/listing.rs"]
+mod listing;
 #[path = "common/quotes.rs"]
 mod quotes;
+use listing::without_traffic;
 
 type Result<T = (), E = Box<dyn std::error::Error + Send + Sync>> = std::result::Result<T, E>;
 
@@ -131,7 +134,7 @@ fn the_examples_kernels_come_out_as_the_builder_wrote_them() -> Result {
     for name in ["sum8", "dot_unroll1", "dot_unroll4"] {
         let listing = kernite::x86_str(KERNELS, name)?;
         let want = std::fs::read_to_string(snapshots.join(format!("{name}.s")))?;
-        assert_eq!(listing.to_string(), want, "{name}");
+        assert_eq!(without_traffic(listing), want, "{name}");
     }
     Ok(())
 }
@@ -156,7 +159,7 @@ fn a_kernels_assembly_changes_only_when_it_does() -> Result {
 /// that cost least to keep on the stack, of those that hold one through the loop, spill.
 #[test]
 fn sixteen_accumulators_and_a_load_spill_two_and_the_listing_says_where() -> Result {
-    let text = kernite::x86_str(KERNELS, "dot_unroll16")?.to_string();
+    let text = without_traffic(kernite::x86_str(KERNELS, "dot_unroll16")?);
     let header = "# dot_unroll16(gpr, gpr, gpr) -> vec
 # needs: avx, fma
 # frame: 64 bytes aligned to 32, saves []
@@ -414,7 +417,7 @@ fn a_vector_the_call_clears_is_loaded_once_after_it_and_read_in_the_register_it_
     ret
 # f0: vtouch
 ";
-    assert_eq!(kernite::x86_str(src, "vkeeps")?.to_string(), want);
+    assert_eq!(without_traffic(kernite::x86_str(src, "vkeeps")?), want);
     let want = "# vpast(gpr, gpr) -> vec
 # needs: avx
 # frame: 32 bytes aligned to 32, saves []
@@ -440,7 +443,7 @@ fn a_vector_the_call_clears_is_loaded_once_after_it_and_read_in_the_register_it_
     ret
 # f0: vtouch
 ";
-    assert_eq!(kernite::x86_str(src, "vpast")?.to_string(), want);
+    assert_eq!(without_traffic(kernite::x86_str(src, "vpast")?), want);
     Ok(())
 }
 
@@ -1015,7 +1018,7 @@ fn a_kernel_that_loads_mxcsr_gives_the_callers_back() -> Result {
     vldmxcsr dword ptr [rsp - 4]
     ret
 ";
-    assert_eq!(kernite::x86_str(src, "k")?.to_string(), want);
+    assert_eq!(without_traffic(kernite::x86_str(src, "k")?), want);
     Ok(())
 }
 
@@ -1042,7 +1045,7 @@ fn a_kernel_that_loads_mxcsr_loads_the_callers_back_before_each_return() -> Resu
     vldmxcsr dword ptr [rsp - 4]
     ret
 ";
-    assert_eq!(kernite::x86_str(src, "k")?.to_string(), want);
+    assert_eq!(without_traffic(kernite::x86_str(src, "k")?), want);
     Ok(())
 }
 
@@ -2593,7 +2596,7 @@ fn a_static_is_reached_at_a_displacement_from_rip() -> Result {
 3:
     ret
 ";
-    assert_eq!(count.to_string(), want);
+    assert_eq!(without_traffic(&count), want);
     assert_eq!(count.statics, ["SEEN", "COUNTS"]);
     let weigh = kernite::x86_str(STATICS, "weigh")?;
     let want = "# weigh(gpr) -> ()
@@ -2612,7 +2615,7 @@ fn a_static_is_reached_at_a_displacement_from_rip() -> Result {
     vzeroupper
     ret
 ";
-    assert_eq!(weigh.to_string(), want);
+    assert_eq!(without_traffic(&weigh), want);
     assert_eq!(weigh.statics, ["WEIGHTS", "COUNTS", "SIGNED"]);
     Ok(())
 }
@@ -3121,7 +3124,7 @@ fn a_cooperative_kernel_waits_for_its_grid_at_a_barrier_of_its_own() -> Result {
     mov qword ptr [rdi + rax*8], rcx
     ret
 ";
-    assert_eq!(kernite::x86_str(src, "k")?.to_string(), want);
+    assert_eq!(without_traffic(kernite::x86_str(src, "k")?), want);
     Ok(())
 }
 
@@ -3163,7 +3166,7 @@ fn a_kernel_that_reads_where_it_is_reads_the_numbers_of_its_place() -> Result {
     mov qword ptr [rdi + 24], rax
     ret
 ";
-    assert_eq!(kernite::x86_str(src, "k")?.to_string(), want);
+    assert_eq!(without_traffic(kernite::x86_str(src, "k")?), want);
     let names = ["ctaid", "nctaid", "tid", "ntid"];
     let reads: Vec<String> = names.iter().flat_map(|n| ["y", "z"].map(|axis| format!("add(t, {n}.{axis});"))).collect();
     let src = format!("unsafe extern \"sysv64\" fn k() {{\nlet t: gpr;\nzero(t);\n{}\n}}\n", reads.join("\n"));
@@ -3189,7 +3192,7 @@ fn a_kernel_that_reads_where_it_is_reads_the_numbers_of_its_place() -> Result {
     mov qword ptr [rdi], rax
     ret
 ";
-    assert_eq!(kernite::x86_str(src, "k")?.to_string(), want);
+    assert_eq!(without_traffic(kernite::x86_str(src, "k")?), want);
     let left_out = "unsafe extern \"sysv64\" fn k(a: u64) { if false { mov(a, tid.x); } }";
     assert!(kernite::x86_str(left_out, "k")?.to_string().starts_with("# k(gpr, gpr) -> ()\n"));
     Ok(())
@@ -3408,7 +3411,7 @@ fn stack_memory_is_part_of_the_frame() -> Result {
     vzeroupper
     ret
 ";
-    assert_eq!(kernite::x86_str(src, "k")?.to_string(), want);
+    assert_eq!(without_traffic(kernite::x86_str(src, "k")?), want);
     Ok(())
 }
 
@@ -3424,7 +3427,7 @@ fn stack_memory_holds_whatever_was_there_until_written() -> Result {
     mov rax, qword ptr [rsp - 8]
     ret
 ";
-    assert_eq!(kernite::x86_str(src, "k")?.to_string(), want);
+    assert_eq!(without_traffic(kernite::x86_str(src, "k")?), want);
     Ok(())
 }
 
@@ -3784,7 +3787,7 @@ fn a_function_calls_itself_with_its_arguments_where_sysv_passes_them() -> Result
     jmp {f0}
 # f0: gcd
 ";
-    assert_eq!(kernite::x86_str(CALLERS, "gcd")?.to_string(), want);
+    assert_eq!(without_traffic(kernite::x86_str(CALLERS, "gcd")?), want);
     Ok(())
 }
 
@@ -3807,7 +3810,7 @@ unsafe extern \"sysv64\" fn g(a: u64, b: u64) -> u64 { sub(a, b); ret(a); }";
     ret
 # f0: g
 ";
-    assert_eq!(kernite::x86_str(src, "k")?.to_string(), want);
+    assert_eq!(without_traffic(kernite::x86_str(src, "k")?), want);
     Ok(())
 }
 
@@ -3832,7 +3835,7 @@ unsafe extern \"sysv64\" fn h(a: f32, b: f32) -> f32 { vsubss(a, a, b); vaddss(b
     ret
 # f0: h
 ";
-    assert_eq!(kernite::x86_str(src, "k")?.to_string(), want);
+    assert_eq!(without_traffic(kernite::x86_str(src, "k")?), want);
     Ok(())
 }
 
@@ -3853,7 +3856,7 @@ unsafe extern \"sysv64\" fn g(a: u64, b: u64) -> u64 { sub(a, b); add(b, 1); ret
     ret
 # f0: g
 ";
-    assert_eq!(kernite::x86_str(src, "k")?.to_string(), want);
+    assert_eq!(without_traffic(kernite::x86_str(src, "k")?), want);
     Ok(())
 }
 
@@ -3878,7 +3881,7 @@ unsafe extern \"sysv64\" fn g(a: u64, b: u64) -> u64 { sub(a, b); ret(a); }";
     ret
 # f0: g
 ";
-    assert_eq!(kernite::x86_str(src, "k")?.to_string(), want);
+    assert_eq!(without_traffic(kernite::x86_str(src, "k")?), want);
     Ok(())
 }
 
@@ -3900,7 +3903,7 @@ unsafe extern \"sysv64\" fn g(a: u64, b: u64) -> u64 { sub(a, b); ret(a); }";
     ret
 # f0: g
 ";
-    assert_eq!(kernite::x86_str(src, "k")?.to_string(), want);
+    assert_eq!(without_traffic(kernite::x86_str(src, "k")?), want);
     let src =
         "unsafe extern \"sysv64\" fn k(x: f32) -> f32 { let r: xmm; call(r, h, (x, x)); vaddss(r, r, x); ret(r); }
 unsafe extern \"sysv64\" fn h(a: f32, b: f32) -> f32 { vsubss(a, a, b); ret(a); }";
@@ -3916,7 +3919,7 @@ unsafe extern \"sysv64\" fn h(a: f32, b: f32) -> f32 { vsubss(a, a, b); ret(a); 
     ret
 # f0: h
 ";
-    assert_eq!(kernite::x86_str(src, "k")?.to_string(), want);
+    assert_eq!(without_traffic(kernite::x86_str(src, "k")?), want);
     Ok(())
 }
 
@@ -3943,7 +3946,7 @@ unsafe extern \"sysv64\" fn g(a: u64, b: u64) -> u64 { sub(a, b); ret(a); }";
     ret
 # f0: g
 ";
-    assert_eq!(kernite::x86_str(src, "k")?.to_string(), want);
+    assert_eq!(without_traffic(kernite::x86_str(src, "k")?), want);
     let src = "unsafe extern \"sysv64\" fn k(x: u64, y: u64) -> u64 { let (r, q): (gpr, gpr); test(y, y); jz(out); \
                call(q, g, (y, y)); label(out); call(r, g, (x, y)); add(r, x); ret(r); }
 unsafe extern \"sysv64\" fn g(a: u64, b: u64) -> u64 { sub(a, b); ret(a); }";
@@ -3964,7 +3967,7 @@ unsafe extern \"sysv64\" fn g(a: u64, b: u64) -> u64 { sub(a, b); ret(a); }";
     ret
 # f0: g
 ";
-    assert_eq!(kernite::x86_str(src, "k")?.to_string(), want);
+    assert_eq!(without_traffic(kernite::x86_str(src, "k")?), want);
     Ok(())
 }
 
@@ -4002,7 +4005,7 @@ fn a_move_in_a_loop_is_left_out_where_the_way_in_and_the_jump_back_leave_the_val
 # f0: h
 # f1: g
 ";
-    assert_eq!(kernite::x86_str(&src, "k")?.to_string(), want);
+    assert_eq!(without_traffic(kernite::x86_str(&src, "k")?), want);
     let src = format!(
         "unsafe extern \"sysv64\" fn k(x: u64, n: u64) -> u64 {{ let (r, s): (gpr, gpr); mov(s, 0); jmp(test); \
          label(top); call(r, h, (x)); add(s, r); label(test); dec(n); jnz(top); call(r, g, (s, 1)); add(r, x); \
@@ -4032,7 +4035,7 @@ fn a_move_in_a_loop_is_left_out_where_the_way_in_and_the_jump_back_leave_the_val
 # f0: h
 # f1: g
 ";
-    assert_eq!(kernite::x86_str(&src, "k")?.to_string(), want);
+    assert_eq!(without_traffic(kernite::x86_str(&src, "k")?), want);
     let src = "unsafe extern \"sysv64\" fn k(x: u64, n: u64) -> u64 { let (r, s): (gpr, gpr); mov(s, 0); label(top); \
                call(r, g, (x, 1)); add(s, r); dec(n); jnz(top); add(s, x); ret(s); }
 unsafe extern \"sysv64\" fn g(a: u64, b: u64) -> u64 { sub(a, b); ret(a); }";
@@ -4058,7 +4061,7 @@ unsafe extern \"sysv64\" fn g(a: u64, b: u64) -> u64 { sub(a, b); ret(a); }";
     ret
 # f0: g
 ";
-    assert_eq!(kernite::x86_str(src, "k")?.to_string(), want);
+    assert_eq!(without_traffic(kernite::x86_str(src, "k")?), want);
     Ok(())
 }
 
@@ -4082,7 +4085,7 @@ fn a_move_into_a_register_that_holds_another_value_or_part_of_this_one_stays() -
     add rax, rsi
     ret
 ";
-    assert_eq!(kernite::x86_str(src, "k")?.to_string(), want);
+    assert_eq!(without_traffic(kernite::x86_str(src, "k")?), want);
     let src = "unsafe extern \"sysv64\" fn k(p: *mut f32) { let (x, y, z): (ymm, xmm, ymm); vmovups(x, [p]); \
                vmovaps(y, x.xmm); vmovss([p], y); vmovaps(z, x); vmovups([p + 32], z); vmovups([p + 64], x); }";
     let want = "# k(gpr) -> ()
@@ -4098,7 +4101,7 @@ fn a_move_into_a_register_that_holds_another_value_or_part_of_this_one_stays() -
     vzeroupper
     ret
 ";
-    assert_eq!(kernite::x86_str(src, "k")?.to_string(), want);
+    assert_eq!(without_traffic(kernite::x86_str(src, "k")?), want);
     Ok(())
 }
 
@@ -4120,7 +4123,7 @@ fn a_value_live_across_a_call_is_kept_where_the_call_leaves_it() -> Result {
     ret
 # f0: gcd
 ";
-    assert_eq!(kernite::x86_str(CALLERS, "plus")?.to_string(), want);
+    assert_eq!(without_traffic(kernite::x86_str(CALLERS, "plus")?), want);
     let want = "# keep(gpr) -> ()
 # needs: avx
 # frame: 0 bytes aligned to 0, saves [], and 8 more so that it calls at a multiple of 16
@@ -4134,7 +4137,7 @@ fn a_value_live_across_a_call_is_kept_where_the_call_leaves_it() -> Result {
     ret
 # f0: nothing
 ";
-    assert_eq!(kernite::x86_str(CALLERS, "keep")?.to_string(), want);
+    assert_eq!(without_traffic(kernite::x86_str(CALLERS, "keep")?), want);
     Ok(())
 }
 
@@ -4279,7 +4282,7 @@ fn a_call_through_a_gpr_calls_one_of_the_functions_taken_together_last() -> Resu
     jmp rax
 # f0: gcd
 ";
-    assert_eq!(kernite::x86_str(CALLERS, "through")?.to_string(), want);
+    assert_eq!(without_traffic(kernite::x86_str(CALLERS, "through")?), want);
     Ok(())
 }
 
@@ -4291,7 +4294,7 @@ fn a_function_that_never_returns_ends_in_ud2_or_a_call_of_one() -> Result {
 # frame: 0 bytes aligned to 0, saves []
     ud2
 ";
-    assert_eq!(kernite::x86_str(CALLERS, "fail")?.to_string(), want);
+    assert_eq!(without_traffic(kernite::x86_str(CALLERS, "fail")?), want);
     let want = "# at(gpr, gpr, gpr) -> gpr
 # frame: 0 bytes aligned to 0, saves [], and 8 more so that it calls at a multiple of 16
 # xs=rdi n=rsi i=rdx x=rax
@@ -4305,7 +4308,7 @@ fn a_function_that_never_returns_ends_in_ud2_or_a_call_of_one() -> Result {
     call {f0}
 # f0: fail
 ";
-    assert_eq!(kernite::x86_str(CALLERS, "at")?.to_string(), want);
+    assert_eq!(without_traffic(kernite::x86_str(CALLERS, "at")?), want);
     Ok(())
 }
 
@@ -4919,7 +4922,7 @@ fn a_take_with_lock_cmpxchg_has_no_move_but_the_load() -> Result<(), String> {
     jne 2b
     ret
 ";
-    assert_eq!(kernite::x86_str(src, "take")?.to_string(), want);
+    assert_eq!(without_traffic(kernite::x86_str(src, "take")?), want);
     Ok(())
 }
 
@@ -4933,7 +4936,7 @@ fn a_take_after_a_call_moves_old_to_rax_and_back() -> Result<(), String> {
             "let (old, new): (gpr, gpr); mov(old, [x]); {before_label} label(again); {after_label} \
              lea(new, [old + 1]); lock.cmpxchg([x], new, old); jne(again); ret(old);"
         );
-        listing("x: *mut u64", " -> u64", &body).map(|l| l.to_string())
+        listing("x: *mut u64", " -> u64", &body).map(without_traffic)
     };
     let outside = "# k(gpr) -> gpr
 # frame: 0 bytes aligned to 0, saves [], and 8 more so that it calls at a multiple of 16
@@ -5087,7 +5090,7 @@ fn a_take_with_lock_cmpxchg16b_has_no_move_but_the_loads() -> Result<(), String>
     pop rbx
     ret
 ";
-    assert_eq!(take_pair("")?.to_string(), want);
+    assert_eq!(without_traffic(take_pair("")?), want);
     Ok(())
 }
 
@@ -5117,7 +5120,7 @@ fn a_take_of_a_pair_after_a_call_moves_each_half_to_its_register_and_back() -> R
     ret
 # f0: writes_rax_rcx
 ";
-    assert_eq!(take_pair("call(writes_rax_rcx);")?.to_string(), want);
+    assert_eq!(without_traffic(take_pair("call(writes_rax_rcx);")?), want);
     Ok(())
 }
 
@@ -5150,7 +5153,7 @@ fn values_wait_elsewhere_while_cmpxchg16b_has_its_registers() -> Result<(), Stri
     ret
 ";
     let params = "x: *mut u64, p: u64, q: u64, r: u64, s: u64";
-    assert_eq!(listing(params, " -> u64", body)?.to_string(), want);
+    assert_eq!(without_traffic(listing(params, " -> u64", body)?), want);
     Ok(())
 }
 
@@ -6034,7 +6037,7 @@ pub unsafe extern \"sysv64\" fn kept(x: f32) -> ! { vmovaps(x, x); ud2(); }";
     call {f0}
 # f0: die
 ";
-    assert_eq!(kernite::x86_str(src, "never")?.to_string(), want);
+    assert_eq!(without_traffic(kernite::x86_str(src, "never")?), want);
     let want = "# kept(vec) -> !
 # needs: avx
 # frame: 0 bytes aligned to 0, saves []
@@ -6042,7 +6045,7 @@ pub unsafe extern \"sysv64\" fn kept(x: f32) -> ! { vmovaps(x, x); ud2(); }";
     vmovaps xmm0, xmm0
     ud2
 ";
-    assert_eq!(kernite::x86_str(src, "kept")?.to_string(), want);
+    assert_eq!(without_traffic(kernite::x86_str(src, "kept")?), want);
     Ok(())
 }
 

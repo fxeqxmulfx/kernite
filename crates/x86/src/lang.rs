@@ -129,6 +129,7 @@
 
 use std::borrow::Cow;
 use std::collections::BTreeSet;
+use std::ops::Range;
 
 use kernite_build::taken;
 use kernite_compile::Spill;
@@ -146,7 +147,7 @@ use crate::forms::{self, Feature, Form, Kind, Miss, Shape};
 use crate::op::Op;
 use crate::operand::{constant_align, ymm};
 use crate::sysv::{CALL_CLOBBERS, FLOAT_PARAMS, FLOAT_RESULT, INT_PARAMS, INT_RESULT, PAGE, RAX, RCX, RDI, SysV};
-use crate::{order, widths};
+use crate::{bit_at, order, traffic, widths};
 
 /// The operands of an instruction.
 type Args = Vec<Arg<VReg>>;
@@ -698,8 +699,11 @@ pub struct Kernel {
     placed: bool,
     /// Whether it is no `unsafe fn`, so that it does only what kernite can prove safe.
     pub(crate) safe: bool,
-    /// The pointers it takes, each by the register it arrives in.
-    pointers: Vec<VReg>,
+    /// The pointers it takes, each by the register it arrives in, with what its address is a multiple of: the bytes of
+    /// the numbers it points to, which its caller keeps, and 1 where kernite does not read them.
+    pointers: Vec<(VReg, u64)>,
+    /// The items of the body that are code of kernite's own, `grid.sync()`'s.
+    own: Vec<Range<usize>>,
     /// What the memory it reaches at an address kernite does not check must be a multiple of, where an instruction
     /// faults otherwise: each the pointer the address is built on, if one of [`pointers`](Kernel::pointers), the bytes,
     /// and the instruction.
@@ -759,6 +763,7 @@ impl Kernel {
             placed: false,
             safe: false,
             pointers: vec![],
+            own: vec![],
             aligned: BTreeSet::new(),
             arrays: vec![],
             slices: vec![],
@@ -1300,6 +1305,21 @@ impl Kernel {
         self.sites.iter().any(Option::is_none)
     }
 
+    /// What the listing's header says of what the kernel's memory moves, as [`traffic::report`] has it. It goes before
+    /// [`finish`](Kernel::finish), which adds instructions of kernite's own to the body.
+    pub(crate) fn traffic(&self) -> Vec<String> {
+        let arrays = self.arrays.iter().map(|(reg, array)| (reg.id, array.elem.align));
+        let slices = self.slices.iter().map(|(reg, _, slice)| (reg.id, slice.elem.align));
+        let pointers = self.pointers.iter().map(|&(reg, align)| (reg.id, align));
+        traffic::report(&traffic::Known {
+            p: &self.p,
+            pointers: pointers.chain(arrays).chain(slices).collect(),
+            statics: self.statics.iter().map(|s| s.align).collect(),
+            own: &self.own,
+            grid: self.grid,
+        })
+    }
+
     /// The first instruction that reads a bit of a vector that is not the kernel's own, if there is one: where it is in
     /// the source, if the source said, and what is wrong. A float the kernel takes is its own in the low 32 or 64 bits
     /// of its register. It goes before [`finish`](Kernel::finish), which adds instructions to the body. A body that is
@@ -1506,6 +1526,7 @@ impl Kernel {
                  kernel that wants it under a condition the same in every thread jumps around it",
             ));
         }
+        let from = self.p.body.len();
         let grid = self.grid();
         let (wait, done) = (self.own_label(), self.own_label());
         let barrier = self.new_var(Class::Gpr, "barrier");
@@ -1537,6 +1558,7 @@ impl Kernel {
         self.push(Op::Cmp, vec![reg(generation, Read), mem(barrier, GENERATION, Read)], vec![], Flow::Next);
         self.push(Op::Jz, to(wait), vec![], Flow::Branch(wait));
         self.p.body.push(Item::Label(done));
+        self.own.push(from..self.p.body.len());
         Ok(())
     }
 
@@ -1693,11 +1715,8 @@ impl Kernel {
             };
             out.push(Arg { operand, access });
         }
-        // A bit at the offset in a register lies as far from the memory as 2^60 bytes, either way; one at an offset
-        // known now lies in the operand, as the forms take it.
         if self.safe
-            && matches!(name.strip_prefix("lock.").unwrap_or(name), "bt" | "btc" | "btr" | "bts")
-            && let [Arg { operand: Operand::Mem(m), .. }, Arg { operand: Operand::Reg(offset, _), .. }] = out.as_slice()
+            && let Some((m, offset)) = bit_at(name, &out)
         {
             let held = match m.base {
                 Base::Reg(array) => self.p.var_name(array),
@@ -1709,7 +1728,7 @@ impl Kernel {
                 format!(
                     "`{name}` reaches a bit at the offset in `{}`, which kernite cannot keep inside `{held}`, so a \
                      kernel that does is an `unsafe fn`",
-                    self.p.var_name(*offset)
+                    self.p.var_name(offset)
                 ),
             ));
         }
@@ -1989,7 +2008,8 @@ impl Kernel {
         }
         if let Kind::Aligned(width) = kind {
             let mut held = base.into_iter().chain(index.map(|(i, _)| i));
-            let pointer = held.find(|r| self.pointers.contains(r)).map(|r| self.p.var_name(r).to_string());
+            let pointer = held.find(|r| self.pointers.iter().any(|(p, _)| p == r));
+            let pointer = pointer.map(|r| self.p.var_name(r).to_string());
             self.aligned.insert((pointer, width.bytes(), name.into()));
         }
         let disp = i32::try_from(m.disp).map_err(|_| far())?;
@@ -1998,18 +2018,7 @@ impl Kernel {
 
     /// The address `v + index * scale + disp` as the source writes it: `[xs + i * 4 + 32]`.
     fn address(&self, v: &str, index: Option<(VReg, u8)>, disp: i64) -> String {
-        let mut at = format!("[{v}");
-        if let Some((i, k)) = index {
-            let name = self.p.var_name(i);
-            at += &if k == 1 { format!(" + {name}") } else { format!(" + {name} * {k}") };
-        }
-        match disp {
-            0 => {}
-            d if d < 0 => at += &format!(" - {}", d.unsigned_abs()),
-            d => at += &format!(" + {d}"),
-        }
-        at.push(']');
-        at
+        crate::address(Some(v), index.map(|(i, k)| (self.p.var_name(i), k)), disp)
     }
 
     /// The address of `slice`, whose address and length are in `ptr` and `len`, that the instruction `name` reaches
@@ -2413,7 +2422,13 @@ impl Target for Kernel {
             }
             _ => {
                 if pointer(ty)? {
-                    self.pointers.push(reg);
+                    let to = ty.strip_prefix("*const ").or_else(|| ty.strip_prefix("*mut ")).unwrap_or(ty);
+                    let align = match HELD.iter().find(|(e, _)| *e == to) {
+                        Some(&(_, size)) => size,
+                        None if to.starts_with('*') => 8,
+                        None => 1,
+                    };
+                    self.pointers.push((reg, align));
                 }
                 Ok(Var(Place::Reg(reg, View::R64)))
             }

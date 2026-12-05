@@ -1,5 +1,36 @@
 # add_pairs(gpr, gpr, gpr, gpr, gpr) -> ()
 # needs: adx
+# A thread moves, in lines of 64 bytes:
+#   a: mov x, [a]: 8 bytes
+#   b: adcx x, [b]: 8 bytes
+#   sums: mov [sums], x: 8 bytes
+#   c: mov y, [c]: 8 bytes
+#   d: adox y, [d]: 8 bytes
+#   sums: mov [sums + 40], y: 8 bytes
+#   a: mov x, [a + 8]: 8 bytes
+#   b: adcx x, [b + 8]: 8 bytes
+#   sums: mov [sums + 8], x: 8 bytes
+#   c: mov y, [c + 8]: 8 bytes
+#   d: adox y, [d + 8]: 8 bytes
+#   sums: mov [sums + 48], y: 8 bytes
+#   a: mov x, [a + 16]: 8 bytes
+#   b: adcx x, [b + 16]: 8 bytes
+#   sums: mov [sums + 16], x: 8 bytes
+#   c: mov y, [c + 16]: 8 bytes
+#   d: adox y, [d + 16]: 8 bytes
+#   sums: mov [sums + 56], y: 8 bytes
+#   a: mov x, [a + 24]: 8 bytes
+#   b: adcx x, [b + 24]: 8 bytes
+#   sums: mov [sums + 24], x: 8 bytes
+#   c: mov y, [c + 24]: 8 bytes
+#   d: adox y, [d + 24]: 8 bytes
+#   sums: mov [sums + 64], y: 8 bytes
+#   sums: mov [sums + 32], carry: 8 bytes
+#   sums: mov [sums + 72], overflow: 8 bytes
+#   a: each byte is read at most once
+#   b: each byte is read at most once
+#   c: each byte is read at most once
+#   d: each byte is read at most once
 # frame: 0 bytes aligned to 0, saves []
 # a=rdi b=rsi c=rdx d=rcx sums=r8 x=r10
 # y=r10 carry=rax overflow=r9

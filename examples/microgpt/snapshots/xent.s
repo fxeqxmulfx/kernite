@@ -1,5 +1,19 @@
 # xent(gpr, gpr, gpr, vec, gpr) -> ()
 # needs: avx, avx2
+# A thread moves, in lines of 64 bytes:
+#   probs: vmulps g, inv_n, [probs]: 32 bytes each time round, 128 on, may cross a line, every byte of each line used
+#   d: vmovups [d], g: 32 bytes each time round, 128 on, may cross a line, every byte of each line used
+#   probs: vmulps g, inv_n, [probs + 32]: 32 bytes each time round, 128 on, may cross a line, every byte of each line used
+#   d: vmovups [d + 32], g: 32 bytes each time round, 128 on, may cross a line, every byte of each line used
+#   probs: vmulps g, inv_n, [probs + 64]: 32 bytes each time round, 128 on, may cross a line, every byte of each line used
+#   d: vmovups [d + 64], g: 32 bytes each time round, 128 on, may cross a line, every byte of each line used
+#   probs: vmulps g, inv_n, [probs + 96]: 32 bytes each time round, 128 on, may cross a line, every byte of each line used
+#   d: vmovups [d + 96], g: 32 bytes each time round, 128 on, may cross a line, every byte of each line used
+#   targets: mov j, [targets]: 4 bytes each time round, 4 on, every byte of each line used
+#   probs: vmovss g, [probs + j * 4]: 4 bytes each time round, at an address not followed, as `j` is a value loaded from memory
+#   d: vmovss [d + j * 4], g: 4 bytes each time round, at an address not followed, as `j` is a value loaded from memory
+#   probs: not told how many times a byte is read, as a load of it is not followed
+#   targets: each byte is read at most once
 # frame: 0 bytes aligned to 0, saves []
 # d=rdi probs=rsi targets=rdx inv_n=ymm0 n=rcx g=ymm1
 # j=rax

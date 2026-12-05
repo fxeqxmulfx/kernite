@@ -9,6 +9,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use kernite_build::{Quantity, Requirement, Why};
+use kernite_compile::gcd;
 use kernite_core::VReg;
 use kernite_lang::{Mem, Operand as Given};
 
@@ -38,132 +39,69 @@ pub(crate) fn varies(atoms: &[Atom]) -> bool {
     atoms.iter().any(|a| matches!(a, Atom::Thread | Atom::Block))
 }
 
-/// A whole number, as a sum of products of atoms, each with its factor. No sum has a factor of 0, nor of `i128::MIN`,
-/// whose negation and absolute value are past `i128`: each factor can be negated and divided by another.
-#[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) struct Poly(pub(crate) BTreeMap<Vec<Atom>, i128>);
+/// A whole number, as a sum of products of [`Atom`]s.
+pub(crate) type Poly = kernite_compile::Poly<Atom>;
 
-impl Poly {
-    pub(crate) fn int(x: i128) -> Poly {
-        Poly(BTreeMap::from([(vec![], x)]).into_iter().filter(|&(_, c)| c != 0).collect())
+/// The number the launch gives, `q`.
+pub(crate) fn launch(q: Quantity) -> Poly {
+    Poly::atom(Atom::Launch(q))
+}
+
+/// Whether `p` is not the same for each thread.
+pub(crate) fn per_thread(p: &Poly) -> bool {
+    p.terms().any(|(atoms, _)| varies(atoms))
+}
+
+/// Whether `p` holds a number loaded from memory.
+pub(crate) fn loaded(p: &Poly) -> bool {
+    p.terms().any(|(atoms, _)| atoms.iter().any(|a| matches!(a, Atom::Loaded(_))))
+}
+
+/// What `p` is for each thread, as the part that is the same for each thread, and what multiplies the block's index
+/// and the thread's, each as a sum of the launch's numbers alone: its terms with neither, with the block's, and with
+/// the thread's. `None` where a term has more than one, or a factor is past `i128`.
+pub(crate) fn parts(p: &Poly) -> Option<(Poly, Poly, Poly)> {
+    let (mut shift, mut block, mut thread) = (Poly::default(), Poly::default(), Poly::default());
+    for (k, c) in p.terms() {
+        let count = |x| k.iter().filter(|&&a| a == x).count();
+        let rest = k.iter().copied().filter(|a| !matches!(a, Atom::Thread | Atom::Block)).collect();
+        let term = Poly::term(rest, c);
+        let part = match (count(Atom::Thread), count(Atom::Block)) {
+            (0, 0) => &mut shift,
+            (1, 0) => &mut thread,
+            (0, 1) => &mut block,
+            _ => return None,
+        };
+        *part = part.add(&term)?;
     }
+    Some((shift, block, thread))
+}
 
-    pub(crate) fn atom(a: Atom) -> Poly {
-        Poly(BTreeMap::from([(vec![a], 1)]))
-    }
-
-    pub(crate) fn launch(q: Quantity) -> Poly {
-        Poly::atom(Atom::Launch(q))
-    }
-
-    /// `None` where a factor is past `i128`, or is `i128::MIN`.
-    pub(crate) fn add(&self, other: &Poly) -> Option<Poly> {
-        let mut sum = self.0.clone();
-        for (k, c) in &other.0 {
-            let e = sum.entry(k.clone()).or_insert(0);
-            *e = e.checked_add(*c).filter(|&e| e != i128::MIN)?;
-        }
-        sum.retain(|_, c| *c != 0);
-        Some(Poly(sum))
-    }
-
-    pub(crate) fn scale(&self, by: i128) -> Option<Poly> {
-        let mut out = BTreeMap::new();
-        for (k, c) in &self.0 {
-            out.insert(k.clone(), c.checked_mul(by).filter(|&c| c != i128::MIN)?);
-        }
-        out.retain(|_, c| *c != 0);
-        Some(Poly(out))
-    }
-
-    pub(crate) fn sub(&self, other: &Poly) -> Option<Poly> {
-        self.add(&other.scale(-1)?)
-    }
-
-    pub(crate) fn mul(&self, other: &Poly) -> Option<Poly> {
-        let mut out = Poly::default();
-        for (a, x) in &self.0 {
-            for (b, y) in &other.0 {
-                let mut k: Vec<Atom> = a.iter().chain(b).copied().collect();
-                k.sort();
-                out = out.add(&Poly(BTreeMap::from([(k, x.checked_mul(*y)?)])))?;
+/// The most, or the least, `p` is over every thread of a launch, which is a sum of its own: each product of the
+/// thread's or the block's index, with a factor above 0, takes the index's greatest value, and one below, its least,
+/// 0, or the other way about; the launch's numbers are not less than 0.
+pub(crate) fn bound(p: &Poly, high: bool) -> Option<Poly> {
+    let mut out = Poly::default();
+    for (atoms, c) in p.terms() {
+        let term = if !varies(atoms) {
+            Poly::term(atoms.to_vec(), c)
+        } else if (c > 0) != high {
+            continue;
+        } else {
+            let mut t = Poly::int(c);
+            for a in atoms {
+                let last = |q| launch(q).sub(&Poly::int(1));
+                t = t.mul(&match a {
+                    Atom::Thread => last(Quantity::Threads)?,
+                    Atom::Block => last(Quantity::Blocks)?,
+                    a => Poly::atom(*a),
+                })?;
             }
-        }
-        Some(out)
+            t
+        };
+        out = out.add(&term)?;
     }
-
-    /// Whether it is not the same for each thread.
-    pub(crate) fn varies(&self) -> bool {
-        self.0.keys().any(|k| varies(k))
-    }
-
-    /// Whether it holds a number loaded from memory.
-    pub(crate) fn loaded(&self) -> bool {
-        self.0.keys().flatten().any(|a| matches!(a, Atom::Loaded(_)))
-    }
-
-    /// The number it is, if it holds no atom.
-    pub(crate) fn constant(&self) -> Option<i128> {
-        match self.0.iter().next() {
-            None => Some(0),
-            Some((k, c)) if k.is_empty() && self.0.len() == 1 => Some(*c),
-            _ => None,
-        }
-    }
-
-    /// What it is but for its constant, and the constant.
-    pub(crate) fn split(&self) -> (Poly, i128) {
-        let mut rest = self.0.clone();
-        let c = rest.remove(&vec![]).unwrap_or(0);
-        (Poly(rest), c)
-    }
-
-    /// What it is for each thread, as the part that is the same for each thread, and what multiplies the block's
-    /// index and the thread's, each as a sum of the launch's numbers alone: its terms with neither, with the block's,
-    /// and with the thread's. `None` where a term has more than one, or a factor is past `i128`.
-    pub(crate) fn parts(&self) -> Option<(Poly, Poly, Poly)> {
-        let (mut shift, mut block, mut thread) = (Poly::default(), Poly::default(), Poly::default());
-        for (k, &c) in &self.0 {
-            let count = |x| k.iter().filter(|&&a| a == x).count();
-            let rest = k.iter().copied().filter(|a| !matches!(a, Atom::Thread | Atom::Block)).collect();
-            let term = Poly(BTreeMap::from([(rest, c)]));
-            let part = match (count(Atom::Thread), count(Atom::Block)) {
-                (0, 0) => &mut shift,
-                (1, 0) => &mut thread,
-                (0, 1) => &mut block,
-                _ => return None,
-            };
-            *part = part.add(&term)?;
-        }
-        Some((shift, block, thread))
-    }
-
-    /// The most, or the least, it is over every thread of a launch, which is a sum of its own: each product of the
-    /// thread's or the block's index, with a factor above 0, takes the index's greatest value, and one below, its
-    /// least, 0, or the other way about; the launch's numbers are not less than 0.
-    pub(crate) fn bound(&self, high: bool) -> Option<Poly> {
-        let mut out = Poly::default();
-        for (atoms, &c) in &self.0 {
-            let term = if !varies(atoms) {
-                Poly(BTreeMap::from([(atoms.clone(), c)]))
-            } else if (c > 0) != high {
-                continue;
-            } else {
-                let mut t = Poly::int(c);
-                for a in atoms {
-                    let last = |q| Poly::launch(q).sub(&Poly::int(1));
-                    t = t.mul(&match a {
-                        Atom::Thread => last(Quantity::Threads)?,
-                        Atom::Block => last(Quantity::Blocks)?,
-                        a => Poly::atom(*a),
-                    })?;
-                }
-                t
-            };
-            out = out.add(&term)?;
-        }
-        Some(out)
-    }
+    Some(out)
 }
 
 /// How two numbers compare, as `setp` says.
@@ -197,7 +135,7 @@ pub(crate) enum Val {
 impl Val {
     /// Whether it is a number worked out from one loaded from memory that kernite follows, or an address with one.
     fn loaded(&self) -> bool {
-        matches!(self, Val::Num(p) | Val::Addr { offset: p, .. } | Val::Declared(p) if p.loaded())
+        matches!(self, Val::Num(p) | Val::Addr { offset: p, .. } | Val::Declared(p) if loaded(p))
     }
 
     /// A number not less than 0 that holds where `left cmp right` holds, if `holds`, and where it does not, if not.
@@ -263,8 +201,8 @@ impl<'a> Step<'a> {
 /// What every launch of a kernel with no `unsafe` holds, whether the kernel says it or not: its grid has fewer than
 /// 2^32 threads, and so the index `ctaid.x * ntid.x + tid.x` numbers each apart in 32 bits.
 fn grid() -> (Poly, i128) {
-    let threads = Poly::launch(Quantity::Threads);
-    (threads.mul(&Poly::launch(Quantity::Blocks)).and_then(|p| p.scale(-1)).unwrap_or_default(), (1 << 32) - 1)
+    let threads = launch(Quantity::Threads);
+    (threads.mul(&launch(Quantity::Blocks)).and_then(|p| p.scale(-1)).unwrap_or_default(), (1 << 32) - 1)
 }
 
 /// What is known of a kernel's variables so far.
@@ -298,7 +236,7 @@ impl Numbers {
             self.pointers.insert(index, pointer);
             self.vals.insert(reg.id, Val::Addr { pointer: index, offset: Poly::default() });
         } else if matches!(t, Ty::U32 | Ty::U64) {
-            self.vals.insert(reg.id, Val::Num(Poly::launch(Quantity::Param(index))));
+            self.vals.insert(reg.id, Val::Num(launch(Quantity::Param(index))));
         }
     }
 
@@ -315,10 +253,10 @@ impl Numbers {
             .filter(|(p, (c, _))| (p, *c) != (&skip.0, skip.1))
             .map(|(p, (c, why))| {
                 // No sum holds an atom of a thread's, for `need` refuses one that varies.
-                let launch = |k: Vec<Atom>| {
-                    k.into_iter().filter_map(|a| if let Atom::Launch(q) = a { Some(q) } else { None }).collect()
+                let given = |k: &[Atom]| {
+                    k.iter().filter_map(|&a| if let Atom::Launch(q) = a { Some(q) } else { None }).collect()
                 };
-                let mut terms: Vec<(i128, Vec<Quantity>)> = p.0.into_iter().map(|(k, f)| (f, launch(k))).collect();
+                let mut terms: Vec<(i128, Vec<Quantity>)> = p.terms().map(|(k, f)| (f, given(k))).collect();
                 terms.extend((c != 0).then_some((c, vec![])));
                 Requirement { terms, why }
             })
@@ -357,7 +295,7 @@ impl Numbers {
         let held = match m.base {
             Some(Var::Reg { reg, .. }) => match self.vals.get(&reg.id) {
                 Some(held @ (Val::Num(p) | Val::Declared(p) | Val::Addr { offset: p, .. }))
-                    if !p.0.keys().any(|k| k.contains(&Atom::Thread)) =>
+                    if !p.terms().any(|(k, _)| k.contains(&Atom::Thread)) =>
                 {
                     Some(held)
                 }
@@ -444,7 +382,7 @@ impl Numbers {
             }
             Some(Val::Lost { why, from }) => Err((*from, format!("its address comes from {why}"))),
             // A pointer loaded from memory is none of the kernel's.
-            Some(Val::Num(p)) if p.loaded() => Err((None, format!("its address comes from {LOADED}"))),
+            Some(Val::Num(p)) if loaded(p) => Err((None, format!("its address comes from {LOADED}"))),
             _ => Err((None, "its address is not an address of a pointer of the kernel's".into())),
         }
     }
@@ -563,8 +501,8 @@ impl Numbers {
     /// The whole number `p`, which a result of `bits` bits holds exactly if no thread of a launch wraps it past 0 or
     /// past what the bits hold: a condition on the launch; none if one wraps whatever the launch is.
     fn whole(&mut self, p: Poly, bits: u32) -> Option<Val> {
-        let low = p.bound(false)?;
-        let high = Poly::int((1 << bits) - 1).sub(&p.bound(true)?)?;
+        let low = bound(&p, false)?;
+        let high = Poly::int((1 << bits) - 1).sub(&bound(&p, true)?)?;
         if [&low, &high].iter().any(|b| b.constant().is_some_and(|c| c < 0)) {
             return None;
         }
@@ -576,18 +514,18 @@ impl Numbers {
     /// Makes each launch hold `p >= 0`, a sum of the launch's numbers alone. `false` if no launch can: it does not
     /// hold, whatever they are.
     pub(crate) fn need(&mut self, p: Poly, why: Why) -> bool {
-        if p.varies() {
+        if per_thread(&p) {
             return false;
         }
         let (rest, c) = p.split();
-        let g = rest.0.values().fold(0, |g, &k| gcd(g, k.abs()));
+        let g = rest.terms().fold(0, |g, (_, k)| gcd(g, k));
         if g == 0 {
             return c >= 0;
         }
         // Whole numbers: `g * q + c >= 0` is `q + floor(c / g) >= 0`.
-        let (rest, c) = (Poly(rest.0.into_iter().map(|(k, f)| (k, f / g)).collect()), c.div_euclid(g));
+        let (rest, c) = (rest.divide(g), c.div_euclid(g));
         // The numbers are not less than 0.
-        if c >= 0 && rest.0.values().all(|&f| f > 0) {
+        if c >= 0 && rest.terms().all(|(_, f)| f > 0) {
             return true;
         }
         match self.needs.get_mut(&rest) {
@@ -599,9 +537,4 @@ impl Numbers {
         }
         true
     }
-}
-
-/// The greatest number that divides `a` and `b`.
-pub(crate) fn gcd(a: i128, b: i128) -> i128 {
-    if b == 0 { a } else { gcd(b, a % b) }
 }

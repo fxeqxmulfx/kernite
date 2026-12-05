@@ -1,5 +1,28 @@
 # rmsnorm(gpr, gpr, gpr, gpr) -> ()
 # needs: avx, avx2, fma
+# A thread moves, in lines of 64 bytes:
+#   x: vmovss v, [x]: 4 bytes each time round, 64 on, every byte of each line used
+#   x: vmovss v, [x + 4]: 4 bytes each time round, 64 on, every byte of each line used
+#   x: vmovss v, [x + 8]: 4 bytes each time round, 64 on, every byte of each line used
+#   x: vmovss v, [x + 12]: 4 bytes each time round, 64 on, every byte of each line used
+#   x: vmovss v, [x + 16]: 4 bytes each time round, 64 on, every byte of each line used
+#   x: vmovss v, [x + 20]: 4 bytes each time round, 64 on, every byte of each line used
+#   x: vmovss v, [x + 24]: 4 bytes each time round, 64 on, every byte of each line used
+#   x: vmovss v, [x + 28]: 4 bytes each time round, 64 on, every byte of each line used
+#   x: vmovss v, [x + 32]: 4 bytes each time round, 64 on, every byte of each line used
+#   x: vmovss v, [x + 36]: 4 bytes each time round, 64 on, every byte of each line used
+#   x: vmovss v, [x + 40]: 4 bytes each time round, 64 on, every byte of each line used
+#   x: vmovss v, [x + 44]: 4 bytes each time round, 64 on, every byte of each line used
+#   x: vmovss v, [x + 48]: 4 bytes each time round, 64 on, every byte of each line used
+#   x: vmovss v, [x + 52]: 4 bytes each time round, 64 on, every byte of each line used
+#   x: vmovss v, [x + 56]: 4 bytes each time round, 64 on, every byte of each line used
+#   x: vmovss v, [x + 60]: 4 bytes each time round, 64 on, every byte of each line used
+#   r: vmovss [r], s: 4 bytes each time round, 4 on, every byte of each line used
+#   x: vmulps v, s, [x]: 32 bytes each time round, 64 on, may cross a line, every byte of each line used
+#   y: vmovups [y], v: 32 bytes each time round, 64 on, may cross a line, every byte of each line used
+#   x: vmulps v, s, [x + 32]: 32 bytes each time round, 64 on, may cross a line, every byte of each line used
+#   y: vmovups [y + 32], v: 32 bytes each time round, 64 on, may cross a line, every byte of each line used
+#   x: each byte is read at most twice
 # frame: 0 bytes aligned to 0, saves []
 # y=rdi r=rsi x=rdx n=rcx one=ymm0 ss=ymm1
 # v=ymm2,ymm1 s=ymm1

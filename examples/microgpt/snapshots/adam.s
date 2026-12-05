@@ -1,5 +1,18 @@
 # adam(gpr, gpr, gpr, gpr, gpr, vec, vec, vec, vec, vec, vec, vec, vec) -> ()
 # needs: avx, avx2, fma
+# A thread moves, in lines of 64 bytes:
+#   g: vmovups gs, [g]: 32 bytes each time round, 32 on, may cross a line, every byte of each line used
+#   m: vmulps ms, b1, [m]: 32 bytes each time round, 32 on, may cross a line, every byte of each line used
+#   m: vmovups [m], ms: 32 bytes each time round, 32 on, may cross a line, every byte of each line used
+#   v: vmulps vs, b2, [v]: 32 bytes each time round, 32 on, may cross a line, every byte of each line used
+#   v: vmovups [v], vs: 32 bytes each time round, 32 on, may cross a line, every byte of each line used
+#   p: vmovups ps, [p]: 32 bytes each time round, 32 on, may cross a line, every byte of each line used
+#   p: vmovups [p], ps: 32 bytes each time round, 32 on, may cross a line, every byte of each line used
+#   g: vmovups [g], z: 32 bytes each time round, 32 on, may cross a line, every byte of each line used
+#   p: each byte is read at most once
+#   g: each byte is read at most once
+#   m: each byte is read at most once
+#   v: each byte is read at most once
 # frame: 0 bytes aligned to 0, saves []
 # p=rdi g=rsi m=rdx v=rcx n=r8 lr=ymm0
 # b1=ymm1 ob1=ymm2 b2=ymm3 ob2=ymm4 bc1=ymm5 bc2=ymm6

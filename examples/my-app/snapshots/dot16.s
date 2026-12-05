@@ -1,5 +1,40 @@
 # dot::<16>(gpr, gpr, gpr) -> vec
 # needs: avx, fma
+# A thread moves, in lines of 64 bytes:
+#   x: vmovups xs, [x]: 32 bytes each time round, 512 on, may cross a line, every byte of each line used
+#   y: vfmadd231ps acc0, xs, [y]: 32 bytes each time round, 512 on, may cross a line, every byte of each line used
+#   x: vmovups xs, [x + 32]: 32 bytes each time round, 512 on, may cross a line, every byte of each line used
+#   y: vfmadd231ps acc1, xs, [y + 32]: 32 bytes each time round, 512 on, may cross a line, every byte of each line used
+#   x: vmovups xs, [x + 64]: 32 bytes each time round, 512 on, may cross a line, every byte of each line used
+#   y: vfmadd231ps acc2, xs, [y + 64]: 32 bytes each time round, 512 on, may cross a line, every byte of each line used
+#   x: vmovups xs, [x + 96]: 32 bytes each time round, 512 on, may cross a line, every byte of each line used
+#   y: vfmadd231ps acc3, xs, [y + 96]: 32 bytes each time round, 512 on, may cross a line, every byte of each line used
+#   x: vmovups xs, [x + 128]: 32 bytes each time round, 512 on, may cross a line, every byte of each line used
+#   y: vfmadd231ps acc4, xs, [y + 128]: 32 bytes each time round, 512 on, may cross a line, every byte of each line used
+#   x: vmovups xs, [x + 160]: 32 bytes each time round, 512 on, may cross a line, every byte of each line used
+#   y: vfmadd231ps acc5, xs, [y + 160]: 32 bytes each time round, 512 on, may cross a line, every byte of each line used
+#   x: vmovups xs, [x + 192]: 32 bytes each time round, 512 on, may cross a line, every byte of each line used
+#   y: vfmadd231ps acc6, xs, [y + 192]: 32 bytes each time round, 512 on, may cross a line, every byte of each line used
+#   x: vmovups xs, [x + 224]: 32 bytes each time round, 512 on, may cross a line, every byte of each line used
+#   y: vfmadd231ps acc7, xs, [y + 224]: 32 bytes each time round, 512 on, may cross a line, every byte of each line used
+#   x: vmovups xs, [x + 256]: 32 bytes each time round, 512 on, may cross a line, every byte of each line used
+#   y: vfmadd231ps acc8, xs, [y + 256]: 32 bytes each time round, 512 on, may cross a line, every byte of each line used
+#   x: vmovups xs, [x + 288]: 32 bytes each time round, 512 on, may cross a line, every byte of each line used
+#   y: vfmadd231ps acc9, xs, [y + 288]: 32 bytes each time round, 512 on, may cross a line, every byte of each line used
+#   x: vmovups xs, [x + 320]: 32 bytes each time round, 512 on, may cross a line, every byte of each line used
+#   y: vfmadd231ps acc10, xs, [y + 320]: 32 bytes each time round, 512 on, may cross a line, every byte of each line used
+#   x: vmovups xs, [x + 352]: 32 bytes each time round, 512 on, may cross a line, every byte of each line used
+#   y: vfmadd231ps acc11, xs, [y + 352]: 32 bytes each time round, 512 on, may cross a line, every byte of each line used
+#   x: vmovups xs, [x + 384]: 32 bytes each time round, 512 on, may cross a line, every byte of each line used
+#   y: vfmadd231ps acc12, xs, [y + 384]: 32 bytes each time round, 512 on, may cross a line, every byte of each line used
+#   x: vmovups xs, [x + 416]: 32 bytes each time round, 512 on, may cross a line, every byte of each line used
+#   y: vfmadd231ps acc13, xs, [y + 416]: 32 bytes each time round, 512 on, may cross a line, every byte of each line used
+#   x: vmovups xs, [x + 448]: 32 bytes each time round, 512 on, may cross a line, every byte of each line used
+#   y: vfmadd231ps acc14, xs, [y + 448]: 32 bytes each time round, 512 on, may cross a line, every byte of each line used
+#   x: vmovups xs, [x + 480]: 32 bytes each time round, 512 on, may cross a line, every byte of each line used
+#   y: vfmadd231ps acc15, xs, [y + 480]: 32 bytes each time round, 512 on, may cross a line, every byte of each line used
+#   x: each byte is read at most once
+#   y: each byte is read at most once
 # frame: 64 bytes aligned to 32, saves []
 # acc15, spilled: 32 bytes at rsp
 # acc14, spilled: 32 bytes at rsp + 32

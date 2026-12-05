@@ -46,6 +46,9 @@ fn x86_compiles_a_kernel_through_the_port() -> Result {
     let code = X86.finish(kernel, &[]).map_err(|e| format!("{e:?}"))?;
     let text = "# k(gpr) -> ()
 # needs: avx
+# A thread moves, in lines of 64 bytes:
+#   out: vmovss [out], v: 4 bytes
+#   COUNTS: add [COUNTS + 4], 1: 4 bytes
 # frame: 0 bytes aligned to 0, saves [rbx]
 # out=rbx,rdi v=ymm0 x=ymm0
     push rbx

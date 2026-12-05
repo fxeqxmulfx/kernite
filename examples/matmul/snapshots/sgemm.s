@@ -1,5 +1,136 @@
 # sgemm(gpr, gpr, gpr, gpr, gpr, gpr) -> ()
 # needs: avx, avx2, fma
+# A thread moves, in lines of 64 bytes:
+#   shape: mov m, [shape]: 8 bytes
+#   shape: mov n, [shape + 8]: 8 bytes
+#   shape: mov k, [shape + 16]: 8 bytes
+#   shape: mov counters, [shape + 40]: 8 bytes
+#   lock xadd [counters], part: 8 bytes, the same each time round, 256 on round the loop around it, may cross a line
+#   shape: cmp part, [shape + 24]: 8 bytes, the same each time round, the same round the loop around it
+#   a: mov f, [s]: 4 bytes each time round, 4 on, `24 * k` bytes on round the loop around it, not followed round those further out, as `part` is what `lock xadd` works out, may cross a line, every byte of each line used
+#   packed: mov [q], f: 4 bytes each time round, 24 on, not followed round the loops around it, as `q` is a number that does not change by one step each time round a loop, may cross a line, every byte of each line used
+#   a: mov f, [s + lda]: 4 bytes each time round, 4 on, `24 * k` bytes on round the loop around it, not followed round those further out, as `part` is what `lock xadd` works out, may cross a line, every byte of each line used
+#   packed: mov [q + 4], f: 4 bytes each time round, 24 on, not followed round the loops around it, as `q` is a number that does not change by one step each time round a loop, may cross a line, every byte of each line used
+#   a: mov f, [s + lda * 2]: 4 bytes each time round, 4 on, `24 * k` bytes on round the loop around it, not followed round those further out, as `part` is what `lock xadd` works out, may cross a line, every byte of each line used
+#   packed: mov [q + 8], f: 4 bytes each time round, 24 on, not followed round the loops around it, as `q` is a number that does not change by one step each time round a loop, may cross a line, every byte of each line used
+#   a: mov f, [s3]: 4 bytes each time round, 4 on, `24 * k` bytes on round the loop around it, not followed round those further out, as `part` is what `lock xadd` works out, may cross a line, every byte of each line used
+#   packed: mov [q + 12], f: 4 bytes each time round, 24 on, not followed round the loops around it, as `q` is a number that does not change by one step each time round a loop, may cross a line, every byte of each line used
+#   a: mov f, [s3 + lda]: 4 bytes each time round, 4 on, `24 * k` bytes on round the loop around it, not followed round those further out, as `part` is what `lock xadd` works out, may cross a line, every byte of each line used
+#   packed: mov [q + 16], f: 4 bytes each time round, 24 on, not followed round the loops around it, as `q` is a number that does not change by one step each time round a loop, may cross a line, every byte of each line used
+#   a: mov f, [s3 + lda * 2]: 4 bytes each time round, 4 on, `24 * k` bytes on round the loop around it, not followed round those further out, as `part` is what `lock xadd` works out, may cross a line, every byte of each line used
+#   packed: mov [q + 20], f: 4 bytes each time round, 24 on, not followed round the loops around it, as `q` is a number that does not change by one step each time round a loop, may cross a line, every byte of each line used
+#   a: mov g, [from_row]: 4 bytes each time round, 4 on, `4 * k` bytes on round the loop around it, not followed round those further out, as `part` is what `lock xadd` works out, may cross a line, every byte of each line used
+#   packed: mov [d], g: 4 bytes each time round, 24 on, 4 on round the loop around it, not followed round those further out, as `q` is a number that does not change by one step each time round a loop, may cross a line, 1 of every 6 bytes of its lines used
+#   packed: mov [d], 0: 4 bytes each time round, 24 on, 4 on round the loop around it, not followed round those further out, as `q` is a number that does not change by one step each time round a loop, may cross a line, 1 of every 6 bytes of its lines used
+#   lock inc [counters + 64]: 8 bytes, the same each time round, 256 on round the loop around it, may cross a line
+#   shape: mov total, [shape + 24]: 8 bytes, the same each time round
+#   cmp [counters + 64], total: 8 bytes, the same each time round, 256 on round the loop around it, may cross a line
+#   lock xadd [counters + 128], piece: 8 bytes, the same each time round, 256 on round the loop around it, may cross a line
+#   shape: cmp piece, [shape + 32]: 8 bytes, the same each time round, the same round the loop around it
+#   shape: mov cj, [shape + piece + 48]: 8 bytes each time round, at an address not followed, as `piece` is what `lock xadd` works out
+#   shape: mov nc, [shape + piece + 56]: 8 bytes each time round, at an address not followed, as `piece` is what `lock xadd` works out
+#   shape: mov ri, [shape + piece + 64]: 8 bytes each time round, at an address not followed, as `piece` is what `lock xadd` works out
+#   shape: mov hleft, [shape + piece + 72]: 8 bytes each time round, at an address not followed, as `piece` is what `lock xadd` works out
+#   b: vmaskmovps v, mask0, [p]: 32 bytes each time round, `4 * n` bytes on, 64 on round the loop around it, not followed round those further out, as `cj` is a value loaded from memory, may cross a line
+#   block: vmovaps [q], v: 32 bytes each time round, 64 on, not followed round the loops around it, as `q` is a number that does not change by one step each time round a loop, every byte of each line used
+#   b: vmaskmovps v, mask1, [p + 32]: 32 bytes each time round, `4 * n` bytes on, 64 on round the loop around it, not followed round those further out, as `cj` is a value loaded from memory, may cross a line
+#   block: vmovaps [q + 32], v: 32 bytes each time round, 64 on, not followed round the loops around it, as `q` is a number that does not change by one step each time round a loop, every byte of each line used
+#   c: vmovups acc0, [p]: 32 bytes some times round, 64 on, `24 * n` bytes on round the loop around it, not followed round those further out, as `ri` is a value loaded from memory, may cross a line
+#   c: vmovups acc1, [p + 32]: 32 bytes some times round, 64 on, `24 * n` bytes on round the loop around it, not followed round those further out, as `ri` is a value loaded from memory, may cross a line
+#   c: vmovups acc2, [p]: 32 bytes some times round, 64 on, `24 * n` bytes on round the loop around it, not followed round those further out, as `ri` is a value loaded from memory, may cross a line
+#   c: vmovups acc3, [p + 32]: 32 bytes some times round, 64 on, `24 * n` bytes on round the loop around it, not followed round those further out, as `ri` is a value loaded from memory, may cross a line
+#   c: vmovups acc4, [p]: 32 bytes some times round, 64 on, `24 * n` bytes on round the loop around it, not followed round those further out, as `ri` is a value loaded from memory, may cross a line
+#   c: vmovups acc5, [p + 32]: 32 bytes some times round, 64 on, `24 * n` bytes on round the loop around it, not followed round those further out, as `ri` is a value loaded from memory, may cross a line
+#   c: vmovups acc6, [p]: 32 bytes some times round, 64 on, `24 * n` bytes on round the loop around it, not followed round those further out, as `ri` is a value loaded from memory, may cross a line
+#   c: vmovups acc7, [p + 32]: 32 bytes some times round, 64 on, `24 * n` bytes on round the loop around it, not followed round those further out, as `ri` is a value loaded from memory, may cross a line
+#   c: vmovups acc8, [p]: 32 bytes some times round, 64 on, `24 * n` bytes on round the loop around it, not followed round those further out, as `ri` is a value loaded from memory, may cross a line
+#   c: vmovups acc9, [p + 32]: 32 bytes some times round, 64 on, `24 * n` bytes on round the loop around it, not followed round those further out, as `ri` is a value loaded from memory, may cross a line
+#   c: vmovups acc10, [p]: 32 bytes some times round, 64 on, `24 * n` bytes on round the loop around it, not followed round those further out, as `ri` is a value loaded from memory, may cross a line
+#   c: vmovups acc11, [p + 32]: 32 bytes some times round, 64 on, `24 * n` bytes on round the loop around it, not followed round those further out, as `ri` is a value loaded from memory, may cross a line
+#   c: vmaskmovps acc0, mask0, [p]: 32 bytes some times round, 64 on, `24 * n` bytes on round the loop around it, not followed round those further out, as `ri` is a value loaded from memory, may cross a line
+#   c: vmaskmovps acc1, mask1, [p + 32]: 32 bytes some times round, 64 on, `24 * n` bytes on round the loop around it, not followed round those further out, as `ri` is a value loaded from memory, may cross a line
+#   c: vmaskmovps acc2, mask0, [p]: 32 bytes some times round, 64 on, `24 * n` bytes on round the loop around it, not followed round those further out, as `ri` is a value loaded from memory, may cross a line
+#   c: vmaskmovps acc3, mask1, [p + 32]: 32 bytes some times round, 64 on, `24 * n` bytes on round the loop around it, not followed round those further out, as `ri` is a value loaded from memory, may cross a line
+#   c: vmaskmovps acc4, mask0, [p]: 32 bytes some times round, 64 on, `24 * n` bytes on round the loop around it, not followed round those further out, as `ri` is a value loaded from memory, may cross a line
+#   c: vmaskmovps acc5, mask1, [p + 32]: 32 bytes some times round, 64 on, `24 * n` bytes on round the loop around it, not followed round those further out, as `ri` is a value loaded from memory, may cross a line
+#   c: vmaskmovps acc6, mask0, [p]: 32 bytes some times round, 64 on, `24 * n` bytes on round the loop around it, not followed round those further out, as `ri` is a value loaded from memory, may cross a line
+#   c: vmaskmovps acc7, mask1, [p + 32]: 32 bytes some times round, 64 on, `24 * n` bytes on round the loop around it, not followed round those further out, as `ri` is a value loaded from memory, may cross a line
+#   c: vmaskmovps acc8, mask0, [p]: 32 bytes some times round, 64 on, `24 * n` bytes on round the loop around it, not followed round those further out, as `ri` is a value loaded from memory, may cross a line
+#   c: vmaskmovps acc9, mask1, [p + 32]: 32 bytes some times round, 64 on, `24 * n` bytes on round the loop around it, not followed round those further out, as `ri` is a value loaded from memory, may cross a line
+#   c: vmaskmovps acc10, mask0, [p]: 32 bytes some times round, 64 on, `24 * n` bytes on round the loop around it, not followed round those further out, as `ri` is a value loaded from memory, may cross a line
+#   c: vmaskmovps acc11, mask1, [p + 32]: 32 bytes some times round, 64 on, `24 * n` bytes on round the loop around it, not followed round those further out, as `ri` is a value loaded from memory, may cross a line
+#   block: vmovaps b0, [pb]: 32 bytes each time round, 256 on, not followed round the loops around it, as `pb` is a number that does not change by one step each time round a loop, every byte of each line used
+#   block: vmovaps b1, [pb + 32]: 32 bytes each time round, 256 on, not followed round the loops around it, as `pb` is a number that does not change by one step each time round a loop, every byte of each line used
+#   packed: vbroadcastss s, [x]: 4 bytes each time round, 96 on, the same round the loop around it, not followed round those further out, as `pa` is a number that does not change by one step each time round a loop, may cross a line, every byte of each line used
+#   packed: vbroadcastss s, [x + 4]: 4 bytes each time round, 96 on, the same round the loop around it, not followed round those further out, as `pa` is a number that does not change by one step each time round a loop, may cross a line, every byte of each line used
+#   packed: vbroadcastss s, [x + 8]: 4 bytes each time round, 96 on, the same round the loop around it, not followed round those further out, as `pa` is a number that does not change by one step each time round a loop, may cross a line, every byte of each line used
+#   packed: vbroadcastss s, [x + 12]: 4 bytes each time round, 96 on, the same round the loop around it, not followed round those further out, as `pa` is a number that does not change by one step each time round a loop, may cross a line, every byte of each line used
+#   packed: vbroadcastss s, [x + 16]: 4 bytes each time round, 96 on, the same round the loop around it, not followed round those further out, as `pa` is a number that does not change by one step each time round a loop, may cross a line, every byte of each line used
+#   packed: vbroadcastss s, [x + 20]: 4 bytes each time round, 96 on, the same round the loop around it, not followed round those further out, as `pa` is a number that does not change by one step each time round a loop, may cross a line, every byte of each line used
+#   block: vmovaps b0, [pb + 64]: 32 bytes each time round, 256 on, not followed round the loops around it, as `pb` is a number that does not change by one step each time round a loop, every byte of each line used
+#   block: vmovaps b1, [pb + 96]: 32 bytes each time round, 256 on, not followed round the loops around it, as `pb` is a number that does not change by one step each time round a loop, every byte of each line used
+#   packed: vbroadcastss s, [x + 24]: 4 bytes each time round, 96 on, the same round the loop around it, not followed round those further out, as `pa` is a number that does not change by one step each time round a loop, may cross a line, every byte of each line used
+#   packed: vbroadcastss s, [x + 28]: 4 bytes each time round, 96 on, the same round the loop around it, not followed round those further out, as `pa` is a number that does not change by one step each time round a loop, may cross a line, every byte of each line used
+#   packed: vbroadcastss s, [x + 32]: 4 bytes each time round, 96 on, the same round the loop around it, not followed round those further out, as `pa` is a number that does not change by one step each time round a loop, may cross a line, every byte of each line used
+#   packed: vbroadcastss s, [x + 36]: 4 bytes each time round, 96 on, the same round the loop around it, not followed round those further out, as `pa` is a number that does not change by one step each time round a loop, may cross a line, every byte of each line used
+#   packed: vbroadcastss s, [x + 40]: 4 bytes each time round, 96 on, the same round the loop around it, not followed round those further out, as `pa` is a number that does not change by one step each time round a loop, may cross a line, every byte of each line used
+#   packed: vbroadcastss s, [x + 44]: 4 bytes each time round, 96 on, the same round the loop around it, not followed round those further out, as `pa` is a number that does not change by one step each time round a loop, may cross a line, every byte of each line used
+#   block: vmovaps b0, [pb + 128]: 32 bytes each time round, 256 on, not followed round the loops around it, as `pb` is a number that does not change by one step each time round a loop, every byte of each line used
+#   block: vmovaps b1, [pb + 160]: 32 bytes each time round, 256 on, not followed round the loops around it, as `pb` is a number that does not change by one step each time round a loop, every byte of each line used
+#   packed: vbroadcastss s, [x + 48]: 4 bytes each time round, 96 on, the same round the loop around it, not followed round those further out, as `pa` is a number that does not change by one step each time round a loop, may cross a line, every byte of each line used
+#   packed: vbroadcastss s, [x + 52]: 4 bytes each time round, 96 on, the same round the loop around it, not followed round those further out, as `pa` is a number that does not change by one step each time round a loop, may cross a line, every byte of each line used
+#   packed: vbroadcastss s, [x + 56]: 4 bytes each time round, 96 on, the same round the loop around it, not followed round those further out, as `pa` is a number that does not change by one step each time round a loop, may cross a line, every byte of each line used
+#   packed: vbroadcastss s, [x + 60]: 4 bytes each time round, 96 on, the same round the loop around it, not followed round those further out, as `pa` is a number that does not change by one step each time round a loop, may cross a line, every byte of each line used
+#   packed: vbroadcastss s, [x + 64]: 4 bytes each time round, 96 on, the same round the loop around it, not followed round those further out, as `pa` is a number that does not change by one step each time round a loop, may cross a line, every byte of each line used
+#   packed: vbroadcastss s, [x + 68]: 4 bytes each time round, 96 on, the same round the loop around it, not followed round those further out, as `pa` is a number that does not change by one step each time round a loop, may cross a line, every byte of each line used
+#   block: vmovaps b0, [pb + 192]: 32 bytes each time round, 256 on, not followed round the loops around it, as `pb` is a number that does not change by one step each time round a loop, every byte of each line used
+#   block: vmovaps b1, [pb + 224]: 32 bytes each time round, 256 on, not followed round the loops around it, as `pb` is a number that does not change by one step each time round a loop, every byte of each line used
+#   packed: vbroadcastss s, [x + 72]: 4 bytes each time round, 96 on, the same round the loop around it, not followed round those further out, as `pa` is a number that does not change by one step each time round a loop, may cross a line, every byte of each line used
+#   packed: vbroadcastss s, [x + 76]: 4 bytes each time round, 96 on, the same round the loop around it, not followed round those further out, as `pa` is a number that does not change by one step each time round a loop, may cross a line, every byte of each line used
+#   packed: vbroadcastss s, [x + 80]: 4 bytes each time round, 96 on, the same round the loop around it, not followed round those further out, as `pa` is a number that does not change by one step each time round a loop, may cross a line, every byte of each line used
+#   packed: vbroadcastss s, [x + 84]: 4 bytes each time round, 96 on, the same round the loop around it, not followed round those further out, as `pa` is a number that does not change by one step each time round a loop, may cross a line, every byte of each line used
+#   packed: vbroadcastss s, [x + 88]: 4 bytes each time round, 96 on, the same round the loop around it, not followed round those further out, as `pa` is a number that does not change by one step each time round a loop, may cross a line, every byte of each line used
+#   packed: vbroadcastss s, [x + 92]: 4 bytes each time round, 96 on, the same round the loop around it, not followed round those further out, as `pa` is a number that does not change by one step each time round a loop, may cross a line, every byte of each line used
+#   block: vmovaps b0, [pb]: 32 bytes each time round, 64 on, not followed round the loops around it, as `pb` is a number that depends on the way a thread came, every byte of each line used
+#   block: vmovaps b1, [pb + 32]: 32 bytes each time round, 64 on, not followed round the loops around it, as `pb` is a number that depends on the way a thread came, every byte of each line used
+#   packed: vbroadcastss s, [x]: 4 bytes each time round, 24 on, not followed round the loops around it, as `x` is a number that depends on the way a thread came, may cross a line, every byte of each line used
+#   packed: vbroadcastss s, [x + 4]: 4 bytes each time round, 24 on, not followed round the loops around it, as `x` is a number that depends on the way a thread came, may cross a line, every byte of each line used
+#   packed: vbroadcastss s, [x + 8]: 4 bytes each time round, 24 on, not followed round the loops around it, as `x` is a number that depends on the way a thread came, may cross a line, every byte of each line used
+#   packed: vbroadcastss s, [x + 12]: 4 bytes each time round, 24 on, not followed round the loops around it, as `x` is a number that depends on the way a thread came, may cross a line, every byte of each line used
+#   packed: vbroadcastss s, [x + 16]: 4 bytes each time round, 24 on, not followed round the loops around it, as `x` is a number that depends on the way a thread came, may cross a line, every byte of each line used
+#   packed: vbroadcastss s, [x + 20]: 4 bytes each time round, 24 on, not followed round the loops around it, as `x` is a number that depends on the way a thread came, may cross a line, every byte of each line used
+#   c: vmovups [p], acc0: 32 bytes some times round, 64 on, `24 * n` bytes on round the loop around it, not followed round those further out, as `ri` is a value loaded from memory, may cross a line
+#   c: vmovups [p + 32], acc1: 32 bytes some times round, 64 on, `24 * n` bytes on round the loop around it, not followed round those further out, as `ri` is a value loaded from memory, may cross a line
+#   c: vmovups [p], acc2: 32 bytes some times round, 64 on, `24 * n` bytes on round the loop around it, not followed round those further out, as `ri` is a value loaded from memory, may cross a line
+#   c: vmovups [p + 32], acc3: 32 bytes some times round, 64 on, `24 * n` bytes on round the loop around it, not followed round those further out, as `ri` is a value loaded from memory, may cross a line
+#   c: vmovups [p], acc4: 32 bytes some times round, 64 on, `24 * n` bytes on round the loop around it, not followed round those further out, as `ri` is a value loaded from memory, may cross a line
+#   c: vmovups [p + 32], acc5: 32 bytes some times round, 64 on, `24 * n` bytes on round the loop around it, not followed round those further out, as `ri` is a value loaded from memory, may cross a line
+#   c: vmovups [p], acc6: 32 bytes some times round, 64 on, `24 * n` bytes on round the loop around it, not followed round those further out, as `ri` is a value loaded from memory, may cross a line
+#   c: vmovups [p + 32], acc7: 32 bytes some times round, 64 on, `24 * n` bytes on round the loop around it, not followed round those further out, as `ri` is a value loaded from memory, may cross a line
+#   c: vmovups [p], acc8: 32 bytes some times round, 64 on, `24 * n` bytes on round the loop around it, not followed round those further out, as `ri` is a value loaded from memory, may cross a line
+#   c: vmovups [p + 32], acc9: 32 bytes some times round, 64 on, `24 * n` bytes on round the loop around it, not followed round those further out, as `ri` is a value loaded from memory, may cross a line
+#   c: vmovups [p], acc10: 32 bytes some times round, 64 on, `24 * n` bytes on round the loop around it, not followed round those further out, as `ri` is a value loaded from memory, may cross a line
+#   c: vmovups [p + 32], acc11: 32 bytes some times round, 64 on, `24 * n` bytes on round the loop around it, not followed round those further out, as `ri` is a value loaded from memory, may cross a line
+#   c: vmaskmovps [p], mask0, acc0: 32 bytes some times round, 64 on, `24 * n` bytes on round the loop around it, not followed round those further out, as `ri` is a value loaded from memory, may cross a line
+#   c: vmaskmovps [p + 32], mask1, acc1: 32 bytes some times round, 64 on, `24 * n` bytes on round the loop around it, not followed round those further out, as `ri` is a value loaded from memory, may cross a line
+#   c: vmaskmovps [p], mask0, acc2: 32 bytes some times round, 64 on, `24 * n` bytes on round the loop around it, not followed round those further out, as `ri` is a value loaded from memory, may cross a line
+#   c: vmaskmovps [p + 32], mask1, acc3: 32 bytes some times round, 64 on, `24 * n` bytes on round the loop around it, not followed round those further out, as `ri` is a value loaded from memory, may cross a line
+#   c: vmaskmovps [p], mask0, acc4: 32 bytes some times round, 64 on, `24 * n` bytes on round the loop around it, not followed round those further out, as `ri` is a value loaded from memory, may cross a line
+#   c: vmaskmovps [p + 32], mask1, acc5: 32 bytes some times round, 64 on, `24 * n` bytes on round the loop around it, not followed round those further out, as `ri` is a value loaded from memory, may cross a line
+#   c: vmaskmovps [p], mask0, acc6: 32 bytes some times round, 64 on, `24 * n` bytes on round the loop around it, not followed round those further out, as `ri` is a value loaded from memory, may cross a line
+#   c: vmaskmovps [p + 32], mask1, acc7: 32 bytes some times round, 64 on, `24 * n` bytes on round the loop around it, not followed round those further out, as `ri` is a value loaded from memory, may cross a line
+#   c: vmaskmovps [p], mask0, acc8: 32 bytes some times round, 64 on, `24 * n` bytes on round the loop around it, not followed round those further out, as `ri` is a value loaded from memory, may cross a line
+#   c: vmaskmovps [p + 32], mask1, acc9: 32 bytes some times round, 64 on, `24 * n` bytes on round the loop around it, not followed round those further out, as `ri` is a value loaded from memory, may cross a line
+#   c: vmaskmovps [p], mask0, acc10: 32 bytes some times round, 64 on, `24 * n` bytes on round the loop around it, not followed round those further out, as `ri` is a value loaded from memory, may cross a line
+#   c: vmaskmovps [p + 32], mask1, acc11: 32 bytes some times round, 64 on, `24 * n` bytes on round the loop around it, not followed round those further out, as `ri` is a value loaded from memory, may cross a line
+#   lock inc [counters + 192]: 8 bytes, the same each time round, 256 on round the loop around it, may cross a line
+#   shape: mov total, [shape + 32]: 8 bytes, the same each time round
+#   cmp [counters + 192], total: 8 bytes, the same each time round, 256 on round the loop around it, may cross a line
+#   c: not told how many times a byte is read, as its loads start apart or move by what kernite does not compare
+#   a: not told how many times a byte is read, as its loads are in different loops, which kernite does not compare
+#   b: not told how many times a byte is read, as it is read in a loop in a loop, which kernite does not count
+#   shape: not told how many times a byte is read, as a load of it is not followed
+#   packed: not told how many times a byte is read, as its loads are in different loops, which kernite does not compare
 # frame: 196672 bytes aligned to 64, saves [rbx, r12, r13, r14, r15]
 # block: 196608 bytes at rsp
 # m, spilled: 8 bytes at rsp + 196608

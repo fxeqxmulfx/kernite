@@ -1,5 +1,34 @@
 # fc1_bwd_w(gpr, gpr, gpr, gpr) -> ()
 # needs: avx, fma
+# A thread moves, in lines of 64 bytes:
+#   g: vmovups acc0, [g]: 32 bytes each time round, 256 on, may cross a line, every byte of each line used
+#   g: vmovups acc1, [g + 32]: 32 bytes each time round, 256 on, may cross a line, every byte of each line used
+#   g: vmovups acc2, [g + 64]: 32 bytes each time round, 256 on, may cross a line, every byte of each line used
+#   g: vmovups acc3, [g + 96]: 32 bytes each time round, 256 on, may cross a line, every byte of each line used
+#   g: vmovups acc4, [g + 128]: 32 bytes each time round, 256 on, may cross a line, every byte of each line used
+#   g: vmovups acc5, [g + 160]: 32 bytes each time round, 256 on, may cross a line, every byte of each line used
+#   g: vmovups acc6, [g + 192]: 32 bytes each time round, 256 on, may cross a line, every byte of each line used
+#   g: vmovups acc7, [g + 224]: 32 bytes each time round, 256 on, may cross a line, every byte of each line used
+#   x: vbroadcastss b, [xt]: 4 bytes each time round, 64 on, 4 on round the loop around it, a sixteenth of each line used
+#   dy: vfmadd231ps acc0, b, [dyt]: 32 bytes each time round, 256 on, the same round the loop around it, may cross a line, every byte of each line used
+#   dy: vfmadd231ps acc1, b, [dyt + 32]: 32 bytes each time round, 256 on, the same round the loop around it, may cross a line, every byte of each line used
+#   dy: vfmadd231ps acc2, b, [dyt + 64]: 32 bytes each time round, 256 on, the same round the loop around it, may cross a line, every byte of each line used
+#   dy: vfmadd231ps acc3, b, [dyt + 96]: 32 bytes each time round, 256 on, the same round the loop around it, may cross a line, every byte of each line used
+#   dy: vfmadd231ps acc4, b, [dyt + 128]: 32 bytes each time round, 256 on, the same round the loop around it, may cross a line, every byte of each line used
+#   dy: vfmadd231ps acc5, b, [dyt + 160]: 32 bytes each time round, 256 on, the same round the loop around it, may cross a line, every byte of each line used
+#   dy: vfmadd231ps acc6, b, [dyt + 192]: 32 bytes each time round, 256 on, the same round the loop around it, may cross a line, every byte of each line used
+#   dy: vfmadd231ps acc7, b, [dyt + 224]: 32 bytes each time round, 256 on, the same round the loop around it, may cross a line, every byte of each line used
+#   g: vmovups [g], acc0: 32 bytes each time round, 256 on, may cross a line, every byte of each line used
+#   g: vmovups [g + 32], acc1: 32 bytes each time round, 256 on, may cross a line, every byte of each line used
+#   g: vmovups [g + 64], acc2: 32 bytes each time round, 256 on, may cross a line, every byte of each line used
+#   g: vmovups [g + 96], acc3: 32 bytes each time round, 256 on, may cross a line, every byte of each line used
+#   g: vmovups [g + 128], acc4: 32 bytes each time round, 256 on, may cross a line, every byte of each line used
+#   g: vmovups [g + 160], acc5: 32 bytes each time round, 256 on, may cross a line, every byte of each line used
+#   g: vmovups [g + 192], acc6: 32 bytes each time round, 256 on, may cross a line, every byte of each line used
+#   g: vmovups [g + 224], acc7: 32 bytes each time round, 256 on, may cross a line, every byte of each line used
+#   g: each byte is read at most once
+#   x: not told how many times a byte is read, as it is read in a loop in a loop, which kernite does not count
+#   dy: not told how many times a byte is read, as a loop reads it again each time round
 # frame: 0 bytes aligned to 0, saves []
 # g=rdi x=rsi dy=rdx n=rcx i=rax acc0=ymm0
 # acc1=ymm1 acc2=ymm2 acc3=ymm3 acc4=ymm4 acc5=ymm5 acc6=ymm6

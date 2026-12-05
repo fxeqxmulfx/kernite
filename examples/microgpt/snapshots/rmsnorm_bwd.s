@@ -1,5 +1,51 @@
 # rmsnorm_bwd(gpr, gpr, gpr, gpr, gpr) -> ()
 # needs: avx, avx2, fma
+# A thread moves, in lines of 64 bytes:
+#   dy: vmovss v, [dy]: 4 bytes each time round, 64 on, every byte of each line used
+#   x: vfmadd231ss dot, v, [x]: 4 bytes each time round, 64 on, every byte of each line used
+#   dy: vmovss v, [dy + 4]: 4 bytes each time round, 64 on, every byte of each line used
+#   x: vfmadd231ss dot, v, [x + 4]: 4 bytes each time round, 64 on, every byte of each line used
+#   dy: vmovss v, [dy + 8]: 4 bytes each time round, 64 on, every byte of each line used
+#   x: vfmadd231ss dot, v, [x + 8]: 4 bytes each time round, 64 on, every byte of each line used
+#   dy: vmovss v, [dy + 12]: 4 bytes each time round, 64 on, every byte of each line used
+#   x: vfmadd231ss dot, v, [x + 12]: 4 bytes each time round, 64 on, every byte of each line used
+#   dy: vmovss v, [dy + 16]: 4 bytes each time round, 64 on, every byte of each line used
+#   x: vfmadd231ss dot, v, [x + 16]: 4 bytes each time round, 64 on, every byte of each line used
+#   dy: vmovss v, [dy + 20]: 4 bytes each time round, 64 on, every byte of each line used
+#   x: vfmadd231ss dot, v, [x + 20]: 4 bytes each time round, 64 on, every byte of each line used
+#   dy: vmovss v, [dy + 24]: 4 bytes each time round, 64 on, every byte of each line used
+#   x: vfmadd231ss dot, v, [x + 24]: 4 bytes each time round, 64 on, every byte of each line used
+#   dy: vmovss v, [dy + 28]: 4 bytes each time round, 64 on, every byte of each line used
+#   x: vfmadd231ss dot, v, [x + 28]: 4 bytes each time round, 64 on, every byte of each line used
+#   dy: vmovss v, [dy + 32]: 4 bytes each time round, 64 on, every byte of each line used
+#   x: vfmadd231ss dot, v, [x + 32]: 4 bytes each time round, 64 on, every byte of each line used
+#   dy: vmovss v, [dy + 36]: 4 bytes each time round, 64 on, every byte of each line used
+#   x: vfmadd231ss dot, v, [x + 36]: 4 bytes each time round, 64 on, every byte of each line used
+#   dy: vmovss v, [dy + 40]: 4 bytes each time round, 64 on, every byte of each line used
+#   x: vfmadd231ss dot, v, [x + 40]: 4 bytes each time round, 64 on, every byte of each line used
+#   dy: vmovss v, [dy + 44]: 4 bytes each time round, 64 on, every byte of each line used
+#   x: vfmadd231ss dot, v, [x + 44]: 4 bytes each time round, 64 on, every byte of each line used
+#   dy: vmovss v, [dy + 48]: 4 bytes each time round, 64 on, every byte of each line used
+#   x: vfmadd231ss dot, v, [x + 48]: 4 bytes each time round, 64 on, every byte of each line used
+#   dy: vmovss v, [dy + 52]: 4 bytes each time round, 64 on, every byte of each line used
+#   x: vfmadd231ss dot, v, [x + 52]: 4 bytes each time round, 64 on, every byte of each line used
+#   dy: vmovss v, [dy + 56]: 4 bytes each time round, 64 on, every byte of each line used
+#   x: vfmadd231ss dot, v, [x + 56]: 4 bytes each time round, 64 on, every byte of each line used
+#   dy: vmovss v, [dy + 60]: 4 bytes each time round, 64 on, every byte of each line used
+#   x: vfmadd231ss dot, v, [x + 60]: 4 bytes each time round, 64 on, every byte of each line used
+#   r: vmovss s, [r]: 4 bytes each time round, 4 on, every byte of each line used
+#   dy: vmulps g, s, [dy]: 32 bytes each time round, 64 on, may cross a line, every byte of each line used
+#   x: vfnmadd231ps g, c, [x]: 32 bytes each time round, 64 on, may cross a line, every byte of each line used
+#   dx: vaddps g, g, [dx]: 32 bytes each time round, 64 on, may cross a line, every byte of each line used
+#   dx: vmovups [dx], g: 32 bytes each time round, 64 on, may cross a line, every byte of each line used
+#   dy: vmulps g, s, [dy + 32]: 32 bytes each time round, 64 on, may cross a line, every byte of each line used
+#   x: vfnmadd231ps g, c, [x + 32]: 32 bytes each time round, 64 on, may cross a line, every byte of each line used
+#   dx: vaddps g, g, [dx + 32]: 32 bytes each time round, 64 on, may cross a line, every byte of each line used
+#   dx: vmovups [dx + 32], g: 32 bytes each time round, 64 on, may cross a line, every byte of each line used
+#   dx: each byte is read at most once
+#   dy: each byte is read at most twice
+#   x: each byte is read at most twice
+#   r: each byte is read at most once
 # frame: 0 bytes aligned to 0, saves []
 # dx=rdi dy=rsi x=rdx r=rcx n=r8 dot=ymm0
 # v=ymm1 s=ymm1 c=ymm2 g=ymm0

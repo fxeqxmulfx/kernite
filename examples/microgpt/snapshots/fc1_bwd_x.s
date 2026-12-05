@@ -1,5 +1,337 @@
 # fc1_bwd_x(gpr, gpr, gpr, gpr) -> ()
 # needs: avx, fma
+# A thread moves, in lines of 64 bytes:
+#   dx: vmovss acc0, [xi]: 4 bytes each time round, 16 on, 64 on round the loop around it, every byte of each line used
+#   dx: vmovss acc1, [xi + 4]: 4 bytes each time round, 16 on, 64 on round the loop around it, every byte of each line used
+#   dx: vmovss acc2, [xi + 8]: 4 bytes each time round, 16 on, 64 on round the loop around it, every byte of each line used
+#   dx: vmovss acc3, [xi + 12]: 4 bytes each time round, 16 on, 64 on round the loop around it, every byte of each line used
+#   dy: vmovss g, [dy]: 4 bytes, the same each time round, 256 on round the loop around it
+#   w: vfmadd231ss acc0, g, [wi]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc1, g, [wi + 256]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc2, g, [wi + 512]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc3, g, [wi + 768]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   dy: vmovss g, [dy + 4]: 4 bytes, the same each time round, 256 on round the loop around it
+#   w: vfmadd231ss acc0, g, [wi + 4]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc1, g, [wi + 260]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc2, g, [wi + 516]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc3, g, [wi + 772]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   dy: vmovss g, [dy + 8]: 4 bytes, the same each time round, 256 on round the loop around it
+#   w: vfmadd231ss acc0, g, [wi + 8]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc1, g, [wi + 264]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc2, g, [wi + 520]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc3, g, [wi + 776]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   dy: vmovss g, [dy + 12]: 4 bytes, the same each time round, 256 on round the loop around it
+#   w: vfmadd231ss acc0, g, [wi + 12]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc1, g, [wi + 268]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc2, g, [wi + 524]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc3, g, [wi + 780]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   dy: vmovss g, [dy + 16]: 4 bytes, the same each time round, 256 on round the loop around it
+#   w: vfmadd231ss acc0, g, [wi + 16]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc1, g, [wi + 272]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc2, g, [wi + 528]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc3, g, [wi + 784]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   dy: vmovss g, [dy + 20]: 4 bytes, the same each time round, 256 on round the loop around it
+#   w: vfmadd231ss acc0, g, [wi + 20]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc1, g, [wi + 276]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc2, g, [wi + 532]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc3, g, [wi + 788]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   dy: vmovss g, [dy + 24]: 4 bytes, the same each time round, 256 on round the loop around it
+#   w: vfmadd231ss acc0, g, [wi + 24]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc1, g, [wi + 280]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc2, g, [wi + 536]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc3, g, [wi + 792]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   dy: vmovss g, [dy + 28]: 4 bytes, the same each time round, 256 on round the loop around it
+#   w: vfmadd231ss acc0, g, [wi + 28]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc1, g, [wi + 284]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc2, g, [wi + 540]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc3, g, [wi + 796]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   dy: vmovss g, [dy + 32]: 4 bytes, the same each time round, 256 on round the loop around it
+#   w: vfmadd231ss acc0, g, [wi + 32]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc1, g, [wi + 288]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc2, g, [wi + 544]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc3, g, [wi + 800]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   dy: vmovss g, [dy + 36]: 4 bytes, the same each time round, 256 on round the loop around it
+#   w: vfmadd231ss acc0, g, [wi + 36]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc1, g, [wi + 292]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc2, g, [wi + 548]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc3, g, [wi + 804]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   dy: vmovss g, [dy + 40]: 4 bytes, the same each time round, 256 on round the loop around it
+#   w: vfmadd231ss acc0, g, [wi + 40]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc1, g, [wi + 296]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc2, g, [wi + 552]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc3, g, [wi + 808]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   dy: vmovss g, [dy + 44]: 4 bytes, the same each time round, 256 on round the loop around it
+#   w: vfmadd231ss acc0, g, [wi + 44]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc1, g, [wi + 300]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc2, g, [wi + 556]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc3, g, [wi + 812]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   dy: vmovss g, [dy + 48]: 4 bytes, the same each time round, 256 on round the loop around it
+#   w: vfmadd231ss acc0, g, [wi + 48]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc1, g, [wi + 304]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc2, g, [wi + 560]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc3, g, [wi + 816]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   dy: vmovss g, [dy + 52]: 4 bytes, the same each time round, 256 on round the loop around it
+#   w: vfmadd231ss acc0, g, [wi + 52]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc1, g, [wi + 308]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc2, g, [wi + 564]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc3, g, [wi + 820]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   dy: vmovss g, [dy + 56]: 4 bytes, the same each time round, 256 on round the loop around it
+#   w: vfmadd231ss acc0, g, [wi + 56]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc1, g, [wi + 312]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc2, g, [wi + 568]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc3, g, [wi + 824]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   dy: vmovss g, [dy + 60]: 4 bytes, the same each time round, 256 on round the loop around it
+#   w: vfmadd231ss acc0, g, [wi + 60]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc1, g, [wi + 316]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc2, g, [wi + 572]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc3, g, [wi + 828]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   dy: vmovss g, [dy + 64]: 4 bytes, the same each time round, 256 on round the loop around it
+#   w: vfmadd231ss acc0, g, [wi + 64]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc1, g, [wi + 320]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc2, g, [wi + 576]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc3, g, [wi + 832]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   dy: vmovss g, [dy + 68]: 4 bytes, the same each time round, 256 on round the loop around it
+#   w: vfmadd231ss acc0, g, [wi + 68]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc1, g, [wi + 324]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc2, g, [wi + 580]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc3, g, [wi + 836]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   dy: vmovss g, [dy + 72]: 4 bytes, the same each time round, 256 on round the loop around it
+#   w: vfmadd231ss acc0, g, [wi + 72]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc1, g, [wi + 328]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc2, g, [wi + 584]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc3, g, [wi + 840]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   dy: vmovss g, [dy + 76]: 4 bytes, the same each time round, 256 on round the loop around it
+#   w: vfmadd231ss acc0, g, [wi + 76]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc1, g, [wi + 332]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc2, g, [wi + 588]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc3, g, [wi + 844]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   dy: vmovss g, [dy + 80]: 4 bytes, the same each time round, 256 on round the loop around it
+#   w: vfmadd231ss acc0, g, [wi + 80]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc1, g, [wi + 336]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc2, g, [wi + 592]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc3, g, [wi + 848]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   dy: vmovss g, [dy + 84]: 4 bytes, the same each time round, 256 on round the loop around it
+#   w: vfmadd231ss acc0, g, [wi + 84]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc1, g, [wi + 340]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc2, g, [wi + 596]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc3, g, [wi + 852]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   dy: vmovss g, [dy + 88]: 4 bytes, the same each time round, 256 on round the loop around it
+#   w: vfmadd231ss acc0, g, [wi + 88]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc1, g, [wi + 344]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc2, g, [wi + 600]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc3, g, [wi + 856]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   dy: vmovss g, [dy + 92]: 4 bytes, the same each time round, 256 on round the loop around it
+#   w: vfmadd231ss acc0, g, [wi + 92]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc1, g, [wi + 348]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc2, g, [wi + 604]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc3, g, [wi + 860]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   dy: vmovss g, [dy + 96]: 4 bytes, the same each time round, 256 on round the loop around it
+#   w: vfmadd231ss acc0, g, [wi + 96]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc1, g, [wi + 352]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc2, g, [wi + 608]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc3, g, [wi + 864]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   dy: vmovss g, [dy + 100]: 4 bytes, the same each time round, 256 on round the loop around it
+#   w: vfmadd231ss acc0, g, [wi + 100]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc1, g, [wi + 356]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc2, g, [wi + 612]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc3, g, [wi + 868]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   dy: vmovss g, [dy + 104]: 4 bytes, the same each time round, 256 on round the loop around it
+#   w: vfmadd231ss acc0, g, [wi + 104]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc1, g, [wi + 360]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc2, g, [wi + 616]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc3, g, [wi + 872]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   dy: vmovss g, [dy + 108]: 4 bytes, the same each time round, 256 on round the loop around it
+#   w: vfmadd231ss acc0, g, [wi + 108]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc1, g, [wi + 364]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc2, g, [wi + 620]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc3, g, [wi + 876]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   dy: vmovss g, [dy + 112]: 4 bytes, the same each time round, 256 on round the loop around it
+#   w: vfmadd231ss acc0, g, [wi + 112]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc1, g, [wi + 368]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc2, g, [wi + 624]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc3, g, [wi + 880]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   dy: vmovss g, [dy + 116]: 4 bytes, the same each time round, 256 on round the loop around it
+#   w: vfmadd231ss acc0, g, [wi + 116]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc1, g, [wi + 372]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc2, g, [wi + 628]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc3, g, [wi + 884]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   dy: vmovss g, [dy + 120]: 4 bytes, the same each time round, 256 on round the loop around it
+#   w: vfmadd231ss acc0, g, [wi + 120]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc1, g, [wi + 376]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc2, g, [wi + 632]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc3, g, [wi + 888]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   dy: vmovss g, [dy + 124]: 4 bytes, the same each time round, 256 on round the loop around it
+#   w: vfmadd231ss acc0, g, [wi + 124]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc1, g, [wi + 380]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc2, g, [wi + 636]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc3, g, [wi + 892]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   dy: vmovss g, [dy + 128]: 4 bytes, the same each time round, 256 on round the loop around it
+#   w: vfmadd231ss acc0, g, [wi + 128]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc1, g, [wi + 384]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc2, g, [wi + 640]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc3, g, [wi + 896]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   dy: vmovss g, [dy + 132]: 4 bytes, the same each time round, 256 on round the loop around it
+#   w: vfmadd231ss acc0, g, [wi + 132]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc1, g, [wi + 388]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc2, g, [wi + 644]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc3, g, [wi + 900]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   dy: vmovss g, [dy + 136]: 4 bytes, the same each time round, 256 on round the loop around it
+#   w: vfmadd231ss acc0, g, [wi + 136]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc1, g, [wi + 392]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc2, g, [wi + 648]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc3, g, [wi + 904]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   dy: vmovss g, [dy + 140]: 4 bytes, the same each time round, 256 on round the loop around it
+#   w: vfmadd231ss acc0, g, [wi + 140]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc1, g, [wi + 396]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc2, g, [wi + 652]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc3, g, [wi + 908]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   dy: vmovss g, [dy + 144]: 4 bytes, the same each time round, 256 on round the loop around it
+#   w: vfmadd231ss acc0, g, [wi + 144]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc1, g, [wi + 400]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc2, g, [wi + 656]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc3, g, [wi + 912]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   dy: vmovss g, [dy + 148]: 4 bytes, the same each time round, 256 on round the loop around it
+#   w: vfmadd231ss acc0, g, [wi + 148]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc1, g, [wi + 404]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc2, g, [wi + 660]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc3, g, [wi + 916]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   dy: vmovss g, [dy + 152]: 4 bytes, the same each time round, 256 on round the loop around it
+#   w: vfmadd231ss acc0, g, [wi + 152]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc1, g, [wi + 408]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc2, g, [wi + 664]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc3, g, [wi + 920]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   dy: vmovss g, [dy + 156]: 4 bytes, the same each time round, 256 on round the loop around it
+#   w: vfmadd231ss acc0, g, [wi + 156]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc1, g, [wi + 412]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc2, g, [wi + 668]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc3, g, [wi + 924]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   dy: vmovss g, [dy + 160]: 4 bytes, the same each time round, 256 on round the loop around it
+#   w: vfmadd231ss acc0, g, [wi + 160]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc1, g, [wi + 416]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc2, g, [wi + 672]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc3, g, [wi + 928]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   dy: vmovss g, [dy + 164]: 4 bytes, the same each time round, 256 on round the loop around it
+#   w: vfmadd231ss acc0, g, [wi + 164]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc1, g, [wi + 420]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc2, g, [wi + 676]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc3, g, [wi + 932]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   dy: vmovss g, [dy + 168]: 4 bytes, the same each time round, 256 on round the loop around it
+#   w: vfmadd231ss acc0, g, [wi + 168]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc1, g, [wi + 424]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc2, g, [wi + 680]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc3, g, [wi + 936]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   dy: vmovss g, [dy + 172]: 4 bytes, the same each time round, 256 on round the loop around it
+#   w: vfmadd231ss acc0, g, [wi + 172]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc1, g, [wi + 428]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc2, g, [wi + 684]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc3, g, [wi + 940]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   dy: vmovss g, [dy + 176]: 4 bytes, the same each time round, 256 on round the loop around it
+#   w: vfmadd231ss acc0, g, [wi + 176]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc1, g, [wi + 432]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc2, g, [wi + 688]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc3, g, [wi + 944]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   dy: vmovss g, [dy + 180]: 4 bytes, the same each time round, 256 on round the loop around it
+#   w: vfmadd231ss acc0, g, [wi + 180]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc1, g, [wi + 436]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc2, g, [wi + 692]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc3, g, [wi + 948]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   dy: vmovss g, [dy + 184]: 4 bytes, the same each time round, 256 on round the loop around it
+#   w: vfmadd231ss acc0, g, [wi + 184]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc1, g, [wi + 440]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc2, g, [wi + 696]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc3, g, [wi + 952]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   dy: vmovss g, [dy + 188]: 4 bytes, the same each time round, 256 on round the loop around it
+#   w: vfmadd231ss acc0, g, [wi + 188]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc1, g, [wi + 444]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc2, g, [wi + 700]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc3, g, [wi + 956]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   dy: vmovss g, [dy + 192]: 4 bytes, the same each time round, 256 on round the loop around it
+#   w: vfmadd231ss acc0, g, [wi + 192]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc1, g, [wi + 448]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc2, g, [wi + 704]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc3, g, [wi + 960]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   dy: vmovss g, [dy + 196]: 4 bytes, the same each time round, 256 on round the loop around it
+#   w: vfmadd231ss acc0, g, [wi + 196]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc1, g, [wi + 452]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc2, g, [wi + 708]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc3, g, [wi + 964]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   dy: vmovss g, [dy + 200]: 4 bytes, the same each time round, 256 on round the loop around it
+#   w: vfmadd231ss acc0, g, [wi + 200]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc1, g, [wi + 456]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc2, g, [wi + 712]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc3, g, [wi + 968]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   dy: vmovss g, [dy + 204]: 4 bytes, the same each time round, 256 on round the loop around it
+#   w: vfmadd231ss acc0, g, [wi + 204]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc1, g, [wi + 460]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc2, g, [wi + 716]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc3, g, [wi + 972]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   dy: vmovss g, [dy + 208]: 4 bytes, the same each time round, 256 on round the loop around it
+#   w: vfmadd231ss acc0, g, [wi + 208]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc1, g, [wi + 464]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc2, g, [wi + 720]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc3, g, [wi + 976]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   dy: vmovss g, [dy + 212]: 4 bytes, the same each time round, 256 on round the loop around it
+#   w: vfmadd231ss acc0, g, [wi + 212]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc1, g, [wi + 468]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc2, g, [wi + 724]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc3, g, [wi + 980]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   dy: vmovss g, [dy + 216]: 4 bytes, the same each time round, 256 on round the loop around it
+#   w: vfmadd231ss acc0, g, [wi + 216]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc1, g, [wi + 472]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc2, g, [wi + 728]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc3, g, [wi + 984]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   dy: vmovss g, [dy + 220]: 4 bytes, the same each time round, 256 on round the loop around it
+#   w: vfmadd231ss acc0, g, [wi + 220]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc1, g, [wi + 476]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc2, g, [wi + 732]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc3, g, [wi + 988]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   dy: vmovss g, [dy + 224]: 4 bytes, the same each time round, 256 on round the loop around it
+#   w: vfmadd231ss acc0, g, [wi + 224]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc1, g, [wi + 480]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc2, g, [wi + 736]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc3, g, [wi + 992]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   dy: vmovss g, [dy + 228]: 4 bytes, the same each time round, 256 on round the loop around it
+#   w: vfmadd231ss acc0, g, [wi + 228]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc1, g, [wi + 484]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc2, g, [wi + 740]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc3, g, [wi + 996]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   dy: vmovss g, [dy + 232]: 4 bytes, the same each time round, 256 on round the loop around it
+#   w: vfmadd231ss acc0, g, [wi + 232]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc1, g, [wi + 488]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc2, g, [wi + 744]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc3, g, [wi + 1000]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   dy: vmovss g, [dy + 236]: 4 bytes, the same each time round, 256 on round the loop around it
+#   w: vfmadd231ss acc0, g, [wi + 236]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc1, g, [wi + 492]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc2, g, [wi + 748]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc3, g, [wi + 1004]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   dy: vmovss g, [dy + 240]: 4 bytes, the same each time round, 256 on round the loop around it
+#   w: vfmadd231ss acc0, g, [wi + 240]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc1, g, [wi + 496]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc2, g, [wi + 752]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc3, g, [wi + 1008]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   dy: vmovss g, [dy + 244]: 4 bytes, the same each time round, 256 on round the loop around it
+#   w: vfmadd231ss acc0, g, [wi + 244]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc1, g, [wi + 500]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc2, g, [wi + 756]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc3, g, [wi + 1012]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   dy: vmovss g, [dy + 248]: 4 bytes, the same each time round, 256 on round the loop around it
+#   w: vfmadd231ss acc0, g, [wi + 248]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc1, g, [wi + 504]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc2, g, [wi + 760]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc3, g, [wi + 1016]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   dy: vmovss g, [dy + 252]: 4 bytes, the same each time round, 256 on round the loop around it
+#   w: vfmadd231ss acc0, g, [wi + 252]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc1, g, [wi + 508]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc2, g, [wi + 764]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   w: vfmadd231ss acc3, g, [wi + 1020]: 4 bytes each time round, 1024 on, the same round the loop around it, every byte of each line used
+#   dx: vmovss [xi], acc0: 4 bytes each time round, 16 on, 64 on round the loop around it, every byte of each line used
+#   dx: vmovss [xi + 4], acc1: 4 bytes each time round, 16 on, 64 on round the loop around it, every byte of each line used
+#   dx: vmovss [xi + 8], acc2: 4 bytes each time round, 16 on, 64 on round the loop around it, every byte of each line used
+#   dx: vmovss [xi + 12], acc3: 4 bytes each time round, 16 on, 64 on round the loop around it, every byte of each line used
+#   dx: not told how many times a byte is read, as it is read in a loop in a loop, which kernite does not count
+#   dy: not told how many times a byte is read, as a loop reads it again each time round
+#   w: not told how many times a byte is read, as a loop reads it again each time round
 # frame: 0 bytes aligned to 0, saves []
 # dx=rdi dy=rsi w=rdx n=rcx wi=rax xi=r8
 # left=r9 acc0=ymm0 acc1=ymm1 acc2=ymm2 acc3=ymm3 g=ymm4

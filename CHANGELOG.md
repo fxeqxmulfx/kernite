@@ -87,6 +87,12 @@ release gives it its version.
   own, as a gather's index, the line says that it is not counted.
 - GUIDE.md says how a program of kernels runs under LeakSanitizer on a stable toolchain, which reports its own leaks
   and none of kernite's, and which suppression keeps out what Nsight Systems' and Nsight Compute's libraries keep.
+- The listing of an x86 kernel says, for each load and store through a pointer, the bytes it moves each time round
+  each loop it is in and how far on the next are, whether it may cross a line of 64 bytes, and how much of each line
+  it uses; and of each pointer, how many times at most a byte of it is read: so a program's own test holds a pointer
+  to use all of each line and read no byte twice, as GUIDE.md shows.
+- kernite-compile follows the whole numbers a program works out through its loops, `follow`, each as a step times the
+  rounds of each loop around it, and kernite-ptx's numbers are its `Poly`.
 
 ## 0.8.1 (2026-11-30)
 

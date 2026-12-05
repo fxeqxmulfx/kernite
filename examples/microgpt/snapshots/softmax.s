@@ -1,5 +1,86 @@
 # softmax(gpr, gpr, vec, gpr) -> ()
 # needs: avx, avx2, fma
+# A thread moves, in lines of 64 bytes:
+#   logits: vmulps p, inv_temp, [logits]: 32 bytes each time round, 128 on, may cross a line, every byte of each line used
+#   probs: vmovups [probs], p: 32 bytes each time round, 128 on, may cross a line, every byte of each line used
+#   logits: vmulps p, inv_temp, [logits + 32]: 32 bytes each time round, 128 on, may cross a line, every byte of each line used
+#   probs: vmovups [probs + 32], p: 32 bytes each time round, 128 on, may cross a line, every byte of each line used
+#   logits: vmulps p, inv_temp, [logits + 64]: 32 bytes each time round, 128 on, may cross a line, every byte of each line used
+#   probs: vmovups [probs + 64], p: 32 bytes each time round, 128 on, may cross a line, every byte of each line used
+#   logits: vmulps p, inv_temp, [logits + 96]: 32 bytes each time round, 128 on, may cross a line, every byte of each line used
+#   probs: vmovups [probs + 96], p: 32 bytes each time round, 128 on, may cross a line, every byte of each line used
+#   probs: vmovss p, [probs]: 4 bytes each time round, 128 on, every byte of each line used
+#   probs: vmovss p, [probs + 4]: 4 bytes each time round, 128 on, every byte of each line used
+#   probs: vmovss p, [probs + 8]: 4 bytes each time round, 128 on, every byte of each line used
+#   probs: vmovss p, [probs + 12]: 4 bytes each time round, 128 on, every byte of each line used
+#   probs: vmovss p, [probs + 16]: 4 bytes each time round, 128 on, every byte of each line used
+#   probs: vmovss p, [probs + 20]: 4 bytes each time round, 128 on, every byte of each line used
+#   probs: vmovss p, [probs + 24]: 4 bytes each time round, 128 on, every byte of each line used
+#   probs: vmovss p, [probs + 28]: 4 bytes each time round, 128 on, every byte of each line used
+#   probs: vmovss p, [probs + 32]: 4 bytes each time round, 128 on, every byte of each line used
+#   probs: vmovss p, [probs + 36]: 4 bytes each time round, 128 on, every byte of each line used
+#   probs: vmovss p, [probs + 40]: 4 bytes each time round, 128 on, every byte of each line used
+#   probs: vmovss p, [probs + 44]: 4 bytes each time round, 128 on, every byte of each line used
+#   probs: vmovss p, [probs + 48]: 4 bytes each time round, 128 on, every byte of each line used
+#   probs: vmovss p, [probs + 52]: 4 bytes each time round, 128 on, every byte of each line used
+#   probs: vmovss p, [probs + 56]: 4 bytes each time round, 128 on, every byte of each line used
+#   probs: vmovss p, [probs + 60]: 4 bytes each time round, 128 on, every byte of each line used
+#   probs: vmovss p, [probs + 64]: 4 bytes each time round, 128 on, every byte of each line used
+#   probs: vmovss p, [probs + 68]: 4 bytes each time round, 128 on, every byte of each line used
+#   probs: vmovss p, [probs + 72]: 4 bytes each time round, 128 on, every byte of each line used
+#   probs: vmovss p, [probs + 76]: 4 bytes each time round, 128 on, every byte of each line used
+#   probs: vmovss p, [probs + 80]: 4 bytes each time round, 128 on, every byte of each line used
+#   probs: vmovss p, [probs + 84]: 4 bytes each time round, 128 on, every byte of each line used
+#   probs: vmovss p, [probs + 88]: 4 bytes each time round, 128 on, every byte of each line used
+#   probs: vmovss p, [probs + 92]: 4 bytes each time round, 128 on, every byte of each line used
+#   probs: vmovss p, [probs + 96]: 4 bytes each time round, 128 on, every byte of each line used
+#   probs: vmovss p, [probs + 100]: 4 bytes each time round, 128 on, every byte of each line used
+#   probs: vmovss p, [probs + 104]: 4 bytes each time round, 128 on, every byte of each line used
+#   probs: vmovups p, [probs]: 32 bytes each time round, 128 on, may cross a line, every byte of each line used
+#   probs: vmovups [probs], p: 32 bytes each time round, 128 on, may cross a line, every byte of each line used
+#   probs: vmovups p, [probs + 32]: 32 bytes each time round, 128 on, may cross a line, every byte of each line used
+#   probs: vmovups [probs + 32], p: 32 bytes each time round, 128 on, may cross a line, every byte of each line used
+#   probs: vmovups p, [probs + 64]: 32 bytes each time round, 128 on, may cross a line, every byte of each line used
+#   probs: vmovups [probs + 64], p: 32 bytes each time round, 128 on, may cross a line, every byte of each line used
+#   probs: vmovups p, [probs + 96]: 32 bytes each time round, 128 on, may cross a line, every byte of each line used
+#   probs: vmovups [probs + 96], p: 32 bytes each time round, 128 on, may cross a line, every byte of each line used
+#   probs: vaddss total, total, [probs]: 4 bytes each time round, 128 on, every byte of each line used
+#   probs: vaddss total, total, [probs + 4]: 4 bytes each time round, 128 on, every byte of each line used
+#   probs: vaddss total, total, [probs + 8]: 4 bytes each time round, 128 on, every byte of each line used
+#   probs: vaddss total, total, [probs + 12]: 4 bytes each time round, 128 on, every byte of each line used
+#   probs: vaddss total, total, [probs + 16]: 4 bytes each time round, 128 on, every byte of each line used
+#   probs: vaddss total, total, [probs + 20]: 4 bytes each time round, 128 on, every byte of each line used
+#   probs: vaddss total, total, [probs + 24]: 4 bytes each time round, 128 on, every byte of each line used
+#   probs: vaddss total, total, [probs + 28]: 4 bytes each time round, 128 on, every byte of each line used
+#   probs: vaddss total, total, [probs + 32]: 4 bytes each time round, 128 on, every byte of each line used
+#   probs: vaddss total, total, [probs + 36]: 4 bytes each time round, 128 on, every byte of each line used
+#   probs: vaddss total, total, [probs + 40]: 4 bytes each time round, 128 on, every byte of each line used
+#   probs: vaddss total, total, [probs + 44]: 4 bytes each time round, 128 on, every byte of each line used
+#   probs: vaddss total, total, [probs + 48]: 4 bytes each time round, 128 on, every byte of each line used
+#   probs: vaddss total, total, [probs + 52]: 4 bytes each time round, 128 on, every byte of each line used
+#   probs: vaddss total, total, [probs + 56]: 4 bytes each time round, 128 on, every byte of each line used
+#   probs: vaddss total, total, [probs + 60]: 4 bytes each time round, 128 on, every byte of each line used
+#   probs: vaddss total, total, [probs + 64]: 4 bytes each time round, 128 on, every byte of each line used
+#   probs: vaddss total, total, [probs + 68]: 4 bytes each time round, 128 on, every byte of each line used
+#   probs: vaddss total, total, [probs + 72]: 4 bytes each time round, 128 on, every byte of each line used
+#   probs: vaddss total, total, [probs + 76]: 4 bytes each time round, 128 on, every byte of each line used
+#   probs: vaddss total, total, [probs + 80]: 4 bytes each time round, 128 on, every byte of each line used
+#   probs: vaddss total, total, [probs + 84]: 4 bytes each time round, 128 on, every byte of each line used
+#   probs: vaddss total, total, [probs + 88]: 4 bytes each time round, 128 on, every byte of each line used
+#   probs: vaddss total, total, [probs + 92]: 4 bytes each time round, 128 on, every byte of each line used
+#   probs: vaddss total, total, [probs + 96]: 4 bytes each time round, 128 on, every byte of each line used
+#   probs: vaddss total, total, [probs + 100]: 4 bytes each time round, 128 on, every byte of each line used
+#   probs: vaddss total, total, [probs + 104]: 4 bytes each time round, 128 on, every byte of each line used
+#   probs: vmulps p, inv, [probs]: 32 bytes each time round, 128 on, may cross a line, every byte of each line used
+#   probs: vmovups [probs], p: 32 bytes each time round, 128 on, may cross a line, every byte of each line used
+#   probs: vmulps p, inv, [probs + 32]: 32 bytes each time round, 128 on, may cross a line, every byte of each line used
+#   probs: vmovups [probs + 32], p: 32 bytes each time round, 128 on, may cross a line, every byte of each line used
+#   probs: vmulps p, inv, [probs + 64]: 32 bytes each time round, 128 on, may cross a line, every byte of each line used
+#   probs: vmovups [probs + 64], p: 32 bytes each time round, 128 on, may cross a line, every byte of each line used
+#   probs: vmulps p, inv, [probs + 96]: 32 bytes each time round, 128 on, may cross a line, every byte of each line used
+#   probs: vmovups [probs + 96], p: 32 bytes each time round, 128 on, may cross a line, every byte of each line used
+#   probs: each byte is read at most 4 times
+#   logits: each byte is read at most once
 # frame: 0 bytes aligned to 0, saves []
 # probs=rdi logits=rsi inv_temp=ymm0 n=rdx one=ymm1 p=ymm2,ymm3,ymm5,ymm4
 # m=ymm2 k=ymm4,ymm2 total=ymm2 inv=ymm2

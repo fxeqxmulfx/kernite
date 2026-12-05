@@ -1,5 +1,205 @@
 # fc2(gpr, gpr, gpr, gpr, gpr) -> ()
 # needs: avx, fma
+# A thread moves, in lines of 64 bytes:
+#   x: vbroadcastss b, [x]: 4 bytes each time round, 256 on, every byte of each line used
+#   w: vfmadd231ps acc0, b, [w]: 32 bytes, the same each time round, may cross a line
+#   w: vfmadd231ps acc1, b, [w + 32]: 32 bytes, the same each time round, may cross a line
+#   x: vbroadcastss b, [x + 4]: 4 bytes each time round, 256 on, every byte of each line used
+#   w: vfmadd231ps acc0, b, [w + 64]: 32 bytes, the same each time round, may cross a line
+#   w: vfmadd231ps acc1, b, [w + 96]: 32 bytes, the same each time round, may cross a line
+#   x: vbroadcastss b, [x + 8]: 4 bytes each time round, 256 on, every byte of each line used
+#   w: vfmadd231ps acc0, b, [w + 128]: 32 bytes, the same each time round, may cross a line
+#   w: vfmadd231ps acc1, b, [w + 160]: 32 bytes, the same each time round, may cross a line
+#   x: vbroadcastss b, [x + 12]: 4 bytes each time round, 256 on, every byte of each line used
+#   w: vfmadd231ps acc0, b, [w + 192]: 32 bytes, the same each time round, may cross a line
+#   w: vfmadd231ps acc1, b, [w + 224]: 32 bytes, the same each time round, may cross a line
+#   x: vbroadcastss b, [x + 16]: 4 bytes each time round, 256 on, every byte of each line used
+#   w: vfmadd231ps acc0, b, [w + 256]: 32 bytes, the same each time round, may cross a line
+#   w: vfmadd231ps acc1, b, [w + 288]: 32 bytes, the same each time round, may cross a line
+#   x: vbroadcastss b, [x + 20]: 4 bytes each time round, 256 on, every byte of each line used
+#   w: vfmadd231ps acc0, b, [w + 320]: 32 bytes, the same each time round, may cross a line
+#   w: vfmadd231ps acc1, b, [w + 352]: 32 bytes, the same each time round, may cross a line
+#   x: vbroadcastss b, [x + 24]: 4 bytes each time round, 256 on, every byte of each line used
+#   w: vfmadd231ps acc0, b, [w + 384]: 32 bytes, the same each time round, may cross a line
+#   w: vfmadd231ps acc1, b, [w + 416]: 32 bytes, the same each time round, may cross a line
+#   x: vbroadcastss b, [x + 28]: 4 bytes each time round, 256 on, every byte of each line used
+#   w: vfmadd231ps acc0, b, [w + 448]: 32 bytes, the same each time round, may cross a line
+#   w: vfmadd231ps acc1, b, [w + 480]: 32 bytes, the same each time round, may cross a line
+#   x: vbroadcastss b, [x + 32]: 4 bytes each time round, 256 on, every byte of each line used
+#   w: vfmadd231ps acc0, b, [w + 512]: 32 bytes, the same each time round, may cross a line
+#   w: vfmadd231ps acc1, b, [w + 544]: 32 bytes, the same each time round, may cross a line
+#   x: vbroadcastss b, [x + 36]: 4 bytes each time round, 256 on, every byte of each line used
+#   w: vfmadd231ps acc0, b, [w + 576]: 32 bytes, the same each time round, may cross a line
+#   w: vfmadd231ps acc1, b, [w + 608]: 32 bytes, the same each time round, may cross a line
+#   x: vbroadcastss b, [x + 40]: 4 bytes each time round, 256 on, every byte of each line used
+#   w: vfmadd231ps acc0, b, [w + 640]: 32 bytes, the same each time round, may cross a line
+#   w: vfmadd231ps acc1, b, [w + 672]: 32 bytes, the same each time round, may cross a line
+#   x: vbroadcastss b, [x + 44]: 4 bytes each time round, 256 on, every byte of each line used
+#   w: vfmadd231ps acc0, b, [w + 704]: 32 bytes, the same each time round, may cross a line
+#   w: vfmadd231ps acc1, b, [w + 736]: 32 bytes, the same each time round, may cross a line
+#   x: vbroadcastss b, [x + 48]: 4 bytes each time round, 256 on, every byte of each line used
+#   w: vfmadd231ps acc0, b, [w + 768]: 32 bytes, the same each time round, may cross a line
+#   w: vfmadd231ps acc1, b, [w + 800]: 32 bytes, the same each time round, may cross a line
+#   x: vbroadcastss b, [x + 52]: 4 bytes each time round, 256 on, every byte of each line used
+#   w: vfmadd231ps acc0, b, [w + 832]: 32 bytes, the same each time round, may cross a line
+#   w: vfmadd231ps acc1, b, [w + 864]: 32 bytes, the same each time round, may cross a line
+#   x: vbroadcastss b, [x + 56]: 4 bytes each time round, 256 on, every byte of each line used
+#   w: vfmadd231ps acc0, b, [w + 896]: 32 bytes, the same each time round, may cross a line
+#   w: vfmadd231ps acc1, b, [w + 928]: 32 bytes, the same each time round, may cross a line
+#   x: vbroadcastss b, [x + 60]: 4 bytes each time round, 256 on, every byte of each line used
+#   w: vfmadd231ps acc0, b, [w + 960]: 32 bytes, the same each time round, may cross a line
+#   w: vfmadd231ps acc1, b, [w + 992]: 32 bytes, the same each time round, may cross a line
+#   x: vbroadcastss b, [x + 64]: 4 bytes each time round, 256 on, every byte of each line used
+#   w: vfmadd231ps acc0, b, [w + 1024]: 32 bytes, the same each time round, may cross a line
+#   w: vfmadd231ps acc1, b, [w + 1056]: 32 bytes, the same each time round, may cross a line
+#   x: vbroadcastss b, [x + 68]: 4 bytes each time round, 256 on, every byte of each line used
+#   w: vfmadd231ps acc0, b, [w + 1088]: 32 bytes, the same each time round, may cross a line
+#   w: vfmadd231ps acc1, b, [w + 1120]: 32 bytes, the same each time round, may cross a line
+#   x: vbroadcastss b, [x + 72]: 4 bytes each time round, 256 on, every byte of each line used
+#   w: vfmadd231ps acc0, b, [w + 1152]: 32 bytes, the same each time round, may cross a line
+#   w: vfmadd231ps acc1, b, [w + 1184]: 32 bytes, the same each time round, may cross a line
+#   x: vbroadcastss b, [x + 76]: 4 bytes each time round, 256 on, every byte of each line used
+#   w: vfmadd231ps acc0, b, [w + 1216]: 32 bytes, the same each time round, may cross a line
+#   w: vfmadd231ps acc1, b, [w + 1248]: 32 bytes, the same each time round, may cross a line
+#   x: vbroadcastss b, [x + 80]: 4 bytes each time round, 256 on, every byte of each line used
+#   w: vfmadd231ps acc0, b, [w + 1280]: 32 bytes, the same each time round, may cross a line
+#   w: vfmadd231ps acc1, b, [w + 1312]: 32 bytes, the same each time round, may cross a line
+#   x: vbroadcastss b, [x + 84]: 4 bytes each time round, 256 on, every byte of each line used
+#   w: vfmadd231ps acc0, b, [w + 1344]: 32 bytes, the same each time round, may cross a line
+#   w: vfmadd231ps acc1, b, [w + 1376]: 32 bytes, the same each time round, may cross a line
+#   x: vbroadcastss b, [x + 88]: 4 bytes each time round, 256 on, every byte of each line used
+#   w: vfmadd231ps acc0, b, [w + 1408]: 32 bytes, the same each time round, may cross a line
+#   w: vfmadd231ps acc1, b, [w + 1440]: 32 bytes, the same each time round, may cross a line
+#   x: vbroadcastss b, [x + 92]: 4 bytes each time round, 256 on, every byte of each line used
+#   w: vfmadd231ps acc0, b, [w + 1472]: 32 bytes, the same each time round, may cross a line
+#   w: vfmadd231ps acc1, b, [w + 1504]: 32 bytes, the same each time round, may cross a line
+#   x: vbroadcastss b, [x + 96]: 4 bytes each time round, 256 on, every byte of each line used
+#   w: vfmadd231ps acc0, b, [w + 1536]: 32 bytes, the same each time round, may cross a line
+#   w: vfmadd231ps acc1, b, [w + 1568]: 32 bytes, the same each time round, may cross a line
+#   x: vbroadcastss b, [x + 100]: 4 bytes each time round, 256 on, every byte of each line used
+#   w: vfmadd231ps acc0, b, [w + 1600]: 32 bytes, the same each time round, may cross a line
+#   w: vfmadd231ps acc1, b, [w + 1632]: 32 bytes, the same each time round, may cross a line
+#   x: vbroadcastss b, [x + 104]: 4 bytes each time round, 256 on, every byte of each line used
+#   w: vfmadd231ps acc0, b, [w + 1664]: 32 bytes, the same each time round, may cross a line
+#   w: vfmadd231ps acc1, b, [w + 1696]: 32 bytes, the same each time round, may cross a line
+#   x: vbroadcastss b, [x + 108]: 4 bytes each time round, 256 on, every byte of each line used
+#   w: vfmadd231ps acc0, b, [w + 1728]: 32 bytes, the same each time round, may cross a line
+#   w: vfmadd231ps acc1, b, [w + 1760]: 32 bytes, the same each time round, may cross a line
+#   x: vbroadcastss b, [x + 112]: 4 bytes each time round, 256 on, every byte of each line used
+#   w: vfmadd231ps acc0, b, [w + 1792]: 32 bytes, the same each time round, may cross a line
+#   w: vfmadd231ps acc1, b, [w + 1824]: 32 bytes, the same each time round, may cross a line
+#   x: vbroadcastss b, [x + 116]: 4 bytes each time round, 256 on, every byte of each line used
+#   w: vfmadd231ps acc0, b, [w + 1856]: 32 bytes, the same each time round, may cross a line
+#   w: vfmadd231ps acc1, b, [w + 1888]: 32 bytes, the same each time round, may cross a line
+#   x: vbroadcastss b, [x + 120]: 4 bytes each time round, 256 on, every byte of each line used
+#   w: vfmadd231ps acc0, b, [w + 1920]: 32 bytes, the same each time round, may cross a line
+#   w: vfmadd231ps acc1, b, [w + 1952]: 32 bytes, the same each time round, may cross a line
+#   x: vbroadcastss b, [x + 124]: 4 bytes each time round, 256 on, every byte of each line used
+#   w: vfmadd231ps acc0, b, [w + 1984]: 32 bytes, the same each time round, may cross a line
+#   w: vfmadd231ps acc1, b, [w + 2016]: 32 bytes, the same each time round, may cross a line
+#   x: vbroadcastss b, [x + 128]: 4 bytes each time round, 256 on, every byte of each line used
+#   w: vfmadd231ps acc0, b, [w + 2048]: 32 bytes, the same each time round, may cross a line
+#   w: vfmadd231ps acc1, b, [w + 2080]: 32 bytes, the same each time round, may cross a line
+#   x: vbroadcastss b, [x + 132]: 4 bytes each time round, 256 on, every byte of each line used
+#   w: vfmadd231ps acc0, b, [w + 2112]: 32 bytes, the same each time round, may cross a line
+#   w: vfmadd231ps acc1, b, [w + 2144]: 32 bytes, the same each time round, may cross a line
+#   x: vbroadcastss b, [x + 136]: 4 bytes each time round, 256 on, every byte of each line used
+#   w: vfmadd231ps acc0, b, [w + 2176]: 32 bytes, the same each time round, may cross a line
+#   w: vfmadd231ps acc1, b, [w + 2208]: 32 bytes, the same each time round, may cross a line
+#   x: vbroadcastss b, [x + 140]: 4 bytes each time round, 256 on, every byte of each line used
+#   w: vfmadd231ps acc0, b, [w + 2240]: 32 bytes, the same each time round, may cross a line
+#   w: vfmadd231ps acc1, b, [w + 2272]: 32 bytes, the same each time round, may cross a line
+#   x: vbroadcastss b, [x + 144]: 4 bytes each time round, 256 on, every byte of each line used
+#   w: vfmadd231ps acc0, b, [w + 2304]: 32 bytes, the same each time round, may cross a line
+#   w: vfmadd231ps acc1, b, [w + 2336]: 32 bytes, the same each time round, may cross a line
+#   x: vbroadcastss b, [x + 148]: 4 bytes each time round, 256 on, every byte of each line used
+#   w: vfmadd231ps acc0, b, [w + 2368]: 32 bytes, the same each time round, may cross a line
+#   w: vfmadd231ps acc1, b, [w + 2400]: 32 bytes, the same each time round, may cross a line
+#   x: vbroadcastss b, [x + 152]: 4 bytes each time round, 256 on, every byte of each line used
+#   w: vfmadd231ps acc0, b, [w + 2432]: 32 bytes, the same each time round, may cross a line
+#   w: vfmadd231ps acc1, b, [w + 2464]: 32 bytes, the same each time round, may cross a line
+#   x: vbroadcastss b, [x + 156]: 4 bytes each time round, 256 on, every byte of each line used
+#   w: vfmadd231ps acc0, b, [w + 2496]: 32 bytes, the same each time round, may cross a line
+#   w: vfmadd231ps acc1, b, [w + 2528]: 32 bytes, the same each time round, may cross a line
+#   x: vbroadcastss b, [x + 160]: 4 bytes each time round, 256 on, every byte of each line used
+#   w: vfmadd231ps acc0, b, [w + 2560]: 32 bytes, the same each time round, may cross a line
+#   w: vfmadd231ps acc1, b, [w + 2592]: 32 bytes, the same each time round, may cross a line
+#   x: vbroadcastss b, [x + 164]: 4 bytes each time round, 256 on, every byte of each line used
+#   w: vfmadd231ps acc0, b, [w + 2624]: 32 bytes, the same each time round, may cross a line
+#   w: vfmadd231ps acc1, b, [w + 2656]: 32 bytes, the same each time round, may cross a line
+#   x: vbroadcastss b, [x + 168]: 4 bytes each time round, 256 on, every byte of each line used
+#   w: vfmadd231ps acc0, b, [w + 2688]: 32 bytes, the same each time round, may cross a line
+#   w: vfmadd231ps acc1, b, [w + 2720]: 32 bytes, the same each time round, may cross a line
+#   x: vbroadcastss b, [x + 172]: 4 bytes each time round, 256 on, every byte of each line used
+#   w: vfmadd231ps acc0, b, [w + 2752]: 32 bytes, the same each time round, may cross a line
+#   w: vfmadd231ps acc1, b, [w + 2784]: 32 bytes, the same each time round, may cross a line
+#   x: vbroadcastss b, [x + 176]: 4 bytes each time round, 256 on, every byte of each line used
+#   w: vfmadd231ps acc0, b, [w + 2816]: 32 bytes, the same each time round, may cross a line
+#   w: vfmadd231ps acc1, b, [w + 2848]: 32 bytes, the same each time round, may cross a line
+#   x: vbroadcastss b, [x + 180]: 4 bytes each time round, 256 on, every byte of each line used
+#   w: vfmadd231ps acc0, b, [w + 2880]: 32 bytes, the same each time round, may cross a line
+#   w: vfmadd231ps acc1, b, [w + 2912]: 32 bytes, the same each time round, may cross a line
+#   x: vbroadcastss b, [x + 184]: 4 bytes each time round, 256 on, every byte of each line used
+#   w: vfmadd231ps acc0, b, [w + 2944]: 32 bytes, the same each time round, may cross a line
+#   w: vfmadd231ps acc1, b, [w + 2976]: 32 bytes, the same each time round, may cross a line
+#   x: vbroadcastss b, [x + 188]: 4 bytes each time round, 256 on, every byte of each line used
+#   w: vfmadd231ps acc0, b, [w + 3008]: 32 bytes, the same each time round, may cross a line
+#   w: vfmadd231ps acc1, b, [w + 3040]: 32 bytes, the same each time round, may cross a line
+#   x: vbroadcastss b, [x + 192]: 4 bytes each time round, 256 on, every byte of each line used
+#   w: vfmadd231ps acc0, b, [w + 3072]: 32 bytes, the same each time round, may cross a line
+#   w: vfmadd231ps acc1, b, [w + 3104]: 32 bytes, the same each time round, may cross a line
+#   x: vbroadcastss b, [x + 196]: 4 bytes each time round, 256 on, every byte of each line used
+#   w: vfmadd231ps acc0, b, [w + 3136]: 32 bytes, the same each time round, may cross a line
+#   w: vfmadd231ps acc1, b, [w + 3168]: 32 bytes, the same each time round, may cross a line
+#   x: vbroadcastss b, [x + 200]: 4 bytes each time round, 256 on, every byte of each line used
+#   w: vfmadd231ps acc0, b, [w + 3200]: 32 bytes, the same each time round, may cross a line
+#   w: vfmadd231ps acc1, b, [w + 3232]: 32 bytes, the same each time round, may cross a line
+#   x: vbroadcastss b, [x + 204]: 4 bytes each time round, 256 on, every byte of each line used
+#   w: vfmadd231ps acc0, b, [w + 3264]: 32 bytes, the same each time round, may cross a line
+#   w: vfmadd231ps acc1, b, [w + 3296]: 32 bytes, the same each time round, may cross a line
+#   x: vbroadcastss b, [x + 208]: 4 bytes each time round, 256 on, every byte of each line used
+#   w: vfmadd231ps acc0, b, [w + 3328]: 32 bytes, the same each time round, may cross a line
+#   w: vfmadd231ps acc1, b, [w + 3360]: 32 bytes, the same each time round, may cross a line
+#   x: vbroadcastss b, [x + 212]: 4 bytes each time round, 256 on, every byte of each line used
+#   w: vfmadd231ps acc0, b, [w + 3392]: 32 bytes, the same each time round, may cross a line
+#   w: vfmadd231ps acc1, b, [w + 3424]: 32 bytes, the same each time round, may cross a line
+#   x: vbroadcastss b, [x + 216]: 4 bytes each time round, 256 on, every byte of each line used
+#   w: vfmadd231ps acc0, b, [w + 3456]: 32 bytes, the same each time round, may cross a line
+#   w: vfmadd231ps acc1, b, [w + 3488]: 32 bytes, the same each time round, may cross a line
+#   x: vbroadcastss b, [x + 220]: 4 bytes each time round, 256 on, every byte of each line used
+#   w: vfmadd231ps acc0, b, [w + 3520]: 32 bytes, the same each time round, may cross a line
+#   w: vfmadd231ps acc1, b, [w + 3552]: 32 bytes, the same each time round, may cross a line
+#   x: vbroadcastss b, [x + 224]: 4 bytes each time round, 256 on, every byte of each line used
+#   w: vfmadd231ps acc0, b, [w + 3584]: 32 bytes, the same each time round, may cross a line
+#   w: vfmadd231ps acc1, b, [w + 3616]: 32 bytes, the same each time round, may cross a line
+#   x: vbroadcastss b, [x + 228]: 4 bytes each time round, 256 on, every byte of each line used
+#   w: vfmadd231ps acc0, b, [w + 3648]: 32 bytes, the same each time round, may cross a line
+#   w: vfmadd231ps acc1, b, [w + 3680]: 32 bytes, the same each time round, may cross a line
+#   x: vbroadcastss b, [x + 232]: 4 bytes each time round, 256 on, every byte of each line used
+#   w: vfmadd231ps acc0, b, [w + 3712]: 32 bytes, the same each time round, may cross a line
+#   w: vfmadd231ps acc1, b, [w + 3744]: 32 bytes, the same each time round, may cross a line
+#   x: vbroadcastss b, [x + 236]: 4 bytes each time round, 256 on, every byte of each line used
+#   w: vfmadd231ps acc0, b, [w + 3776]: 32 bytes, the same each time round, may cross a line
+#   w: vfmadd231ps acc1, b, [w + 3808]: 32 bytes, the same each time round, may cross a line
+#   x: vbroadcastss b, [x + 240]: 4 bytes each time round, 256 on, every byte of each line used
+#   w: vfmadd231ps acc0, b, [w + 3840]: 32 bytes, the same each time round, may cross a line
+#   w: vfmadd231ps acc1, b, [w + 3872]: 32 bytes, the same each time round, may cross a line
+#   x: vbroadcastss b, [x + 244]: 4 bytes each time round, 256 on, every byte of each line used
+#   w: vfmadd231ps acc0, b, [w + 3904]: 32 bytes, the same each time round, may cross a line
+#   w: vfmadd231ps acc1, b, [w + 3936]: 32 bytes, the same each time round, may cross a line
+#   x: vbroadcastss b, [x + 248]: 4 bytes each time round, 256 on, every byte of each line used
+#   w: vfmadd231ps acc0, b, [w + 3968]: 32 bytes, the same each time round, may cross a line
+#   w: vfmadd231ps acc1, b, [w + 4000]: 32 bytes, the same each time round, may cross a line
+#   x: vbroadcastss b, [x + 252]: 4 bytes each time round, 256 on, every byte of each line used
+#   w: vfmadd231ps acc0, b, [w + 4032]: 32 bytes, the same each time round, may cross a line
+#   w: vfmadd231ps acc1, b, [w + 4064]: 32 bytes, the same each time round, may cross a line
+#   res: vaddps acc0, acc0, [res]: 32 bytes each time round, 64 on, may cross a line, every byte of each line used
+#   y: vmovups [y], acc0: 32 bytes each time round, 64 on, may cross a line, every byte of each line used
+#   res: vaddps acc1, acc1, [res + 32]: 32 bytes each time round, 64 on, may cross a line, every byte of each line used
+#   y: vmovups [y + 32], acc1: 32 bytes each time round, 64 on, may cross a line, every byte of each line used
+#   x: each byte is read at most once
+#   w: not told how many times a byte is read, as a loop reads it again each time round
+#   res: each byte is read at most once
 # frame: 0 bytes aligned to 0, saves []
 # y=rdi x=rsi w=rdx res=rcx n=r8 acc0=ymm0
 # acc1=ymm1 b=ymm2

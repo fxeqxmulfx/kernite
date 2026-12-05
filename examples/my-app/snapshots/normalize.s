@@ -1,5 +1,154 @@
 # normalize(gpr, gpr, gpr, gpr) -> ()
 # needs: avx, avx2
+# A thread moves, in lines of 64 bytes:
+#   tail: vmovaps [tail + i], f: 32 bytes each time round, 128 on, the same round the loop around it, every byte of each line used
+#   tail: vmovaps [tail + i + 32], f: 32 bytes each time round, 128 on, the same round the loop around it, every byte of each line used
+#   tail: vmovaps [tail + i + 64], f: 32 bytes each time round, 128 on, the same round the loop around it, every byte of each line used
+#   tail: vmovaps [tail + i + 96], f: 32 bytes each time round, 128 on, the same round the loop around it, every byte of each line used
+#   x: vmovss f, [p + i * 4]: 4 bytes each time round, 4 on, not followed round the loop around it, as `c` is a number that does not change by one step each time round a loop, may cross a line, every byte of each line used
+#   tail: vmovss [tail + i * 4], f: 4 bytes each time round, 4 on, the same round the loop around it, every byte of each line used
+#   vmovups v0, [p]: 32 bytes each time round, at an address not followed, as `p` is a number that depends on the way a thread came
+#   vaddps v0, v0, [p + 1024]: 32 bytes each time round, at an address not followed, as `p` is a number that depends on the way a thread came
+#   vaddps v0, v0, [p + 2048]: 32 bytes each time round, at an address not followed, as `p` is a number that depends on the way a thread came
+#   vaddps v0, v0, [p + 3072]: 32 bytes each time round, at an address not followed, as `p` is a number that depends on the way a thread came
+#   vmovups v1, [p + 256]: 32 bytes each time round, at an address not followed, as `p` is a number that depends on the way a thread came
+#   vaddps v1, v1, [p + 1280]: 32 bytes each time round, at an address not followed, as `p` is a number that depends on the way a thread came
+#   vaddps v1, v1, [p + 2304]: 32 bytes each time round, at an address not followed, as `p` is a number that depends on the way a thread came
+#   vaddps v1, v1, [p + 3328]: 32 bytes each time round, at an address not followed, as `p` is a number that depends on the way a thread came
+#   vmovups v2, [p + 512]: 32 bytes each time round, at an address not followed, as `p` is a number that depends on the way a thread came
+#   vaddps v2, v2, [p + 1536]: 32 bytes each time round, at an address not followed, as `p` is a number that depends on the way a thread came
+#   vaddps v2, v2, [p + 2560]: 32 bytes each time round, at an address not followed, as `p` is a number that depends on the way a thread came
+#   vaddps v2, v2, [p + 3584]: 32 bytes each time round, at an address not followed, as `p` is a number that depends on the way a thread came
+#   vmovups v3, [p + 768]: 32 bytes each time round, at an address not followed, as `p` is a number that depends on the way a thread came
+#   vaddps v3, v3, [p + 1792]: 32 bytes each time round, at an address not followed, as `p` is a number that depends on the way a thread came
+#   vaddps v3, v3, [p + 2816]: 32 bytes each time round, at an address not followed, as `p` is a number that depends on the way a thread came
+#   vaddps v3, v3, [p + 3840]: 32 bytes each time round, at an address not followed, as `p` is a number that depends on the way a thread came
+#   vmovups v0, [p + 32]: 32 bytes each time round, at an address not followed, as `p` is a number that depends on the way a thread came
+#   vaddps v0, v0, [p + 1056]: 32 bytes each time round, at an address not followed, as `p` is a number that depends on the way a thread came
+#   vaddps v0, v0, [p + 2080]: 32 bytes each time round, at an address not followed, as `p` is a number that depends on the way a thread came
+#   vaddps v0, v0, [p + 3104]: 32 bytes each time round, at an address not followed, as `p` is a number that depends on the way a thread came
+#   vmovups v1, [p + 288]: 32 bytes each time round, at an address not followed, as `p` is a number that depends on the way a thread came
+#   vaddps v1, v1, [p + 1312]: 32 bytes each time round, at an address not followed, as `p` is a number that depends on the way a thread came
+#   vaddps v1, v1, [p + 2336]: 32 bytes each time round, at an address not followed, as `p` is a number that depends on the way a thread came
+#   vaddps v1, v1, [p + 3360]: 32 bytes each time round, at an address not followed, as `p` is a number that depends on the way a thread came
+#   vmovups v2, [p + 544]: 32 bytes each time round, at an address not followed, as `p` is a number that depends on the way a thread came
+#   vaddps v2, v2, [p + 1568]: 32 bytes each time round, at an address not followed, as `p` is a number that depends on the way a thread came
+#   vaddps v2, v2, [p + 2592]: 32 bytes each time round, at an address not followed, as `p` is a number that depends on the way a thread came
+#   vaddps v2, v2, [p + 3616]: 32 bytes each time round, at an address not followed, as `p` is a number that depends on the way a thread came
+#   vmovups v3, [p + 800]: 32 bytes each time round, at an address not followed, as `p` is a number that depends on the way a thread came
+#   vaddps v3, v3, [p + 1824]: 32 bytes each time round, at an address not followed, as `p` is a number that depends on the way a thread came
+#   vaddps v3, v3, [p + 2848]: 32 bytes each time round, at an address not followed, as `p` is a number that depends on the way a thread came
+#   vaddps v3, v3, [p + 3872]: 32 bytes each time round, at an address not followed, as `p` is a number that depends on the way a thread came
+#   vmovups v0, [p + 64]: 32 bytes each time round, at an address not followed, as `p` is a number that depends on the way a thread came
+#   vaddps v0, v0, [p + 1088]: 32 bytes each time round, at an address not followed, as `p` is a number that depends on the way a thread came
+#   vaddps v0, v0, [p + 2112]: 32 bytes each time round, at an address not followed, as `p` is a number that depends on the way a thread came
+#   vaddps v0, v0, [p + 3136]: 32 bytes each time round, at an address not followed, as `p` is a number that depends on the way a thread came
+#   vmovups v1, [p + 320]: 32 bytes each time round, at an address not followed, as `p` is a number that depends on the way a thread came
+#   vaddps v1, v1, [p + 1344]: 32 bytes each time round, at an address not followed, as `p` is a number that depends on the way a thread came
+#   vaddps v1, v1, [p + 2368]: 32 bytes each time round, at an address not followed, as `p` is a number that depends on the way a thread came
+#   vaddps v1, v1, [p + 3392]: 32 bytes each time round, at an address not followed, as `p` is a number that depends on the way a thread came
+#   vmovups v2, [p + 576]: 32 bytes each time round, at an address not followed, as `p` is a number that depends on the way a thread came
+#   vaddps v2, v2, [p + 1600]: 32 bytes each time round, at an address not followed, as `p` is a number that depends on the way a thread came
+#   vaddps v2, v2, [p + 2624]: 32 bytes each time round, at an address not followed, as `p` is a number that depends on the way a thread came
+#   vaddps v2, v2, [p + 3648]: 32 bytes each time round, at an address not followed, as `p` is a number that depends on the way a thread came
+#   vmovups v3, [p + 832]: 32 bytes each time round, at an address not followed, as `p` is a number that depends on the way a thread came
+#   vaddps v3, v3, [p + 1856]: 32 bytes each time round, at an address not followed, as `p` is a number that depends on the way a thread came
+#   vaddps v3, v3, [p + 2880]: 32 bytes each time round, at an address not followed, as `p` is a number that depends on the way a thread came
+#   vaddps v3, v3, [p + 3904]: 32 bytes each time round, at an address not followed, as `p` is a number that depends on the way a thread came
+#   vmovups v0, [p + 96]: 32 bytes each time round, at an address not followed, as `p` is a number that depends on the way a thread came
+#   vaddps v0, v0, [p + 1120]: 32 bytes each time round, at an address not followed, as `p` is a number that depends on the way a thread came
+#   vaddps v0, v0, [p + 2144]: 32 bytes each time round, at an address not followed, as `p` is a number that depends on the way a thread came
+#   vaddps v0, v0, [p + 3168]: 32 bytes each time round, at an address not followed, as `p` is a number that depends on the way a thread came
+#   vmovups v1, [p + 352]: 32 bytes each time round, at an address not followed, as `p` is a number that depends on the way a thread came
+#   vaddps v1, v1, [p + 1376]: 32 bytes each time round, at an address not followed, as `p` is a number that depends on the way a thread came
+#   vaddps v1, v1, [p + 2400]: 32 bytes each time round, at an address not followed, as `p` is a number that depends on the way a thread came
+#   vaddps v1, v1, [p + 3424]: 32 bytes each time round, at an address not followed, as `p` is a number that depends on the way a thread came
+#   vmovups v2, [p + 608]: 32 bytes each time round, at an address not followed, as `p` is a number that depends on the way a thread came
+#   vaddps v2, v2, [p + 1632]: 32 bytes each time round, at an address not followed, as `p` is a number that depends on the way a thread came
+#   vaddps v2, v2, [p + 2656]: 32 bytes each time round, at an address not followed, as `p` is a number that depends on the way a thread came
+#   vaddps v2, v2, [p + 3680]: 32 bytes each time round, at an address not followed, as `p` is a number that depends on the way a thread came
+#   vmovups v3, [p + 864]: 32 bytes each time round, at an address not followed, as `p` is a number that depends on the way a thread came
+#   vaddps v3, v3, [p + 1888]: 32 bytes each time round, at an address not followed, as `p` is a number that depends on the way a thread came
+#   vaddps v3, v3, [p + 2912]: 32 bytes each time round, at an address not followed, as `p` is a number that depends on the way a thread came
+#   vaddps v3, v3, [p + 3936]: 32 bytes each time round, at an address not followed, as `p` is a number that depends on the way a thread came
+#   vmovups v0, [p + 128]: 32 bytes each time round, at an address not followed, as `p` is a number that depends on the way a thread came
+#   vaddps v0, v0, [p + 1152]: 32 bytes each time round, at an address not followed, as `p` is a number that depends on the way a thread came
+#   vaddps v0, v0, [p + 2176]: 32 bytes each time round, at an address not followed, as `p` is a number that depends on the way a thread came
+#   vaddps v0, v0, [p + 3200]: 32 bytes each time round, at an address not followed, as `p` is a number that depends on the way a thread came
+#   vmovups v1, [p + 384]: 32 bytes each time round, at an address not followed, as `p` is a number that depends on the way a thread came
+#   vaddps v1, v1, [p + 1408]: 32 bytes each time round, at an address not followed, as `p` is a number that depends on the way a thread came
+#   vaddps v1, v1, [p + 2432]: 32 bytes each time round, at an address not followed, as `p` is a number that depends on the way a thread came
+#   vaddps v1, v1, [p + 3456]: 32 bytes each time round, at an address not followed, as `p` is a number that depends on the way a thread came
+#   vmovups v2, [p + 640]: 32 bytes each time round, at an address not followed, as `p` is a number that depends on the way a thread came
+#   vaddps v2, v2, [p + 1664]: 32 bytes each time round, at an address not followed, as `p` is a number that depends on the way a thread came
+#   vaddps v2, v2, [p + 2688]: 32 bytes each time round, at an address not followed, as `p` is a number that depends on the way a thread came
+#   vaddps v2, v2, [p + 3712]: 32 bytes each time round, at an address not followed, as `p` is a number that depends on the way a thread came
+#   vmovups v3, [p + 896]: 32 bytes each time round, at an address not followed, as `p` is a number that depends on the way a thread came
+#   vaddps v3, v3, [p + 1920]: 32 bytes each time round, at an address not followed, as `p` is a number that depends on the way a thread came
+#   vaddps v3, v3, [p + 2944]: 32 bytes each time round, at an address not followed, as `p` is a number that depends on the way a thread came
+#   vaddps v3, v3, [p + 3968]: 32 bytes each time round, at an address not followed, as `p` is a number that depends on the way a thread came
+#   vmovups v0, [p + 160]: 32 bytes each time round, at an address not followed, as `p` is a number that depends on the way a thread came
+#   vaddps v0, v0, [p + 1184]: 32 bytes each time round, at an address not followed, as `p` is a number that depends on the way a thread came
+#   vaddps v0, v0, [p + 2208]: 32 bytes each time round, at an address not followed, as `p` is a number that depends on the way a thread came
+#   vaddps v0, v0, [p + 3232]: 32 bytes each time round, at an address not followed, as `p` is a number that depends on the way a thread came
+#   vmovups v1, [p + 416]: 32 bytes each time round, at an address not followed, as `p` is a number that depends on the way a thread came
+#   vaddps v1, v1, [p + 1440]: 32 bytes each time round, at an address not followed, as `p` is a number that depends on the way a thread came
+#   vaddps v1, v1, [p + 2464]: 32 bytes each time round, at an address not followed, as `p` is a number that depends on the way a thread came
+#   vaddps v1, v1, [p + 3488]: 32 bytes each time round, at an address not followed, as `p` is a number that depends on the way a thread came
+#   vmovups v2, [p + 672]: 32 bytes each time round, at an address not followed, as `p` is a number that depends on the way a thread came
+#   vaddps v2, v2, [p + 1696]: 32 bytes each time round, at an address not followed, as `p` is a number that depends on the way a thread came
+#   vaddps v2, v2, [p + 2720]: 32 bytes each time round, at an address not followed, as `p` is a number that depends on the way a thread came
+#   vaddps v2, v2, [p + 3744]: 32 bytes each time round, at an address not followed, as `p` is a number that depends on the way a thread came
+#   vmovups v3, [p + 928]: 32 bytes each time round, at an address not followed, as `p` is a number that depends on the way a thread came
+#   vaddps v3, v3, [p + 1952]: 32 bytes each time round, at an address not followed, as `p` is a number that depends on the way a thread came
+#   vaddps v3, v3, [p + 2976]: 32 bytes each time round, at an address not followed, as `p` is a number that depends on the way a thread came
+#   vaddps v3, v3, [p + 4000]: 32 bytes each time round, at an address not followed, as `p` is a number that depends on the way a thread came
+#   vmovups v0, [p + 192]: 32 bytes each time round, at an address not followed, as `p` is a number that depends on the way a thread came
+#   vaddps v0, v0, [p + 1216]: 32 bytes each time round, at an address not followed, as `p` is a number that depends on the way a thread came
+#   vaddps v0, v0, [p + 2240]: 32 bytes each time round, at an address not followed, as `p` is a number that depends on the way a thread came
+#   vaddps v0, v0, [p + 3264]: 32 bytes each time round, at an address not followed, as `p` is a number that depends on the way a thread came
+#   vmovups v1, [p + 448]: 32 bytes each time round, at an address not followed, as `p` is a number that depends on the way a thread came
+#   vaddps v1, v1, [p + 1472]: 32 bytes each time round, at an address not followed, as `p` is a number that depends on the way a thread came
+#   vaddps v1, v1, [p + 2496]: 32 bytes each time round, at an address not followed, as `p` is a number that depends on the way a thread came
+#   vaddps v1, v1, [p + 3520]: 32 bytes each time round, at an address not followed, as `p` is a number that depends on the way a thread came
+#   vmovups v2, [p + 704]: 32 bytes each time round, at an address not followed, as `p` is a number that depends on the way a thread came
+#   vaddps v2, v2, [p + 1728]: 32 bytes each time round, at an address not followed, as `p` is a number that depends on the way a thread came
+#   vaddps v2, v2, [p + 2752]: 32 bytes each time round, at an address not followed, as `p` is a number that depends on the way a thread came
+#   vaddps v2, v2, [p + 3776]: 32 bytes each time round, at an address not followed, as `p` is a number that depends on the way a thread came
+#   vmovups v3, [p + 960]: 32 bytes each time round, at an address not followed, as `p` is a number that depends on the way a thread came
+#   vaddps v3, v3, [p + 1984]: 32 bytes each time round, at an address not followed, as `p` is a number that depends on the way a thread came
+#   vaddps v3, v3, [p + 3008]: 32 bytes each time round, at an address not followed, as `p` is a number that depends on the way a thread came
+#   vaddps v3, v3, [p + 4032]: 32 bytes each time round, at an address not followed, as `p` is a number that depends on the way a thread came
+#   vmovups v0, [p + 224]: 32 bytes each time round, at an address not followed, as `p` is a number that depends on the way a thread came
+#   vaddps v0, v0, [p + 1248]: 32 bytes each time round, at an address not followed, as `p` is a number that depends on the way a thread came
+#   vaddps v0, v0, [p + 2272]: 32 bytes each time round, at an address not followed, as `p` is a number that depends on the way a thread came
+#   vaddps v0, v0, [p + 3296]: 32 bytes each time round, at an address not followed, as `p` is a number that depends on the way a thread came
+#   vmovups v1, [p + 480]: 32 bytes each time round, at an address not followed, as `p` is a number that depends on the way a thread came
+#   vaddps v1, v1, [p + 1504]: 32 bytes each time round, at an address not followed, as `p` is a number that depends on the way a thread came
+#   vaddps v1, v1, [p + 2528]: 32 bytes each time round, at an address not followed, as `p` is a number that depends on the way a thread came
+#   vaddps v1, v1, [p + 3552]: 32 bytes each time round, at an address not followed, as `p` is a number that depends on the way a thread came
+#   vmovups v2, [p + 736]: 32 bytes each time round, at an address not followed, as `p` is a number that depends on the way a thread came
+#   vaddps v2, v2, [p + 1760]: 32 bytes each time round, at an address not followed, as `p` is a number that depends on the way a thread came
+#   vaddps v2, v2, [p + 2784]: 32 bytes each time round, at an address not followed, as `p` is a number that depends on the way a thread came
+#   vaddps v2, v2, [p + 3808]: 32 bytes each time round, at an address not followed, as `p` is a number that depends on the way a thread came
+#   vmovups v3, [p + 992]: 32 bytes each time round, at an address not followed, as `p` is a number that depends on the way a thread came
+#   vaddps v3, v3, [p + 2016]: 32 bytes each time round, at an address not followed, as `p` is a number that depends on the way a thread came
+#   vaddps v3, v3, [p + 3040]: 32 bytes each time round, at an address not followed, as `p` is a number that depends on the way a thread came
+#   vaddps v3, v3, [p + 4064]: 32 bytes each time round, at an address not followed, as `p` is a number that depends on the way a thread came
+#   sums: vmovss [sums + c * 4], s: 4 bytes each time round, at an address not followed, as `c` is a number that does not change by one step each time round a loop
+#   sums: vaddss s, s, [sums + c * 4]: 4 bytes each time round, 4 on, every byte of each line used
+#   x: vmovups v, [p + i]: 32 bytes each time round, 128 on, not followed round the loop around it, as `c` is a number that does not change by one step each time round a loop, may cross a line, every byte of each line used
+#   x: vmovups [p + i], v: 32 bytes each time round, 128 on, not followed round the loop around it, as `c` is a number that does not change by one step each time round a loop, may cross a line, every byte of each line used
+#   x: vmovups v, [p + i + 32]: 32 bytes each time round, 128 on, not followed round the loop around it, as `c` is a number that does not change by one step each time round a loop, may cross a line, every byte of each line used
+#   x: vmovups [p + i + 32], v: 32 bytes each time round, 128 on, not followed round the loop around it, as `c` is a number that does not change by one step each time round a loop, may cross a line, every byte of each line used
+#   x: vmovups v, [p + i + 64]: 32 bytes each time round, 128 on, not followed round the loop around it, as `c` is a number that does not change by one step each time round a loop, may cross a line, every byte of each line used
+#   x: vmovups [p + i + 64], v: 32 bytes each time round, 128 on, not followed round the loop around it, as `c` is a number that does not change by one step each time round a loop, may cross a line, every byte of each line used
+#   x: vmovups v, [p + i + 96]: 32 bytes each time round, 128 on, not followed round the loop around it, as `c` is a number that does not change by one step each time round a loop, may cross a line, every byte of each line used
+#   x: vmovups [p + i + 96], v: 32 bytes each time round, 128 on, not followed round the loop around it, as `c` is a number that does not change by one step each time round a loop, may cross a line, every byte of each line used
+#   x: vmovss f, [p + i * 4]: 4 bytes each time round, 4 on, every byte of each line used
+#   x: vmovss [p + i * 4], f: 4 bytes each time round, 4 on, every byte of each line used
+#   x: not told how many times a byte is read, as a load of it may be of another pointer
+#   sums: each byte is read at most once
 # frame: 4096 bytes aligned to 32, saves []
 # tail: 4096 bytes at rsp
 # x=rdi sums=rsi n=rdx whole=rax rest=r8 c=r9

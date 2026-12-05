@@ -1,4 +1,10 @@
 # gcds(gpr, gpr, gpr, gpr, gpr, gpr) -> ()
+# A thread moves, in lines of 64 bytes:
+#   a: mov x, [a + i * 4]: 4 bytes each time round, 4 on, every byte of each line used
+#   b: mov y, [b + i * 4]: 4 bytes each time round, 4 on, every byte of each line used
+#   g: mov [g + i * 4], d: 4 bytes each time round, 4 on, every byte of each line used
+#   a: each byte is read at most once
+#   b: each byte is read at most once
 # frame: 0 bytes aligned to 0, saves [], and 8 more so that it calls at a multiple of 16
 # a=r10,rdi a.len=rsi b=rdx b.len=rcx g=r8 g.len=r9
 # n=r11 i=rcx x=rdi y=rsi d=rax
