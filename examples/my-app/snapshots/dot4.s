@@ -1,5 +1,16 @@
 # dot::<4>(gpr, gpr, gpr) -> vec
 # needs: avx, fma
+# A thread moves, in lines of 64 bytes:
+#   x: vmovups xs, [x]: 32 bytes each time round, 128 on, may cross a line, every byte of each line used
+#   y: vfmadd231ps acc0, xs, [y]: 32 bytes each time round, 128 on, may cross a line, every byte of each line used
+#   x: vmovups xs, [x + 32]: 32 bytes each time round, 128 on, may cross a line, every byte of each line used
+#   y: vfmadd231ps acc1, xs, [y + 32]: 32 bytes each time round, 128 on, may cross a line, every byte of each line used
+#   x: vmovups xs, [x + 64]: 32 bytes each time round, 128 on, may cross a line, every byte of each line used
+#   y: vfmadd231ps acc2, xs, [y + 64]: 32 bytes each time round, 128 on, may cross a line, every byte of each line used
+#   x: vmovups xs, [x + 96]: 32 bytes each time round, 128 on, may cross a line, every byte of each line used
+#   y: vfmadd231ps acc3, xs, [y + 96]: 32 bytes each time round, 128 on, may cross a line, every byte of each line used
+#   x: each byte is read at most once
+#   y: each byte is read at most once
 # frame: 0 bytes aligned to 0, saves []
 # x=rdi y=rsi n=rdx acc0=ymm0 acc1=ymm1 acc2=ymm2
 # acc3=ymm3 xs=ymm4 sum=ymm0 high=ymm1 pair=ymm1 zero=ymm0

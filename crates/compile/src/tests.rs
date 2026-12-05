@@ -3114,6 +3114,33 @@ fn a_variable_that_a_way_does_not_write_holds_nothing_where_the_ways_meet() -> R
 }
 
 #[test]
+fn an_item_that_a_way_round_a_loop_skips_does_not_run_every_round() -> Result {
+    let mut b = Builder::new();
+    let n = b.param("n", 1);
+    let i = b.var("i");
+    two(&mut b, "mov", i, Some(Err(0)));
+    b.label(1);
+    two(&mut b, "use", i, None);
+    back(&mut b, 2);
+    two(&mut b, "use", n, None);
+    b.label(2);
+    two(&mut b, "add", i, Some(Err(1)));
+    b.label(3);
+    two(&mut b, "use", n, None);
+    back(&mut b, 3);
+    two(&mut b, "use", i, None);
+    back(&mut b, 1);
+    two(&mut b, "use", n, None);
+    b.ret(n, 0);
+    let f = followed(&b)?;
+    let every: Vec<usize> = (0..f.every_round.len()).filter(|&i| f.every_round[i]).collect();
+    // The head's use and its jump, the add, the loop inside, which every round of it runs, and the use after it, but
+    // not the use that a jump skips.
+    assert_eq!(every, [1, 2, 3, 5, 6, 7, 8, 9, 10, 11]);
+    Ok(())
+}
+
+#[test]
 fn a_loop_entered_in_its_middle_is_not_followed() -> Result {
     let mut b = Builder::new();
     let i = b.var("i");
@@ -3126,4 +3153,36 @@ fn a_loop_entered_in_its_middle_is_not_followed() -> Result {
     b.ret(i, 0);
     assert!(crate::follow(&b.0, Vars::<&str>::new(), toy_value)?.is_none());
     Ok(())
+}
+
+#[test]
+fn a_byte_is_counted_once_for_each_load_that_reaches_it_round_after_round() {
+    // Two loads of 8 bytes, apart: once. Overlapping: twice. A loop that moves them 8 bytes each round reads the
+    // byte at 8 with the first load and with the second of the round before; one that moves them 16 bytes does not.
+    assert_eq!(crate::most_read(&[(0, 8), (8, 8)], 0), 1);
+    assert_eq!(crate::most_read(&[(0, 8), (4, 8)], 0), 2);
+    assert_eq!(crate::most_read(&[(0, 8), (8, 8)], 8), 2);
+    assert_eq!(crate::most_read(&[(0, 8), (8, 8)], -16), 1);
+    assert_eq!(crate::most_read(&[(0, 24)], 8), 3);
+    assert_eq!([1, 2, 3].map(crate::times), ["once", "twice", "3 times"]);
+}
+
+#[test]
+fn a_part_of_a_line_is_said_in_words_where_a_word_says_it() {
+    let of_64 = |part| crate::fraction(part, 64);
+    let words = [64, 32, 16, 48, 8, 4, 2, 1, 40].map(of_64);
+    let want = [
+        "all",
+        "half",
+        "a quarter",
+        "3 quarters",
+        "an eighth",
+        "a sixteenth",
+        "a thirty-second",
+        "a sixty-fourth",
+        "5 eighths",
+    ];
+    assert_eq!(words, want.map(|w| Some(w.to_string())));
+    assert_eq!(crate::fraction(1, 3), None);
+    assert_eq!(crate::gcd(-48, 64), 16);
 }

@@ -1,7 +1,7 @@
 //! The whole numbers a program works out: [`Poly`], a sum of products of atoms, and [`follow`], what each variable
 //! holds before each instruction, through the program's loops.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use kernite_core::{Inst, Item, Program, VReg};
 
@@ -116,6 +116,54 @@ pub fn gcd(a: i128, b: i128) -> i128 {
     if b == 0 { a.abs() } else { gcd(b, a % b) }
 }
 
+/// The most times a byte is read by loads of `size` bytes from `from`, each a pair of `spans`, each read once if `step`
+/// is 0, and else again every `step` bytes on and back, as far as it likes.
+pub fn most_read(spans: &[(i128, i128)], step: i128) -> i128 {
+    let step = step.abs();
+    // How many times the loads read the byte `b`.
+    let covers = |b: i128| -> i128 {
+        spans
+            .iter()
+            .map(|&(from, size)| match step {
+                0 => i128::from(from <= b && b < from + size),
+                _ => (b - from).div_euclid(step) - (b - from - size).div_euclid(step),
+            })
+            .sum()
+    };
+    spans.iter().map(|&(from, _)| covers(from)).max().unwrap_or(0)
+}
+
+/// `n` times, in words: `once`, `twice`, `3 times`.
+pub fn times(n: i128) -> String {
+    match n {
+        1 => "once".to_string(),
+        2 => "twice".to_string(),
+        n => format!("{n} times"),
+    }
+}
+
+/// How much of `whole` the `part` of it is, in words, if it is one a word says: all, half, or a number of quarters,
+/// eighths, sixteenths, thirty-seconds or sixty-fourths.
+pub fn fraction(part: i128, whole: i128) -> Option<String> {
+    let g = gcd(part, whole).max(1);
+    let (p, q) = (part / g, whole / g);
+    let name = match q {
+        1 => return Some("all".into()),
+        2 => return Some("half".into()),
+        4 => "quarter",
+        8 => "eighth",
+        16 => "sixteenth",
+        32 => "thirty-second",
+        64 => "sixty-fourth",
+        _ => return None,
+    };
+    Some(match (p, q) {
+        (1, 8) => "an eighth".into(),
+        (1, _) => format!("a {name}"),
+        _ => format!("{p} {name}s"),
+    })
+}
+
 /// An atom of what a variable holds, as [`follow`] follows it. The atoms of a machine's, `A`, are numbers that are
 /// the same all through a run of the program, as a parameter is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -147,6 +195,9 @@ pub struct Followed<A> {
     /// For each item of the body, the head of each loop it is in, the outermost first: the item of the label it starts
     /// at.
     pub loops: Vec<Vec<usize>>,
+    /// For each item of the body, whether every round of the innermost loop it is in runs it, which a way back to the
+    /// loop's head passes: `false` for an item in no loop.
+    pub every_round: Vec<bool>,
     /// Why kernite does not work out each [`Term::Opaque`], by its item and its variable.
     pub why: BTreeMap<(usize, u32), String>,
 }
@@ -199,17 +250,49 @@ pub fn follow<Op, A: Clone + Ord>(
             block.items.clone().map(move |_| heads.clone())
         })
         .collect();
+    let every_round = every_round(&blocks, &ends);
     let mut walk = Walk {
         p,
         blocks: &blocks,
         ends,
         value,
         outs: BTreeMap::new(),
-        followed: Followed { before: p.body.iter().map(|_| None).collect(), loops, why: BTreeMap::new() },
+        followed: Followed { before: p.body.iter().map(|_| None).collect(), loops, every_round, why: BTreeMap::new() },
         start,
     };
     walk.region(0, blocks.len());
     Ok(Some(walk.followed))
+}
+
+/// For each item of the body of `blocks`, whose loops end as `ends` says, whether every way round its innermost loop
+/// runs it: its block is on every path from the loop's head to a jump back to it.
+fn every_round(blocks: &[Block], ends: &BTreeMap<usize, usize>) -> Vec<bool> {
+    let mut every = vec![false; blocks.len()];
+    // A loop inside another starts after it, and so says last of its own blocks.
+    for (&head, &end) in ends {
+        // The blocks on every path from the head to each block of the loop, in the order of the body, which a jump
+        // forward goes along.
+        let mut on: BTreeMap<usize, BTreeSet<usize>> = BTreeMap::from([(head, BTreeSet::from([head]))]);
+        for b in head + 1..=end {
+            let preds = (head..b).filter(|&p| blocks.get(p).is_some_and(|p| p.succs.contains(&b)));
+            let mut common: Option<BTreeSet<usize>> = None;
+            for set in preds.filter_map(|p| on.get(&p)) {
+                common = Some(common.map_or_else(|| set.clone(), |c| &c & set));
+            }
+            if let Some(mut set) = common {
+                set.insert(b);
+                on.insert(b, set);
+            }
+        }
+        let back = (head..=end).filter(|&l| blocks.get(l).is_some_and(|l| l.succs.contains(&head)));
+        let back: Vec<&BTreeSet<usize>> = back.filter_map(|l| on.get(&l)).collect();
+        for b in head..=end {
+            if let Some(every) = every.get_mut(b) {
+                *every = back.iter().all(|set| set.contains(&b));
+            }
+        }
+    }
+    blocks.iter().zip(every).flat_map(|(block, every)| block.items.clone().map(move |_| every)).collect()
 }
 
 /// A walk of a body's blocks, each loop to its fixed point.

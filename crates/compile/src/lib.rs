@@ -23,7 +23,7 @@ pub use allocated::{Allocated, Frame};
 pub use cfg::{forward, on_every_path};
 pub use error::Error;
 use kernite_core::{Arg, Inst, Item, PReg, Program};
-pub use numbers::{Followed, Poly, Term, Vars, follow, gcd};
+pub use numbers::{Followed, Poly, Term, Vars, follow, fraction, gcd, most_read, times};
 pub use port::{Machine, Spill};
 
 /// What [`compile`] checks before it allocates, for a machine that allocates its own

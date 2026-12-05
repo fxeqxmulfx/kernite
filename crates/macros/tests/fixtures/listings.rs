@@ -64,6 +64,8 @@ const fn listings() {
     assert!(matches!(
         together.1.as_bytes(),
         b"# together(gpr, gpr) -> ()
+# A thread moves, in lines of 64 bytes:
+#   x: mov [x], 1: 4 bytes
 # frame: 0 bytes aligned to 0, saves []
 # x=rdi grid=rsi
     mov dword ptr [rdi], 1

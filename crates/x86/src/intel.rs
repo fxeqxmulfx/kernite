@@ -50,6 +50,9 @@ pub struct Listing {
     /// faults otherwise, and that of each function it may call, as [`Naked::aligned`](kernite_build::Naked::aligned)
     /// says.
     pub(crate) aligned: BTreeSet<(Option<String>, u32, String)>,
+    /// What the kernel's memory moves, a line of the header each, as the language's kernels say it; none for a program
+    /// printed as it is.
+    pub(crate) traffic: Vec<String>,
     /// Each variable's name and its register's.
     pub regs: Vec<(String, String)>,
     /// The frame.
@@ -110,6 +113,9 @@ impl fmt::Display for Listing {
         if !self.features.is_empty() {
             let features: Vec<_> = self.features.iter().map(|f| f.name()).collect();
             writeln!(out, "# needs: {}", features.join(", "))?;
+        }
+        for line in &self.traffic {
+            writeln!(out, "# {line}")?;
         }
         // A general-purpose register has a name at 64 bits, as the frame's do.
         let gpr64 = |r: PReg| name(r, Width::W64).unwrap_or_default();
@@ -309,6 +315,7 @@ pub fn print(c: &Allocated<Op>, reach: Vec<String>, asan: bool) -> Result<Listin
         reach,
         statics: c.statics.clone(),
         aligned: BTreeSet::new(),
+        traffic: vec![],
         regs,
         frame: c.frame.clone(),
         padding: lowered.padding,

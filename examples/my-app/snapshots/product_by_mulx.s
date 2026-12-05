@@ -1,5 +1,35 @@
 # product_by_mulx(gpr, gpr) -> ()
 # needs: bmi2
+# A thread moves, in lines of 64 bytes:
+#   x: mov word, [x + 32]: 8 bytes, may cross a line
+#   x: mulx r1, r0, [x]: 8 bytes, may cross a line
+#   x: mulx r2, low0, [x + 8]: 8 bytes, may cross a line
+#   x: mulx r3, low1, [x + 16]: 8 bytes, may cross a line
+#   x: mulx r4, low2, [x + 24]: 8 bytes, may cross a line
+#   out: mov [out], r0: 8 bytes, may cross a line
+#   x: mov word, [x + 40]: 8 bytes, may cross a line
+#   x: mulx high0, low0, [x]: 8 bytes, may cross a line
+#   x: mulx high1, low1, [x + 8]: 8 bytes, may cross a line
+#   x: mulx high2, low2, [x + 16]: 8 bytes, may cross a line
+#   x: mulx r5, low3, [x + 24]: 8 bytes, may cross a line
+#   out: mov [out + 8], r1: 8 bytes, may cross a line
+#   x: mov word, [x + 48]: 8 bytes, may cross a line
+#   x: mulx high0, low0, [x]: 8 bytes, may cross a line
+#   x: mulx high1, low1, [x + 8]: 8 bytes, may cross a line
+#   x: mulx high2, low2, [x + 16]: 8 bytes, may cross a line
+#   x: mulx r6, low3, [x + 24]: 8 bytes, may cross a line
+#   out: mov [out + 16], r2: 8 bytes, may cross a line
+#   x: mov word, [x + 56]: 8 bytes, may cross a line
+#   x: mulx high0, low0, [x]: 8 bytes, may cross a line
+#   x: mulx high1, low1, [x + 8]: 8 bytes, may cross a line
+#   x: mulx high2, low2, [x + 16]: 8 bytes, may cross a line
+#   x: mulx r7, low3, [x + 24]: 8 bytes, may cross a line
+#   out: mov [out + 24], r3: 8 bytes, may cross a line
+#   out: mov [out + 32], r4: 8 bytes, may cross a line
+#   out: mov [out + 40], r5: 8 bytes, may cross a line
+#   out: mov [out + 48], r6: 8 bytes, may cross a line
+#   out: mov [out + 56], r7: 8 bytes, may cross a line
+#   x: each byte is read at most 4 times
 # frame: 0 bytes aligned to 0, saves [rbx, r12, r13, r14]
 # x=rdi out=rsi r0=rax r1=rcx r2=r8 r3=r10
 # r4=rbx r5=r14 r6=rcx r7=rdi low0=r9 low1=r11

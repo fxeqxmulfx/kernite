@@ -1279,6 +1279,110 @@ library on the stack that allocated it, and a leak of the program's own is still
 `handle_segv=0:handle_sigfpe=0` and these, my-app's tests, one of which runs ncu, microgpt's and matmul's pass, and the
 one report is of a slice that a test of my-app's leaks on purpose.
 
+## What an x86 kernel's memory moves
+
+Memory moves into the caches in lines of 64 bytes, each whole. A loop that reads 4 bytes of each line moves 16 times
+the bytes it uses, and a load that goes from one line into the next takes two. The listing of an x86 kernel says what
+its memory moves, in its header, so that a change that makes a kernel move more shows in review, as a spill does. It
+says it for each load and store of every kernel, `unsafe` or not, and of each function, in the function's own listing. A
+kernel that reaches no memory has no report. Not a byte of its code changes: the report is comments. For `dot::<4>` of
+[`examples/my-app`](examples/my-app/src/main.rs), whose loop reads 4 times 32 bytes of each of `x` and `y`:
+
+```
+# A thread moves, in lines of 64 bytes:
+#   x: vmovups xs, [x]: 32 bytes each time round, 128 on, may cross a line, every byte of each line used
+#   y: vfmadd231ps acc0, xs, [y]: 32 bytes each time round, 128 on, may cross a line, every byte of each line used
+#   x: vmovups xs, [x + 32]: 32 bytes each time round, 128 on, may cross a line, every byte of each line used
+#   y: vfmadd231ps acc1, xs, [y + 32]: 32 bytes each time round, 128 on, may cross a line, every byte of each line used
+#   x: vmovups xs, [x + 64]: 32 bytes each time round, 128 on, may cross a line, every byte of each line used
+#   y: vfmadd231ps acc2, xs, [y + 64]: 32 bytes each time round, 128 on, may cross a line, every byte of each line used
+#   x: vmovups xs, [x + 96]: 32 bytes each time round, 128 on, may cross a line, every byte of each line used
+#   y: vfmadd231ps acc3, xs, [y + 96]: 32 bytes each time round, 128 on, may cross a line, every byte of each line used
+#   x: each byte is read at most once
+#   y: each byte is read at most once
+```
+
+The line of an access begins with the memory the access is of, as the kernel names it, `x: `: a pointer, an array, a
+slice, stack memory or a static, where kernite knows the one. It begins with the instruction where it knows none. Then
+it says the bytes the instruction reaches. In a loop, it says them each time round the innermost loop it is in, and how
+far on the address moves then: `32 on`, `4 back`, `` `4 * ld` bytes on `` where a register holds a step that is the same
+each time round, or `the same each time round`. For each loop around that one it says how far the address moves each
+time round it: `4096 on round the loop around it`, then `round the next`. An access that a jump may skip moves its bytes
+`some times round`. `lea`, which takes an address, a prefetch and `clflush`, which move no value, have no line, and
+neither have the reads of the grid, of `ctaid.x` say, and the code of `grid.sync()`, which are kernite's own. An
+instruction that stores at an address it does not write out, `vmaskmovdqu`, has its line with that address.
+
+kernite follows the whole numbers a kernel works out in registers of 32 and 64 bits by `mov`, `movsxd`, `lea`, `add`,
+`sub`, `inc`, `dec`, `neg`, `shl` by a number, `imul` and the idioms that zero a register, round the loops that add the
+same to one each time round. Where it does not follow an address, the line says why:
+``4 bytes each time round, at an address not followed, as `b` is a value loaded from memory``. It does not follow a
+value loaded from memory, what a function returns, or what another instruction works out, ``what `shr` works out``;
+one that depends on the way a thread came, that a loop does not change by one step each time round, as a step that
+grows, or that goes on from where a loop inside left off; an address that moves by a loop's number times itself, or a
+number too big to count. Where it is a loop further out that it does not follow an address round, the line says
+`not followed round the loop around it`, `the loops around it` or `those further out`. A gather, whose addresses its
+vector says, a bit at the offset a register holds, `bts([q], i)`, which may lie anywhere, and a call passed the
+address of memory are not counted: `q: vpgatherdd v, [q + o * 4], m: not counted,
+as a gather loads at the addresses its vector says, which kernite does not follow`, and `q: call peek: not counted, as
+kernite does not follow a function a kernel calls`. A kernel with a loop that a jump enters in its middle has one line
+only: `kernite does not follow a loop that a jump enters in its middle: what its memory moves is not counted`.
+
+A line says whether the access goes from one line into the next, as often as its address says it does: `crosses a line`
+outside a loop, and `crosses a line each time round`, `each other time round`, `one time round in 4` or
+`3 times round in 8` in one, or `may cross a line` where kernite does not know where in a line it starts. It says
+nothing of one that never does, nor of an instruction that faults unless its address is a multiple of its bytes, as
+`vmovaps` does. In a loop whose step is a number known now, and not 0, it says how much of the lines the loop moves
+through it uses, with the accesses of the same memory that move alike: `every byte of each line used`,
+`a sixteenth of each line used`, `3 quarters of each line used` or, where no word says it,
+`1 of every 6 bytes of its lines used`. It says nothing of that for an access a jump may skip, nor where one that moves
+alike may be skipped and the rest do not use every byte.
+
+After them, for each pointer, array and slice the kernel loads from, a line says how many times at most a thread reads
+a byte of it: `x: each byte is read at most once`, `twice` or `3 times`. kernite counts it where the loads are in one
+loop or in none, and move alike, and else says why not, `x: not told how many times a byte is read, as ...`: a load of
+it is not followed, or may be of another pointer, or it is passed to a function; its loads are in different loops, or
+start apart or move by what kernite does not compare; a loop reads it again each time round; it moves by a step not
+known now; or it is read in a loop in a loop.
+
+What the report counts is what kernite takes as given:
+
+- It counts what the addresses of one thread say, not what a cache holds, and not what another thread reads.
+- A pointer is at a multiple of the bytes of what it points to, where that is a number, of 8 where it is a pointer, and
+  else at any address; an array or a slice of its element's alignment; stack memory and a static as they say. A value
+  kernite does not follow, one loaded from memory say, is any number.
+- How much of its lines a loop uses is counted as though the memory started at a line. Where it does not, the first and
+  the last line of what the loop reads are used in part.
+- Each pointer, array and slice is to memory of its own, which no other is to, and which the kernel reaches by no other
+  address: an address loaded from memory is of none.
+- A number the kernel works out does not wrap: a sum of 32 bits that goes past 2^32 is counted as the whole sum.
+- A masked load or store reaches every element, whatever its mask holds.
+
+A program holds a kernel to what the report says of a pointer by a test of its own, which reads the module's
+`LISTINGS`. kernite has no item for it, as this function is all it takes:
+
+```rust
+/// Why the report of `kernel`, in its module's `listings`, does not say that each access of `pointer` uses every byte
+/// of each line, and that no byte of it is read twice.
+fn once(listings: &[(&str, &str)], kernel: &str, pointer: &str) -> Result<(), String> {
+    let (_, listing) = listings.iter().find(|(name, _)| *name == kernel).ok_or("there is no such kernel")?;
+    // The report is among the comments of the listing's header.
+    let of = format!("#   {pointer}: ");
+    let header = listing.lines().take_while(|line| line.starts_with('#'));
+    let mut said = header.filter_map(|line| line.strip_prefix(&of)).peekable();
+    said.peek().ok_or_else(|| format!("the report says nothing of `{pointer}`"))?;
+    let used = |says: &str| says.ends_with(", every byte of each line used");
+    let held = |says: &str| used(says) || says == "each byte is read at most once";
+    said.find(|says| !held(says)).map_or(Ok(()), |says| Err(says.to_string()))
+}
+```
+
+`once(held::LISTINGS, "sums", "q")` is `Ok` where each access of `q` is in a loop that uses every byte of each line
+and no byte of `q` is read twice, and otherwise says what the report does:
+`add sum, [q]: 4 bytes each time round, 64 on, a sixteenth of each line used`, say, or
+`each byte is read at most twice`. It holds what the report counts, and takes as given what the report does. A test of
+`examples/my-app` holds kernels of one module with it: one that reads `q` and `s` each byte once, in order; one that
+reads `s` twice; and one that reads 4 bytes of `q` each 64 bytes.
+
 ## On a GPU
 
 An `extern "ptx-kernel"` function is compiled to PTX. The module's kernels are one PTX module, `PTX`, which

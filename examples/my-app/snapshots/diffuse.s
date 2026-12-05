@@ -1,5 +1,18 @@
 # diffuse(gpr, gpr, gpr, gpr, gpr) -> ()
 # needs: avx
+# A thread moves, in lines of 64 bytes:
+#   vmovups v, [from + i * 4]: 32 bytes some times round, at an address not followed, as `i` is a number that does not change by one step each time round a loop
+#   vmovups l, [from + i * 4 - 4]: 32 bytes some times round, at an address not followed, as `i` is a number that does not change by one step each time round a loop
+#   vmovups r, [from + i * 4 + 4]: 32 bytes some times round, at an address not followed, as `i` is a number that does not change by one step each time round a loop
+#   vmovups [to + i * 4], v: 32 bytes some times round, at an address not followed, as `i` is a number that does not change by one step each time round a loop
+#   vmovss v, [from + i * 4]: 4 bytes some times round, at an address not followed, as `i` is a number that does not change by one step each time round a loop
+#   vmovss l, [from + i * 4 - 4]: 4 bytes some times round, at an address not followed, as `i` is a number that does not change by one step each time round a loop
+#   vmovss r, [from + i * 4 + 4]: 4 bytes some times round, at an address not followed, as `i` is a number that does not change by one step each time round a loop
+#   vmovss [to + i * 4], v: 4 bytes some times round, at an address not followed, as `i` is a number that does not change by one step each time round a loop
+#   vmovss v, [from + i * 4]: 4 bytes each time round, 4 on, not followed round the loop around it, as `c` is a number that does not change by one step each time round a loop, may cross a line, every byte of each line used
+#   x: vmovss [x + i * 4], v: 4 bytes each time round, 4 on, not followed round the loop around it, as `c` is a number that does not change by one step each time round a loop, may cross a line, every byte of each line used
+#   x: not told how many times a byte is read, as a load of it may be of another pointer
+#   y: not told how many times a byte is read, as a load of it may be of another pointer
 # frame: 0 bytes aligned to 0, saves [rbx]
 # x=rdi y=rsi n=rdx steps=rcx from=rax to=rsi
 # c=r9 i=r10 end=r11 j=rbx quarter=ymm0 grid=r8

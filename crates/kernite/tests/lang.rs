@@ -2,11 +2,15 @@
 //! labels numbered afresh, values computed as Rust computes them, memory in brackets,
 //! predicates guarding, and errors where the trouble is.
 
+#[path = "common/listing.rs"]
+mod listing;
+use listing::without_traffic;
+
 type Result<T = (), E = Box<dyn std::error::Error + Send + Sync>> = std::result::Result<T, E>;
 
 /// Kernel `name` of `src`, for x86: its listing, as a snapshot holds it.
 fn x86(src: &str, name: &str) -> Result<String> {
-    Ok(kernite::x86_str(src, name)?.to_string())
+    Ok(without_traffic(kernite::x86_str(src, name)?))
 }
 
 /// Kernel `name` of `src`, for x86: its instructions alone, without the listing's comments.

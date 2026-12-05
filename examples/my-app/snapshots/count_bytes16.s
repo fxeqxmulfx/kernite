@@ -1,5 +1,81 @@
 # count_bytes::<16>(gpr, gpr, gpr) -> ()
 # needs: avx, avx2
+# A thread moves, in lines of 64 bytes:
+#   tables: vmovaps [tables + i], z: 32 bytes each time round, 128 on, every byte of each line used
+#   tables: vmovaps [tables + i + 32], z: 32 bytes each time round, 128 on, every byte of each line used
+#   tables: vmovaps [tables + i + 64], z: 32 bytes each time round, 128 on, every byte of each line used
+#   tables: vmovaps [tables + i + 96], z: 32 bytes each time round, 128 on, every byte of each line used
+#   bytes: movzx b, [bytes]: 1 byte each time round, 16 on, every byte of each line used
+#   tables: mov count, [tables + b * 4]: 4 bytes each time round, at an address not followed, as `b` is a value loaded from memory
+#   tables: mov [tables + b * 4], count: 4 bytes each time round, at an address not followed, as `b` is a value loaded from memory
+#   bytes: movzx b, [bytes + 1]: 1 byte each time round, 16 on, every byte of each line used
+#   tables: mov count, [tables + b * 4 + 1024]: 4 bytes each time round, at an address not followed, as `b` is a value loaded from memory
+#   tables: mov [tables + b * 4 + 1024], count: 4 bytes each time round, at an address not followed, as `b` is a value loaded from memory
+#   bytes: movzx b, [bytes + 2]: 1 byte each time round, 16 on, every byte of each line used
+#   tables: mov count, [tables + b * 4 + 2048]: 4 bytes each time round, at an address not followed, as `b` is a value loaded from memory
+#   tables: mov [tables + b * 4 + 2048], count: 4 bytes each time round, at an address not followed, as `b` is a value loaded from memory
+#   bytes: movzx b, [bytes + 3]: 1 byte each time round, 16 on, every byte of each line used
+#   tables: mov count, [tables + b * 4 + 3072]: 4 bytes each time round, at an address not followed, as `b` is a value loaded from memory
+#   tables: mov [tables + b * 4 + 3072], count: 4 bytes each time round, at an address not followed, as `b` is a value loaded from memory
+#   bytes: movzx b, [bytes + 4]: 1 byte each time round, 16 on, every byte of each line used
+#   tables: mov count, [tables + b * 4 + 4096]: 4 bytes each time round, at an address not followed, as `b` is a value loaded from memory
+#   tables: mov [tables + b * 4 + 4096], count: 4 bytes each time round, at an address not followed, as `b` is a value loaded from memory
+#   bytes: movzx b, [bytes + 5]: 1 byte each time round, 16 on, every byte of each line used
+#   tables: mov count, [tables + b * 4 + 5120]: 4 bytes each time round, at an address not followed, as `b` is a value loaded from memory
+#   tables: mov [tables + b * 4 + 5120], count: 4 bytes each time round, at an address not followed, as `b` is a value loaded from memory
+#   bytes: movzx b, [bytes + 6]: 1 byte each time round, 16 on, every byte of each line used
+#   tables: mov count, [tables + b * 4 + 6144]: 4 bytes each time round, at an address not followed, as `b` is a value loaded from memory
+#   tables: mov [tables + b * 4 + 6144], count: 4 bytes each time round, at an address not followed, as `b` is a value loaded from memory
+#   bytes: movzx b, [bytes + 7]: 1 byte each time round, 16 on, every byte of each line used
+#   tables: mov count, [tables + b * 4 + 7168]: 4 bytes each time round, at an address not followed, as `b` is a value loaded from memory
+#   tables: mov [tables + b * 4 + 7168], count: 4 bytes each time round, at an address not followed, as `b` is a value loaded from memory
+#   bytes: movzx b, [bytes + 8]: 1 byte each time round, 16 on, every byte of each line used
+#   tables: mov count, [tables + b * 4 + 8192]: 4 bytes each time round, at an address not followed, as `b` is a value loaded from memory
+#   tables: mov [tables + b * 4 + 8192], count: 4 bytes each time round, at an address not followed, as `b` is a value loaded from memory
+#   bytes: movzx b, [bytes + 9]: 1 byte each time round, 16 on, every byte of each line used
+#   tables: mov count, [tables + b * 4 + 9216]: 4 bytes each time round, at an address not followed, as `b` is a value loaded from memory
+#   tables: mov [tables + b * 4 + 9216], count: 4 bytes each time round, at an address not followed, as `b` is a value loaded from memory
+#   bytes: movzx b, [bytes + 10]: 1 byte each time round, 16 on, every byte of each line used
+#   tables: mov count, [tables + b * 4 + 10240]: 4 bytes each time round, at an address not followed, as `b` is a value loaded from memory
+#   tables: mov [tables + b * 4 + 10240], count: 4 bytes each time round, at an address not followed, as `b` is a value loaded from memory
+#   bytes: movzx b, [bytes + 11]: 1 byte each time round, 16 on, every byte of each line used
+#   tables: mov count, [tables + b * 4 + 11264]: 4 bytes each time round, at an address not followed, as `b` is a value loaded from memory
+#   tables: mov [tables + b * 4 + 11264], count: 4 bytes each time round, at an address not followed, as `b` is a value loaded from memory
+#   bytes: movzx b, [bytes + 12]: 1 byte each time round, 16 on, every byte of each line used
+#   tables: mov count, [tables + b * 4 + 12288]: 4 bytes each time round, at an address not followed, as `b` is a value loaded from memory
+#   tables: mov [tables + b * 4 + 12288], count: 4 bytes each time round, at an address not followed, as `b` is a value loaded from memory
+#   bytes: movzx b, [bytes + 13]: 1 byte each time round, 16 on, every byte of each line used
+#   tables: mov count, [tables + b * 4 + 13312]: 4 bytes each time round, at an address not followed, as `b` is a value loaded from memory
+#   tables: mov [tables + b * 4 + 13312], count: 4 bytes each time round, at an address not followed, as `b` is a value loaded from memory
+#   bytes: movzx b, [bytes + 14]: 1 byte each time round, 16 on, every byte of each line used
+#   tables: mov count, [tables + b * 4 + 14336]: 4 bytes each time round, at an address not followed, as `b` is a value loaded from memory
+#   tables: mov [tables + b * 4 + 14336], count: 4 bytes each time round, at an address not followed, as `b` is a value loaded from memory
+#   bytes: movzx b, [bytes + 15]: 1 byte each time round, 16 on, every byte of each line used
+#   tables: mov count, [tables + b * 4 + 15360]: 4 bytes each time round, at an address not followed, as `b` is a value loaded from memory
+#   tables: mov [tables + b * 4 + 15360], count: 4 bytes each time round, at an address not followed, as `b` is a value loaded from memory
+#   bytes: movzx b, [bytes]: 1 byte each time round, 1 on, every byte of each line used
+#   tables: mov count, [tables + b * 4]: 4 bytes each time round, at an address not followed, as `b` is a value loaded from memory
+#   tables: mov [tables + b * 4], count: 4 bytes each time round, at an address not followed, as `b` is a value loaded from memory
+#   tables: vmovdqa s, [tables + i]: 32 bytes each time round, 32 on, every byte of each line used
+#   tables: vpaddd s, s, [tables + i + 1024]: 32 bytes each time round, 32 on, every byte of each line used
+#   tables: vpaddd s, s, [tables + i + 2048]: 32 bytes each time round, 32 on, every byte of each line used
+#   tables: vpaddd s, s, [tables + i + 3072]: 32 bytes each time round, 32 on, every byte of each line used
+#   tables: vpaddd s, s, [tables + i + 4096]: 32 bytes each time round, 32 on, every byte of each line used
+#   tables: vpaddd s, s, [tables + i + 5120]: 32 bytes each time round, 32 on, every byte of each line used
+#   tables: vpaddd s, s, [tables + i + 6144]: 32 bytes each time round, 32 on, every byte of each line used
+#   tables: vpaddd s, s, [tables + i + 7168]: 32 bytes each time round, 32 on, every byte of each line used
+#   tables: vpaddd s, s, [tables + i + 8192]: 32 bytes each time round, 32 on, every byte of each line used
+#   tables: vpaddd s, s, [tables + i + 9216]: 32 bytes each time round, 32 on, every byte of each line used
+#   tables: vpaddd s, s, [tables + i + 10240]: 32 bytes each time round, 32 on, every byte of each line used
+#   tables: vpaddd s, s, [tables + i + 11264]: 32 bytes each time round, 32 on, every byte of each line used
+#   tables: vpaddd s, s, [tables + i + 12288]: 32 bytes each time round, 32 on, every byte of each line used
+#   tables: vpaddd s, s, [tables + i + 13312]: 32 bytes each time round, 32 on, every byte of each line used
+#   tables: vpaddd s, s, [tables + i + 14336]: 32 bytes each time round, 32 on, every byte of each line used
+#   tables: vpaddd s, s, [tables + i + 15360]: 32 bytes each time round, 32 on, every byte of each line used
+#   counts: vpaddd s, s, [counts + i]: 32 bytes each time round, 32 on, may cross a line, every byte of each line used
+#   counts: vmovdqu [counts + i], s: 32 bytes each time round, 32 on, may cross a line, every byte of each line used
+#   bytes: not told how many times a byte is read, as its loads are in different loops, which kernite does not compare
+#   counts: each byte is read at most once
 # frame: 16384 bytes aligned to 32, saves []
 # tables: 16384 bytes at rsp
 # bytes=rdi n=rsi counts=rdx z=ymm0 i=rax b=rax

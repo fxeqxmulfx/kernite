@@ -1,5 +1,68 @@
 # attention(gpr, gpr, gpr, gpr, gpr) -> ()
 # needs: avx, avx2, fma
+# A thread moves, in lines of 64 bytes:
+#   qkv: vmovss qj0, [q]: 4 bytes each time round, 192 on, every byte of each line used
+#   qkv: vmovss qj1, [q + 4]: 4 bytes each time round, 192 on, every byte of each line used
+#   qkv: vmovss qj2, [q + 8]: 4 bytes each time round, 192 on, every byte of each line used
+#   qkv: vmovss qj3, [q + 12]: 4 bytes each time round, 192 on, every byte of each line used
+#   qkv: vfmadd231ss l, qj0, [ks]: 4 bytes each time round, 192 on, the same round the loop around it, a quarter of each line used
+#   qkv: vfmadd231ss l, qj1, [ks + 4]: 4 bytes each time round, 192 on, the same round the loop around it, a quarter of each line used
+#   qkv: vfmadd231ss l, qj2, [ks + 8]: 4 bytes each time round, 192 on, the same round the loop around it, a quarter of each line used
+#   qkv: vfmadd231ss l, qj3, [ks + 12]: 4 bytes each time round, 192 on, the same round the loop around it, a quarter of each line used
+#   aw: vmovss [ws], l: 4 bytes each time round, 4 on, 256 on round the loop around it, every byte of each line used
+#   aw: vmovss x, [ws]: 4 bytes each time round, 4 on, 256 on round the loop around it, every byte of each line used
+#   aw: vmovss [ws], x: 4 bytes each time round, 4 on, 256 on round the loop around it, every byte of each line used
+#   aw: vmulss ww, inv, [ws]: 4 bytes each time round, 4 on, 256 on round the loop around it, every byte of each line used
+#   aw: vmovss [ws], ww: 4 bytes each time round, 4 on, 256 on round the loop around it, every byte of each line used
+#   qkv: vfmadd231ps sum, ww, [ks]: 16 bytes each time round, 192 on, the same round the loop around it, may cross a line, a quarter of each line used
+#   att: vmovups [out], sum: 16 bytes each time round, 64 on, may cross a line, every byte of each line used
+#   qkv: vmovss qj0, [q + 16]: 4 bytes each time round, 192 on, every byte of each line used
+#   qkv: vmovss qj1, [q + 20]: 4 bytes each time round, 192 on, every byte of each line used
+#   qkv: vmovss qj2, [q + 24]: 4 bytes each time round, 192 on, every byte of each line used
+#   qkv: vmovss qj3, [q + 28]: 4 bytes each time round, 192 on, every byte of each line used
+#   qkv: vfmadd231ss l, qj0, [ks]: 4 bytes each time round, 192 on, the same round the loop around it, a quarter of each line used
+#   qkv: vfmadd231ss l, qj1, [ks + 4]: 4 bytes each time round, 192 on, the same round the loop around it, a quarter of each line used
+#   qkv: vfmadd231ss l, qj2, [ks + 8]: 4 bytes each time round, 192 on, the same round the loop around it, a quarter of each line used
+#   qkv: vfmadd231ss l, qj3, [ks + 12]: 4 bytes each time round, 192 on, the same round the loop around it, a quarter of each line used
+#   aw: vmovss [ws], l: 4 bytes each time round, 4 on, 256 on round the loop around it, every byte of each line used
+#   aw: vmovss x, [ws]: 4 bytes each time round, 4 on, 256 on round the loop around it, every byte of each line used
+#   aw: vmovss [ws], x: 4 bytes each time round, 4 on, 256 on round the loop around it, every byte of each line used
+#   aw: vmulss ww, inv, [ws]: 4 bytes each time round, 4 on, 256 on round the loop around it, every byte of each line used
+#   aw: vmovss [ws], ww: 4 bytes each time round, 4 on, 256 on round the loop around it, every byte of each line used
+#   qkv: vfmadd231ps sum, ww, [ks]: 16 bytes each time round, 192 on, the same round the loop around it, may cross a line, a quarter of each line used
+#   att: vmovups [out + 16], sum: 16 bytes each time round, 64 on, may cross a line, every byte of each line used
+#   qkv: vmovss qj0, [q + 32]: 4 bytes each time round, 192 on, every byte of each line used
+#   qkv: vmovss qj1, [q + 36]: 4 bytes each time round, 192 on, every byte of each line used
+#   qkv: vmovss qj2, [q + 40]: 4 bytes each time round, 192 on, every byte of each line used
+#   qkv: vmovss qj3, [q + 44]: 4 bytes each time round, 192 on, every byte of each line used
+#   qkv: vfmadd231ss l, qj0, [ks]: 4 bytes each time round, 192 on, the same round the loop around it, a quarter of each line used
+#   qkv: vfmadd231ss l, qj1, [ks + 4]: 4 bytes each time round, 192 on, the same round the loop around it, a quarter of each line used
+#   qkv: vfmadd231ss l, qj2, [ks + 8]: 4 bytes each time round, 192 on, the same round the loop around it, a quarter of each line used
+#   qkv: vfmadd231ss l, qj3, [ks + 12]: 4 bytes each time round, 192 on, the same round the loop around it, a quarter of each line used
+#   aw: vmovss [ws], l: 4 bytes each time round, 4 on, 256 on round the loop around it, every byte of each line used
+#   aw: vmovss x, [ws]: 4 bytes each time round, 4 on, 256 on round the loop around it, every byte of each line used
+#   aw: vmovss [ws], x: 4 bytes each time round, 4 on, 256 on round the loop around it, every byte of each line used
+#   aw: vmulss ww, inv, [ws]: 4 bytes each time round, 4 on, 256 on round the loop around it, every byte of each line used
+#   aw: vmovss [ws], ww: 4 bytes each time round, 4 on, 256 on round the loop around it, every byte of each line used
+#   qkv: vfmadd231ps sum, ww, [ks]: 16 bytes each time round, 192 on, the same round the loop around it, may cross a line, a quarter of each line used
+#   att: vmovups [out + 32], sum: 16 bytes each time round, 64 on, may cross a line, every byte of each line used
+#   qkv: vmovss qj0, [q + 48]: 4 bytes each time round, 192 on, every byte of each line used
+#   qkv: vmovss qj1, [q + 52]: 4 bytes each time round, 192 on, every byte of each line used
+#   qkv: vmovss qj2, [q + 56]: 4 bytes each time round, 192 on, every byte of each line used
+#   qkv: vmovss qj3, [q + 60]: 4 bytes each time round, 192 on, every byte of each line used
+#   qkv: vfmadd231ss l, qj0, [ks]: 4 bytes each time round, 192 on, the same round the loop around it, a quarter of each line used
+#   qkv: vfmadd231ss l, qj1, [ks + 4]: 4 bytes each time round, 192 on, the same round the loop around it, a quarter of each line used
+#   qkv: vfmadd231ss l, qj2, [ks + 8]: 4 bytes each time round, 192 on, the same round the loop around it, a quarter of each line used
+#   qkv: vfmadd231ss l, qj3, [ks + 12]: 4 bytes each time round, 192 on, the same round the loop around it, a quarter of each line used
+#   aw: vmovss [ws], l: 4 bytes each time round, 4 on, 256 on round the loop around it, every byte of each line used
+#   aw: vmovss x, [ws]: 4 bytes each time round, 4 on, 256 on round the loop around it, every byte of each line used
+#   aw: vmovss [ws], x: 4 bytes each time round, 4 on, 256 on round the loop around it, every byte of each line used
+#   aw: vmulss ww, inv, [ws]: 4 bytes each time round, 4 on, 256 on round the loop around it, every byte of each line used
+#   aw: vmovss [ws], ww: 4 bytes each time round, 4 on, 256 on round the loop around it, every byte of each line used
+#   qkv: vfmadd231ps sum, ww, [ks]: 16 bytes each time round, 192 on, the same round the loop around it, may cross a line, a quarter of each line used
+#   att: vmovups [out + 48], sum: 16 bytes each time round, 64 on, may cross a line, every byte of each line used
+#   aw: not told how many times a byte is read, as its loads are in different loops, which kernite does not compare
+#   qkv: not told how many times a byte is read, as its loads are in different loops, which kernite does not compare
 # frame: 0 bytes aligned to 0, saves [rbx, r12]
 # att=rdi aw=rsi qkv=rdx t0=rcx n=r8 one=ymm0
 # q=rax w=r9 out=r10 qj0=ymm1 qj1=ymm2 qj2=ymm3

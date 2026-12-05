@@ -106,6 +106,7 @@ impl Backend for X86 {
         if let Some((at, message)) = kernel.unowned().or_else(|| kernel.unordered()).or_else(|| kernel.unproven()) {
             return Err(Unfinished { at, message });
         }
+        let traffic = kernel.traffic();
         let program = kernel.finish(|called| changed_by(called, done), |name| may_run_sse(name, done));
         let allocated = kernite_compile::compile(&program, &SysV)
             .map_err(|e| Unfinished::blaming(e.var(), &decls, e.to_string()))?;
@@ -114,6 +115,7 @@ impl Backend for X86 {
             listing.changes = CALL_CLOBBERS.to_vec();
         }
         listing.aligned = aligned;
+        listing.traffic = traffic;
         needed_by(&mut listing, done);
         Ok(listing)
     }

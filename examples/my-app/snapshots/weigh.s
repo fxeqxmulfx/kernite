@@ -1,5 +1,15 @@
 # weigh(gpr, gpr) -> ()
 # needs: avx
+# A thread moves, in lines of 64 bytes:
+#   WEIGHTS: vbroadcastf128 w, [WEIGHTS]: 16 bytes, may cross a line
+#   x: vmulps v, w, [x]: 32 bytes each time round, 32 on, may cross a line, every byte of each line used
+#   x: vmovups [x], v: 32 bytes each time round, 32 on, may cross a line, every byte of each line used
+#   x: vmulps v, w, [x]: 16 bytes, may cross a line
+#   x: vmovups [x], v: 16 bytes, may cross a line
+#   x: vmovss v, [x + i * 4]: 4 bytes each time round, 4 on, may cross a line, every byte of each line used
+#   WEIGHTS: vmulss v, v, [weights + i * 4]: 4 bytes each time round, 4 on, every byte of each line used
+#   x: vmovss [x + i * 4], v: 4 bytes each time round, 4 on, may cross a line, every byte of each line used
+#   x: not told how many times a byte is read, as its loads are in different loops, which kernite does not compare
 # frame: 0 bytes aligned to 0, saves []
 # x=rdi n=rsi w=ymm0 v=ymm1 weights=rax i=rcx
     .p2align 6
