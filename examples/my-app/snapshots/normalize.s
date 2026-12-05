@@ -146,7 +146,7 @@
 #   x: vmovups v, [p + i + 96]: 32 bytes each time round, 128 on, `4096 * grid.threads` bytes on round the loop around it, may cross a line, every byte of each line used
 #   x: vmovups [p + i + 96], v: 32 bytes each time round, 128 on, `4096 * grid.threads` bytes on round the loop around it, may cross a line, every byte of each line used
 #   x: vmovss f, [p + i * 4]: 4 bytes each time round, 4 on, every byte of each line used
-#   x: vmovss [p + i * 4], f: 4 bytes each time round, 4 on, every byte of each line used, not told whether two threads of a block write one line, as it goes on from where a loop inside left off
+#   x: vmovss [p + i * 4], f: 4 bytes each time round, 4 on, every byte of each line used, not told whether two threads of a block write one line, as it goes on from where a loop before it left off
 #   x: not told how many times a byte is read, as a load of it may be of another pointer
 #   sums: each byte is read at most once
 # frame: 4096 bytes aligned to 32, saves []

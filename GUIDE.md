@@ -1462,14 +1462,16 @@ does not change. Where it does not follow an address, the line says why:
 ``4 bytes each time round, at an address not followed, as `b` is a value loaded from memory``. It does not follow a
 value loaded from memory, what a function returns, or what another instruction works out, ``what `shr` works out``;
 one that depends on the way a thread came, that a loop does not change by one step each time round, as a step that
-grows, or that goes on from where a loop inside left off; an address that moves by a loop's number times itself, or a
-number too big to count. Where it is a loop further out that it does not follow an address round, the line says
-`not followed round the loop around it`, `the loops around it` or `those further out`. A gather, whose addresses its
-vector says, a bit at the offset a register holds, `bts([q], i)`, which may lie anywhere, and a call passed the
-address of memory are not counted: `q: vpgatherdd v, [q + o * 4], m: not counted,
-as a gather loads at the addresses its vector says, which kernite does not follow`, and `q: call peek: not counted, as
-kernite does not follow a function a kernel calls`. A kernel with a loop that a jump enters in its middle has one line
-only: `kernite does not follow a loop that a jump enters in its middle: what its memory moves is not counted`.
+grows, or that goes on from where a loop left off: ``it goes on from where a loop inside left off`` of a loop inside the
+one it does not follow the address round, and ``it goes on from where a loop before it left off`` of a loop that ended
+before the access; an address that moves by a loop's number times itself, or a number too big to count. Where it is a
+loop further out that it does not follow an address round, the line says `not followed round the loop around it`,
+`the loops around it` or `those further out`. A gather, whose addresses its vector says, a bit at the offset a register
+holds, `bts([q], i)`, which may lie anywhere, and a call passed the address of memory are not counted: `q: vpgatherdd v,
+[q + o * 4], m: not counted, as a gather loads at the addresses its vector says, which kernite does not follow`, and `q:
+call peek: not counted, as kernite does not follow a function a kernel calls`. A kernel with a loop that a jump enters
+in its middle has one line only:
+`kernite does not follow a loop that a jump enters in its middle: what its memory moves is not counted`.
 
 A line says whether the access goes from one line into the next, as often as its address says it does: `crosses a line`
 outside a loop, and `crosses a line each time round`, `each other time round`, `one time round in 4` or
@@ -1490,9 +1492,10 @@ its own, as 64 bytes at `out + t * 64` or a part of 4 096, it says nothing. An a
 thread, a counter's say, is `every thread of a block may write one line`, and where the distance is not known now it
 says `` threads of a block may write one line, `n` bytes apart ``. Where kernite cannot tell, the line says why,
 `` not told whether two threads of a block write one line, as `counters` is a value loaded from memory ``: a number it
-does not know, one that moves with `tid.y` or `tid.z`, a step that differs from thread to thread, or an address that
-moves with the thread's number times itself. A write at an address not followed round a loop says that alone. Stack
-memory is each thread's own.
+does not know, one that moves with `tid.y` or `tid.z`, a step that differs from thread to thread, an address that
+moves with the thread's number times itself, or one that goes on from where a loop before the write left off, as a store
+after the loop that counts `i` up has it: ``it goes on from where a loop before it left off``. A write at an address not
+followed round a loop says that alone. Stack memory is each thread's own.
 
 In a kernel that reads `ctaid.x`, a write also says whether two blocks may write one line, as the grid's threads run
 blocks at once, those next to each other too. kernite tells it as for two threads of a block, by how far apart the
@@ -2543,10 +2546,10 @@ warp are taken to be in the same round of each loop. kernite follows a loop as i
 code: a number grows by one step each time round where each time round adds the same to it, by the instructions that
 kernite follows outside a loop. Where it does not follow an address round a loop, the line says why: a number that does
 not change by one step each time round, as one that is doubled; one that depends on the way a thread came; one that goes
-on from where a loop left off; one loaded in the loop, which may be another each time round; or a step from one thread
-to the next that changes each time round, as `j * tid.x` has it. A number already not followed as it comes into a loop,
-which the loop only adds to, as `t >> 1` that grows by 4 each time round, says why it was not. A kernel with a loop that
-a jump enters in its middle has one line only:
+on from where a loop left off, inside that loop or before the access; one loaded in the loop, which may be another each
+time round; or a step from one thread to the next that changes each time round, as `j * tid.x` has it. A number already
+not followed as it comes into a loop, which the loop only adds to, as `t >> 1` that grows by 4 each time round, says why
+it was not. A kernel with a loop that a jump enters in its middle has one line only:
 `kernite does not follow a loop that a jump enters in its middle: what its memory moves is not counted`. A load that no
 way through the kernel comes to has no line. A `ret` under an `if` is no jump.
 
