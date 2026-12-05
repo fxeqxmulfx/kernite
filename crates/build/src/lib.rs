@@ -6,8 +6,9 @@
 //! a module's [`statics`] laid out, what [`prepare`] gathers for every kernel, an instance
 //! [`compile`]d, the cores of kernite's façades, [`one`] kernel by its name and [`all`] that a
 //! device runs, and a whole [`fn@module`], each of its items as whatever writes it out for Rust
-//! needs it, and what each item of a module of [`consts`] is. It depends on the language alone, so
-//! it cannot reach a machine's code: it names the machines only in words.
+//! needs it, and what each item of a module of [`consts`] is. It depends on the language, and on
+//! kernite-compile for the conditions on a launch it hands on, so it cannot reach a machine's code:
+//! it names the machines only in words.
 
 mod assembly;
 mod classify;
@@ -24,10 +25,11 @@ pub use classify::{Abi, Owner, abi, cooperative, function, instance, owner};
 pub use docs::texts;
 pub use dto::{
     Bytes, Call, Compiled, DeviceFnOut, DeviceOut, DeviceStatic, Documented, Done, Failed, Given, HostStatic, ItemOut,
-    Launch, Launcher, ModuleOut, Naked, NativeInstance, NativeOut, Quantity, Requirement, Sanitizer, Why,
+    Launch, Launcher, ModuleOut, Naked, NativeInstance, NativeOut, Sanitizer,
 };
 pub use facade::{Absent, all, one};
 pub use function::{Prepared, compile, prepare, statics, taken};
+pub use kernite_compile::{Quantity, Requirement, Why};
 pub use module::{ConstItem, consts, module};
 pub use port::{Backend, Called, Device, Native, StaticError, Unfinished};
 

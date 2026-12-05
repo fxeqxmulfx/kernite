@@ -8,13 +8,11 @@
 //! many elements as the kernel reaches, and that no number wraps. What no launch can mend, or the kernel's instructions
 //! are none that it follows, is an error at the instruction.
 
-use std::collections::BTreeMap;
-
-use kernite_build::{Quantity, Why};
+use kernite_compile::Proof;
 use kernite_lang::{Fault, Operand as Given};
 
 use crate::forms::Space;
-use crate::numbers::{Atom, Numbers, Pointer, Poly, Step, bound, launch, parts, per_thread, varies};
+use crate::numbers::{Numbers, Pointer, Step};
 use crate::ty::Ty;
 use crate::var::Var;
 
@@ -86,196 +84,85 @@ pub(crate) fn memory(a: &Given<Var>) -> Option<usize> {
     }
 }
 
-/// The part of a pointer's memory that a thread has for itself, as each access to it says: its offset is `shift`, the
-/// same for every thread, and `block` times the thread's block, and `thread` times its index in its block, and its
-/// bytes are in the `thread` bytes from there, if there are any.
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct Frame {
-    shift: Poly,
-    block: Poly,
-    thread: i128,
+/// Takes in the instruction `i`, before `n` follows it: an error if it is one the proof does not follow, or reaches
+/// what it cannot prove safe, and else the compares it ends threads by.
+pub(crate) fn inst(proof: &mut Proof, n: &mut Numbers, i: &Step) -> Result<(), Fault> {
+    let op = i.bound.form.op;
+    if why_not(op).is_some() {
+        return Err(refused(i.name, op));
+    }
+    // The instruction runs only where its guard holds.
+    let own = i.guard.and_then(|(p, negated)| n.vals.get(&p.id)?.fact(!negated));
+    let facts = proof.facts.len();
+    proof.facts.extend(own);
+    let done = if matches!(op, "ld" | "st") { access(proof, n, i) } else { Ok(()) };
+    proof.facts.truncate(facts);
+    done?;
+    // The threads that go on past a guarded end did not meet its guard.
+    if let Some((p, negated)) = i.guard
+        && ENDS.contains(&op)
+    {
+        proof.facts.extend(n.vals.get(&p.id).and_then(|v| v.fact(negated)));
+    }
+    Ok(())
 }
 
-/// What a kernel with no `unsafe` is proved to do so far.
-#[derive(Debug, Default)]
-pub(crate) struct Proof {
-    /// Numbers that are not less than 0 where the kernel is, from the compares that end the threads that fail them.
-    facts: Vec<Poly>,
-    /// The part of each pointer's memory, by its place among the parameters, that a thread has for itself, once an
-    /// access says it.
-    frames: BTreeMap<usize, Frame>,
-}
-
-impl Proof {
-    /// Takes in the instruction `i`, before `n` follows it: an error if it is one the proof does not follow, or reaches
-    /// what it cannot prove safe, and else the compares it ends threads by.
-    pub(crate) fn inst(&mut self, n: &mut Numbers, i: &Step) -> Result<(), Fault> {
-        let op = i.bound.form.op;
-        if why_not(op).is_some() {
-            return Err(refused(i.name, op));
-        }
-        // The instruction runs only where its guard holds.
-        let own = i.guard.and_then(|(p, negated)| n.vals.get(&p.id)?.fact(!negated));
-        let facts = self.facts.len();
-        self.facts.extend(own);
-        let done = if matches!(op, "ld" | "st") { self.access(n, i) } else { Ok(()) };
-        self.facts.truncate(facts);
-        done?;
-        // The threads that go on past a guarded end did not meet its guard.
-        if let Some((p, negated)) = i.guard
-            && ENDS.contains(&op)
-        {
-            self.facts.extend(n.vals.get(&p.id).and_then(|v| v.fact(negated)));
-        }
-        Ok(())
+/// A load or a store: each of its checks is an error at the instruction, or a condition on the launch.
+fn access(proof: &mut Proof, n: &mut Numbers, i: &Step) -> Result<(), Fault> {
+    let name = i.name;
+    if let Some(w) = i.bound.words().find(|w| !plain(w)) {
+        return Err(cannot(name, &format!("has `.{w}`, which a plain load or store has not")));
     }
-
-    /// A load or a store: each of its checks is an error at the instruction, or a condition on the launch.
-    fn access(&mut self, n: &mut Numbers, i: &Step) -> Result<(), Fault> {
-        let name = i.name;
-        if let Some(w) = i.bound.words().find(|w| !plain(w)) {
-            return Err(cannot(name, &format!("has `.{w}`, which a plain load or store has not")));
+    match i.bound.spaces().first().copied().unwrap_or(Space::Generic) {
+        Space::Global => {}
+        Space::Generic => {
+            let any = "reaches memory by a generic address, which may be shared or local memory as well as global";
+            return Err(cannot(name, any));
         }
-        match i.bound.spaces().first().copied().unwrap_or(Space::Generic) {
-            Space::Global => {}
-            Space::Generic => {
-                let any = "reaches memory by a generic address, which may be shared or local memory as well as global";
-                return Err(cannot(name, any));
-            }
-            s => return Err(cannot(name, &format!("reaches {} memory, which no pointer of a kernel is to", s.noun()))),
-        }
-        let Some((at, m)) = i.memory() else {
-            return Err(cannot(name, "reaches memory at no address"));
-        };
-        // From here on, the address is what is at fault.
-        let here = |what: &str| Fault { arg: Some(at), ..cannot(name, what) };
-        let lost = || here("reaches memory at an address that kernite cannot follow to a pointer of the kernel's");
-        let (pointer, a) = n.address(m).map_err(|_| lost())?;
-        let Some(&Pointer { bytes: target, writable, .. }) = n.pointers.get(&pointer).filter(|p| p.bytes > 0) else {
-            return Err(lost());
-        };
-        let write = i.bound.form.op == "st";
-        if write && !writable {
-            return Err(here("writes through a `*const` pointer, memory lent to be read"));
-        }
-        let bytes = i128::from(i.reach);
-        // PTX takes a vector as one access for each of its scalars, and each scalar is one access, which must be one
-        // whole element: one of fewer bytes reaches part of an element and one of more reaches more than one, and the
-        // host may store each element whole, by its atomics, while the kernel runs, and a race of two sizes is outside
-        // PTX's memory model.
-        let scalar = i128::from(i.bound.scalar().unwrap_or(i.reach));
-        if scalar < target {
-            let what = format!("reaches part of an element, {scalar} of the {target} bytes of what its pointer is to");
-            return Err(here(&what));
-        }
-        if scalar > target {
-            let what =
-                format!("reaches {scalar} bytes by one access, more than the {target} of what its pointer is to");
-            return Err(here(&what));
-        }
-        if a.terms().any(|(_, c)| c.checked_rem(bytes) != Some(0)) {
-            let what = format!("reaches an address that is not a multiple of {bytes} bytes from its pointer");
-            return Err(here(&what));
-        }
-        self.inside(n, pointer, target, &a, bytes).map_err(here)?;
-        if writable {
-            self.apart(n, pointer, &a, bytes, write).map_err(here)?;
-        }
-        // The memory of a pointer is at a multiple of the bytes of what it points to, as Rust lays it out, and no more:
-        // an access that moves more is at a multiple of them if the launch says the memory is.
-        if bytes > target {
-            n.align(pointer, i.reach);
-        }
-        Ok(())
+        s => return Err(cannot(name, &format!("reaches {} memory, which no pointer of a kernel is to", s.noun()))),
     }
-
-    /// That `bytes` at `a` bytes from pointer `pointer` are in its memory, which holds `Len` of its target, `target`
-    /// bytes each: as a number the thread has, the launch gives, and the compares of the kernel keep below one that
-    /// the launch gives.
-    fn inside(&self, n: &mut Numbers, pointer: usize, target: i128, a: &Poly, bytes: i128) -> Result<(), &'static str> {
-        const BEFORE: &str = "reaches an address too far for kernite to follow";
-        let size = launch(Quantity::Len(pointer)).scale(target).ok_or(BEFORE)?;
-        let slack = size.sub(a).and_then(|s| s.sub(&Poly::int(bytes))).ok_or(BEFORE)?;
-        let low = bound(a, false).ok_or(BEFORE)?;
-        // Each thread's index is below what a compare says: the slack is that many times the compare's own.
-        let by_fact = self.facts.iter().rev().find_map(|f| {
-            let (k, c) = slack.terms().find(|(k, _)| varies(k))?;
-            let (_, g) = f.terms().find(|&(atoms, _)| atoms == k)?;
-            let m = c.checked_div(g).filter(|&m| m > 0 && c % g == 0)?;
-            slack.sub(&f.scale(m)?).filter(|r| !per_thread(r))
-        });
-        // Or its index is a block's or a thread's alone, as many as the launch says there are.
-        let alone = |(k, c): (&[Atom], i128)| c > 0 && matches!(k, [Atom::Thread] | [Atom::Block]);
-        let rows = a.terms().filter(|(k, _)| varies(k)).all(alone);
-        let high = match per_thread(&slack) {
-            false => slack,
-            true => match (by_fact, rows) {
-                (Some(r), _) => r,
-                (None, true) => {
-                    let last = bound(a, true).ok_or(BEFORE)?;
-                    size.sub(&last).and_then(|s| s.sub(&Poly::int(bytes))).ok_or(BEFORE)?
-                }
-                (None, false) => {
-                    return Err("reaches an element at an index that no compare keeps below the memory's length");
-                }
-            },
-        };
-        match n.need(low, Why::Inside(pointer)) && n.need(high, Why::Inside(pointer)) {
-            true => Ok(()),
-            false => Err("reaches memory before it starts, or past where it ends, whatever the launch is"),
-        }
+    let Some((at, m)) = i.memory() else {
+        return Err(cannot(name, "reaches memory at no address"));
+    };
+    // From here on, the address is what is at fault.
+    let here = |what: &str| Fault { arg: Some(at), ..cannot(name, what) };
+    let lost = || here("reaches memory at an address that kernite cannot follow to a pointer of the kernel's");
+    let (pointer, a) = n.address(m).map_err(|_| lost())?;
+    let Some(&Pointer { bytes: target, writable, .. }) = n.pointers.get(&pointer).filter(|p| p.bytes > 0) else {
+        return Err(lost());
+    };
+    let write = i.bound.form.op == "st";
+    if write && !writable {
+        return Err(here("writes through a `*const` pointer, memory lent to be read"));
     }
-
-    /// That `bytes` at `a` bytes from pointer `pointer`, which the kernel writes, are in the part of its memory that
-    /// only this thread reaches, which each access to it says the same.
-    fn apart(
-        &mut self,
-        n: &mut Numbers,
-        pointer: usize,
-        a: &Poly,
-        bytes: i128,
-        write: bool,
-    ) -> Result<(), &'static str> {
-        let not = match write {
-            true => "writes at an address that is not only its thread's",
-            false => "reads memory the kernel may write, at an address that is not only its thread's",
-        };
-        let (shift, block, thread) = parts(a).ok_or(not)?;
-        let width = thread.constant().filter(|&w| w >= 0).ok_or(not)?;
-        let (shift, at) = shift.split();
-        let end = at.checked_add(bytes).ok_or(not)?;
-        let frame = Frame { shift, block: block.clone(), thread: width };
-        let known = self.frames.get(&pointer).cloned();
-        if known.as_ref().is_some_and(|f| *f != frame) {
-            return Err(not);
-        }
-        let (threads, blocks) = (launch(Quantity::Threads), launch(Quantity::Blocks));
-        let at_most_one = |q: &Poly| Poly::int(1).sub(q).ok_or(not);
-        if known.is_none() {
-            // Each thread has a part of its own: a block has one thread if the offset has no thread, one block if it
-            // has no block, and else the part of a block holds its threads' parts.
-            let mut holds = true;
-            if width == 0 {
-                holds &= n.need(at_most_one(&threads)?, Why::Apart(pointer));
-            }
-            if block.constant() == Some(0) {
-                holds &= n.need(at_most_one(&blocks)?, Why::Apart(pointer));
-            } else if width > 0 {
-                holds &= n.need(block.sub(&threads.scale(width).ok_or(not)?).ok_or(not)?, Why::Apart(pointer));
-            }
-            if !holds {
-                return Err(not);
-            }
-            self.frames.insert(pointer, frame);
-        }
-        // And the bytes of the access are in that part.
-        let inside = match (width, block.constant() == Some(0)) {
-            (0, true) => true,
-            (0, false) => at >= 0 && n.need(block.sub(&Poly::int(end)).ok_or(not)?, Why::Apart(pointer)),
-            (w, _) => at >= 0 && end <= w,
-        };
-        if inside { Ok(()) } else { Err(not) }
+    let bytes = i128::from(i.reach);
+    // PTX takes a vector as one access for each of its scalars, and each scalar is one access, which must be one
+    // whole element: one of fewer bytes reaches part of an element and one of more reaches more than one, and the
+    // host may store each element whole, by its atomics, while the kernel runs, and a race of two sizes is outside
+    // PTX's memory model.
+    let scalar = i128::from(i.bound.scalar().unwrap_or(i.reach));
+    if scalar < target {
+        let what = format!("reaches part of an element, {scalar} of the {target} bytes of what its pointer is to");
+        return Err(here(&what));
     }
+    if scalar > target {
+        let what = format!("reaches {scalar} bytes by one access, more than the {target} of what its pointer is to");
+        return Err(here(&what));
+    }
+    if a.terms().any(|(_, c)| c.checked_rem(bytes) != Some(0)) {
+        let what = format!("reaches an address that is not a multiple of {bytes} bytes from its pointer");
+        return Err(here(&what));
+    }
+    proof.inside(&mut n.conditions, pointer, target, &a, bytes).map_err(here)?;
+    if writable {
+        proof.apart(&mut n.conditions, pointer, &a, bytes, write).map_err(here)?;
+    }
+    // The memory of a pointer is at a multiple of the bytes of what it points to, as Rust lays it out, and no more:
+    // an access that moves more is at a multiple of them if the launch says the memory is.
+    if bytes > target {
+        n.conditions.align(pointer, i.reach);
+    }
+    Ok(())
 }
 
 /// Whether `word` of a load's or a store's name is one that leaves it a plain access: its state space, how many it

@@ -7,14 +7,13 @@
 
 use std::collections::BTreeSet;
 
-use kernite_build::Quantity;
 use kernite_lang::{Mem, Operand as Given};
 
 use crate::banks::{self, Passes, WARP};
 use crate::forms::Space;
-use crate::numbers::{Numbers, Poly, Step, launch, loaded, parts};
+use crate::numbers::{Numbers, Poly, Step, loaded};
 use crate::var::Var;
-use kernite_compile::{fraction, most_read, times};
+use kernite_compile::{Quantity, fraction, launch, most_read, parts, times};
 
 /// The bytes of a sector, which memory serves a warp's access in.
 const SECTOR: i128 = 32;

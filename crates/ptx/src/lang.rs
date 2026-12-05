@@ -76,11 +76,12 @@ use crate::entry::{Entry, Op, Param};
 use crate::forms::{self, Bound, Check, Count, Imm, Part, Role, Space, Spec, TyRef};
 use crate::needs::Needs;
 use crate::numbers::{Numbers, Step};
-use crate::safety::{self, Proof};
+use crate::safety;
 use crate::statics::{Memory, Static, shape};
 use crate::traffic::Traffic;
 use crate::ty::{Kind, Ty};
 use crate::var::Var;
+use kernite_compile::Proof;
 
 /// Shared memory a kernel declares, at most, beside what the launch gives it: 48 KB.
 const SHARED: u64 = 48 << 10;
@@ -327,7 +328,7 @@ impl Kernel {
             func: self.func,
             calls: self.calls,
             directives: self.directives,
-            requires: self.proof.map(|_| self.numbers.requires()).unwrap_or_default(),
+            requires: self.proof.map(|_| self.numbers.conditions.requires()).unwrap_or_default(),
             report,
         }
     }
@@ -453,7 +454,7 @@ impl Kernel {
             };
             return Err(Fault::at(at, format!("`{v}` is {what}, so a kernel that names it is an `unsafe fn`")));
         }
-        proof.inst(&mut self.numbers, i)
+        safety::inst(proof, &mut self.numbers, i)
     }
 
     /// Adds the instruction, under the predicate `guard` if there is one, held or not; keeping
