@@ -2,7 +2,7 @@
 # needs: avx
 # A thread moves, in lines of 64 bytes:
 #   y: vmulss v, a, [y + i * 4]: 4 bytes
-#   y: vmovss [y + i * 4], v: 4 bytes, not told whether two threads of a block write one line, as it moves with `tid.z`
+#   y: vmovss [y + i * 4], v: 4 bytes, not told whether two threads of a block write one line, as it moves with `tid.z`, not told whether two blocks write one line, as it moves with `ctaid.z`
 #   y: each byte is read at most once
 # frame: 0 bytes aligned to 0, saves []
 # y=rdi y.len=rsi rows=rdx cols=rcx a=ymm0 i=r10

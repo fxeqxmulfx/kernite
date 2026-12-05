@@ -23,8 +23,9 @@ release gives it its version.
 - A kept thread of an x86 grid spins for the next launch, as the grid says, after each launch that wakes it, though it
   runs no block of it: on a grid of one-thread blocks that the caller takes first, it no longer sleeps again at once,
   to be woken by the system for every launch.
-- An x86 kernel's listing says, of each write of a kernel whose threads of a block may write one line of 64 bytes, how
-  many may, or why kernite cannot tell, and follows the numbers of the grid, `ctaid.x` or `grid.threads` say.
+- An x86 kernel's listing says, of each write of a kernel whose threads of a block, or whose blocks, may write one line
+  of 64 bytes, how many may, or why kernite cannot tell, and follows the numbers of the grid, `ctaid.x` or
+  `grid.threads` say.
 - A GPU kernel that is no `unsafe fn` may loop and branch: kernite proves each load and store along every way, through
   the numbers kernite-compile follows round the loops, so that a grid-stride loop or a loop over a row is safe. A jump
   it cannot follow, `brx.idx`, a loop that a jump enters in its middle, and a number that a loop may wrap are refused.

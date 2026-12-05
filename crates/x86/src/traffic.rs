@@ -1,8 +1,8 @@
 //! What a kernel's memory moves, which the listing's header says: for each load and store, the bytes it reaches each
 //! time round each loop it is in and how far they move, whether it crosses a line of 64 bytes and how much of the
-//! lines it uses, and whether two threads of a block may write one line; and for each pointer, whether any byte of it
-//! is read twice. kernite-compile follows the numbers, through the loops. GUIDE.md says what the report takes as
-//! given.
+//! lines it uses, and whether two threads of a block, or two blocks, may write one line; and for each pointer, whether
+//! any byte of it is read twice. kernite-compile follows the numbers, through the loops. GUIDE.md says what the report
+//! takes as given.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
@@ -49,6 +49,20 @@ pub(crate) struct Known<'a> {
     /// Where the place has the thread's number, of a kernel whose report says whether two threads of a block may write
     /// one line.
     pub thread: Option<i32>,
+    /// Where it has the block's number, of a kernel whose report says whether two blocks may.
+    pub block: Option<i32>,
+}
+
+/// Two that may write one line at once, as the report says of each: threads of a block, or blocks.
+struct Writers {
+    /// Where the place has the number that two next to each other are one apart by.
+    number: Option<i32>,
+    /// What one of them is.
+    one: &'static str,
+    /// What they are of, as the report says after their name.
+    of: &'static str,
+    /// What the names begin with of the numbers of the grid, but theirs, that two of them may not have the same.
+    differ: &'static [&'static str],
 }
 
 /// Where a load or a store is, and why kernite does not know a number that its address has, but for what moves it round
@@ -314,53 +328,61 @@ fn says(k: &Known, uses: &[Use], u: &Use) -> String {
     let inner = at.place.loops.last().and_then(|(_, stride)| stride.as_ref().ok()?.constant());
     let step = inner.filter(|&s| s != 0);
     said.extend(step.filter(|_| u.every).and_then(|step| usage(uses, u, at, step)));
-    said.extend(shared(k, uses, u, at));
+    let writers = [
+        Writers { number: k.thread, one: "thread", of: " of a block", differ: &["tid."] },
+        Writers { number: k.block, one: "block", of: "", differ: &["ctaid.", "tid."] },
+    ];
+    said.extend(writers.iter().filter_map(|w| shared(k, uses, u, at, w)));
     said.join(", ")
 }
 
-/// Whether two threads of a block may write one line that `u`, at `at`, writes, in words, or `None` where each writes
-/// lines of its own, as far as the addresses say: by how far apart the threads are, with each write that moves as `u`
-/// does. A thread's loops are taken to stay between its own first byte and the next thread's.
-fn shared(k: &Known, uses: &[Use], u: &Use, at: &At) -> Option<String> {
-    let thread = Term::Its(Origin::Grid(k.thread?));
+/// Whether two of `w` may write one line that `u`, at `at`, writes, in words, or `None` where each writes lines of its
+/// own, as far as the addresses say: by how far apart they are, with each write that moves as `u` does. The loops of
+/// one are taken to stay between its own first byte and the next one's.
+fn shared(k: &Known, uses: &[Use], u: &Use, at: &At, w: &Writers) -> Option<String> {
+    let index = Term::Its(Origin::Grid(w.number?));
+    let &Writers { one, of, differ, .. } = w;
     let own = !u.of.is_empty() && u.of.iter().all(|o| matches!(o, Origin::Slot(_)));
     // What kernite does not follow round a loop, the line says already.
     if !u.write || own || at.place.loops.iter().any(|(_, stride)| stride.is_err()) {
         return None;
     }
-    let untold = |why: String| Some(format!("not told whether two threads of a block write one line, as {why}"));
-    let strides = at.place.loops.iter().filter_map(|(_, stride)| stride.as_ref().ok());
-    if strides.flat_map(Poly::terms).any(|(atoms, _)| atoms.contains(&thread)) {
-        return untold("its step differs from thread to thread".into());
+    let untold = |why: String| Some(format!("not told whether two {one}s{of} write one line, as {why}"));
+    let strides = || at.place.loops.iter().filter_map(|(_, stride)| stride.as_ref().ok());
+    if strides().flat_map(Poly::terms).any(|(atoms, _)| atoms.contains(&index)) {
+        return untold(format!("its step differs from {one} to {one}"));
     }
     if let Some(why) = &at.unknown {
         return untold(why.clone());
     }
-    // How far apart two threads whose numbers are one apart are.
+    // Their other numbers, `tid.y` say, are not counted.
+    let atoms = strides().chain([&at.place.base]).flat_map(Poly::terms).flat_map(|(atoms, _)| atoms);
+    let other = atoms.copied().find_map(|atom| match atom {
+        Term::Its(Origin::Grid(disp)) if atom != index => {
+            differ.iter().any(|names| (k.grid_name)(disp).starts_with(names)).then_some(disp)
+        }
+        _ => None,
+    });
+    if let Some(disp) = other {
+        return untold(format!("it moves with `{}`", (k.grid_name)(disp)));
+    }
+    // How far apart two whose numbers are one apart are.
     let mut apart = Poly::default();
     for (atoms, factor) in at.place.base.terms() {
-        // The other numbers of a thread in its block, `tid.y` say, are not counted.
-        let other = atoms.iter().find_map(|&atom| match atom {
-            Term::Its(Origin::Grid(disp)) if atom != thread && (k.grid_name)(disp).starts_with("tid.") => Some(disp),
-            _ => None,
-        });
-        if let Some(disp) = other {
-            return untold(format!("it moves with `{}`", (k.grid_name)(disp)));
-        }
-        match atoms.iter().filter(|&&atom| atom == thread).count() {
+        match atoms.iter().filter(|&&atom| atom == index).count() {
             0 => {}
             1 => {
-                let rest = atoms.iter().copied().filter(|&atom| atom != thread).collect();
+                let rest = atoms.iter().copied().filter(|&atom| atom != index).collect();
                 match apart.add(&Poly::term(rest, factor)) {
                     Some(more) => apart = more,
-                    None => return untold("the threads are too far apart to follow".into()),
+                    None => return untold(format!("the {one}s are too far apart to follow")),
                 }
             }
-            _ => return untold("its address moves with the thread's number times itself".into()),
+            _ => return untold(format!("its address moves with the {one}'s number times itself")),
         }
     }
     let n = match apart.constant() {
-        Some(0) => return Some("every thread of a block may write one line".into()),
+        Some(0) => return Some(format!("every {one}{of} may write one line")),
         Some(apart) => {
             let alike = uses.iter().filter(|o| o.write && o.of == u.of);
             let spans: Vec<(i128, i128)> = alike
@@ -373,33 +395,33 @@ fn shared(k: &Known, uses: &[Use], u: &Use, at: &At) -> Option<String> {
         None => {
             let negated = apart.terms().all(|(_, factor)| factor < 0);
             let apart = number(&apart, negated, |atom| k.atom(atom));
-            return Some(format!("threads of a block may write one line, {apart} bytes apart"));
+            return Some(format!("{one}s{of} may write one line, {apart} bytes apart"));
         }
     };
-    (n > 1).then(|| format!("{n} threads of a block may write one line"))
+    (n > 1).then(|| format!("{n} {one}s{of} may write one line"))
 }
 
-/// The most threads that write bytes of one line, where thread `t` writes `spans`, each a start and a size, `t * apart`
-/// bytes on, and `apart` is not 0. The start of what they are worked out from is taken to be at a line's.
+/// The most threads or blocks that write bytes of one line, where number `t` writes `spans`, each a start and a size,
+/// `t * apart` bytes on, and `apart` is not 0. The start of what they are worked out from is taken to be at a line's.
 fn most_a_line(spans: &[(i128, i128)], apart: i128) -> usize {
-    // Threads one apart the other way write the same lines.
+    // Numbers one apart the other way write the same lines.
     let apart = apart.abs();
-    // The lines that thread `t` writes lie in their lines as those of thread `t % period` do.
+    // The lines that number `t` writes lie in their lines as those of number `t % period` do.
     let period = LINE / gcd(apart, LINE);
     let mut most = 0;
     for &(from, size) in spans {
         for t in 0..period {
             let start = from + t * apart;
             for line in start.div_euclid(LINE)..=(start + size - 1).div_euclid(LINE) {
-                let mut threads = BTreeSet::new();
+                let mut writers = BTreeSet::new();
                 for &(from, size) in spans {
-                    // Thread `u` writes the line where `from + u * apart` is less than its end and `size` bytes
+                    // Number `u` writes the line where `from + u * apart` is less than its end and `size` bytes
                     // past that is past its start.
                     let first = (line * LINE - from - size).div_euclid(apart) + 1;
                     let last = (line * LINE + LINE - 1 - from).div_euclid(apart);
-                    threads.extend(first..=last);
+                    writers.extend(first..=last);
                 }
-                most = most.max(threads.len());
+                most = most.max(writers.len());
             }
         }
     }

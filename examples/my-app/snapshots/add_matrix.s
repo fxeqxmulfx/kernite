@@ -3,7 +3,7 @@
 # A thread moves, in lines of 64 bytes:
 #   y: vmovss v, [y + i * 4]: 4 bytes
 #   x: vaddss v, v, [x + i * 4]: 4 bytes
-#   y: vmovss [y + i * 4], v: 4 bytes, not told whether two threads of a block write one line, as it moves with `tid.y`
+#   y: vmovss [y + i * 4], v: 4 bytes, not told whether two threads of a block write one line, as it moves with `tid.y`, not told whether two blocks write one line, as it moves with `ctaid.y`
 #   x: each byte is read at most once
 #   y: each byte is read at most once
 # frame: 0 bytes aligned to 0, saves []
