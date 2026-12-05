@@ -2912,7 +2912,7 @@ fn back(b: &mut Builder, to: u32) {
 fn followed(b: &Builder) -> Result<Followed<&'static str>> {
     let names = ["n", "m"];
     let start = b.0.params.iter().zip(names).map(|(&(v, _), name)| (v.id, Poly::atom(Term::Its(name)))).collect();
-    Ok(crate::follow(&b.0, start, toy_value)?.ok_or("follow gave None")?)
+    Ok(crate::follow(&b.0, start, toy_value)?.map_err(|jump| format!("item {jump} enters a loop in its middle"))?)
 }
 
 /// What `use` of `v`, the `nth` such, sees it hold, as `5 + 4*round@1`: a round and a left loop by the item of its
@@ -3151,7 +3151,7 @@ fn a_loop_entered_in_its_middle_is_not_followed() -> Result {
     b.label(2);
     back(&mut b, 1);
     b.ret(i, 0);
-    assert!(crate::follow(&b.0, Vars::<&str>::new(), toy_value)?.is_none());
+    assert_eq!(crate::follow(&b.0, Vars::<&str>::new(), toy_value)?.err(), Some(1));
     Ok(())
 }
 
