@@ -3122,10 +3122,28 @@ the examples.
 ## Commands
 
 ```
-./make.py check    # formatting, clippy, every test, and the docs
-./make.py fmt      # formats every crate
-./make.py publish  # publishes each crate crates.io lacks at its version, one at a time
+./make.py check     # formatting, clippy, every test, and the docs
+./make.py fmt       # formats every crate
+./make.py sanitize  # the GPU's tests under each tool of Compute Sanitizer
+./make.py publish   # publishes each crate crates.io lacks at its version, one at a time
 ```
+
+`sanitize` runs what runs on the GPU under NVIDIA's Compute Sanitizer, once under each of its tools: memcheck with its
+leak check, racecheck, initcheck and synccheck. It runs the tests and doctests of the crates and the examples that
+launch on the GPU, and the macro fixtures', and fails on any report but those that tests make on purpose. An error of
+the driver's that a test makes, memcheck lets pass for that test alone. One test of kernite-cuda's faults a kernel, and
+another forgets a registration: memcheck runs each apart, with no leak check, which would report what they leave, and
+the run of the first must report that kernel's fault and no other. `sanitize` says each, and why. Before them all, each
+tool must report a fault that a kernel kernite compiles makes for it: a leak for memcheck, two threads' writes to a word
+of shared memory with no barrier for racecheck, a read of memory never written for initcheck, and, for synccheck, a
+thread at a `bar.warp.sync` whose mask leaves it out. A barrier that some threads of a block never reach is not such a
+fault, and synccheck 2026.4.0.0 says nothing of it: where they end, the barrier lets the rest through, and where they
+wait at a barrier of another number, the kernel waits for ever. A test that a tool cannot hold is left out of its runs,
+which `sanitize` says with why: one that holds a kernel of one stream while another stream's must run, say, as a tool's
+wait for one takes in both.
+
+It needs a GPU, `systemd-run`, which holds each run to 8 GiB of memory, and Compute Sanitizer: `$COMPUTE_SANITIZER`,
+`compute-sanitizer` on the path, or one in a toolkit under `/usr/local`. It takes about 35 minutes on this machine.
 
 kernite builds with Rust 1.100 and later, as the workspace's `rust-version` says. `make.py` runs under
 [uv](https://docs.astral.sh/uv/).

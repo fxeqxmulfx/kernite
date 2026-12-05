@@ -781,11 +781,12 @@ fn a_gpu_module_names_the_line_of_each_instruction_in_files_named_as_file_does()
     Ok(())
 }
 
-/// Compute Sanitizer's memcheck and Nsight Compute name the lines of a GPU kernel's Rust, as fixtures/tools.rs says,
-/// one tool at a time.
+/// Compute Sanitizer's memcheck and Nsight Compute name the lines of a GPU kernel's Rust, and each tool of Compute
+/// Sanitizer reports a fault made for it, as fixtures/tools.rs says, one tool at a time. It says what the fixture does:
+/// `./make.py sanitize` asks it for the line that says the four tools reported theirs.
 #[test]
-fn the_tools_that_watch_a_gpu_kernel_name_its_lines() -> Result {
-    runs_quietly(&["test", "--", "--nocapture", "--test-threads=1"], "tools")?;
+fn the_tools_that_watch_a_gpu_kernel_name_its_lines_and_report_its_faults() -> Result {
+    print!("{}", runs_quietly(&["test", "--", "--nocapture", "--test-threads=1"], "tools")?);
     Ok(())
 }
 
