@@ -166,6 +166,7 @@ fn a_launch_on_one_thread_makes_no_system_call() -> Result {
 /// about between the two files, in a grid placed or not. Threads that find no kernel for a while
 /// sleep, and a launch wakes them with calls of another kind, which are allowed.
 #[test]
+#[cfg_attr(thread_sanitized, ignore = "ThreadSanitizer's runtime maps memory for each thread as it runs")]
 fn a_launch_on_many_threads_starts_no_thread_maps_no_stack_and_asks_about_no_cpu() -> Result {
     if let Some(threads) = child()? {
         return launches(threads);
@@ -270,6 +271,7 @@ fn changes(threads: usize) -> Result {
 /// `set_mempolicy_home_node`, `migrate_pages` or `move_pages`: kernite places no memory and sets no
 /// policy, as GUIDE.md says.
 #[test]
+#[cfg_attr(thread_sanitized, ignore = "ThreadSanitizer's runtime maps memory for each thread as it runs")]
 fn a_launch_that_changes_the_placement_makes_a_call_for_each_thread_that_moves_and_no_other() -> Result {
     if let Some(threads) = child()? {
         return changes(threads);

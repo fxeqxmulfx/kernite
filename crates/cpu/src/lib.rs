@@ -94,6 +94,8 @@
 mod affinity;
 mod global;
 #[allow(unsafe_code)]
+mod order;
+#[allow(unsafe_code)]
 mod post;
 #[allow(unsafe_code)]
 mod split;
@@ -103,6 +105,8 @@ use affinity::Cpus;
 #[doc(hidden)]
 pub use global::Stub;
 pub use global::{Align, Alignment, Element, Global};
+#[doc(hidden)]
+pub use order::{acquire, release};
 pub use split::{Items, Rows, Shares, Split, Tiles, launch_parts};
 
 use std::any::Any;

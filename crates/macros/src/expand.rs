@@ -15,7 +15,7 @@ use std::path::Path;
 use proc_macro::{Delimiter, Group, Span, TokenStream, TokenTree};
 
 use kernite::lang::{self, ItemKind};
-use kernite::{DeviceOut, ItemOut, Kept, ModuleOut};
+use kernite::{DeviceOut, ItemOut, Kept, ModuleOut, Sanitizer};
 
 use crate::cond::Cond;
 use crate::gpu::{HOLE, gpu, used};
@@ -87,8 +87,8 @@ pub(crate) fn expand(
         .map(|(_, path)| kernite::Given { before: n, from: path.iter().map(TokenTree::to_string).collect() });
     // Where each span is, for the GPU kernels' lines.
     let places = spans.iter().map(|s| (s.file(), s.line() as u32, s.column() as u32)).collect();
-    let (asan, unknown) = sanitize();
-    let made = kernite::module(module, consts, refused, &scope, places, asan);
+    let (sanitizer, unknown) = sanitize();
+    let made = kernite::module(module, consts, refused, &scope, places, sanitizer);
     let module = &made.module;
     // The `cfg` of each item, what is kept of its attributes, and the condition it says. An item says
     // what is wrong with it under its `cfg`, as what is written for it is: Rust says nothing of a
@@ -622,16 +622,17 @@ fn cond_of(conds: &[Cond], i: usize) -> Cond {
 /// The environment variable by which a build asks that its x86 kernels be checked by a sanitizer's runtime.
 const SANITIZE: &str = "KERNITE_SANITIZE";
 
-/// Whether the build asks for AddressSanitizer's checks, by [`SANITIZE`] set to `address`; or the error of what else it
-/// is set to. Unset, or empty, it asks for none.
-fn sanitize() -> (bool, Option<TokenStream>) {
+/// The sanitizer the build asks for, by [`SANITIZE`] set to `address` or `thread`; or the error of what else it is set
+/// to. Unset, or empty, it asks for none.
+fn sanitize() -> (Option<Sanitizer>, Option<TokenStream>) {
     match std::env::var_os(SANITIZE) {
-        None => (false, None),
-        Some(value) if value.is_empty() => (false, None),
-        Some(value) if value == "address" => (true, None),
+        None => (None, None),
+        Some(value) if value.is_empty() => (None, None),
+        Some(value) if value == "address" => (Some(Sanitizer::Address), None),
+        Some(value) if value == "thread" => (Some(Sanitizer::Thread), None),
         Some(value) => {
-            let message = format!("`{SANITIZE}` is `address`, or unset, not {value:?}");
-            (false, Some(error(site(), &message)))
+            let message = format!("`{SANITIZE}` is `address`, `thread`, or unset, not {value:?}");
+            (None, Some(error(site(), &message)))
         }
     }
 }

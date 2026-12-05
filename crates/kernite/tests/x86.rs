@@ -1223,7 +1223,7 @@ fn the_builder_writes_an_index_with_no_base() -> Result {
     a.ones(m);
     a.vpgatherdq(v, i.xmm().times(8)?, m);
     a.ret();
-    let listing = intel::print(&kernite_compile::compile(&a.finish()?, &SysV)?, vec![], false)?;
+    let listing = intel::print(&kernite_compile::compile(&a.finish()?, &SysV)?, vec![], None)?;
     let cases = [
         ("lea rdi, [rsi*1]", "48 8d 3c 35 00 00 00 00"),
         ("lea rdi, [rsi*2]", "48 8d 3c 75 00 00 00 00"),
@@ -1260,7 +1260,7 @@ fn a_line_break_in_the_builders_note_is_a_space() -> Result {
         let mut a = Asm::new("k");
         a.note(text);
         a.ret();
-        let listing = intel::print(&kernite_compile::compile(&a.finish()?, &SysV)?, vec![], false)?;
+        let listing = intel::print(&kernite_compile::compile(&a.finish()?, &SysV)?, vec![], None)?;
         let want = format!("# k() -> ()\n# frame: 0 bytes aligned to 0, saves []\n    # {shown}\n    ret\n");
         assert_eq!(listing.to_string(), want, "{text:?}");
         assert_eq!(listing.code().collect::<Vec<_>>(), ["ret"], "{text:?}");
@@ -1289,7 +1289,7 @@ fn a_line_break_in_the_builders_names_is_a_space() -> Result {
             a.or_reg(all, v);
         }
         a.ret();
-        Ok(intel::print(&kernite_compile::compile(&a.finish()?, &SysV)?, vec![], false)?)
+        Ok(intel::print(&kernite_compile::compile(&a.finish()?, &SysV)?, vec![], None)?)
     };
     for (text, shown) in LINE_BREAKS {
         let broken = print(&format!("k{text}"), &format!("p{text}"), &format!("x{text}"), &format!("s{text}"))?;

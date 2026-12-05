@@ -137,6 +137,7 @@ fn a_grid_is_placed_on_the_nodes_in_turn() {
 /// with `vec![1.0; n]` has them all, since the caller wrote them. So a grid's threads place the
 /// pages of the first, and the caller has placed those of the second.
 #[test]
+#[cfg_attr(thread_sanitized, ignore = "ThreadSanitizer's calloc writes each page that it gives")]
 fn a_buffer_of_zeros_has_no_page_until_a_thread_writes_it_and_one_the_caller_fills_has_them_all() -> Result {
     if !says_where_pages_are() {
         return Ok(());
@@ -154,6 +155,7 @@ fn a_buffer_of_zeros_has_no_page_until_a_thread_writes_it_and_one_the_caller_fil
 /// buffer first: each page of a part is on the node of the thread's CPU. With one node, which is
 /// what this machine has, every page is on it, and the test says it skipped what needs two.
 #[test]
+#[cfg_attr(thread_sanitized, ignore = "ThreadSanitizer's calloc writes each page that it gives")]
 fn each_page_of_a_buffer_the_threads_of_a_placed_grid_write_first_is_on_the_node_of_its_thread() -> Result {
     if !says_where_pages_are() {
         return Ok(());

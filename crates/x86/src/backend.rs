@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 
 use kernite_build::{
-    Abi, Backend, Bytes, Called, Done, HostStatic, Naked, Native, StaticError, Unfinished, abi, cooperative,
+    Abi, Backend, Bytes, Called, Done, HostStatic, Naked, Native, Sanitizer, StaticError, Unfinished, abi, cooperative,
 };
 use kernite_core::Clobber;
 use kernite_lang::{Fn, Memory, Value};
@@ -18,11 +18,12 @@ use crate::sysv::{CALL_CLOBBERS, VECS};
 /// memory, which Rust lays out in the process.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct X86 {
-    /// Whether each `unsafe fn` kernel's access through a pointer is checked by AddressSanitizer's runtime first,
-    /// LLVM's compiler-rt, which the program then links: a call of `__asan_loadN` or `__asan_storeN` before it, with
-    /// the flags and every register the call may change kept. A safe kernel's accesses, which kernite proves, and those
-    /// kernite writes on the stack or at a static of the module's are not checked.
-    pub asan: bool,
+    /// The sanitizer whose runtime is told of the kernels' accesses of memory, by calls of it with the flags and every
+    /// register they may change kept. AddressSanitizer checks each access through a pointer of an `unsafe fn` kernel
+    /// before it: not a safe kernel's, which kernite proves, nor one on the stack or at a static of the module's.
+    /// ThreadSanitizer is told of each access of every kernel, but those on the stack, each locked instruction an
+    /// atomic, `grid.sync()`'s among them.
+    pub sanitize: Option<Sanitizer>,
 }
 
 impl Backend for X86 {
@@ -84,6 +85,9 @@ impl Backend for X86 {
         } else if f.names_place {
             kernel.placed();
         }
+        if self.sanitize == Some(Sanitizer::Thread) {
+            kernel.sync_by_xchg();
+        }
         for s in statics {
             kernel.module_memory(s);
         }
@@ -102,7 +106,8 @@ impl Backend for X86 {
         let reach = std::mem::take(&mut kernel.reach);
         let aligned = std::mem::take(&mut kernel.aligned);
         let any = kernel.reaches_any();
-        let check = self.asan && !kernel.safe;
+        // AddressSanitizer checks bounds, which kernite proves of a safe kernel; ThreadSanitizer, what threads do.
+        let sanitize = self.sanitize.filter(|&sanitizer| sanitizer == Sanitizer::Thread || !kernel.safe);
         if let Some((at, message)) = kernel.unowned().or_else(|| kernel.unordered()).or_else(|| kernel.unproven()) {
             return Err(Unfinished { at, message });
         }
@@ -110,7 +115,8 @@ impl Backend for X86 {
         let program = kernel.finish(|called| changed_by(called, done), |name| may_run_sse(name, done));
         let allocated = kernite_compile::compile(&program, &SysV)
             .map_err(|e| Unfinished::blaming(e.var(), &decls, e.to_string()))?;
-        let mut listing = intel::print(&allocated, reach, check).map_err(|message| Unfinished { at: None, message })?;
+        let mut listing =
+            intel::print(&allocated, reach, sanitize).map_err(|message| Unfinished { at: None, message })?;
         if any {
             listing.changes = CALL_CLOBBERS.to_vec();
         }

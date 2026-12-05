@@ -3,10 +3,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
+use kernite_build::Sanitizer;
 use kernite_compile::{Allocated, Frame};
 use kernite_core::{Arg, Base, Class, Const, Item, Label, Mem, Operand, PReg, Signature, Width};
 
-use crate::asan;
+use crate::check;
 use crate::forms::Feature;
 use crate::frame;
 use crate::op::Op;
@@ -203,9 +204,9 @@ pub fn taken(name: &str) -> bool {
 /// `.p2align 6` first and so starts at a multiple of 64: each instruction of it is at the same place in a line wherever
 /// the linker puts the kernel.
 ///
-/// `reach` is what a call at an address may reach, which `c` does not name: the listing keeps it. With `asan`, each
-/// access through a pointer is checked first by AddressSanitizer's runtime, as [`X86::asan`](crate::X86::asan) says.
-pub fn print(c: &Allocated<Op>, reach: Vec<String>, asan: bool) -> Result<Listing, String> {
+/// `reach` is what a call at an address may reach, which `c` does not name: the listing keeps it. With `sanitize`, its
+/// runtime is told of the accesses of memory, as [`X86::sanitize`](crate::X86::sanitize) says.
+pub fn print(c: &Allocated<Op>, reach: Vec<String>, sanitize: Option<Sanitizer>) -> Result<Listing, String> {
     let mut lowered = frame::lower(c)?;
     let from = -i64::from(lowered.below);
     let mut numbers = BTreeMap::new();
@@ -248,19 +249,20 @@ pub fn print(c: &Allocated<Op>, reach: Vec<String>, asan: bool) -> Result<Listin
         {
             lines.push(Line::Code(".p2align 5".into()));
         }
-        // The lines that check what the instruction reaches, before it.
-        if let Item::Inst(inst) = item
-            && asan
-        {
-            let address = |m: &Mem<PReg>| memory(m, c, from, false, None);
-            let check = asan::check(inst, address, name, vectors, || {
-                let label = next;
-                next = after(next);
-                label
-            })?;
-            checked |= !check.is_empty();
-            lines.extend(check.into_iter().map(Line::Code));
-        }
+        // The lines that tell the sanitizer of what the instruction reaches, before it and after it.
+        let (before, later) = match (item, sanitize) {
+            (Item::Inst(inst), Some(sanitizer)) => {
+                let address = |m: &Mem<PReg>| memory(m, c, from, false, None);
+                check::check(sanitizer, inst, address, name, vectors, || {
+                    let label = next;
+                    next = after(next);
+                    label
+                })?
+            }
+            _ => Default::default(),
+        };
+        checked |= !before.is_empty();
+        lines.extend(before.into_iter().map(Line::Code));
         lines.push(match item {
             Item::Label(l) => Line::Code(format!("{}:", number(&numbers, *l)?)),
             Item::Note(note) => Line::Note(note.clone()),
@@ -292,6 +294,7 @@ pub fn print(c: &Allocated<Op>, reach: Vec<String>, asan: bool) -> Result<Listin
                 })
             }
         });
+        lines.extend(later.into_iter().map(Line::Code));
     }
     let mut regs = vec![];
     for (info, r) in &c.assignment {

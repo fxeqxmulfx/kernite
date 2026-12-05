@@ -830,9 +830,9 @@ fn a_build_that_asks_for_addresssanitizer_has_each_bad_access_of_a_kernel_report
     runs_quietly_in(&asked, "asan", &dir)?;
     runs_quietly_in(&unasked, "asan", &dir)?;
     // A value kernite does not know is an error.
-    let unknown = [&unasked[..], &["--config", "env.KERNITE_SANITIZE=\"thread\""]].concat();
+    let unknown = [&unasked[..], &["--config", "env.KERNITE_SANITIZE=\"memory\""]].concat();
     let (built, said) = cargo_in(&unknown, &dir)?;
-    let want = "error: `KERNITE_SANITIZE` is `address`, or unset, not \"thread\"";
+    let want = "error: `KERNITE_SANITIZE` is `address`, `thread`, or unset, not \"memory\"";
     assert!(!built && said.iter().any(|line| line.ends_with(want)), "{}", said.join("\n"));
     Ok(())
 }
@@ -843,6 +843,28 @@ fn a_build_that_asks_for_addresssanitizer_has_each_bad_access_of_a_kernel_report
 fn leaksanitizer_reports_a_leak_of_the_programs_and_none_of_kernites() -> Result {
     let Some(cargo) = linked_with("lsan", "leak") else { return Ok(()) };
     runs_quietly(&cargo.each_ref().map(String::as_str), "lsan")?;
+    Ok(())
+}
+
+/// A build that asks for ThreadSanitizer, `KERNITE_SANITIZE=thread`, linked by clang with LLVM's runtime, has two
+/// threads that nothing orders reported at their kernels, as fixtures/tsan.rs says, and none that something does; and
+/// each shape of check, which fixtures/asan.rs has, keeps what the kernel holds.
+#[test]
+fn a_build_that_asks_for_threadsanitizer_has_two_threads_that_race_reported() -> Result {
+    let Some(unasked) = linked_with("tsan", "thread") else { return Ok(()) };
+    let unasked = unasked.each_ref().map(String::as_str);
+    // The runtime is told of no access of the Rust code, which is not instrumented, and so of none of its own either.
+    let options = "env.TSAN_OPTIONS=\"ignore_interceptors_accesses=1\"";
+    let thread = "env.KERNITE_SANITIZE=\"thread\"";
+    let asked = [&unasked[..], &["--config", thread, "--config", options]].concat();
+    runs_quietly(&asked, "tsan")?;
+    // In a crate of its own, apart from the one the test above builds for AddressSanitizer.
+    let kernels = crate_of("asan_by_tsan", |fixtures, dir| {
+        fs::copy(fixtures.join("asan.rs"), dir.join("src/lib.rs"))?;
+        Ok(())
+    })?;
+    runs_quietly_in(&asked, "asan", &kernels)?;
+    runs_quietly(&["test"], "tsan")?;
     Ok(())
 }
 
