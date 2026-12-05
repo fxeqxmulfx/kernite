@@ -7,10 +7,10 @@
 
 // A warp of 32 threads moves, in sectors of 32 bytes:
 //   tokens: ld.global.u32 %tok, [%at]: 1 sector for 4 bytes, an eighth used
-//   p: ld.global.f32 %a, [%at_1]: not counted, as its address comes from a value loaded from memory
+//   p: ld.global.f32 %a, [%at_1]: 4 sectors for 128 bytes, all used
 //   p: ld.global.f32 %b, [%at_2]: 4 sectors for 128 bytes, all used
 //   x0: st.global.f32 [%at_3], %a: 4 sectors for 128 bytes, all used
-//   p: not told how many times a byte is read, as a load of it is not counted
+//   p: not told how many times a byte is read, as its loads start at a number loaded from memory, which kernite does not compare
 //   tokens: each byte is read at most once by every thread of a block
 .visible .entry _ZN7kernite8microgpt3gpu7kernels5embedE(
 	.param .u64 _ZN7kernite8microgpt3gpu7kernels5embedE_param_0,

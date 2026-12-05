@@ -82,6 +82,9 @@ release gives it its version.
 - Breaks: kernite-cpu's `Grid::new` takes the blocks and the threads of each, `Grid::on` is a method of a grid,
   `launch_blocks` is gone, and `Place` has `ctaid`, `nctaid`, `tid` and `ntid` in place of `thread` and `threads`;
   kernite-graph's `Cpu::grid` takes the blocks and the threads.
+- The listing of an `unsafe` GPU kernel counts what a warp moves at an address built on a number that its threads load
+  at one address, a slot an expert's weights are found by, `bank + slot * size + i * 4`; where each thread loads its
+  own, as a gather's index, the line says that it is not counted.
 
 ## 0.8.1 (2026-11-30)
 

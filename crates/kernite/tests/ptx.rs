@@ -5703,7 +5703,7 @@ fn a_static_is_declared_once_for_each_kernel_to_name() -> Result {
 
 // A warp of 32 threads moves, in sectors of 32 bytes:
 //   x: ld.global.u32 %v, [%at]: 4 sectors for 128 bytes, all used
-//   red.global.add.u32 [%at], 1: not counted, as its address comes from a value loaded from memory
+//   red.global.add.u32 [%at], 1: not counted, as its address comes from what each thread loads from memory
 //   atom.global.add.u32 %v, [COUNTS+8], 1: not counted, as it reaches memory that the module declares, which \
 kernite does not follow yet
 //   ld.global.u64 %s, [SEEN]: not counted, as it reaches memory that the module declares, which kernite does not \

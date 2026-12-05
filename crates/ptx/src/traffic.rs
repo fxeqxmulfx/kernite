@@ -26,7 +26,7 @@ struct At {
     pointer: usize,
     /// The bytes one thread reaches at once.
     bytes: i128,
-    /// The launch's numbers that are in the offset, the same for each thread.
+    /// The launch's numbers that are in the offset, and those loaded from memory, the same for each thread of a warp.
     launch: Poly,
     /// The bytes that are in the offset besides, the same for each thread.
     shift: i128,
@@ -192,7 +192,10 @@ fn through(n: &Numbers, i: &Step, m: &Mem<Var>, space: Space) -> Result<Passes, 
 fn split(offset: &Poly) -> Result<(Poly, Poly, i128), &'static str> {
     let (shift, block, thread) =
         offset.parts().ok_or("its address is not a sum of steps of its thread's index and its block's")?;
-    let step = thread.constant().ok_or("its step from one thread to the next is a number the launch gives")?;
+    let step = thread.constant().ok_or(match thread.loaded() {
+        true => "its step from one thread to the next is a number loaded from memory",
+        false => "its step from one thread to the next is a number the launch gives",
+    })?;
     Ok((shift, block, step))
 }
 
@@ -285,6 +288,10 @@ fn at_least_0(p: Option<Poly>) -> bool {
 /// How many times at most the launch reads a byte of a pointer, as its `loads` say, or why kernite cannot tell.
 fn reads(loads: &[&At]) -> Result<String, String> {
     let Some(first) = loads.first() else { return Err("it has no load".into()) };
+    // Two blocks, or two warps of one, may load the same number or two.
+    if loads.iter().any(|l| l.launch.loaded() || l.block.loaded()) {
+        return Err("its loads start at a number loaded from memory, which kernite does not compare".into());
+    }
     if loads.iter().any(|l| (&l.block, l.step) != (&first.block, first.step)) {
         return Err("its loads step differently, which kernite does not compare".into());
     }

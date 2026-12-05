@@ -216,6 +216,7 @@ fn what_kernite_cannot_prove_safe_is_refused_unless_the_kernel_is_unsafe() -> Re
     let floats = "let (a, b, c, d): (f32, f32, f32, f32);";
     let ones = ["mov.f32(a, 1.0);", "mov.f32(b, 1.0);", "mov.f32(c, 1.0);", "mov.f32(d, 1.0);"];
     let no_compare = "reaches an element at an index that no compare keeps below the memory's length";
+    let lost = "reaches memory at an address that kernite cannot follow to a pointer of the kernel's";
     let cases = [
         // A thread writes an element that is not its own.
         case(
@@ -234,6 +235,38 @@ fn what_kernite_cannot_prove_safe_is_refused_unless_the_kernel_is_unsafe() -> Re
             &below_n(&load_next),
             "[at]);",
             cannot(&format!("`ld.global.f32` reads memory the kernel may write, {not_only}")),
+        ),
+        // An address of a number loaded from memory, and a compare with one, which say no more than any other does of a
+        // number that the launch is not told.
+        case(
+            "",
+            "y: *mut f32, slot: *const u32",
+            &[
+                "let (sl, at): (u32, u64);",
+                "ld.global.u32(sl, [slot]);",
+                "mad.wide.u32(at, sl, 4, y);",
+                "st.global.f32([at], 1.0);",
+            ],
+            "[at], 1.0",
+            cannot(&format!("`st.global.f32` {lost}")),
+        ),
+        case(
+            "",
+            "y: *mut f32, slot: *const u32",
+            &[
+                "let (i, sl, at): (u32, u32, u64);",
+                "global_index(i);",
+                "ld.global.u32(sl, [slot]);",
+                "let past: pred;",
+                "setp.ge.u32(past, i, sl);",
+                "if past {",
+                "    ret();",
+                "}",
+                "mad.wide.u32(at, i, 4, y);",
+                "st.global.f32([at], 1.0);",
+            ],
+            "[at], 1.0",
+            cannot(&format!("`st.global.f32` {no_compare}")),
         ),
         // No compare keeps the index below the length, or the compare comes after the access.
         case("", "y: *mut f32", &store_own, "[at], one", cannot(&format!("`st.global.f32` {no_compare}"))),

@@ -12,7 +12,7 @@ use kernite_build::{Quantity, Requirement, Why};
 use kernite_core::VReg;
 use kernite_lang::{Mem, Operand as Given};
 
-use crate::forms::Bound;
+use crate::forms::{Bound, Space};
 use crate::ty::Ty;
 use crate::var::Var;
 
@@ -25,7 +25,13 @@ pub(crate) enum Atom {
     Block,
     /// A number the launch gives, not less than 0, and not less than 1 for a count of threads or of blocks.
     Launch(Quantity),
+    /// A number that the threads of a warp loaded together at one address, and so see the same: each by its place
+    /// among those the kernel loads. Only a kernel with `unsafe` has one, as [`Numbers::follow`] says.
+    Loaded(u32),
 }
+
+/// What a number worked out from one loaded from memory is, where kernite says why it is not followed.
+const LOADED: &str = "a value loaded from memory";
 
 /// Whether a product of atoms is not the same for each thread.
 pub(crate) fn varies(atoms: &[Atom]) -> bool {
@@ -89,6 +95,11 @@ impl Poly {
     /// Whether it is not the same for each thread.
     pub(crate) fn varies(&self) -> bool {
         self.0.keys().any(|k| varies(k))
+    }
+
+    /// Whether it holds a number loaded from memory.
+    pub(crate) fn loaded(&self) -> bool {
+        self.0.keys().flatten().any(|a| matches!(a, Atom::Loaded(_)))
     }
 
     /// The number it is, if it holds no atom.
@@ -184,6 +195,11 @@ pub(crate) enum Val {
 }
 
 impl Val {
+    /// Whether it is a number worked out from one loaded from memory that kernite follows, or an address with one.
+    fn loaded(&self) -> bool {
+        matches!(self, Val::Num(p) | Val::Addr { offset: p, .. } | Val::Declared(p) if p.loaded())
+    }
+
     /// A number not less than 0 that holds where `left cmp right` holds, if `holds`, and where it does not, if not.
     pub(crate) fn fact(&self, holds: bool) -> Option<Poly> {
         let Val::Cmp { left, cmp, right } = self else { return None };
@@ -260,6 +276,8 @@ pub(crate) struct Numbers {
     pub(crate) pointers: BTreeMap<usize, Pointer>,
     /// What each launch must hold: for each sum that is not less than 0, but for its constant, the least constant.
     pub(crate) needs: BTreeMap<Poly, (i128, Why)>,
+    /// How many numbers loaded from memory are followed so far.
+    loads: u32,
 }
 
 impl Numbers {
@@ -267,7 +285,7 @@ impl Numbers {
     pub(crate) fn new() -> Numbers {
         let (grid, most) = grid();
         let needs = BTreeMap::from([(grid, (most, Why::Fits))]);
-        Numbers { vals: BTreeMap::new(), pointers: BTreeMap::new(), needs }
+        Numbers { vals: BTreeMap::new(), pointers: BTreeMap::new(), needs, loads: 0 }
     }
 
     /// The parameter number `index` of the kernel, `name`, of type `ty` as written, which is in register `reg`, of type
@@ -308,15 +326,50 @@ impl Numbers {
             .collect()
     }
 
-    /// Takes in the instruction `i`: what it makes of the variables.
-    pub(crate) fn follow(&mut self, i: &Step) {
+    /// Takes in the instruction `i`: what it makes of the variables. In a kernel that is `proved` safe no load is
+    /// followed: no launch can be told what it loads, and a number worked out from it may wrap where the proof would
+    /// take it not to.
+    pub(crate) fn follow(&mut self, i: &Step, proved: bool) {
         let value = if i.guard.is_none() { self.value(i) } else { None };
+        // Before the variables it writes are lost, one of which may hold its address.
+        let alike = !proved && i.guard.is_none() && self.alike(i);
         if !i.written.is_empty() {
             let (why, from) = self.why_lost(i);
             self.lose(&i.written, &why, from);
         }
         if let Some((r, v)) = value {
             self.vals.insert(r, v);
+        }
+        if alike {
+            // Each load's numbers are its own: what is at an address may change from one load to the next.
+            for &r in &i.written {
+                self.vals.insert(r, Val::Num(Poly::atom(Atom::Loaded(self.loads))));
+                self.loads += 1;
+            }
+        }
+    }
+
+    /// Whether `i` is a load that the threads of a warp make at one address, which `tid.x` is no part of, and so load
+    /// the same: `ld` or `ldu` of global, shared or constant memory, or at a generic address of a pointer's, which is
+    /// of global memory. What a thread loads of local memory is its own.
+    fn alike(&self, i: &Step) -> bool {
+        let Some((_, m)) = i.memory().filter(|_| matches!(i.bound.form.op, "ld" | "ldu")) else { return false };
+        let held = match m.base {
+            Some(Var::Reg { reg, .. }) => match self.vals.get(&reg.id) {
+                Some(held @ (Val::Num(p) | Val::Declared(p) | Val::Addr { offset: p, .. }))
+                    if !p.0.keys().any(|k| k.contains(&Atom::Thread)) =>
+                {
+                    Some(held)
+                }
+                _ => return false,
+            },
+            // Memory by its name, or at a number written in the address.
+            _ => None,
+        };
+        match i.bound.spaces().first().copied().unwrap_or(Space::Generic) {
+            Space::Global | Space::Shared | Space::Const => true,
+            Space::Generic => matches!(held, Some(Val::Addr { .. })),
+            Space::Local | Space::Param => false,
         }
     }
 
@@ -334,12 +387,13 @@ impl Numbers {
         if i.guard.is_some() {
             return ("an instruction under a guard".into(), self.pointer_of(i));
         }
-        if i.bound.form.op == "ld" {
-            return ("a value loaded from memory".into(), None);
+        if matches!(i.bound.form.op, "ld" | "ldu") {
+            return ("what each thread loads from memory".into(), None);
         }
         let unfollowed = |a: &Given<Var>| match (a, self.val(a)) {
             (Given::Special(s), None) => Some(format!("`{s}`, which kernite does not follow")),
             (_, Some(Val::Lost { why, .. })) => Some(why),
+            (_, Some(held)) if held.loaded() => Some(LOADED.into()),
             _ => None,
         };
         let why = i.args.iter().skip(1).find_map(unfollowed);
@@ -389,6 +443,8 @@ impl Numbers {
                 })
             }
             Some(Val::Lost { why, from }) => Err((*from, format!("its address comes from {why}"))),
+            // A pointer loaded from memory is none of the kernel's.
+            Some(Val::Num(p)) if p.loaded() => Err((None, format!("its address comes from {LOADED}"))),
             _ => Err((None, "its address is not an address of a pointer of the kernel's".into())),
         }
     }
@@ -433,13 +489,21 @@ impl Numbers {
     /// `mov`, `cvt` from 32 bits to 64, and the addresses `mad.wide` and `add` make of a pointer and a number.
     fn value(&mut self, i: &Step) -> Option<(u32, Val)> {
         let Some(Given::Var(Var::Reg { reg, .. })) = i.args.first() else { return None };
-        let words: Vec<&str> = i.name.split('.').collect();
+        let src: Vec<Option<Val>> = i.args.iter().skip(1).map(|a| self.val(a)).collect();
+        // A number worked out from one loaded from memory is taken not to wrap, and so its sign is no matter: the
+        // signed instructions on it are followed as the unsigned.
+        let signed = src.iter().flatten().any(Val::loaded);
+        let word = |w| match w {
+            "s32" if signed => "u32",
+            "s64" if signed => "u64",
+            w => w,
+        };
+        let words: Vec<&str> = i.name.split('.').map(word).collect();
         let bits = match words.last().copied() {
             Some("u32" | "b32") => 32,
             Some("u64" | "b64") => 64,
             _ => 0,
         };
-        let src: Vec<Option<Val>> = i.args.iter().skip(1).map(|a| self.val(a)).collect();
         // `cvt` cuts a register wider than 32 bits to its low 32 bits, which need not be the number it holds.
         let cut = matches!(i.args.get(1), Some(Given::Var(Var::Reg { ty, .. })) if ty.bits() > 32);
         let num = |v: &Option<Val>| match v {

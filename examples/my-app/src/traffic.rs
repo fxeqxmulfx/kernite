@@ -380,6 +380,24 @@ mod shapes {
         mad.lo.u32(a, t, STEP, a);
     }
 
+    /// The slot at `ma`, which the threads of a warp load alike, and then each thread's float of that slot of `bank`:
+    /// one sector for the slot, and the warp's 128 bytes in 4.
+    pub unsafe extern "ptx-kernel" fn slotted(ma: *const u8, bank: *const u8, y: *mut u8) {
+        let i: u32;
+        global_index(i);
+        let slot: s32;
+        ld.global.s32(slot, [ma]);
+        let (wide, base, from, to): (u64, u64, u64, u64);
+        cvt.u64.s32(wide, slot);
+        mul.lo.u64(wide, wide, 4096);
+        add.u64(base, bank, wide);
+        mad.wide.u32(from, i, 4, base);
+        mad.wide.u32(to, i, 4, y);
+        let v: f32;
+        ld.global.f32(v, [from]);
+        st.global.f32([to], v);
+    }
+
     /// The index of this thread among all the grid's.
     fn global_index(i: u32) {
         let (block, size, thread): (u32, u32, u32);
@@ -406,7 +424,7 @@ struct Shape {
 
 /// Each kernel of `shapes`. A grid is `BLOCKS` blocks of its threads. A block of `back` and of `past` is one warp, as
 /// their kernels say.
-fn launches() -> [Shape; 23] {
+fn launches() -> [Shape; 24] {
     macro_rules! shape {
         ($kernel:ident, $threads:expr, $shares:expr) => {
             Shape {
@@ -445,6 +463,16 @@ fn launches() -> [Shape; 23] {
         shape!(doubled, 32, false),
         shape!(narrow, 32, false),
         shape!(matrices, 32, false),
+        Shape {
+            name: "slotted",
+            threads: 128,
+            shares: false,
+            launch: |kernels, grid, x, y| {
+                // SAFETY: as `shape!` says; `run` has zeroed `x`, so `slotted` loads slot 0 of it, and reads the first
+                // 4 bytes of `x` for each thread of the grid.
+                unsafe { kernels.slotted(grid, x, x, y) }
+            },
+        },
     ]
 }
 
@@ -457,8 +485,10 @@ fn run() -> Result {
     let kernels = shapes::Kernels::load(&cuda)?;
     let threads = launches().iter().map(|s| s.threads).max().unwrap_or(0);
     let bytes = 32 * usize::try_from(BLOCKS * threads)? + 4;
-    let (x, y) = (cuda.alloc::<u8>(bytes)?, cuda.alloc::<u8>(bytes)?);
+    let (mut x, y) = (cuda.alloc::<u8>(bytes)?, cuda.alloc::<u8>(bytes)?);
     for shape in launches() {
+        // Some kernels add into `x`, and `slotted` takes its slot from it.
+        x.zero()?;
         (shape.launch)(&kernels, Grid::new(BLOCKS, shape.threads), x.ptr(), y.ptr())?;
         cuda.sync()?;
     }
@@ -774,7 +804,8 @@ mod tests {
         let eighth = "ld.global.f32 %v, [%from]: 32 sectors for 128 bytes, an eighth used";
         assert_eq!(once("eighth", "q"), refused(eighth));
         assert_eq!(once("twice", "q"), refused("each byte is read at most twice"));
-        let indexed = "ld.global.f32 %v, [%from]: not counted, as its address comes from a value loaded from memory";
+        let indexed =
+            "ld.global.f32 %v, [%from]: not counted, as its address comes from what each thread loads from memory";
         assert_eq!(once("indexed", "q"), refused(indexed));
         assert_eq!(once("looped", "q"), refused("the report says nothing of `q`"));
         assert_eq!(once("beside", "q"), Ok(()));
