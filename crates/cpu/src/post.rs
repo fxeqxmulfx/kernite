@@ -23,6 +23,25 @@ use std::time::{Duration, Instant};
 use crate::order::{acquire, release};
 use crate::{Barrier, Worker};
 
+/// How many turns of a wait that spins pause before its first that gives the CPU to any other thread that wants it, by
+/// a call of the system: a wait sees at once what it waits for, but where that comes during such a call.
+const PAUSES: u32 = 4000;
+
+/// How many turns of such a wait pause between two that give the CPU away.
+const BETWEEN: u32 = 1024;
+
+/// A turn of a wait that spins: a pause, or the CPU given away. `turns` counts the wait's pauses, `BETWEEN` fewer for
+/// each time it has given the CPU away.
+pub fn turn(turns: &mut u32) {
+    if *turns < PAUSES {
+        *turns += 1;
+        spin_loop();
+    } else {
+        *turns -= BETWEEN;
+        thread::yield_now();
+    }
+}
+
 /// What a launch gives each of its threads: on the line that says there is one, so that a thread reads it with that.
 #[derive(Clone, Copy)]
 pub struct Launch<'k> {
@@ -163,12 +182,12 @@ impl Callers {
         if up.ended.load(Acquire) == id {
             return;
         }
-        let began = Instant::now();
+        let (began, mut turns) = (Instant::now(), 0);
         while began.elapsed() < spin {
             if up.ended.load(Acquire) == id {
                 return;
             }
-            spin_loop();
+            turn(&mut turns);
         }
         up.awaited.store(true, SeqCst);
         // A wake that is not the thread's, which `park` may give, finds the part not ended.
@@ -253,7 +272,7 @@ impl Kept {
     fn idle(&self) -> bool {
         let down = &self.post.down;
         let is_idle = || !self.has_one() && !down.over.load(Relaxed);
-        let began = Instant::now();
+        let (began, mut turns) = (Instant::now(), 0);
         while is_idle() {
             if self.is_to_rest() || began.elapsed() >= self.spin {
                 down.asleep.store(true, SeqCst);
@@ -263,8 +282,29 @@ impl Kept {
                 // Only the caller, as it wakes the thread, says before the thread does that it is awake.
                 return !down.asleep.swap(false, Acquire);
             }
-            spin_loop();
+            turn(&mut turns);
         }
         false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::turn;
+
+    /// A wait that spins gives its CPU away after 4 000 pauses, and then every 1 024 pauses after. A turn that gives it
+    /// away is no pause: it takes `turns`, the count of pauses, back.
+    #[test]
+    fn a_wait_gives_its_cpu_away_after_4000_pauses_and_every_1024_after() {
+        let mut turns = 0;
+        let given: Vec<u32> = (0..8000)
+            .filter(|_| {
+                let before = turns;
+                turn(&mut turns);
+                turns < before
+            })
+            .collect();
+        // The turns are counted from 0: 4 000 pauses are those before turn 4 000, and 1 024 those between two.
+        assert_eq!(given, [4000, 5025, 6050, 7075]);
     }
 }

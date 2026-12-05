@@ -836,6 +836,19 @@ kept thread uses its CPU for the spin after each launch that it runs a part of o
 comes or not. A grid that launches once an hour spends 10 milliseconds of the CPU of each kept thread on each launch,
 and `Duration::ZERO` has its threads sleep at once.
 
+A thread of the grid that waits spinning, for the next launch, for the others to end or for its block's others to take
+the next block, lets others run: after 4 000 pauses it gives its CPU, every 1 024 pauses after, to any other thread that
+wants it, by `sched_yield`. So a thread of the system's, or of another process's, that runs on the CPU of a kept thread,
+or of the caller, while it waits runs as if the grid's thread slept: on a Ryzen 5 5600H, it counts 97% to 98% of what it
+counts alone, where beside a thread that did not give way it counted half. Where no other thread wants the CPU, the
+waiting thread has it back at once: on 12 threads, a launch of nothing that comes 0.4 milliseconds after the last costs
+0.83 microseconds in the middle and 1.5 at nine in ten, where one that did not give way cost 0.69 and 0.8. A launch that
+comes while another thread has a CPU of the grid waits for the system to give it back, some milliseconds, but a launch
+whose blocks are taken does not, as the other threads take them: on 6 threads, one of whose CPUs another thread has, 600
+blocks of a thread of 10 microseconds each, 1 millisecond apart, end in 1.2 milliseconds, what they take on the other 5,
+and one block of 6 threads that wait for each other in 2. A kernel's own wait at `grid.sync()` only pauses: it gives no
+CPU away.
+
 On 6 threads placed one on each core of the same machine, a launch of 6 blocks of a thread that do nothing, taken one at
 a time, costs 0.48 microseconds back to back and 0.48 when it comes 100 microseconds after the last, where a launch of
 one block of 6 threads costs 0.26 and 0.27. These are medians: the slowest launch of 6 blocks in a hundred costs 0.7 to
@@ -893,8 +906,8 @@ thread itself in between, kernite does not know: a launch that places it on the 
 
 A launch makes one call to the system for each thread it moves, and none when none moves, so a thousand launches of one
 placement ask it nothing about CPUs. The first launch that places the caller's thread, and the first after one that
-placed none, also asks once which CPUs the thread may run on. A thread that may run on one CPU alone cannot run while
-another spins there, and a spin that no launch ends lasts as long as its grid said, 200 microseconds if it said none, so
+placed none, also asks once which CPUs the thread may run on. A thread that may run on one CPU alone shares it with one
+that spins there, and a spin that no launch ends lasts as long as its grid said, 200 microseconds if it said none, so
 a launch that moves threads first ends the spin of each kept thread on a CPU a thread moves to, and of each the system
 places, however long it was to last: it sleeps until a launch wakes it. A launch that moves none ends no spin. Kept
 threads of two callers that two placed grids put on one CPU share it while they spin, as any two threads on one CPU do:

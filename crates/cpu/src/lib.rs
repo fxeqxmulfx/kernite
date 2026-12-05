@@ -51,9 +51,9 @@
 //! the CPUs of its creator, and [`cpus`] still lists the CPUs it could run on before. If the
 //! program moves the caller's thread itself in between, kernite does not know. A launch makes one
 //! call to the system for each thread it moves, and none when none moves. A thread bound to one
-//! CPU cannot run while another spins there, so a launch that moves threads first ends the spin of
-//! each kept thread on a CPU a thread moves to, and of each the system places, however long it was
-//! to last: it sleeps until a launch wakes it. A launch that moves none ends no spin.
+//! CPU shares it with another that spins there, so a launch that moves threads first ends the spin
+//! of each kept thread on a CPU a thread moves to, and of each the system places, however long it
+//! was to last: it sleeps until a launch wakes it. A launch that moves none ends no spin.
 //!
 //! A page of memory is on the NUMA node of the CPU that first writes it, so a grid's threads are
 //! near their memory when each writes its part of a buffer first. The crate places no memory.
@@ -113,7 +113,6 @@ pub use split::{Items, Rows, Shares, Split, Tiles, launch_parts};
 use std::any::Any;
 use std::cell::{Cell, RefCell};
 use std::fmt;
-use std::hint::spin_loop;
 use std::io;
 use std::num::NonZero;
 use std::panic::{self, AssertUnwindSafe};
@@ -170,13 +169,16 @@ impl<'a> Grid<'a> {
     /// The grid with its threads waiting spinning for `spin` before they sleep, not for [`SPIN`]: a
     /// kept thread for the next launch, and the caller for each of the others to end. A thread that
     /// spins sees what it waits for at once; one that sleeps is woken by the system, which costs a
-    /// launch some microseconds, and some hundreds once the cores have gone idle. A kept thread
-    /// uses its CPU for `spin` after each launch that it runs a part of or that wakes it, so a grid
-    /// whose launches come less than `spin` apart finds its threads spinning, and one of
-    /// `Duration::ZERO` has them sleep at once. A launch that moves threads ends the spins it must
-    /// at once, however long they were to last, as [`launch`] says. Kept threads of two callers
-    /// that a placed grid each puts on one CPU share it while both spin, as any two threads on one
-    /// CPU do: a launch waits for its thread to get the CPU, and not for the other's spin to end.
+    /// launch some microseconds, and some hundreds once the cores have gone idle. A thread that has
+    /// spun for 4 000 pauses gives its CPU, every 1 024 pauses after, to any other thread that
+    /// wants it: a launch that comes while that one runs waits for the system to give the CPU back.
+    /// A kept thread uses its CPU for `spin` after each launch that it runs a part of or that wakes
+    /// it, so a grid whose launches come less than `spin` apart finds its threads spinning, and one
+    /// of `Duration::ZERO` has them sleep at once. A launch that moves threads ends the spins it
+    /// must at once, however long they were to last, as [`launch`] says. Kept threads of two
+    /// callers that a placed grid each puts on one CPU share it while both spin, as any two threads
+    /// on one CPU do: a launch waits for its thread to get the CPU, and not for the other's spin to
+    /// end.
     pub fn spin(self, spin: Duration) -> Grid<'a> {
         Grid { spin, ..self }
     }
@@ -336,7 +338,8 @@ fn checked(on: &[usize], home: &Cpus) -> Result<(), Error> {
 /// How long a thread of a grid that waits spins before it sleeps, unless [`Grid::spin`] says
 /// otherwise: a kept thread for the next launch, and the caller for each of the others to end. A spinning
 /// thread sees what it waits for at once; a sleeping one is woken by the system, which costs the
-/// launch some microseconds, and more once the machine has been idle.
+/// launch some microseconds, and more once the machine has been idle. A spinning thread gives its CPU
+/// to any other that wants it now and then, as [`Grid::spin`] says.
 pub const SPIN: Duration = Duration::from_micros(200);
 
 /// Runs `kernel` on each thread of each block of `grid`, given its place there, and returns once all have
@@ -396,8 +399,8 @@ pub const SPIN: Duration = Duration::from_micros(200);
 /// woke it or that it ran a block of, [`SPIN`] if that grid says none, and the caller waits for each
 /// of the others to end spinning for as long.
 ///
-/// A thread bound to one CPU cannot run while another spins there, and a spin that no launch ends
-/// lasts as long as its grid said. So a launch that moves threads first ends the spin of each kept
+/// A thread bound to one CPU shares it with another that spins there, and a spin that no launch
+/// ends lasts as long as its grid said. So a launch that moves threads first ends the spin of each kept
 /// thread on a CPU a thread moves to, and of each the system places, which may spin on any,
 /// however long it was to last: it sleeps until a launch wakes it, and the launch does not wait for
 /// the spin. A launch that moves none ends no spin. A thread that a launch starts sleeps until all
@@ -653,6 +656,7 @@ impl Round {
             self.state.store(u64::from(number.wrapping_add(1)) << 32, Release);
             return Some(block).filter(|&block| block < blocks);
         }
+        let mut turns = 0;
         loop {
             let state = self.state.load(Acquire);
             if round(state) != number {
@@ -665,7 +669,7 @@ impl Round {
             {
                 return None;
             }
-            spin_loop();
+            post::turn(&mut turns);
         }
     }
 }
@@ -722,7 +726,7 @@ fn put_on(team: &mut Vec<Worker>, caller: &mut Option<Placed>, on: &[usize], id:
 
 /// Before any thread moves, ends the spin of each kept thread that a thread would wait for on its new CPU: those on a
 /// CPU a thread moves to, and those the system places, which may spin on any. A thread that may run on one CPU alone
-/// cannot run while another spins there, and a spin that no launch ends lasts as long as its grid said. A launch that
+/// shares it with one that spins there, and a spin that no launch ends lasts as long as its grid said. A launch that
 /// moves no thread ends no spin. `here` is the CPU the caller's thread is on, if a launch placed it, and `id` the
 /// number of the launch.
 fn rest(team: &[Worker], here: Option<usize>, on: &[usize], id: u64) {
