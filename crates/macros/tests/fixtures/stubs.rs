@@ -41,7 +41,7 @@ pub mod gpu {
 /// Each x86 kernel, called as Rust calls it.
 pub fn on_the_cpu(x: *mut u64) -> Result<u64, kernite_cpu::Error> {
     unsafe {
-        cpu::together(kernite_cpu::Grid::new(1), x)?;
+        cpu::together(kernite_cpu::Grid::new(1, 1), x)?;
         Ok(cpu::broken(1) + cpu::tile::<1>(1) + cpu::caller(1))
     }
 }

@@ -17,6 +17,11 @@ use kernite_cpu::{Grid, cpus, launch, most};
 
 type Result<T = (), E = Box<dyn std::error::Error + Send + Sync>> = std::result::Result<T, E>;
 
+/// A block of a thread on each of `cpus`.
+fn each_of(cpus: &[usize]) -> Grid<'_> {
+    Grid::new(1, cpus.len()).on(cpus)
+}
+
 /// The variable that makes a test the one another program runs, in a process of its own: it holds
 /// the CPU the process may not run on, how many CPUs it may run on, and how many threads a grid has
 /// at most there, as `6,6,6`.
@@ -65,8 +70,8 @@ fn who() -> Result<(ThreadId, String)> {
 fn each<T: Send + 'static>(grid: Grid<'_>, said: fn() -> Result<T>) -> Result<Vec<T>> {
     let all = Arc::new(Mutex::new(vec![]));
     let into = Arc::clone(&all);
-    launch(grid, move |place| into.lock().unwrap_or_else(PoisonError::into_inner).push((place.thread(), said())))?;
-    let mut all: Vec<(u64, Result<T>)> = all.lock().unwrap_or_else(PoisonError::into_inner).drain(..).collect();
+    launch(grid, move |place| into.lock().unwrap_or_else(PoisonError::into_inner).push((place.tid()[0], said())))?;
+    let mut all: Vec<(usize, Result<T>)> = all.lock().unwrap_or_else(PoisonError::into_inner).drain(..).collect();
     all.sort_by_key(|(t, _)| *t);
     all.into_iter().map(|(_, said)| said).collect()
 }
@@ -104,7 +109,7 @@ fn a_placed_grid_runs_each_thread_on_the_cpu_it_was_given() -> Result {
     let last = all[all.len() - threads..].to_vec();
     let mut ids: Vec<ThreadId> = vec![];
     for placement in [reversed, first.clone(), rotated, last, first] {
-        let launched = seen(Grid::on(&placement))?;
+        let launched = seen(each_of(&placement))?;
         assert_eq!(launched.len(), threads);
         for (t, (_, (list, cpu))) in launched.iter().enumerate() {
             assert_eq!((listed(list)?, *cpu), (vec![placement[t]], placement[t]), "thread {t} of {placement:?}");
@@ -130,9 +135,9 @@ fn a_grid_that_is_not_placed_runs_where_the_caller_may_whatever_launched_before(
     let (caller, _) = here()?;
     let (all, threads) = (cpus()?, threads()?);
     let placement = all[..threads].to_vec();
-    launch(Grid::on(&placement[..1]), |_| {})?;
+    launch(each_of(&placement[..1]), |_| {})?;
     for placed in [false, true, false, false, true, true, false] {
-        let grid = if placed { Grid::on(&placement) } else { Grid::new(threads) };
+        let grid = if placed { each_of(&placement) } else { Grid::new(1, threads) };
         for (t, (_, (list, cpu))) in seen(grid)?.iter().enumerate() {
             match placed {
                 true => assert_eq!(listed(list)?, [placement[t]], "thread {t}, placed"),
@@ -141,8 +146,8 @@ fn a_grid_that_is_not_placed_runs_where_the_caller_may_whatever_launched_before(
             assert!(listed(list)?.contains(cpu), "thread {t} runs on CPU {cpu} of {list}");
         }
     }
-    let kept = each(Grid::on(&placement), who)?;
-    seen(Grid::new(1))?;
+    let kept = each(each_of(&placement), who)?;
+    seen(Grid::new(1, 1))?;
     assert_eq!(here()?.0, caller, "the caller's thread after a grid of it alone that is not placed");
     for (t, (_, tid)) in kept.iter().enumerate().skip(1) {
         let list = allowed(&format!("/proc/self/task/{tid}/status"))?;
@@ -166,7 +171,7 @@ fn the_callers_thread_stays_on_the_cpu_of_its_grid_until_a_launch_places_it_else
         // From the last CPU back, so that the caller is on another one, mostly.
         let placement: Vec<usize> = all.iter().rev().take(threads).copied().collect();
         let at = placement[0].to_string();
-        let grid = Grid::on(&placement);
+        let grid = each_of(&placement);
         let launched = seen(grid)?;
         assert_eq!(launched[0].1.0, at, "{threads} threads: the caller's thread in the launch");
         assert_eq!(here()?.0, at, "{threads} threads: the caller's thread after it");
@@ -174,7 +179,7 @@ fn the_callers_thread_stays_on_the_cpu_of_its_grid_until_a_launch_places_it_else
         // `resume_unwind` panics without the message a hook would print.
         let panicked = panic::catch_unwind(|| {
             launch(grid, |place| {
-                if place.thread() == 0 {
+                if place.tid()[0] == 0 {
                     panic::resume_unwind(Box::new("the first thread panics"));
                 }
             })
@@ -186,11 +191,11 @@ fn the_callers_thread_stays_on_the_cpu_of_its_grid_until_a_launch_places_it_else
         // From the first CPU up, which is the last's if the caller's thread may run on as many CPUs
         // as the grid has threads.
         let elsewhere: Vec<usize> = all.iter().take(threads).copied().collect();
-        let launched = seen(Grid::on(&elsewhere))?;
+        let launched = seen(each_of(&elsewhere))?;
         assert_eq!(launched[0].1.0, elsewhere[0].to_string(), "{threads} threads: the caller's thread moved");
         assert_eq!(here()?.0, elsewhere[0].to_string(), "{threads} threads: after the move");
 
-        seen(Grid::new(threads))?;
+        seen(Grid::new(1, threads))?;
         assert_eq!(here()?.0, before, "{threads} threads: the caller's thread after a launch that places none");
         assert_eq!(started()?.0, before, "{threads} threads: a thread it starts then");
     }
@@ -198,7 +203,7 @@ fn the_callers_thread_stays_on_the_cpu_of_its_grid_until_a_launch_places_it_else
 }
 
 /// `cpus` of a thread that a placed launch has left on one CPU lists the CPUs it could run on before,
-/// and a placement is checked against those: `Grid::on(&cpus()?[..n])` gives the same grid in launch
+/// and a placement is checked against those: `on(&cpus()?[..n])` gives the same grid in launch
 /// after launch.
 #[test]
 fn a_thread_a_placed_launch_keeps_on_one_cpu_lists_the_cpus_it_could_run_on_before() -> Result {
@@ -210,7 +215,7 @@ fn a_thread_a_placed_launch_keeps_on_one_cpu_lists_the_cpus_it_could_run_on_befo
     for round in 0..3 {
         let all = cpus()?;
         assert_eq!(all, listed(&before)?, "round {round}: the CPUs to choose from");
-        for (t, (_, (list, cpu))) in seen(Grid::on(&all[..n]))?.iter().enumerate() {
+        for (t, (_, (list, cpu))) in seen(each_of(&all[..n]))?.iter().enumerate() {
             assert_eq!((listed(list)?, *cpu), (vec![all[t]], all[t]), "round {round}: thread {t}");
         }
         assert_eq!(here()?.0, all[0].to_string(), "round {round}: the caller's thread after it");
@@ -234,7 +239,7 @@ fn a_thread_the_program_moves_itself_is_moved_by_a_launch_only_to_another_cpu_or
         return Ok(());
     }
     let (left, program, another) = (all[0], all[1], all[2]);
-    assert_eq!(seen(Grid::on(&[left]))?[0].1.0, left.to_string());
+    assert_eq!(seen(each_of(&[left]))?[0].1.0, left.to_string());
     let moved = Command::new("taskset").args(["-cp", &program.to_string(), &who()?.1]).output();
     match moved {
         Ok(out) => assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr)),
@@ -245,9 +250,9 @@ fn a_thread_the_program_moves_itself_is_moved_by_a_launch_only_to_another_cpu_or
         Err(e) => return Err(format!("taskset did not run: {e}").into()),
     }
     assert_eq!(here()?.0, program.to_string(), "the program moved the thread");
-    assert_eq!(seen(Grid::on(&[left]))?[0].1.0, program.to_string(), "a launch on the CPU kernite left it on");
-    assert_eq!(seen(Grid::on(&[another]))?[0].1.0, another.to_string(), "a launch on another CPU");
-    seen(Grid::new(1))?;
+    assert_eq!(seen(each_of(&[left]))?[0].1.0, program.to_string(), "a launch on the CPU kernite left it on");
+    assert_eq!(seen(each_of(&[another]))?[0].1.0, another.to_string(), "a launch on another CPU");
+    seen(Grid::new(1, 1))?;
     assert_eq!(here()?.0, before, "a launch that places none");
     Ok(())
 }
@@ -299,16 +304,15 @@ fn a_placement_the_callers_thread_cannot_keep_is_an_error_and_nothing_moves() ->
     let mut kept = vec![];
     for placed_before in [false, true] {
         if placed_before {
-            kept = each(Grid::on(&at), who)?;
+            kept = each(each_of(&at), who)?;
         }
         let here_now = here()?.0;
         for (placement, message) in &errors {
             for _ in 0..2 {
                 let ran = Arc::new(AtomicUsize::new(0));
                 let into = Arc::clone(&ran);
-                let error = launch(Grid::on(placement), move |_| _ = into.fetch_add(1, SeqCst))
-                    .err()
-                    .ok_or("launch gave Ok")?;
+                let error =
+                    launch(each_of(placement), move |_| _ = into.fetch_add(1, SeqCst)).err().ok_or("launch gave Ok")?;
                 assert_eq!(error.message, *message, "{placement:?}, after a launch: {placed_before}");
                 assert_eq!(ran.load(SeqCst), 0, "{placement:?}: a thread ran the kernel");
                 assert_eq!(here()?.0, here_now, "{placement:?}: the caller's thread moved");
@@ -319,15 +323,15 @@ fn a_placement_the_callers_thread_cannot_keep_is_an_error_and_nothing_moves() ->
             }
             if placed_before {
                 assert_eq!(
-                    each(Grid::on(&at), who)?,
+                    each(each_of(&at), who)?,
                     kept,
                     "{placement:?}: the threads kept are not the ones that run next"
                 );
             }
         }
     }
-    let nobody = launch(Grid::on(&[]), |_| {}).err().ok_or("launch gave Ok")?;
-    assert_eq!(nobody.message, "a grid has one thread at least, and this has none");
+    let nobody = launch(each_of(&[]), |_| {}).err().ok_or("launch gave Ok")?;
+    assert_eq!(nobody.message, "each block has one thread at least, and this grid's have none");
     Ok(())
 }
 
@@ -344,7 +348,7 @@ fn grids_launched_at_once_are_not_checked_against_each_other() -> Result {
     let callers: Vec<_> = Vec::from_fn(2, |_| {
         let (meet, ran_on) = (Arc::clone(&meet), Arc::clone(&ran_on));
         thread::spawn(move || -> Result {
-            launch(Grid::on(&[cpu]), move |_| {
+            launch(each_of(&[cpu]), move |_| {
                 meet.wait();
                 ran_on.lock().unwrap_or_else(PoisonError::into_inner).push(here().map(|(_, on)| on));
             })?;
@@ -494,25 +498,25 @@ fn limited_to_some(said: &str) -> Result {
     assert!(!kept.contains(&outside), "CPU {outside} is outside {list}");
     let most = most()?;
     assert_eq!(most, expected, "the CPUs {list} are {} in all", kept.len());
-    let too_many = launch(Grid::new(most + 1), |_| {}).err().ok_or("launch gave Ok")?;
+    let too_many = launch(Grid::new(1, most + 1), |_| {}).err().ok_or("launch gave Ok")?;
     assert_eq!(
         too_many.message,
         format!(
-            "the grid has {} threads, and the process runs {most} at once: the CPUs the caller's thread may run \
+            "each block has {} threads, and the process runs {most} at once: the CPUs the caller's thread may run \
              on, or fewer where a cgroup limits the process to fewer",
             most + 1
         )
     );
-    let off = launch(Grid::on(&[outside]), |_| {}).err().ok_or("launch gave Ok")?;
+    let off = launch(each_of(&[outside]), |_| {}).err().ok_or("launch gave Ok")?;
     assert_eq!(
         off.message,
         format!("thread 0 of the grid is placed on CPU {outside}, and the caller's thread may run on CPUs {list}")
     );
-    for (t, (_, (threads, _))) in seen(Grid::new(most))?.iter().enumerate() {
+    for (t, (_, (threads, _))) in seen(Grid::new(1, most))?.iter().enumerate() {
         assert_eq!(*threads, list, "thread {t}, not placed");
     }
     let placement = kept.get(..most).ok_or("the thread may run on fewer CPUs than a grid has threads")?;
-    for (t, ((_, (list, cpu)), &want)) in seen(Grid::on(placement))?.iter().zip(placement).enumerate() {
+    for (t, ((_, (list, cpu)), &want)) in seen(each_of(placement))?.iter().zip(placement).enumerate() {
         assert_eq!((listed(list)?, *cpu), (vec![want], want), "thread {t}, placed");
     }
     Ok(())

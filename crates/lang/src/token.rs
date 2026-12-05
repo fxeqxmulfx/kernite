@@ -168,6 +168,48 @@ pub(crate) fn primitive(trees: &[Tree]) -> Option<(&'static str, usize)> {
     }
 }
 
+/// Which number of a thread's place in a grid `register.axis` is, by a GPU's names: of `ctaid`, `nctaid`, `tid` and
+/// `ntid`, each along `x`, `y` and `z`, the one at this index in that order, so `ctaid.x` is 0 and `tid.y` is 7. `None`
+/// for any other name.
+pub fn place_in_grid(register: &str, axis: &str) -> Option<usize> {
+    let register = ["ctaid", "nctaid", "tid", "ntid"].iter().position(|&name| name == register)?;
+    Some(3 * register + ["x", "y", "z"].iter().position(|&name| name == axis)?)
+}
+
+/// Whether `trees`, at any depth, call one of `helpers`, as `name(..)` or `name::<..>(..)`: each name written raw or
+/// plain, and no part of a path, an instruction's name or a field.
+pub(crate) fn calls_one(trees: &[Tree], helpers: &[String]) -> bool {
+    trees.iter().enumerate().any(|(i, tree)| match tree {
+        Tree::Group { trees, .. } => calls_one(trees, helpers),
+        Tree::Ident { name, .. } => {
+            let part = matches!(i.checked_sub(1).and_then(|i| trees.get(i)), Some(Tree::Punct { ch: '.' | ':', .. }));
+            let called = matches!(
+                trees.get(i + 1..),
+                Some(
+                    [Tree::Group { delim: Delim::Paren, .. }, ..]
+                        | [Tree::Punct { ch: ':', .. }, Tree::Punct { ch: ':', .. }, Tree::Punct { ch: '<', .. }, ..]
+                )
+            );
+            !part && called && helpers.iter().any(|h| unraw(h) == unraw(name))
+        }
+        _ => false,
+    })
+}
+
+/// Whether `trees`, at any depth, name a number of a thread's place in a grid, `ctaid.x` say, as [`place_in_grid`] has
+/// them, each name written raw or plain.
+pub(crate) fn names_place(trees: &[Tree]) -> bool {
+    trees.iter().enumerate().any(|(i, tree)| match tree {
+        Tree::Group { trees, .. } => names_place(trees),
+        Tree::Ident { name, .. } => {
+            matches!(trees.get(i + 1), Some(Tree::Punct { ch: '.', .. }))
+                && matches!(trees.get(i + 2), Some(Tree::Ident { name: axis, .. })
+                    if place_in_grid(unraw(name), unraw(axis)).is_some())
+        }
+        _ => false,
+    })
+}
+
 /// `trees` as the language reads a type: [`text`], but with each name written raw, at any depth, as the name Rust
 /// reads, `[r#f16; 4]` as `[f16; 4]`, and each path that is a primitive's, `core::primitive::u64`, at any depth, as
 /// the primitive's name, `u64`, whichever names of it are written raw, `::core::primitive::r#u64` too. A path that

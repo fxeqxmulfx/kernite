@@ -131,7 +131,8 @@ pub use eval::{Memory, Mention, Named, Run, constant, instance, instances, instr
 pub use parse::{module, read};
 pub use target::{Fault, Guard, Mem, Operand, Target};
 pub use token::{
-    Delim, Span, Tree, aligned_elem, array_ref, as_written, lex, never_raw, pointer, read_type, text, unquote, unraw,
+    Delim, Span, Tree, aligned_elem, array_ref, as_written, lex, never_raw, place_in_grid, pointer, read_type, text,
+    unquote, unraw,
 };
 pub use unicode::nfc;
 pub use value::{IntTy, Value, with_article};

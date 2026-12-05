@@ -21,7 +21,7 @@ use crate::profile::Profile;
 /// let mut nodes = nodes::<2>()?;
 /// let cpu = nodes[1].spare().ok_or("no CPU for the thread that runs the graph")?;
 /// let mut e = Engine::on(nodes, kernite_cpu::SPIN)?;
-/// kernite_cpu::launch(kernite_cpu::Grid::on(&[cpu]), |_| ())?;
+/// kernite_cpu::launch(kernite_cpu::Grid::new(1, 1).on(&[cpu]), |_| ())?;
 /// let cuda = Cuda::new()?;
 /// let ([cpu0, cpu1], gpu0) = (e.cpus, e.graph.queue(Gpu::new(&cuda)));
 /// # Ok::<(), Box<dyn std::error::Error + Send + Sync>>(())

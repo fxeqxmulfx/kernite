@@ -25,6 +25,11 @@ unsafe extern "C" {
     fn syscall(number: c_long, ...) -> c_long;
 }
 
+/// A block of a thread on each of `cpus`.
+fn each_of(cpus: &[usize]) -> Grid<'_> {
+    Grid::new(1, cpus.len()).on(cpus)
+}
+
 /// The number of `move_pages` on x86-64.
 const MOVE_PAGES: c_long = 279;
 
@@ -178,8 +183,8 @@ fn each_page_of_a_buffer_the_threads_of_a_placed_grid_write_first_is_on_the_node
 
     // The grid's threads write to the buffer by address.
     let _ = buffer.as_mut_ptr().expose_provenance();
-    launch(Grid::on(&on), move |place| {
-        let part = ptr::with_exposed_provenance_mut::<u8>(first + place.thread() as usize * PART * PAGE);
+    launch(each_of(&on), move |place| {
+        let part = ptr::with_exposed_provenance_mut::<u8>(first + place.tid()[0] * PART * PAGE);
         for page in 0..PART {
             // SAFETY: the page is in the buffer, which the test keeps until the launch returns, and
             // only this thread writes the part it is in.

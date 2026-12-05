@@ -231,7 +231,7 @@ mod tests {
                 cpu0: unsafe { kernels::set(&raw mut y[40..], 50, 7) };
                 cpu1: sums[0] = unsafe { kernels::sum(&raw const y[..40], 40) };
                 cpu1: sums[1] = unsafe { kernels::sum(&raw const y, 100) };
-                cpu0: unsafe { kernels::bump(cpu0.grid(), &raw mut y, 100) };
+                cpu0: unsafe { kernels::bump(cpu0.grid(1, 1), &raw mut y, 100) };
             }
             g.run()
         })?;

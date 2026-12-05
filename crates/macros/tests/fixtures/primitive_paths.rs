@@ -227,8 +227,8 @@ mod tests {
         let (mut a, mut b) = (0u32, 0u32);
         // SAFETY: each thread of the grid writes one `u32` through the pointer it is given, which is to one.
         unsafe {
-            plain_x86::together(CpuGrid::new(1), &mut a, 1)?;
-            paths_x86::together(CpuGrid::new(1), &mut b, 1)?;
+            plain_x86::together(CpuGrid::new(1, 1), &mut a, 1)?;
+            paths_x86::together(CpuGrid::new(1, 1), &mut b, 1)?;
         }
         assert_eq!((a, b), (1, 1));
         assert_eq!(paths_x86::COUNTS.read(), plain_x86::COUNTS.read());

@@ -25,10 +25,15 @@ use std::sync::{Arc, Barrier, Mutex, MutexGuard, PoisonError, mpsc};
 use std::thread;
 use std::time::Duration;
 
-use kernite_cpu::{Grid, SPIN, cpus, launch, launch_blocks, most};
+use kernite_cpu::{Grid, SPIN, cpus, launch, most};
 
 mod waits;
 use waits::{HANG, Result, asleep, me, until};
+
+/// A block of a thread on each of `cpus`.
+fn each_of(cpus: &[usize]) -> Grid<'_> {
+    Grid::new(1, cpus.len()).on(cpus)
+}
 
 /// How many threads a grid of these tests has.
 const THREADS: usize = 3;
@@ -112,9 +117,9 @@ fn kept(grid: Grid<'_>) -> Result<Vec<PathBuf>> {
     let tasks = Arc::new(Mutex::new(vec![]));
     let into = Arc::clone(&tasks);
     launch(grid, move |place| {
-        if place.thread() > 0 {
+        if place.tid()[0] > 0 {
             let task = me().map_err(|e| e.to_string());
-            into.lock().unwrap_or_else(PoisonError::into_inner).push((place.thread(), task));
+            into.lock().unwrap_or_else(PoisonError::into_inner).push((place.tid()[0], task));
         }
     })?;
     let mut tasks = std::mem::take(&mut *tasks.lock().unwrap_or_else(PoisonError::into_inner));
@@ -122,11 +127,17 @@ fn kept(grid: Grid<'_>) -> Result<Vec<PathBuf>> {
     tasks.into_iter().map(|(_, task)| Ok(task?)).collect()
 }
 
+/// `grid`, of `blocks` blocks of a thread in place of its block of threads.
+fn of_blocks(mut grid: Grid<'_>, blocks: usize) -> Grid<'_> {
+    (grid.blocks, grid.threads) = ([blocks, 1, 1], [1, 1, 1]);
+    grid
+}
+
 /// A launch of a block for each thread of `grid`, each of which waits until all have begun: so each thread runs one,
 /// each kept thread too, which then waits for the next launch as the grid says.
 fn one_block_each(grid: Grid<'_>) -> Result {
     let begun = Arc::new(AtomicUsize::new(0));
-    launch_blocks(grid, THREADS as u64, move |_| {
+    launch(of_blocks(grid, THREADS), move |_| {
         begun.fetch_add(1, AcqRel);
         let all = until("all the blocks begun", || Ok(begun.load(Acquire) >= THREADS));
         assert!(all.is_ok(), "{all:?}");
@@ -139,8 +150,8 @@ fn one_block_each(grid: Grid<'_>) -> Result {
 #[test]
 fn a_grid_that_says_no_spin_has_its_threads_spin_for_200_microseconds() {
     assert_eq!(SPIN, Duration::from_micros(200));
-    assert_eq!(Grid::new(2), Grid::new(2).spin(SPIN));
-    assert_eq!(Grid::on(&[0, 1]), Grid::on(&[0, 1]).spin(SPIN));
+    assert_eq!(Grid::new(1, 2), Grid::new(1, 2).spin(SPIN));
+    assert_eq!(each_of(&[0, 1]), each_of(&[0, 1]).spin(SPIN));
 }
 
 /// A kept thread spins after a launch for as long as its grid says: one whose grid spins without end has spun for
@@ -150,7 +161,7 @@ fn a_kept_thread_spins_after_a_launch_for_as_long_as_its_grid_says() -> Result {
     let _alone = alone();
     let Some([a, b, c, _]) = four()? else { return Ok(()) };
     let three = [a, b, c];
-    for (how, grid) in [("Grid::new", Grid::new(THREADS)), ("Grid::on", Grid::on(&three))] {
+    for (how, grid) in [("Grid::new", Grid::new(1, THREADS)), ("Grid::on", each_of(&three))] {
         let grid = grid.spin(WITHOUT_END);
         let tasks = kept(grid)?;
         spin_after_each(&format!("{how}, launches of threads"), &tasks, || Ok(launch(grid, |_| {})?))?;
@@ -167,7 +178,7 @@ fn a_kept_thread_sleeps_once_its_spin_is_over() -> Result {
     let _alone = alone();
     let Some([a, b, c, _]) = four()? else { return Ok(()) };
     let three = [a, b, c];
-    for (how, grid) in [("Grid::new", Grid::new(THREADS)), ("Grid::on", Grid::on(&three))] {
+    for (how, grid) in [("Grid::new", Grid::new(1, THREADS)), ("Grid::on", each_of(&three))] {
         for (spin, grid) in [("a spin of nothing", grid.spin(Duration::ZERO)), ("no spin said", grid)] {
             let tasks = kept(grid)?;
             for blocks in [false, true] {
@@ -198,7 +209,8 @@ fn the_caller_sleeps_once_its_spin_is_over_as_it_waits_for_the_others() -> Resul
         return Ok(());
     }
     let (caller, id) = (Arc::new(me()?), thread::current().id());
-    for (spin, grid) in [("a spin of nothing", Grid::new(2).spin(Duration::ZERO)), ("no spin said", Grid::new(2))] {
+    for (spin, grid) in [("a spin of nothing", Grid::new(1, 2).spin(Duration::ZERO)), ("no spin said", Grid::new(1, 2))]
+    {
         for blocks in [false, true] {
             let (seen, begun, at) = (Arc::new(Mutex::new(None)), Arc::new(AtomicUsize::new(0)), Arc::clone(&caller));
             let into = Arc::clone(&seen);
@@ -211,7 +223,7 @@ fn the_caller_sleeps_once_its_spin_is_over_as_it_waits_for_the_others() -> Resul
                 }
             };
             if blocks {
-                launch_blocks(grid, 2, move |_| part())?;
+                launch(of_blocks(grid, 2), move |_| part())?;
             } else {
                 launch(grid, move |_| part())?;
             }
@@ -234,7 +246,7 @@ fn the_caller_spins_for_as_long_as_its_grid_says_as_it_waits_for_the_others() ->
         return Ok(());
     }
     let (caller, id) = (Arc::new(me()?), thread::current().id());
-    let grid = Grid::new(2).spin(WITHOUT_END);
+    let grid = Grid::new(1, 2).spin(WITHOUT_END);
     for blocks in [false, true] {
         let (seen, begun, over) =
             (Arc::new(Mutex::new(None)), Arc::new(AtomicUsize::new(0)), Arc::new(AtomicBool::new(false)));
@@ -251,7 +263,7 @@ fn the_caller_spins_for_as_long_as_its_grid_says_as_it_waits_for_the_others() ->
             }
         };
         if blocks {
-            launch_blocks(grid, 2, move |_| part())?;
+            launch(of_blocks(grid, 2), move |_| part())?;
         } else {
             launch(grid, move |_| part())?;
         }
@@ -273,13 +285,13 @@ fn a_launch_that_moves_a_thread_onto_the_cpu_of_a_kept_thread_ends_its_spin() ->
     let _alone = alone();
     let Some([a, b, c, _]) = four()? else { return Ok(()) };
     let three = [a, b, c];
-    let first = Grid::on(&three).spin(WITHOUT_END);
+    let first = each_of(&three).spin(WITHOUT_END);
     let cases = [
         ("the caller's thread goes where the third spins", [c, b]),
         ("the second thread goes where the third spins", [a, c]),
     ];
     for (what, second) in cases {
-        let second = Grid::on(&second).spin(WITHOUT_END);
+        let second = each_of(&second).spin(WITHOUT_END);
         let tasks = kept(first)?;
         let [used, in_the_way] = tasks.as_slice() else { return Err("kept gave other than two threads".into()) };
         // The first launch of the second grid is the one that moves the thread.
@@ -298,10 +310,10 @@ fn a_launch_ends_the_spin_of_no_kept_thread_that_no_thread_moves_onto_the_cpu_of
     let _alone = alone();
     let Some([a, b, c, d]) = four()? else { return Ok(()) };
     let three = [a, b, c];
-    let first = Grid::on(&three).spin(WITHOUT_END);
+    let first = each_of(&three).spin(WITHOUT_END);
     for (what, second) in [("no thread moves", [a, b]), ("the caller's thread goes to a CPU where none spins", [d, b])]
     {
-        let second = Grid::on(&second).spin(WITHOUT_END);
+        let second = each_of(&second).spin(WITHOUT_END);
         let tasks = kept(first)?;
         spin_after_each(what, &tasks, || Ok(launch(second, |_| {})?))?;
     }
@@ -315,8 +327,8 @@ fn a_launch_ends_the_spin_of_no_kept_thread_that_no_thread_moves_onto_the_cpu_of
 fn a_launch_that_moves_a_thread_ends_the_spin_of_the_kept_threads_the_system_places() -> Result {
     let _alone = alone();
     let Some([a, ..]) = four()? else { return Ok(()) };
-    let tasks = kept(Grid::new(THREADS).spin(WITHOUT_END))?;
-    launch(Grid::on(&[a]), |_| {})?;
+    let tasks = kept(Grid::new(1, THREADS).spin(WITHOUT_END))?;
+    launch(each_of(&[a]), |_| {})?;
     for task in &tasks {
         until(&format!("{} asleep", name(task)), || asleep(task))?;
     }
@@ -332,10 +344,10 @@ fn a_kept_thread_whose_spin_a_launch_ended_spins_again_after_the_next_launch_tha
     let _alone = alone();
     let Some([a, b, c, _]) = four()? else { return Ok(()) };
     let (three, caller_to_third) = ([a, b, c], [c, b]);
-    let first = Grid::on(&three).spin(WITHOUT_END);
+    let first = each_of(&three).spin(WITHOUT_END);
     let tasks = kept(first)?;
     let [_, third] = tasks.as_slice() else { return Err("kept gave other than two threads".into()) };
-    launch(Grid::on(&caller_to_third).spin(WITHOUT_END), |_| {})?;
+    launch(each_of(&caller_to_third).spin(WITHOUT_END), |_| {})?;
     until("the third thread asleep, its spin ended", || asleep(third))?;
     spin_after_each("the third thread", slice::from_ref(third), || Ok(launch(first, |_| {})?))?;
     Ok(())
@@ -350,7 +362,7 @@ fn a_launch_that_ends_the_spin_of_a_kept_thread_and_uses_it_leaves_it_spinning_a
     let _alone = alone();
     let Some([a, b, c, _]) = four()? else { return Ok(()) };
     let (three, swapped) = ([a, b, c], [b, a]);
-    let (first, second) = (Grid::on(&three).spin(WITHOUT_END), Grid::on(&swapped).spin(WITHOUT_END));
+    let (first, second) = (each_of(&three).spin(WITHOUT_END), each_of(&swapped).spin(WITHOUT_END));
     let tasks = kept(first)?;
     let [moved, _] = tasks.as_slice() else { return Err("kept gave other than two threads".into()) };
     // The first launch of the second grid is the one that swaps the threads.
@@ -374,7 +386,7 @@ fn kept_threads_of_two_callers_placed_on_one_cpu_share_it_while_they_spin() -> R
             let launches = (0..50).try_for_each(|_| -> Result {
                 let ran = Arc::new(AtomicUsize::new(0));
                 let into = Arc::clone(&ran);
-                launch(Grid::on(&placed).spin(WITHOUT_END), move |_| _ = into.fetch_add(1, AcqRel))?;
+                launch(each_of(&placed).spin(WITHOUT_END), move |_| _ = into.fetch_add(1, AcqRel))?;
                 match ran.load(Acquire) {
                     2 => Ok(()),
                     n => Err(format!("a launch of two threads on {placed:?} ran its kernel {n} times").into()),

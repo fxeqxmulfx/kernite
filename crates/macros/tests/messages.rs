@@ -236,14 +236,16 @@ fn outline(docs: &str) -> Vec<String> {
 
 /// `outline`'s lines, with each paragraph that the macros write as what it says, as its first words show: `TRUST`, that
 /// the kernel trusts the pointers it is given, `MEM`, that nothing else touches the module's memory, `CPU`, the
-/// features it needs, `GRID`, that the grid runs at once, and `CHECKED`, that the launch is checked.
+/// features it needs, `GRID`, that the grid runs at once, `PLACED`, that a kernel that reads where it is runs on
+/// one, and `CHECKED`, that the launch is checked.
 fn tagged(outline: Vec<String>) -> Vec<String> {
-    const OWN: [(&str, &str); 6] = [
+    const OWN: [(&str, &str); 7] = [
         ("The kernel trusts the pointers", "TRUST"),
         ("Nothing else touches the module", "MEM"),
         ("Needs the CPU", "CPU"),
         ("Every thread of the grid", "GRID"),
         ("Every block of the grid", "GRID"),
+        ("The kernel runs on a grid", "PLACED"),
         ("The launch is checked first", "CHECKED"),
     ];
     let tag = |line: String| {
@@ -1004,17 +1006,19 @@ fn a_crate_without_kernite_cpu_is_told_at_what_needs_it() -> Result {
     assert_eq!(
         said,
         [
-            "src/lib.rs:8:16: error: a static of x86 kernels needs a dependency named `kernite-cpu`, \
+            "src/lib.rs:9:16: error: a static of x86 kernels needs a dependency named `kernite-cpu`, \
              which this crate does not have",
-            "src/lib.rs:21:35: error: a cooperative x86 kernel needs a dependency named `kernite-cpu`, \
+            "src/lib.rs:22:35: error: a cooperative x86 kernel needs a dependency named `kernite-cpu`, \
              which this crate does not have",
-            "src/lib.rs:28:35: error: a cooperative x86 kernel needs a dependency named `kernite-cpu`, \
+            "src/lib.rs:29:35: error: a cooperative x86 kernel needs a dependency named `kernite-cpu`, \
              which this crate does not have",
-            "src/lib.rs:34:35: error: a cooperative x86 kernel needs a dependency named `kernite-cpu`, \
+            "src/lib.rs:35:35: error: a cooperative x86 kernel needs a dependency named `kernite-cpu`, \
              which this crate does not have",
-            coop_returns("34:58", "").as_str(),
-            size_unknown("34:65", "[i8]").as_str(),
-            "error: could not compile `no_cpu` (lib) due to 6 previous errors",
+            coop_returns("35:58", "").as_str(),
+            "src/lib.rs:39:35: error: an x86 kernel that runs on a grid needs a dependency named `kernite-cpu`, \
+             which this crate does not have",
+            size_unknown("35:65", "[i8]").as_str(),
+            "error: could not compile `no_cpu` (lib) due to 7 previous errors",
         ]
     );
     Ok(())
@@ -2191,6 +2195,17 @@ fn what_the_macros_add_to_the_docs_has_the_indent_that_their_lines_share() -> Re
 fn a_paragraph_of_the_macros_own_comes_before_the_first_heading_of_the_docs() -> Result {
     let docs = kernel_docs()?;
     assert_eq!(
+        tagged(docs("cpu", "placed")?),
+        [
+            "A kernel that reads where it is, whose docs end with an example.",
+            "PLACED",
+            "h2 Examples",
+            "Run it on two blocks.",
+            "h2 Safety",
+            "TRUST",
+        ]
+    );
+    assert_eq!(
         tagged(docs("cpu", "gathered")?),
         [
             "A cooperative kernel whose docs end with an example.",
@@ -2758,6 +2773,18 @@ fn two_statics_past_rips_reach_of_one_path_and_one_name_are_refused() -> Result 
         "error: could not compile `far_twice` (lib) due to 1 previous error",
     ];
     refuses("far_twice", &lines)?;
+    Ok(())
+}
+
+/// An x86 kernel that reads where it is in a grid, along x, y and z, runs once for each thread of each block of its
+/// launcher's grid, and each reads its own place, whichever of its numbers it names.
+#[test]
+fn an_x86_kernel_that_reads_where_it_is_runs_once_for_each_thread_of_each_block() -> Result {
+    let printed = runs_quietly(&["test"], "grids_on_the_cpu")?;
+    assert!(
+        printed.contains("test result: ok. 4 passed"),
+        "fixtures/grids_on_the_cpu.rs ran its tests, and printed:\n{printed}"
+    );
     Ok(())
 }
 
@@ -5347,12 +5374,13 @@ fn a_compile_time_argument_named_as_the_launchers_parameters_is_refused_at_its_n
     refuses(
         "arguments",
         &[
-            "src/lib.rs:26:47: error: `__kernite_grid` names a parameter of the launcher as well",
-            "src/lib.rs:37:47: error: `__kernite_threads` names a parameter of `k_blocks` as well",
-            "src/lib.rs:48:47: error: `__kernite_shared` names a parameter of `k_blocks` as well",
-            "src/lib.rs:59:43: error: `__kernite_grid` names a parameter of the launcher as well",
-            "src/lib.rs:70:43: error: `__kernite_grid` names a parameter of the launcher as well",
-            "error: could not compile `arguments` (lib) due to 5 previous errors",
+            "src/lib.rs:27:47: error: `__kernite_grid` names a parameter of the launcher as well",
+            "src/lib.rs:38:47: error: `__kernite_threads` names a parameter of `k_blocks` as well",
+            "src/lib.rs:49:47: error: `__kernite_shared` names a parameter of `k_blocks` as well",
+            "src/lib.rs:60:43: error: `__kernite_grid` names a parameter of the launcher as well",
+            "src/lib.rs:71:43: error: `__kernite_grid` names a parameter of the launcher as well",
+            "src/lib.rs:81:43: error: `__kernite_grid` names a parameter of the launcher as well",
+            "error: could not compile `arguments` (lib) due to 6 previous errors",
         ],
     )?;
     Ok(())

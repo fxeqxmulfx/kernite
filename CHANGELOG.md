@@ -10,8 +10,8 @@ release gives it its version.
 - A build with `KERNITE_SANITIZE=address`, linked by clang with `-fsanitize=address`, has each access through a pointer
   of an `unsafe` x86 kernel checked by AddressSanitizer, on a stable toolchain: an access past a heap block or after a
   free is reported with the kernel's name. `kernite_x86::X86` has a field `asan`.
-- GUIDE.md gives what a launch on CPUs costs on a Ryzen 5 5600H, where it gave a Xeon's: 49 ns on one thread and 0.17 to
-  0.35 microseconds on 2 to 12, back to back.
+- GUIDE.md gives what a launch on CPUs costs on a Ryzen 5 5600H, where it gave a Xeon's: 32 ns on one thread and 0.16 to
+  0.37 microseconds on 2 to 12, back to back.
 - kernite-cuda's `write` and `upload` say that they return once the driver has read the host's slice, when the words may
   not be on the GPU yet; `shrink`, a split's move on a stream apart and `Stream::run` name them among the work still
   running, which `cuda.sync()` waits for.
@@ -72,6 +72,16 @@ release gives it its version.
 - kernite-cuda's `Cuda::count()` is 0 where there is no CUDA driver, as where the driver shows no GPU, and an error
   only where the driver fails, so that a program tells a machine with no GPU from a GPU that fails by the count, as
   GUIDE.md shows. kernite's own tests skip where it is 0, and a GPU that faults fails them.
+- An x86 kernel that names where it is, `ctaid`, `nctaid`, `tid` or `ntid` along x, y or z, runs on a grid of blocks of
+  threads as a GPU kernel does, with no attribute: its launcher takes a `kernite_cpu::Grid`, `Grid::new(blocks,
+  threads)`, and each thread of each block runs it once. It is an `unsafe fn`; a safe kernel runs on a grid by
+  `launch_parts`.
+- kernite-cpu has one launch, of a grid of blocks of threads along x, y and z as kernite-cuda's `Grid` has them, and a
+  `Place` gives `ctaid`, `nctaid`, `tid` and `ntid`. A launch of one block costs what `launch` cost, and one of blocks
+  of a thread what `launch_blocks` cost.
+- Breaks: kernite-cpu's `Grid::new` takes the blocks and the threads of each, `Grid::on` is a method of a grid,
+  `launch_blocks` is gone, and `Place` has `ctaid`, `nctaid`, `tid` and `ntid` in place of `thread` and `threads`;
+  kernite-graph's `Cpu::grid` takes the blocks and the threads.
 
 ## 0.8.1 (2026-11-30)
 

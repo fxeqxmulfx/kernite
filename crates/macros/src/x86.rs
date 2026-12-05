@@ -16,37 +16,34 @@ use crate::rust::{
     unnamed, value_params, visibility, within, written_params, x86_asks,
 };
 
-/// The crate the Rust of a static or a cooperative kernel names.
+/// The crate the Rust of a static or a kernel that runs on a grid names.
 const CPU: &str = "kernite-cpu";
 
 /// The instances of an x86 kernel: the compile-time arguments of each, and the name of its function.
 type Arms = [(Vec<Value>, String)];
 
-/// `f` as an `#[unsafe(naked)]` function whose body is the listing of its one instance, and the
-/// statics its constants are, in a hidden module beside it. For a function of compile-time
-/// arguments, each instance is such a function, of the name [`instance_name`] gives it, and `f`
-/// is one that calls the instance its arguments pick. So is each instance of a cooperative
-/// kernel, which takes the thread's place in the grid after `f`'s parameters, and `f` is its
-/// [`grid_launcher`]. So is the instance of a kernel that is no `unsafe fn`, and `f` is the
-/// function Rust calls without `unsafe`: `#[inline(always)]`, or where the code needs CPU
-/// features `#[target_feature(enable = "..")]` and `#[inline]`, for Rust lets no naked function
-/// be `#[target_feature]`; and only a function that has the features calls `f` without
-/// `unsafe`. An instance is a function of the module of kernels, as `f` is, and not of a module
-/// of its own. It takes what `f` takes, but a pointer or an array by reference is `*const ()`
-/// or `*mut ()` to it, whatever it points to, and `f` casts the ones it passes on and the
-/// pointer it gets back; and a number is the number in both, `::core::primitive::u64`, and not
-/// the name the kernel writes. So no type of `f`'s is written twice: Rust reads each once, in
-/// `f`, where it means what it means in any function of the module, `super::W` or `[u8; N]`,
-/// whose `N` is a compile-time argument, and a number's name in the questions `f` asks of it;
-/// it says an error in one once, at the type, and lints it at the level `f` sets. Each instance
-/// names the functions of `module` it calls by the operands [`callees`] gives, and its statics
-/// by those [`reached`] gives. Its safety contract says that nothing else touches `named`, the
-/// module's memory, while it runs, and which CPU features the code needs. A cooperative kernel of a crate without
-/// `kernite-cpu` is [`x86_stub`]'s instead, with the error that says so, and so is a kernel that gives back a type with
-/// a `_` in it, which is Rust's error alone. All this writes is under `cfg`, `f`'s own, the module of its statics
-/// included: an instance is `extern "sysv64"`, which only x86-64 has, so a crate that keeps `f` there alone builds for
-/// another machine. `at` says where `f` first writes the name of an item of the module, for the operands to be written
-/// there. Its code ends at `f`'s name, for Rust to tell of `f` at `f`: see [`ending_at`].
+/// `f` as an `#[unsafe(naked)]` function whose body is the listing of its one instance, and the statics its constants
+/// are, in a hidden module beside it. For a function of compile-time arguments, each instance is such a function, of
+/// the name [`instance_name`] gives it, and `f` is one that calls the instance its arguments pick. So is each instance
+/// of a kernel that [runs on a grid](runs_on_grid), which takes the thread's place in the grid after `f`'s parameters,
+/// and `f` is its [`grid_launcher`]. So is the instance of a kernel that is no `unsafe fn`, and `f` is the function
+/// Rust calls without `unsafe`: `#[inline(always)]`, or where the code needs CPU features
+/// `#[target_feature(enable = "..")]` and `#[inline]`, for Rust lets no naked function be `#[target_feature]`; and only
+/// a function that has the features calls `f` without `unsafe`. An instance is a function of the module of kernels, as
+/// `f` is, and not of a module of its own. It takes what `f` takes, but a pointer or an array by reference is
+/// `*const ()` or `*mut ()` to it, whatever it points to, and `f` casts the ones it passes on and the pointer it gets
+/// back; and a number is the number in both, `::core::primitive::u64`, and not the name the kernel writes. So no type
+/// of `f`'s is written twice: Rust reads each once, in `f`, where it means what it means in any function of the module,
+/// `super::W` or `[u8; N]`, whose `N` is a compile-time argument, and a number's name in the questions `f` asks of it;
+/// it says an error in one once, at the type, and lints it at the level `f` sets. Each instance names the functions of
+/// `module` it calls by the operands [`callees`] gives, and its statics by those [`reached`] gives. Its safety contract
+/// says that nothing else touches `named`, the module's memory, while it runs, and which CPU features the code needs. A
+/// kernel that runs on a grid of a crate without `kernite-cpu` is [`x86_stub`]'s instead, with the error that says so,
+/// and so is a kernel that gives back a type with a `_` in it, which is Rust's error alone. All this writes is under
+/// `cfg`, `f`'s own, the module of its statics included: an instance is `extern "sysv64"`, which only x86-64 has, so a
+/// crate that keeps `f` there alone builds for another machine. `at` says where `f` first writes the name of an item of
+/// the module, for the operands to be written there. Its code ends at `f`'s name, for Rust to tell of `f` at `f`: see
+/// [`ending_at`].
 ///
 /// A lint is at the level `f` sets at each place its code names an item, as in a function of Rust's. `places` are the
 /// places of `f`'s own that Rust is told of by a statement, and they are in the body of `f`, or of its launcher, in an
@@ -65,8 +62,8 @@ pub(crate) fn naked(
     // Where the code of `f` ends, its name: see [`ending_at`].
     let end = span_of(name_after(&f.head, top));
     let hidden = format!("__kernite_{}", f.name);
-    let cooperative = f.cooperative.is_some();
-    if (cooperative && !depends_on(CPU)) || gives_placeholder(f, top) {
+    let grid = runs_on_grid(f);
+    if (grid && !depends_on(CPU)) || gives_placeholder(f, top) {
         return x86_stub(f, instances.len(), named, cfg, top, places);
     }
     let mut out = TokenStream::new();
@@ -77,7 +74,7 @@ pub(crate) fn naked(
     let slices = written_params(f, top).iter().any(|p| array_ref(&p.ty).is_some_and(|(.., slice)| slice));
     if let [one] = instances
         && one.args.is_empty()
-        && !cooperative
+        && !grid
         && !safe
         && !slices
     {
@@ -97,7 +94,7 @@ pub(crate) fn naked(
         out.extend([body_at(body, end)]);
         statics.push(("C".to_string(), listing));
     } else {
-        // Each instance's parameters and their types: `f`'s, then a cooperative kernel's place. `f`
+        // Each instance's parameters and their types: `f`'s, then the place of a kernel that runs on a grid. `f`
         // passes its own on by their names, before the colon, and a pointer cast.
         let (mut params, mut names) = (vec![], vec![]);
         for p in written_params(f, top) {
@@ -109,7 +106,7 @@ pub(crate) fn naked(
                 names.push(format!("{}.len()", p.name));
             }
         }
-        if cooperative {
+        if grid {
             params.push("_: &::kernite_cpu::Place".to_string());
         }
         // Its result, which `f` casts back if it is a pointer.
@@ -135,7 +132,7 @@ pub(crate) fn naked(
             arms.push((instance.args.clone(), name));
         }
         let (features, needs) = (features(instances), needs(instances, safe));
-        if cooperative {
+        if grid {
             out.extend(grid_launcher(f, Some((&k.params, &arms)), &needs, named, cfg, top, places));
         } else {
             out.extend(contract(attrs(f, top), named, &needs, safe, end));
@@ -533,19 +530,27 @@ fn chosen(f: &Fn, arms: &Arms, top: &[TokenTree]) -> String {
     }
 }
 
-/// The function that runs `f`, a cooperative x86 kernel, on the threads of a grid, of `f`'s name and generics: it takes
-/// the grid, then `f`'s parameters, and each thread calls the instance `kernels` has for `f`'s compile-time arguments,
-/// given its place in the grid. A pointer reaches the threads as the address it is, which each makes a pointer again,
-/// as Rust's pointers do not cross threads. `kernels` are the types of `f`'s parameters and its instances; without them
-/// it never runs, for a kernel that did not compile. Its safety contract says that nothing else touches `named`, the
-/// module's memory, while the threads run, and, after it, what the kernels' code `needs`, as [`needs`] says: the last
-/// paragraphs of the `# Safety` that `f`'s docs have, or in one of its own, at the end of the docs, as [`section_ends`]
-/// says. Its paragraph on the threads of the grid comes before the docs' first heading, so that no heading of the
-/// user's has it. It binds `__kernite_grid` for itself, which a parameter of `f` may be named as well; a compile-time
-/// argument may not, which is an error at its name, after the function, under `cfg`, `f`'s own; and the function never
-/// runs, as one of a kernel that did not compile. In a crate without `kernite-cpu`, it takes any grid, gives
-/// [`missing`]'s type, with the error that says so after it, and never runs. Its result is [`launcher_result`]'s. Its
-/// body has the `places` of `f`'s code that Rust is told of by a statement, as [`naked`] says.
+/// Whether the x86 kernel `f` runs on a grid its launcher starts: its threads wait for each other, `#[cooperative]`,
+/// or it reads where it is, `ctaid.x` say, and its blocks wait for none.
+fn runs_on_grid(f: &Fn) -> bool {
+    f.cooperative.is_some() || f.names_place
+}
+
+/// The function that runs `f`, an x86 kernel that [runs on a grid](runs_on_grid), on the threads of a grid, of `f`'s
+/// name and generics: it takes the grid, then `f`'s parameters, and each thread calls the
+/// instance `kernels` has for `f`'s compile-time arguments, given its place in the grid. A
+/// pointer reaches the threads as the address it is, which each makes a pointer again, as
+/// Rust's pointers do not cross threads. `kernels` are the types of `f`'s parameters and its
+/// instances; without them it never runs, for a kernel that did not compile. Its safety contract says that nothing
+/// else touches `named`, the module's memory, while the threads run, and, after it, what the kernels'
+/// code `needs`, as [`needs`] says: the last paragraphs of the `# Safety` that
+/// `f`'s docs have, or in one of its own, at the end of the docs, as [`section_ends`] says. Its paragraph on the
+/// threads of the grid comes before the docs' first heading, so that no heading of the user's has it. It binds
+/// `__kernite_grid` for itself, which a parameter of `f` may be named as well; a compile-time argument may not, which
+/// is an error at its name, after the function, under `cfg`, `f`'s own; and the function never runs, as one of a kernel
+/// that did not compile. In a crate without `kernite-cpu`, it takes any grid, gives [`missing`]'s type, with the error
+/// that says so after it, and never runs. Its result is [`launcher_result`]'s. Its body has the `places` of `f`'s code
+/// that Rust is told of by a statement, as [`naked`] says.
 fn grid_launcher(
     f: &Fn,
     kernels: Option<(&[String], &Arms)>,
@@ -584,13 +589,25 @@ fn grid_launcher(
     let end = safety.unwrap_or(docs.len());
     docs.splice(end..end, parse(&added));
     // The grid's paragraph comes before the heading, so after the contract is added: that does not move it.
+    let (runs, more) = match f.cooperative {
+        Some(_) => (
+            "Every thread of the grid runs at once, as `grid.sync()` needs, each on a core. The grid is one block, \
+             `Grid::new(1, threads)`, of",
+            "More threads are an error, and so are more blocks.",
+        ),
+        None => (
+            "The kernel runs on a grid, as a GPU kernel does: once for each thread of each block, given where it is, \
+             `ctaid` of `nctaid` and `tid` of `ntid`. A block's threads run at once, each on a core, and no block \
+             waits for another. A block has",
+            "More is an error.",
+        ),
+    };
     docs.splice(
         lead..lead,
         parse(&format!(
-            "#[doc = \"\"]\n#[doc = \"{space}Every thread of the grid runs at once, as `grid.sync()` needs, each on \
-             a core, so a grid has at most as many threads as the process runs at once, [`kernite_cpu::most`]: the \
-             CPUs the caller's thread may run on, or fewer where a cgroup limits the process to fewer. More is an \
-             error.\"]\n#[doc = \"\"]",
+            "#[doc = \"\"]\n#[doc = \"{space}{runs} at most as many threads as the process runs at once, \
+             [`kernite_cpu::most`]: the CPUs the caller's thread may run on, or fewer where a cgroup limits the \
+             process to fewer. {more}\"]\n#[doc = \"\"]",
         )),
     );
     let mut out: TokenStream = docs.into_iter().collect();
@@ -612,7 +629,11 @@ fn grid_launcher(
         ),
         false => {
             let name = span_of(name_after(&f.head, top));
-            let (result, missed) = missing(cfg, name, "a cooperative x86 kernel", CPU);
+            let what = match f.cooperative {
+                Some(_) => "a cooperative x86 kernel",
+                None => "an x86 kernel that runs on a grid",
+            };
+            let (result, missed) = missing(cfg, name, what, CPU);
             (parse("impl ::core::marker::Sized"), result, missed)
         }
     };
@@ -638,8 +659,20 @@ fn grid_launcher(
                 }
             }
             args.push("$__kernite_grid".to_string());
+            // A cooperative kernel's threads all wait for each other, so its grid is one block.
+            let one_block = f.cooperative.as_ref().map_or(String::new(), |_| {
+                let said = format!(
+                    "`{}` is `#[cooperative]`, whose threads all wait for each other, so its grid is one block",
+                    f.name
+                );
+                format!(
+                    "if $__kernite_grid.blocks != [1, 1, 1] {{ \
+                     let message = ::std::format!(\"{{}}, and this has {{:?}}\", {said:?}, $__kernite_grid.blocks); \
+                     return ::core::result::Result::Err(::kernite_cpu::Error {{ message }}); }}\n"
+                )
+            });
             format!(
-                "{addresses}::kernite_cpu::launch($__kernite_grid, \
+                "{one_block}{addresses}::kernite_cpu::launch($__kernite_grid, \
                  move |$__kernite_grid: &::kernite_cpu::Place| unsafe {{ ({kernel})({}) }})",
                 args.join(", ")
             )
@@ -703,9 +736,9 @@ fn featured(features: &[String], safe: bool) -> String {
     format!("Needs the CPU {noun} {}, past x86-64's own, {checked}.", list(features))
 }
 
-/// `f`, an x86 kernel that does not compile, or that gives back a type with a `_` in it, or a
-/// cooperative one in a crate without `kernite-cpu`, as a function that never runs: of `f`'s
-/// signature, or of its launcher's, for a cooperative kernel. One of compile-time arguments has its
+/// `f`, an x86 kernel that does not compile, or that gives back a type with a `_` in it, or one
+/// that runs on a grid in a crate without `kernite-cpu`, as a function that never runs: of `f`'s
+/// signature, or of its launcher's, for one that runs on a grid. One of compile-time arguments has its
 /// `instances` as functions too, named as [`naked`] would name them, for kernels that call one to
 /// name. Its safety contract says what the kernel's would of `named`, the module's memory. Each
 /// instance is under `cfg`, `f`'s own, as `f` is.
@@ -719,7 +752,7 @@ pub(crate) fn x86_stub(
     top: &[TokenTree],
     places: TokenStream,
 ) -> TokenStream {
-    if f.cooperative.is_some() {
+    if runs_on_grid(f) {
         return grid_launcher(f, None, "", named, cfg, top, places);
     }
     let mut out = stub(f, top, places);

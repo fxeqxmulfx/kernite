@@ -78,12 +78,20 @@
 //! The launcher gives each thread the address of its place in the grid, in the register after
 //! the kernel's parameters, as SysV passes the next integer, so a cooperative kernel takes five
 //! integers at most; and its threads return nothing, but write what they compute to memory.
-//! The place is three words: the thread's index, how many threads there are, and the address
-//! of the grid's barrier, which is two: how many threads have come to it, and how many times
-//! all have.
+//! The place begins with three words: the thread's index in its block, how many threads the
+//! block has, and the address of the block's barrier, which is two: how many threads have come
+//! to it, and how many times all have. Then come its numbers by a GPU's names, `ctaid`,
+//! `nctaid`, `tid` and `ntid`, each along `x`, `y` and `z`, as [`kernite_lang::place_in_grid`]
+//! counts them.
+//!
+//! A kernel that reads one of those numbers, as in `mov(b, ctaid.x)`, itself or by a helper it calls,
+//! runs on a grid as well, as [`Kernel::placed`] says, once for each thread of each block: its blocks wait
+//! for none, so it has no `grid.sync()`, and it reads no `grid.thread` or `grid.threads`. It is
+//! an `unsafe fn`, and as a cooperative one, takes five integers at most and no slice, and
+//! returns nothing.
 //!
 //! A kernel calls the functions of its module `extern "sysv64"`, itself among them, but those
-//! `#[cooperative]`, which run on a grid; [`Kernel::callee`] gives each, or each instance,
+//! that run on a grid; [`Kernel::callee`] gives each, or each instance,
 //! `tile::<4>`. `call(r, f, (a, b))` calls `f` with `a` and `b` and writes what it returns to
 //! `r`, or to nothing, `_`; `call(f, a)` passes one, and `call(f)` none. An argument is a
 //! variable of the parameter's file, a gpr's `r32` passing its 32 bits with the rest clear, or a
@@ -164,11 +172,13 @@ const SIZE: u64 = 1 << 61;
 /// array's address, of 32 bits, signed.
 const ARRAY: u64 = i32::MAX as u64;
 
-/// Where a thread's place in the grid has each of its words: its index, how many threads
-/// there are, and the barrier's address. kernite-cpu lays it out so.
+/// Where a thread's place in the grid has each of its words: its index in its block, how many threads a block has, and
+/// the barrier's address, then, from `PLACE` on, each number that [`kernite_lang::place_in_grid`] names. kernite-cpu
+/// lays it out so.
 const THREAD: i32 = 0;
 const THREADS: i32 = 8;
 const BARRIER: i32 = 16;
+const PLACE: i32 = 24;
 
 /// Where the barrier has each of its words: how many threads have come to it, and how many
 /// times all have, its generation.
@@ -484,6 +494,8 @@ pub enum Callee {
     Unsafe(Prototype),
     /// A cooperative kernel, whose threads run on a grid its launcher starts.
     Cooperative,
+    /// A kernel that reads where it is in a grid, which its launcher starts.
+    Placed,
     /// One that does not compile, which says why where it is declared.
     Broken,
 }
@@ -682,6 +694,8 @@ pub struct Kernel {
     statics: Vec<Static>,
     /// Whether it runs on the threads of a grid, `#[cooperative]`.
     cooperative: bool,
+    /// Whether it reads where it is in a grid, `ctaid.x` say, and so runs on one, its blocks waiting for none.
+    placed: bool,
     /// Whether it is no `unsafe fn`, so that it does only what kernite can prove safe.
     pub(crate) safe: bool,
     /// The pointers it takes, each by the register it arrives in.
@@ -742,6 +756,7 @@ impl Kernel {
             module: vec![],
             statics: vec![],
             cooperative: false,
+            placed: false,
             safe: false,
             pointers: vec![],
             aligned: BTreeSet::new(),
@@ -818,6 +833,10 @@ impl Kernel {
                     "`{f}` is `#[cooperative]`: its threads run on a grid, which its launcher starts, so no kernel \
                      calls it"
                 ),
+            )),
+            Some((_, Callee::Placed)) => Err(Fault::at(
+                at,
+                format!("`{f}` reads where it is in a grid, which its launcher starts, so no kernel calls it"),
             )),
             Some((_, Callee::Broken)) => Err(Fault::at(at, format!("`{f}` does not compile, so no kernel calls it"))),
             None => Err(Fault::at(
@@ -1224,6 +1243,24 @@ impl Kernel {
         self.cooperative = true;
     }
 
+    /// Makes the kernel one that reads where it is in a grid, as its body names it, `ctaid.x` say, and so runs on one,
+    /// before its parameters are declared: each thread is given its place in the grid after them, and its blocks wait
+    /// for none.
+    pub fn placed(&mut self) {
+        self.placed = true;
+    }
+
+    /// What an error calls the kernel, and its threads, if it runs on a grid.
+    fn on_grid(&self) -> Option<(&'static str, &'static str)> {
+        if self.cooperative {
+            Some(("a cooperative kernel", "a cooperative kernel's threads"))
+        } else if self.placed {
+            Some(("a kernel that runs on a grid", "the threads of a kernel that runs on a grid"))
+        } else {
+            None
+        }
+    }
+
     /// Stack memory declared as `let name: ty`, `ty` being `local<[f32; 64], 32>`.
     fn new_memory(&mut self, name: &str, ty: &str) -> Result<SlotId, String> {
         let (elem, size, len, align) = shape(ty, "local")?;
@@ -1321,7 +1358,7 @@ impl Kernel {
         changes: impl Fn(&[String]) -> Option<Vec<Clobber>>,
         sse: impl Fn(&str) -> bool,
     ) -> Program<Op> {
-        if self.cooperative {
+        if self.on_grid().is_some() {
             self.grid();
         }
         if let Some(s) = self.mxcsr {
@@ -1381,7 +1418,7 @@ impl Kernel {
         self.p.body = body;
     }
 
-    /// The variable a cooperative kernel's thread is given its place in the grid in: a
+    /// The variable a thread of a kernel that runs on a grid is given its place there in: a
     /// parameter after the others, in the register SysV passes the next integer in, which
     /// [`Target::param`] leaves free.
     fn grid(&mut self) -> VReg {
@@ -1389,7 +1426,7 @@ impl Kernel {
             return g;
         }
         let g = self.new_var(Class::Gpr, "grid");
-        // `param` keeps a cooperative kernel to five integers, which leaves a register for the grid.
+        // `param` keeps a kernel that runs on a grid to five integers, which leaves a register for the grid.
         if let Some(&at) = INT_PARAMS.get(self.ints) {
             self.p.params.push((g, at));
             self.p.signature.params.push(Class::Gpr);
@@ -1404,11 +1441,19 @@ impl Kernel {
         Label(self.labels + 1)
     }
 
-    /// The memory that `name`, which is no variable, is if it is the grid's: `grid.thread` or
-    /// `grid.threads`, 8 bytes in the place a cooperative kernel's thread is given. `None` for a
-    /// name that is not the grid's.
+    /// The memory that `name`, which is no variable, is if it is the grid's: `grid.thread` or `grid.threads` of a
+    /// cooperative kernel, or a number of where a thread is, `ctaid.x` say, of one that reads it, each 8 bytes in the
+    /// place its thread is given. `None` for a name that is not the grid's.
     fn grid_value(&mut self, name: &str) -> Result<Option<Given<Var>>, String> {
+        let kernel = &self.p.name;
+        let place = name.split_once('.').and_then(|(register, axis)| kernite_lang::place_in_grid(register, axis));
         let disp = match name {
+            "grid.thread" | "grid.threads" if !self.cooperative => {
+                let but = if self.placed { ": it reads where it is by `tid.x` and `ntid.x`" } else { "" };
+                return Err(format!(
+                    "`{name}` is of the grid a kernel runs on when it is `#[cooperative]`, and `{kernel}` is not{but}"
+                ));
+            }
             "grid.thread" => THREAD,
             "grid.threads" => THREADS,
             _ if name.starts_with("grid.") => {
@@ -1417,14 +1462,17 @@ impl Kernel {
                      not `{name}`"
                 ));
             }
-            _ => return Ok(None),
+            _ => match place {
+                Some(_) if self.cooperative => {
+                    return Err(format!(
+                        "`{name}` is of a kernel that waits for no other block, and `{kernel}` is `#[cooperative]`: \
+                         its threads read `grid.thread` and `grid.threads`"
+                    ));
+                }
+                Some(at) => PLACE + 8 * i32::try_from(at).map_err(|e| e.to_string())?,
+                None => return Ok(None),
+            },
         };
-        if !self.cooperative {
-            return Err(format!(
-                "`{name}` is of the grid a kernel runs on when it is `#[cooperative]`, and `{}` is not",
-                self.p.name
-            ));
-        }
         let base = Var(Place::Reg(self.grid(), View::R64));
         let place = Given::Mem(kernite_lang::Mem { base: Some(base), index: None, disp: disp.into() });
         Ok(Some(Given::Sized(forms::word(W64).into(), Box::new(place))))
@@ -1445,9 +1493,10 @@ impl Kernel {
             return Err(Fault::new(format!("`{name}` takes no operands, not {}", args.len())));
         }
         if !self.cooperative {
+            let but = if self.placed { ": its blocks wait for none" } else { "" };
             return Err(Fault::new(format!(
                 "`grid.sync()` waits for every thread of the grid, which runs all at once only if `{}` is \
-                 `#[cooperative]`",
+                 `#[cooperative]`{but}",
                 self.p.name
             )));
         }
@@ -1494,12 +1543,13 @@ impl Kernel {
     /// A new variable `name` for the next integer the kernel takes, in the register SysV passes it in; or why there is
     /// none.
     fn next_int(&mut self, name: &str) -> Result<VReg, String> {
-        if self.cooperative && self.ints == INT_PARAMS.len() - 1 {
-            return Err(
-                "a cooperative kernel takes five integers at most: SysV passes six in registers, and the sixth \
-                        is the thread's place in the grid"
-                    .into(),
-            );
+        if let Some((kernel, _)) = self.on_grid()
+            && self.ints == INT_PARAMS.len() - 1
+        {
+            return Err(format!(
+                "{kernel} takes five integers at most: SysV passes six in registers, and the sixth is the thread's \
+                 place in the grid"
+            ));
         }
         let at = *INT_PARAMS.get(self.ints).ok_or(SEVENTH)?;
         self.ints += 1;
@@ -1927,7 +1977,10 @@ impl Kernel {
             }
             _ => {}
         }
-        if self.safe && kind != Kind::Addr && access != Ignored {
+        // A thread reads its place in the grid at the launcher's pointer, and a kernel that runs on a grid and is no
+        // `unsafe fn` is refused for the module's reason, which says what to write.
+        let place = base.is_some() && base == self.grid;
+        if self.safe && kind != Kind::Addr && access != Ignored && !place {
             let at = base.or(index.map(|(i, _)| i)).map_or(String::new(), |r| self.p.var_name(r).to_string());
             return Err(format!(
                 "`{name}` reaches memory at the address in `{at}`, which kernite cannot check, so a kernel that does \
@@ -2337,10 +2390,13 @@ impl Target for Kernel {
             self.p.signature.params.push(Class::Vec);
             return Ok(Var(Place::Reg(reg, View::Xmm)));
         }
-        if self.cooperative && matches!(kind, Ty::Slice(_)) {
-            return Err("a cooperative kernel takes no slice, `&[f32]`: its threads take the address and the length \
-                        as two numbers, `*const f32` and `n: usize`"
-                .into());
+        if let Some((kernel, _)) = self.on_grid()
+            && matches!(kind, Ty::Slice(_))
+        {
+            return Err(format!(
+                "{kernel} takes no slice, `&[f32]`: its threads take the address and the length as two numbers, \
+                 `*const f32` and `n: usize`"
+            ));
         }
         let reg = self.next_int(name)?;
         match kind {
@@ -2371,8 +2427,10 @@ impl Target for Kernel {
                         one back is an `unsafe fn`"
                 .into());
         }
-        if self.cooperative && returns != Returns::Nothing {
-            return Err("a cooperative kernel's threads return nothing: they write what they compute to memory".into());
+        if let Some((_, threads)) = self.on_grid()
+            && returns != Returns::Nothing
+        {
+            return Err(format!("{threads} return nothing: they write what they compute to memory"));
         }
         if let Returns::Value(t) = &returns {
             self.p.signature.result = Some(t.class());

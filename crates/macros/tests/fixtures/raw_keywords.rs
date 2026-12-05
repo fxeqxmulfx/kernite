@@ -154,7 +154,7 @@ macro_rules! x86_kernels_run {
             assert_eq!(word, 1);
             assert_eq!($kernels::tiles::<2>(at.cast()).cast::<u64>(), at);
             assert_eq!(word, 2);
-            $kernels::together(kernite_cpu::Grid::new(1), (&raw mut half).cast())?;
+            $kernels::together(kernite_cpu::Grid::new(1, 1), (&raw mut half).cast())?;
         }
         assert_eq!(half, 1);
     };

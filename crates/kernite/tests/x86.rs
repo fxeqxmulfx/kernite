@@ -3131,6 +3131,139 @@ fn cooperative(params: &str, body: &str) -> Result<String, String> {
     kernite::x86_str(&src, "k").map(|l| l.code().collect::<Vec<_>>().join("\n"))
 }
 
+/// A kernel that reads where it is, `ctaid.x` say, takes its place in the grid in the register after its parameters,
+/// and reads each number it names there: `ctaid`, `nctaid`, `tid` and `ntid` along x, y and z, 8 bytes each, after
+/// the three words a cooperative kernel reads. It reads none it does not name, and a name it writes under an `if`
+/// that is left out makes it one all the same.
+#[test]
+fn a_kernel_that_reads_where_it_is_reads_the_numbers_of_its_place() -> Result {
+    let src = r#"
+        unsafe extern "sysv64" fn k(p: *mut u64) {
+            let t: gpr;
+            mov(t, ctaid.x);
+            mov([p], t);
+            mov(t, r#nctaid.r#x);
+            mov([p + 8], t);
+            mov(t, tid.x);
+            mov([p + 16], t);
+            mov(t, ntid.x);
+            mov([p + 24], t);
+        }
+    "#;
+    let want = "# k(gpr, gpr) -> ()
+# frame: 0 bytes aligned to 0, saves []
+# p=rdi t=rax grid=rsi
+    mov rax, qword ptr [rsi + 24]
+    mov qword ptr [rdi], rax
+    mov rax, qword ptr [rsi + 48]
+    mov qword ptr [rdi + 8], rax
+    mov rax, qword ptr [rsi + 72]
+    mov qword ptr [rdi + 16], rax
+    mov rax, qword ptr [rsi + 96]
+    mov qword ptr [rdi + 24], rax
+    ret
+";
+    assert_eq!(kernite::x86_str(src, "k")?.to_string(), want);
+    let names = ["ctaid", "nctaid", "tid", "ntid"];
+    let reads: Vec<String> = names.iter().flat_map(|n| ["y", "z"].map(|axis| format!("add(t, {n}.{axis});"))).collect();
+    let src = format!("unsafe extern \"sysv64\" fn k() {{\nlet t: gpr;\nzero(t);\n{}\n}}\n", reads.join("\n"));
+    let code: Vec<String> = kernite::x86_str(&src, "k")?.code().map(String::from).collect();
+    let want = [32, 40, 56, 64, 80, 88, 104, 112].map(|at| format!("add rax, qword ptr [rdi + {at}]"));
+    assert_eq!(code.get(1..9), Some(&want[..]), "{code:?}");
+    // So does one that reads it through helpers, at any depth, as a GPU's does: a helper is compiled where it is
+    // called.
+    let src = r#"
+        unsafe extern "sysv64" fn k(p: *mut u64) {
+            let t: gpr;
+            r#outer(t);
+            mov([p], t);
+        }
+        fn outer(t: gpr) { inner::<1>(t); }
+        fn inner<const N: usize>(t: gpr) { mov(t, ctaid.x); add(t, N); }
+    "#;
+    let want = "# k(gpr, gpr) -> ()
+# frame: 0 bytes aligned to 0, saves []
+# p=rdi t=rax grid=rsi
+    mov rax, qword ptr [rsi + 24]
+    add rax, 1
+    mov qword ptr [rdi], rax
+    ret
+";
+    assert_eq!(kernite::x86_str(src, "k")?.to_string(), want);
+    let left_out = "unsafe extern \"sysv64\" fn k(a: u64) { if false { mov(a, tid.x); } }";
+    assert!(kernite::x86_str(left_out, "k")?.to_string().starts_with("# k(gpr, gpr) -> ()\n"));
+    Ok(())
+}
+
+/// What a kernel that reads where it is may not do, and what a kernel that does not may not read: `grid.thread`,
+/// `grid.threads` and `grid.sync()` are a cooperative kernel's, whose threads wait for each other; its own numbers are
+/// read, not written or addressed; it takes five integers at most and no slice, returns nothing, is an `unsafe fn`, and
+/// no kernel calls it.
+#[test]
+fn a_kernel_that_reads_where_it_is_waits_for_no_block() -> Result {
+    let placed = |body: &str| {
+        let src = format!("unsafe extern \"sysv64\" fn k() {{\nlet b: gpr; mov(b, ctaid.x);\n{body}\n}}\n");
+        kernite::x86_str(&src, "k").map(|_| ())
+    };
+    let but = "`#[cooperative]`, and `k` is not: it reads where it is by `tid.x` and `ntid.x`";
+    let cases = [
+        ("mov(b, grid.thread);", format!("3:13: `grid.thread` is of the grid a kernel runs on when it is {but}")),
+        ("cmp(b, grid.threads);", format!("3:13: `grid.threads` is of the grid a kernel runs on when it is {but}")),
+        (
+            "grid.sync();",
+            "3:6: `grid.sync()` waits for every thread of the grid, which runs all at once only if `k` is \
+             `#[cooperative]`: its blocks wait for none"
+                .into(),
+        ),
+        ("mov(ctaid.x, b);", "3:11: `ctaid.x` is read, as in `mov(t, ctaid.x)`; the launcher writes it".into()),
+        (
+            "lea(b, tid.z);",
+            "3:12: `tid.z` is read, as in `mov(t, tid.z)`; `lea` takes the address of the kernel's memory".into(),
+        ),
+        ("mov(b.r32, ntid.y);", "3:17: `mov` wants 4 bytes of memory; this is `ntid.y`, 8 bytes of memory".into()),
+        ("mov(b, tid.w);", "3:12: `tid.w` is not defined".into()),
+    ];
+    for (body, want) in cases {
+        assert_eq!(placed(body), Err(want), "{body}");
+    }
+    let cases = [
+        (
+            "#[cooperative]\nunsafe extern \"sysv64\" fn k() {\nlet t: gpr;\nmov(t, tid.x);\n}",
+            "4:12: `tid.x` is of a kernel that waits for no other block, and `k` is `#[cooperative]`: its threads read \
+             `grid.thread` and `grid.threads`",
+        ),
+        (
+            "unsafe extern \"sysv64\" fn k(a: u64, b: u64, c: u64, d: u64, e: u64, f: u64) { mov(a, tid.x); }",
+            "1:72: a kernel that runs on a grid takes five integers at most: SysV passes six in registers, and the \
+             sixth is the thread's place in the grid",
+        ),
+        (
+            "unsafe extern \"sysv64\" fn k(a: &[u64]) { let t: gpr; mov(t, tid.x); }",
+            "1:32: a kernel that runs on a grid takes no slice, `&[f32]`: its threads take the address and the length \
+             as two numbers, `*const f32` and `n: usize`",
+        ),
+        (
+            "unsafe extern \"sysv64\" fn k() -> u64 { let t: gpr; mov(t, tid.x); t }",
+            "1:34: the threads of a kernel that runs on a grid return nothing: they write what they compute to memory",
+        ),
+        (
+            "extern \"sysv64\" fn k() { let t: gpr; mov(t, tid.x); }",
+            "1:20: the threads of a grid run at once, and kernite cannot prove that they reach memory apart, so a \
+             kernel that reads where it is, `ctaid.x` say, is an `unsafe fn`",
+        ),
+    ];
+    for (src, want) in cases {
+        assert_eq!(kernite::x86_str(src, "k").err().ok_or("x86_str gave Ok")?, want, "{src}");
+    }
+    let src = "unsafe extern \"sysv64\" fn k() { let t: gpr; mov(t, tid.x); }\n\
+               unsafe extern \"sysv64\" fn c() { call(k); }";
+    assert_eq!(
+        kernite::x86_str(src, "c").err().ok_or("x86_str gave Ok")?,
+        "2:38: `k` reads where it is in a grid, which its launcher starts, so no kernel calls it"
+    );
+    Ok(())
+}
+
 /// What a thread may do with the grid: read where it is, which is memory, and wait for every
 /// thread, in a kernel that runs on a grid, `#[cooperative]`, which takes five integers at
 /// most and returns nothing.

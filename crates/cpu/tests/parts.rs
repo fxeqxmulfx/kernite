@@ -10,7 +10,7 @@ type Result<T = (), E = Box<dyn std::error::Error>> = std::result::Result<T, E>;
 
 /// A grid of all the threads that run at once, and how many they are.
 fn grid() -> Result<(Grid<'static>, usize)> {
-    Ok((Grid::new(most()?), most()?))
+    Ok((Grid::new(1, most()?), most()?))
 }
 
 /// Each thread adds to the elements of its part, by rows of one slice and by columns of another, and each element is
@@ -33,12 +33,48 @@ fn each_thread_writes_its_own_part_of_each_slice() -> Result {
                     part.row_mut(row).unwrap_or_default().iter_mut().for_each(|x| *x += 1);
                 }
             }
-            let thread = place.thread() as usize;
+            let thread = place.tid()[0];
             assert_eq!(who.rows(), thread..thread + 1, "the row of a thread, of as many rows as threads");
             who.row_mut(thread).unwrap_or_default().fill(thread);
         })?;
         assert_eq!((x, y), (vec![1; rows * width], vec![1; rows * width]), "{rows} rows of {width}");
         assert_eq!(who, (0..threads).collect::<Vec<_>>());
+    }
+    Ok(())
+}
+
+/// Of blocks of threads along each axis, thread `t` of block `b` has part `b * threads + t` of `blocks * threads`,
+/// block and thread each counted along x first, then y, then z: its row of as many.
+#[test]
+fn each_thread_of_each_block_has_its_own_part() -> Result {
+    let most = most()?;
+    let shapes = [
+        ([1, 1, 1], [12, 1, 1]),
+        ([1000, 1, 1], [1, 1, 1]),
+        ([1000, 1, 1], [3, 1, 1]),
+        ([5, 4, 3], [2, 2, 1]),
+        ([3, 1, 2], [2, 1, 2]),
+    ];
+    for (blocks, threads) in shapes {
+        let each: usize = threads.iter().product();
+        if each > most {
+            eprintln!("blocks of {each} threads: skipped, the process runs {most} at once");
+            continue;
+        }
+        let count = blocks.iter().product::<usize>();
+        let mut grid = Grid::new(1, 1);
+        (grid.blocks, grid.threads) = (blocks, threads);
+        let mut who = vec![[usize::MAX; 2]; count * each];
+        launch_parts(grid, Rows::new(&mut who, 1).by_rows(1), |place, mut who| {
+            let ([x, y, z], [i, j, k]) = (place.ctaid(), place.tid());
+            let block = x + blocks[0] * (y + blocks[1] * z);
+            let thread = i + threads[0] * (j + threads[1] * k);
+            for row in who.rows() {
+                who.row_mut(row).unwrap_or_default().fill([block, thread]);
+            }
+        })?;
+        let want: Vec<_> = (0..count).flat_map(|block| (0..each).map(move |thread| [block, thread])).collect();
+        assert_eq!(who, want, "{blocks:?} blocks of {threads:?}");
     }
     Ok(())
 }
@@ -104,7 +140,7 @@ fn threads_have_parts_and_take_items_of_several_slices() -> Result {
                 sum += part.len() * item;
             }
         }
-        sums.row_mut(place.thread() as usize).unwrap_or_default().fill(sum);
+        sums.row_mut(place.tid()[0]).unwrap_or_default().fill(sum);
     })?;
     assert_eq!(sums.iter().sum::<usize>(), a.iter().sum::<usize>() + b.iter().sum::<usize>());
     assert_eq!((a, b), ((0..30).collect(), (0..70).map(|i| i / 10).collect::<Vec<_>>()));

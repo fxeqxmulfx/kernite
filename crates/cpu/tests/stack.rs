@@ -47,7 +47,7 @@ fn a_thread_that_cannot_start_is_an_error_and_no_thread_runs_the_kernel() -> Res
     }
     let ran = Arc::new(AtomicUsize::new(0));
     let into = Arc::clone(&ran);
-    let error = launch(Grid::new(2), move |_| {
+    let error = launch(Grid::new(1, 2), move |_| {
         into.fetch_add(1, SeqCst);
     })
     .err()
@@ -55,7 +55,7 @@ fn a_thread_that_cannot_start_is_an_error_and_no_thread_runs_the_kernel() -> Res
     assert!(error.message.starts_with("a thread of the grid did not start: "), "{error}");
     assert_eq!(ran.load(SeqCst), 0, "{error}");
     let into = Arc::clone(&ran);
-    launch(Grid::new(1), move |_| {
+    launch(Grid::new(1, 1), move |_| {
         into.fetch_add(1, SeqCst);
     })?;
     assert_eq!(ran.load(SeqCst), 1);
@@ -72,7 +72,7 @@ fn a_thread_of_the_grid_has_the_stack_rust_gives() -> Result {
     let threads = most()?.min(3);
     let ran = Arc::new(AtomicUsize::new(0));
     let into = Arc::clone(&ran);
-    launch(Grid::new(threads), move |_| {
+    launch(Grid::new(1, threads), move |_| {
         let mut frame = [0u8; 8 << 20];
         black_box(&mut frame);
         into.fetch_add(1, SeqCst);

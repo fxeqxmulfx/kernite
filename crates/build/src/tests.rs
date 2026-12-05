@@ -1271,6 +1271,23 @@ fn a_kernel_that_is_not_unsafe_is_refused() -> Result {
     let out = echoed(src)?;
     let [ItemOut::Native(k)] = &out.items[..] else { return Err(format!("{:?}", out.items).into()) };
     assert!(k.not_unsafe.is_none() && k.written && k.listings.len() == 1);
+    // An x86 kernel that reads where it is in a grid runs on one, which kernite proves safe for none.
+    let src = "extern \"sysv64\" fn k(x: u64) { mov(x, ctaid.x); }";
+    let out = echoed(src)?;
+    let [ItemOut::Native(k)] = &out.items[..] else { return Err(format!("{:?}", out.items).into()) };
+    let placed = "the threads of a grid run at once, and kernite cannot prove that they reach memory apart, so a \
+                  kernel that reads where it is, `ctaid.x` say, is an `unsafe fn`";
+    assert_eq!(k.not_unsafe.as_ref().map(|e| e.at(src)), Some(format!("1:20: {placed}")));
+    assert!(k.listings.is_empty() && !k.written);
+    let src = "unsafe extern \"sysv64\" fn k(x: u64) { mov(x, ntid.z); }";
+    let out = echoed(src)?;
+    let [ItemOut::Native(k)] = &out.items[..] else { return Err(format!("{:?}", out.items).into()) };
+    assert!(k.not_unsafe.is_none() && k.written && k.listings.len() == 1);
+    // A GPU kernel reads where it is as any may.
+    let src = "extern \"ptx-kernel\" fn g() { mov.u32(x, ctaid.x); }";
+    let out = echoed(src)?;
+    let [ItemOut::Device(g)] = &out.items[..] else { return Err(format!("{:?}", out.items).into()) };
+    assert!(g.not_unsafe.is_none());
     let src = "#[cooperative] extern \"ptx-kernel\" fn g() {}\nextern \"ptx-func\" fn f() {}";
     let out = echoed(src)?;
     let [ItemOut::Device(g), ItemOut::Device(f)] = &out.items[..] else {

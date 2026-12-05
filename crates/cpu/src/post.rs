@@ -20,14 +20,15 @@ use std::sync::atomic::{
 use std::thread::{self, Thread};
 use std::time::{Duration, Instant};
 
-use crate::{Barrier, Place, Worker};
+use crate::{Barrier, Worker};
 
-/// What a launch gives each of its threads.
+/// What a launch gives each of its threads: on the line that says there is one, so that a thread reads it with that.
 #[derive(Clone, Copy)]
 pub struct Launch<'k> {
-    /// What each runs, given its place.
-    pub kernel: &'k (dyn Fn(&Place) + Sync),
-    pub threads: u64,
+    /// What each runs, given which thread of the launch it is, from 0, and the two that follow.
+    pub part: &'k (dyn Fn(usize, usize, &Barrier) + Sync),
+    /// How many threads each block has, and what those of one meet at: a part needs no copy of its own of them.
+    pub threads: usize,
     pub barrier: &'k Barrier,
     /// How long a kept thread waits spinning for the launch after this one, and the caller for each of them to end.
     pub spin: Duration,
@@ -35,9 +36,8 @@ pub struct Launch<'k> {
 
 impl Launch<'_> {
     /// Runs the part of `thread`, and says how it ended.
-    fn run(&self, thread: u64) -> thread::Result<()> {
-        let place = Place { thread, threads: self.threads, barrier: self.barrier };
-        panic::catch_unwind(AssertUnwindSafe(|| (self.kernel)(&place)))
+    fn run(&self, thread: usize) -> thread::Result<()> {
+        panic::catch_unwind(AssertUnwindSafe(|| (self.part)(thread, self.threads, self.barrier)))
     }
 }
 
@@ -200,7 +200,7 @@ impl Kept {
 
     /// Runs the part of thread `t` of the launch that is left here, says that it has ended, and gives the launch's
     /// number; none, if there is none, or the caller has taken it back.
-    pub fn run(&mut self, t: u64) -> Option<u64> {
+    pub fn run(&mut self, t: usize) -> Option<u64> {
         let Post { down, up } = &*self.post;
         let left = down.left.load(Acquire);
         let id = left & !OPEN;

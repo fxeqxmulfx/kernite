@@ -9,7 +9,7 @@
 
 /// Each x86 kernel, called as Rust calls it.
 pub fn on_the_cpu(x: &mut u32) -> Result<u64, kernite_cpu::Error> {
-    let grid = kernite_cpu::Grid::new(1);
+    let grid = kernite_cpu::Grid::new(1, 1);
     unsafe {
         cpu::together(grid, x)?;
         cpu::rounds::<2>(grid, x)?;
@@ -54,7 +54,7 @@ pub fn with_consts(
     kernels.together_blocks(32, 0)?;
     kernels.rounds_blocks::<2>(32, 0)?;
     kernels.k__blocks(32, 0)?;
-    let grid = kernite_cpu::Grid::new(1);
+    let grid = kernite_cpu::Grid::new(1, 1);
     unsafe {
         cpu_taking::together(grid, y)?;
         cpu_taking::rounds::<2>(grid, y)?;

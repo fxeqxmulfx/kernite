@@ -1,6 +1,6 @@
-//! Kernels that `big` leaves out with all they name: one of compile-time arguments, which names a static and calls
-//! an x86 kernel, and a cooperative one, which names a static. With no feature, the crate says nothing; with `big`,
-//! it says nothing, and each kernel runs.
+//! Kernels that `big` leaves out with all they name: one of compile-time arguments, which names a static and calls an
+//! x86 kernel, a cooperative one, which names a static, and one that reads where it is in a grid, and a static. With no
+//! feature, the crate says nothing; with `big`, it says nothing, and each kernel runs.
 #![deny(warnings)]
 
 #[kernite_macros::kernels]
@@ -32,6 +32,14 @@ pub mod cpu {
         mov(v, qword[COUNT]);
         mov(qword[p], v);
     }
+
+    #[cfg(feature = "big")]
+    pub unsafe extern "sysv64" fn counted(p: *mut u64) {
+        let v: gpr;
+        mov(v, nctaid.x);
+        add(v, qword[COUNT]);
+        mov(qword[p], v);
+    }
 }
 
 #[cfg(all(test, feature = "big"))]
@@ -45,8 +53,10 @@ mod tests {
             super::cpu::inst::<2>(p);
             assert_eq!(*p, 10);
             *p = 9;
-            super::cpu::together(kernite_cpu::Grid::new(1), p)?;
+            super::cpu::together(kernite_cpu::Grid::new(1, 1), p)?;
             assert_eq!(*p, 0);
+            super::cpu::counted(kernite_cpu::Grid::new(1, 1), p)?;
+            assert_eq!(*p, 1);
         }
         Ok(())
     }

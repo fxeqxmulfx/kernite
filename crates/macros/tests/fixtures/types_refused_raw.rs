@@ -167,23 +167,23 @@ pub fn on_the_cpu() -> Result<(), kernite_cpu::Error> {
     unsafe {
         half::plain(1.0);
         half::tiles::<1>(1.0);
-        half::together(kernite_cpu::Grid::new(1), 1.0)?;
-        half::together_tiles::<2>(kernite_cpu::Grid::new(1), 1.0)?;
+        half::together(kernite_cpu::Grid::new(1, 1), 1.0)?;
+        half::together_tiles::<2>(kernite_cpu::Grid::new(1, 1), 1.0)?;
         let _: u64 = half::result(1);
         let _: u64 = half::tiles_result::<1>(1);
         array::plain([0.0; 4]);
         array::tiles::<1>([0.0; 4]);
-        array::together(kernite_cpu::Grid::new(1), [0.0; 4])?;
-        array::together_tiles::<2>(kernite_cpu::Grid::new(1), [0.0; 4])?;
+        array::together(kernite_cpu::Grid::new(1, 1), [0.0; 4])?;
+        array::together_tiles::<2>(kernite_cpu::Grid::new(1, 1), [0.0; 4])?;
         wide::plain(1.0);
         wide::tiles::<1>(1.0);
-        wide::together(kernite_cpu::Grid::new(1), 1.0)?;
-        wide::together_tiles::<2>(kernite_cpu::Grid::new(1), 1.0)?;
+        wide::together(kernite_cpu::Grid::new(1, 1), 1.0)?;
+        wide::together_tiles::<2>(kernite_cpu::Grid::new(1, 1), 1.0)?;
         slices::text("" as *const str);
         slices::words::<1>(core::ptr::slice_from_raw_parts_mut(core::ptr::null_mut::<u64>(), 0));
-        results::together(kernite_cpu::Grid::new(1), 1)?;
-        results::together_tiles::<2>(kernite_cpu::Grid::new(1), 1)?;
-        results::together_number(kernite_cpu::Grid::new(1), 1)?;
+        results::together(kernite_cpu::Grid::new(1, 1), 1)?;
+        results::together_tiles::<2>(kernite_cpu::Grid::new(1, 1), 1)?;
+        results::together_number(kernite_cpu::Grid::new(1, 1), 1)?;
     }
     Ok(())
 }

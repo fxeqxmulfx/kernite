@@ -32,18 +32,19 @@ fn an_engine_has_a_thread_on_each_core_of_each_node() -> Result {
     let spin = Duration::from_micros(7);
     let mut e = Engine::on(nodes, spin)?;
     let ([cpu0], ran) = (e.cpus, Arc::new(Mutex::new(vec![])));
-    assert_eq!(cpu0.grid(), Grid::on(&e.nodes[0].cpus()).spin(spin));
+    let threads = e.nodes[0].cpus().len();
+    assert_eq!(cpu0.grid(1, threads), Grid::new(1, threads).on(&e.nodes[0].cpus()).spin(spin));
     let of_call = Arc::clone(&ran);
     cpu0.call(&mut e.graph, (), move |()| {
-        launch(cpu0.grid(), |place| {
-            of_call.lock().unwrap_or_else(PoisonError::into_inner).push((place.thread(), allowed()));
+        launch(cpu0.grid(1, threads), |place| {
+            of_call.lock().unwrap_or_else(PoisonError::into_inner).push((place.tid()[0], allowed()));
         })
     });
     e.run()?;
     let mut ran = ran.lock().unwrap_or_else(PoisonError::into_inner).clone();
     ran.sort();
     let cpus = e.nodes[0].cpus();
-    let want: Vec<_> = cpus.iter().enumerate().map(|(thread, cpu)| (thread as u64, Some(cpu.to_string()))).collect();
+    let want: Vec<_> = cpus.iter().enumerate().map(|(thread, cpu)| (thread, Some(cpu.to_string()))).collect();
     assert_eq!(ran, want, "the threads, each on its CPU");
     Ok(())
 }
@@ -70,7 +71,7 @@ fn each_place_has_memory_near_it() -> Result {
     })?;
     for (p, (at, x)) in e.cpus.iter().copied().zip(&mut x).enumerate() {
         at.call(&mut e.graph, x.part_mut(2..), move |x| {
-            launch_parts(at.grid(), Rows::new(x, 3).by_rows(1), |_, mut x| {
+            launch_parts(at.grid(1, 1), Rows::new(x, 3).by_rows(1), |_, mut x| {
                 for row in x.rows() {
                     x.row_mut(row).unwrap_or_default().fill((10 * p + row) as u32);
                 }

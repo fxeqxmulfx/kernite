@@ -13,7 +13,8 @@ pub fn callers(
 ) -> Result<u32, Box<dyn std::error::Error>> {
     unsafe {
         grid.k::<1>(kernite_cuda::Grid::new(1, 1), xs)?;
-        cpu_grid::k::<1>(kernite_cpu::Grid::new(1), x)?;
+        cpu_grid::k::<1>(kernite_cpu::Grid::new(1, 1), x)?;
+        cpu_placed::k::<1>(kernite_cpu::Grid::new(1, 1), x)?;
     }
     Ok(threads.k_blocks::<1>(32, 0)? + shared.k_blocks::<2>(32, 0)?)
 }
@@ -69,5 +70,17 @@ pub mod cpu_raw_grid {
     #[allow(non_upper_case_globals)]
     pub unsafe extern "sysv64" fn k<const r#__kernite_grid: u64>(x: *mut u64) {
         mov(qword[x], 1);
+    }
+}
+
+/// An x86 kernel that reads where it is in a grid, whose compile-time argument is the launcher's `__kernite_grid`.
+#[kernite_macros::kernels]
+pub mod cpu_placed {
+    #[instances(1, 2)]
+    #[allow(non_upper_case_globals)]
+    pub unsafe extern "sysv64" fn k<const __kernite_grid: u64>(x: *mut u64) {
+        let b: gpr;
+        mov(b, ctaid.x);
+        mov(qword[x + b * 8], 1);
     }
 }

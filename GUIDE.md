@@ -78,9 +78,9 @@ beside the module of kernels, and `self::W` the one in it. It may name the kerne
 generic function: in `fn arr<const N: usize>(p: *mut [u8; N])`, `arr::<2>` takes a pointer to two bytes. Rust takes the
 argument in a type alone, `N` or `{ N }`, and no expression of it, `N + 1`. An error in a type is Rust's, a pointer's
 among them, said once, at the type, in a kernel of every kind, and so is a lint, at the level the kernel's `allow`,
-`warn`, `deny`, `forbid` or `expect` gives it: a kernel of instances, or a cooperative one, on x86 or on a GPU, is no
-different from any function. Rust's lint of needless parentheses is one: `*mut ([u8])` has its warning, on x86 and on a
-GPU as in a plain function, and `*const (dyn Debug + Send)`, where the pointer needs them, has none. The one exception
+`warn`, `deny`, `forbid` or `expect` gives it: a kernel of instances, or one that runs on a grid, on x86 or on a GPU, is
+no different from any function. Rust's lint of needless parentheses is one: `*mut ([u8])` has its warning, on x86 and on
+a GPU as in a plain function, and `*const (dyn Debug + Send)`, where the pointer needs them, has none. The one exception
 is a pointer that a kernel of instances gives back, which the next paragraph tells. A generic is a value: `<T>` is an
 error at the `T`, and so is `impl` in a parameter's type or the result's, wherever in it, `x: impl Copy`,
 `Option<impl Copy>` or `-> *mut impl Copy`, at the `impl`: in a parameter it makes the function generic over a type, and
@@ -204,7 +204,7 @@ pointer to such a type is a pointer, and is said as above: `*mut f128` is Rust's
 word that it is unstable, beside kernite's error: one that a macro writes, `half!()`, or one in an expression of the
 type, as in an array's length, `[u8; size_of::<f16>()]`.
 
-A cooperative x86 kernel's threads return nothing, and so does a GPU kernel: a result is kernite's error, at the type.
+An x86 kernel that runs on a grid, and a GPU kernel, return nothing: a result is kernite's error, at the type.
 Rust sees the type as it sees a plain x86 kernel's, and says what it says of any function's result, once, at the type,
 in the same words. A pointer to a type with no size, `-> *const CStr`, has Rust say that the size cannot be known, and
 `-> *const NeedsCopy<String>` that the bound is not met. A lifetime it cannot find, `-> &'a u64`, a `_`, `-> *const _`,
@@ -404,7 +404,7 @@ same `#[cfg(..)]` or `#[cfg_attr(.., cfg(..))]`: a kernel that does not compile,
 helper, a static. Where `cfg` leaves them out, the crate builds without a word; where it keeps them, each error is said
 where it is. A crate that keeps its x86 kernels on x86-64 alone, by `cfg(target_arch = "x86_64")`, builds for another
 machine without a word, though only x86-64 has `extern "sysv64"`: each function kernite writes for a kernel is under the
-kernel's `cfg` too, as one for each instance of a kernel of compile-time arguments or of a cooperative one.
+kernel's `cfg` too, as one for each instance of a kernel of compile-time arguments or of one that runs on a grid.
 
 A kernel names the items of its module that it uses: a const it reads, a static, a helper, a kernel or an
 `extern "ptx-func"` function it calls. A kernel names an item in its body, in its `#[instances(..)]`, in its directives
@@ -430,8 +430,8 @@ Rust tells of an item of a module of kernels that has no doc, where `missing_doc
 plain Rust: at the item's `pub`, and not at the module's attribute. That holds of a static of x86 kernels, of a static
 of GPU kernels, which Rust has as a method of `Kernels`, and of an x86 kernel. Clippy tells there too of a public x86
 kernel that is an `unsafe fn` and whose docs have no `# Safety`, as it does of any public `unsafe fn`. Neither tells of
-a GPU kernel or a cooperative x86 kernel, whose launcher the macros write with a doc, a `# Safety` where it is an
-`unsafe fn`, nor of an x86 kernel that names a static of its module, or whose code needs a CPU feature past x86-64's
+a GPU kernel or an x86 kernel that runs on a grid, whose launcher the macros write with a doc, a `# Safety` where it is
+an `unsafe fn`, nor of an x86 kernel that names a static of its module, or whose code needs a CPU feature past x86-64's
 own, an `unsafe fn` or not, plain or of instances: the macros write its `# Safety` where its docs have none, and add to
 the one they have.
 
@@ -495,9 +495,9 @@ the kernel, whichever code writes it: a place that only a helper writes first is
 the module's where the kernel sets none, though the helper has a level of its own. Where the kernel allows the lint or
 expects it, Rust says nothing of the operand, and the place has the level of its code. The function is naked, and Rust
 takes no `expect` on a naked function: a plain x86 kernel with an `expect` is Rust's error, "the `expect` attribute is
-incompatible with `#[unsafe(naked)]`". A kernel of instances, or a cooperative one, takes `expect`, as the function of
-each instance allows the lint instead: where the crate forbids the lint, Rust says at the attribute that neither the
-`expect` nor the `allow` can overrule the `forbid`.
+incompatible with `#[unsafe(naked)]`". A kernel of instances, or one that runs on a grid, takes `expect`, as the
+function of each instance allows the lint instead: where the crate forbids the lint, Rust says at the attribute that
+neither the `expect` nor the `allow` can overrule the `forbid`.
 
 The level of a lint that a static sets holds at each place its type or its data names an item, as in a static of Rust's:
 a static of x86 kernels, in reach of `rip` or far from it, and a static in the GPU's memory. `#[allow(deprecated)]` on
@@ -733,6 +733,35 @@ and its jump, or between two links of a chain of `adc`, `adcx` or `adox`. Only w
 instruction names more variables than there are registers, is it an error, which names the variables at the declaration
 of the one that found none.
 
+A kernel that reads where it is by a GPU's names, `ctaid` of `nctaid`, its block's place among the blocks, and `tid`
+of `ntid`, its thread's among its block's, along `x`, `y` or `z`, runs on a grid as a GPU kernel does, and says so by
+nothing else. Each is 8 bytes of memory, as in `mov(b, ctaid.x)` or `cmp(i, ntid.x)`. It becomes the function that
+launches it, which takes a [`kernite_cpu::Grid`](crates/cpu/src/lib.rs) and the kernel's parameters, runs the kernel
+once for each thread of each block, and returns when all have ended:
+
+```rust
+#[kernite_macros::kernels]
+mod kernels {
+    /// `x[i] *= s` for each `i < n`, in blocks of 1024 floats of one thread each.
+    pub unsafe extern "sysv64" fn scale(x: *mut f32, n: usize, s: f32) {
+        let i: gpr;
+        mov(i, ctaid.x);
+        shl(i, 10);
+        ..
+    }
+}
+
+let blocks = x.len().div_ceil(1024);
+unsafe { kernels::scale(kernite_cpu::Grid::new(blocks, 1), x.as_mut_ptr(), x.len(), 2.0)? };
+```
+
+A block's threads run at once, and no block waits for another, so such a kernel has no `grid.sync()`, `grid.thread` or
+`grid.threads`. It is an `unsafe fn`, as kernite does not prove that its threads reach memory apart. A safe kernel runs
+on a grid by `kernite_cpu::launch_parts`, below, each thread calling it on its own part of a slice. A kernel that calls
+a helper that reads one reads it, as a GPU's does, for a helper is compiled where it is called; no kernel calls a kernel
+that does. Its place takes the last integer register, so it takes five integers at most and no slice, and it returns
+nothing.
+
 A kernel whose threads wait for each other is `#[cooperative]`, and runs on the threads of a grid, as a GPU kernel runs
 on its blocks: each thread runs all of it, and reads where it is as memory, `grid.thread` of `grid.threads`, as in
 `mov(t, grid.thread)`. Its `grid.sync()` waits until every thread has come to it, so that what each wrote before, every
@@ -755,59 +784,68 @@ mod kernels {
 }
 
 let mut sums = vec![0.0; x.len().div_ceil(1024)];
-unsafe { kernels::normalize(kernite_cpu::Grid::new(4), x.as_mut_ptr(), sums.as_mut_ptr(), x.len())? };
+unsafe { kernels::normalize(kernite_cpu::Grid::new(1, 4), x.as_mut_ptr(), sums.as_mut_ptr(), x.len())? };
 ```
 
 `normalize` becomes the function that launches it, which takes a [`kernite_cpu::Grid`](crates/cpu/src/lib.rs) and the
-kernel's parameters, runs the kernel on a thread for each of the grid's, the caller's the first, and returns when all
-have ended. A thread that waits spins, so it needs a core: a grid of more threads than the process runs at once,
-`kernite_cpu::most()`, is an error, as a GPU's grid of more blocks than it runs at once is. `kernite_cpu::launch(grid,
-kernel)` runs a Rust closure so, given its place, which says `place.thread()` and `place.threads()`. The closure may
-borrow what the caller has, as each thread has ended its part when the launch returns, and a launch copies and allocates
-nothing.
+kernel's parameters, runs the kernel on a thread for each thread of its one block, the caller's the first, and returns
+when all have ended. A cooperative kernel's grid is one block, as its threads all wait for each other, and more blocks
+are an error. A thread that waits spins, so it needs a core: a block of more threads than the process runs at once,
+`kernite_cpu::most()`, is an error, as a GPU's grid of more blocks than it runs at once is.
+
+A `kernite_cpu::Grid` is kernite-cuda's: `Grid::new(blocks, threads)`, or its `blocks` and `threads` along x, y and z.
+`kernite_cpu::launch(grid, kernel)` runs a Rust closure once for each thread of each block, given its place, which says
+`place.ctaid()` of `place.nctaid()` blocks and `place.tid()` of `place.ntid()` threads, along x, y and z. The closure
+may borrow what the caller has, as each thread has ended its part when the launch returns, and a launch copies nothing,
+and allocates nothing unless its blocks have more threads than one and are more than run at once.
+
+The threads of a block run at once, as a barrier needs, on the grid's threads `n * k` to `n * k + n - 1`, for blocks of
+`n`, so a grid placed on CPUs in order keeps them near each other. As many blocks run at once as the grid's threads have
+room for, and threads past the last whole block wait. No block waits for another. One block, and each block of several
+threads of a grid with no more of them than run at once, has its own threads, which take none from a count: block `k`
+the grid's threads `n * k` to `n * k + n - 1`, in every launch. Else the threads take the blocks, each block's threads
+together, the next as they end one: so it is with blocks of one thread each, however few, and with more blocks than run
+at once, and a thread that the system has put aside holds back no block it has not taken, as the others take the rest.
+The launch then takes itself back from the threads that have not come when no block is left. One that it has woken waits
+for the next launch anew, spinning as after the last it ran. A grid with no `on` runs on as many threads as it has use
+for, `most()` at most. A block of more threads than the grid has CPUs, a grid of no threads and one of more than
+`usize::MAX / 2` threads in all its blocks are errors, before any block runs, and a grid of no blocks runs nothing. A
+block that panics ends the launch, once every block taken has ended, with its panic in the caller, and no block is taken
+after it.
 
 The grid's other threads are kept. The first launch from a thread starts them, each with the stack Rust gives a thread,
 and the launches after it from that thread hand them the kernel and start none. On a Ryzen 5 5600H, of 6 cores of 2 CPUs
-each, its clock held at 3.3 GHz, a launch of a kernel that returns at once costs 49 ns on one thread, which makes no
-system call, and 0.17 microseconds on two and 0.23 on 6, placed one on each core, and 0.35 on 12, as the mean of ten hot
-runs of 20 000 launches, the middle one of three. A grid whose threads the system places costs 0.17 microseconds on two,
-0.23 on 6 and 0.34 on 12. A kept thread with no kernel to run spins for 200 microseconds, `kernite_cpu::SPIN`, for the
+each, its clock held at 3.3 GHz, a launch of a kernel that returns at once costs 32 ns on one thread, which makes no
+system call, and 0.16 microseconds on two and 0.24 on 6, placed one on each core, and 0.37 on 12, as the mean of ten hot
+runs of 20 000 launches, the middle one of three. A grid whose threads the system places costs 0.18 microseconds on two,
+0.23 on 6 and 0.44 on 12. A kept thread with no kernel to run spins for 200 microseconds, `kernite_cpu::SPIN`, for the
 next to come, and then sleeps, using no CPU, and the caller spins as long for each of the others to end. A launch that
 comes 0.4 milliseconds after the last, and finds the threads asleep, costs 6.5 microseconds on two threads, 10 on 6 and
-19 on 12, and 76, 89 and 420 when the machine has been idle for 2.4 milliseconds, as the system wakes its cores; these
+19 on 12, and 76, 90 and 410 when the machine has been idle for 2.4 milliseconds, as the system wakes its cores; these
 are medians of 400 launches. The threads end when the thread that launched does.
 
 A grid whose launches come further apart than 200 microseconds finds its threads asleep each time.
-`kernite_cpu::Grid::on(&cpus).spin(Duration::from_millis(10))` has its threads, the caller's too, spin for 10
-milliseconds in place of the 200 microseconds, so that a launch that comes within them finds the threads awake. On 6
-threads placed one on each core of the same machine, a launch of nothing that comes 0.4 milliseconds after the last
-costs 0.29 microseconds with the spin, where back to back it costs 0.25, and 10 without; one that comes 5 milliseconds
-after costs 0.34, and 270 without. A launch of 96 chunks of 2 microseconds each, which takes 33 back to back, takes 33
-with the spin however far apart, and 41 and 260 without it, 0.4 and 5 milliseconds apart. These are medians of 1 000
-launches, the middle one of three runs; the slowest launch of nothing in a hundred, 5 milliseconds after the last, took
-0.7 to 0.9 microseconds with the spin and 480 without it, in the three runs. A spin costs CPU: each kept thread uses its
-CPU for the spin after each launch that uses it, whether another launch comes or not. A grid that launches once an hour
-spends 10 milliseconds of the CPU of each kept thread on each launch, and `Duration::ZERO` has its threads sleep at
-once.
+`kernite_cpu::Grid::new(1, cpus.len()).on(&cpus).spin(Duration::from_millis(10))` has its threads, the caller's too,
+spin for 10 milliseconds in place of the 200 microseconds, so that a launch that comes within them finds the threads
+awake. On 6 threads placed one on each core of the same machine, a launch of nothing that comes 0.4 milliseconds after
+the last costs 0.31 microseconds with the spin, where back to back it costs 0.26, and 10 without; one that comes 5
+milliseconds after costs 0.39, and 270 without. A launch of 96 chunks of 2 microseconds each, which takes 33 back to
+back, takes 33 with the spin however far apart, and 41 and 260 without it, 0.4 and 5 milliseconds apart. These are
+medians of 1 000 launches, the middle one of three runs; the slowest launch of nothing in a hundred, 5 milliseconds
+after the last, took 1.2 to 1.4 microseconds with the spin and 570 without it, in the three runs. A spin costs CPU: each
+kept thread uses its CPU for the spin after each launch that uses it, whether another launch comes or not. A grid that
+launches once an hour spends 10 milliseconds of the CPU of each kept thread on each launch, and `Duration::ZERO` has its
+threads sleep at once.
 
-A kernel whose blocks wait for none runs by `kernite_cpu::launch_blocks(grid, blocks, kernel)`: `kernel(block)`, a Rust
-closure, runs once for each `block` below `blocks`, on the threads of the grid, the caller's the first, and the launch
-returns when the last block has ended. The closure may borrow what the caller has, as one that `launch` runs may. Each
-thread takes the next block when it ends one, so a thread that the system has put aside holds the launch back by the
-block it has, and the others take the blocks it has not: a launch of threads waits for each of them. The launch takes
-itself back from the threads that have not come to it when no block is left. One that it has woken waits for the next
-launch anew, spinning as after the last it ran. The kernel is given the index of its block and no place, so it has no
-`grid.sync()`: no block waits for another, and a block that waits for one taken later waits for ever, if every thread is
-in one. A launch of `n` blocks wakes `n - 1` threads at most. A block that panics ends the launch, once every block
-taken has ended, with its panic in the caller, the first if more than one panicked, and no block is taken after it. A
-launch of blocks and a launch of threads share the grid's kept threads, and each can follow the other. On 6 threads
-placed one on each core of the same machine, a launch of 6 blocks that do nothing costs 0.53 microseconds back to back
-and 0.50 when it comes 100 microseconds after the last, where a launch of threads costs 0.25 and 0.27. These are
-medians: the slowest launch of blocks in a hundred costs 0.6 to 0.7 microseconds back to back and 2.8 to 3.0 when 100
-apart, in three runs. A launch of 96 blocks of 2 microseconds takes 33 microseconds.
+On 6 threads placed one on each core of the same machine, a launch of 6 blocks of a thread that do nothing, taken one at
+a time, costs 0.48 microseconds back to back and 0.48 when it comes 100 microseconds after the last, where a launch of
+one block of 6 threads costs 0.26 and 0.27. These are medians: the slowest launch of 6 blocks in a hundred costs 0.7 to
+0.8 microseconds back to back and 2.7 to 3.1 when 100 apart, in three runs. A launch of 96 blocks of 2 microseconds
+takes 33 microseconds.
 
 A closure that `launch` runs has what its threads write in an atomic, or behind a lock, or the thread's own part of a
-slice, which `kernite_cpu::launch_parts(grid, of, kernel)` gives it beside its place, with no `unsafe`. `Rows::new(&mut
+slice, which `kernite_cpu::launch_parts(grid, of, kernel)` gives it beside its place, with no `unsafe`: of
+`blocks * threads` parts, part `block * threads + thread`. `Rows::new(&mut
 x, width)` is a slice in rows, as many as are whole: `.by_columns(16)` splits it into parts of some columns of each row,
 in whole units of 16, for vectors and cache lines to be of one thread, and `.by_rows(1)` into parts of some rows, where
 each thread has as many units as another, or one more. A tuple of 8 at most gives each thread a tuple:
@@ -833,15 +871,15 @@ gives none a part. A split of another shape is a type that implements `Split`, w
 apart. rustc refuses a part of what one thread alone may reach, and the slice while its parts are there, which may be
 after the launch, if a thread has left its part to its caller.
 
-Where a grid's threads run is the system's to say, unless the caller places them. A `Grid::new(4)` runs each thread on
-any CPU the caller's thread may run on, and the system moves it from one to another as it likes. A
-`kernite_cpu::Grid::on(&[0, 2, 4, 6])` runs thread 0 on CPU 0, thread 1 on CPU 2, thread 2 on CPU 4 and thread 3 on CPU
-6, each on its CPU alone, in every launch. On a Ryzen 5 5600H, whose CPUs 0 and 1 are the two threads of one core, that
-is a thread a core. `kernite_cpu::cpus()` lists the CPUs to choose from: those the caller's thread may run on, which
-`numactl --physcpubind` or `taskset` set for a process when they start it. `kernite_cpu::most()` counts them, or fewer
-where a cgroup limits the process to fewer: under `systemd-run --user --scope -p CPUQuota=200%` it is 2, though `cpus()`
-lists every CPU the thread may run on. Under `numactl --physcpubind=0-5` it is 6, a grid of 7 threads is an error, and
-so is a thread placed on CPU 6:
+Where a grid's threads run is the system's to say, unless the caller places them. A `Grid::new(1, 4)` runs each thread
+on any CPU the caller's thread may run on, and the system moves it from one to another as it likes. A
+`kernite_cpu::Grid::new(1, 4).on(&[0, 2, 4, 6])` runs thread 0 on CPU 0, thread 1 on CPU 2, thread 2 on CPU 4 and thread
+3 on CPU 6, each on its CPU alone, in every launch. On a Ryzen 5 5600H, whose CPUs 0 and 1 are the two threads of one
+core, that is a thread a core. `kernite_cpu::cpus()` lists the CPUs to choose from: those the caller's thread may run
+on, which `numactl --physcpubind` or `taskset` set for a process when they start it. `kernite_cpu::most()` counts them,
+or fewer where a cgroup limits the process to fewer: under `systemd-run --user --scope -p CPUQuota=200%` it is 2, though
+`cpus()` lists every CPU the thread may run on. Under `numactl --physcpubind=0-5` it is 6, a block of 7 threads is an
+error, and so is a thread placed on CPU 6:
 `thread 0 of the grid is placed on CPU 6, and the caller's thread may run on CPUs 0-5`. So is a CPU given to two
 threads, since a thread that waits needs a CPU of its own. When a placement is an error, no kernel runs and no thread
 moves.
@@ -850,9 +888,9 @@ The caller's thread is the grid's first. The first launch that places it puts it
 stays there, as the grid's other threads stay where they are placed, until a launch places them elsewhere, or places
 none, which puts the caller's thread and every thread kept for it back on the CPUs the caller's thread could run on. A
 thread the caller starts meanwhile starts on that one CPU, as a thread starts on the CPUs of its creator.
-`kernite_cpu::cpus()` from that thread still lists the CPUs it could run on before, for `Grid::on(&cpus()?[..4])` to
-give the same grid in launch after launch. If the program moves the caller's thread itself in between, kernite does not
-know: a launch that places it on the CPU kernite left it on does not move it.
+`kernite_cpu::cpus()` from that thread still lists the CPUs it could run on before, for
+`Grid::new(1, 4).on(&cpus()?[..4])` to give the same grid in launch after launch. If the program moves the caller's
+thread itself in between, kernite does not know: a launch that places it on the CPU kernite left it on does not move it.
 
 A launch makes one call to the system for each thread it moves, and none when none moves, so a thousand launches of one
 placement ask it nothing about CPUs. The first launch that places the caller's thread, and the first after one that
@@ -866,20 +904,20 @@ a launch waits for its thread to get the CPU, and not for the other's spin to en
 A page of memory is on the NUMA node of the CPU that first writes it, if that node has room, whichever thread asked for
 the buffer. `vec![0.0; n]`, for a large `n`, writes no page, so the first thread to write one gives it its node, and
 `vec![1.0; n]` writes them all, so the caller's thread gives them its own. A grid's threads are near their memory, then,
-if each writes its part of a buffer first, and a `Grid::on` of the same CPUs keeps each by its part in the launches
+if each writes its part of a buffer first, and a grid placed `on` the same CPUs keeps each by its part in the launches
 after. A page is the least that has a node, so a part is near its thread but for the pages it shares with the parts next
 to it.
 
 kernite places no memory and sets no policy: to spread a buffer over the nodes, or keep it on one, run the process under
 `numactl --interleave=all` or `--membind=1`. The system says which CPUs are on a node, and which are the threads of one
 core, in `/sys/devices/system/node/node0/cpulist` and `/sys/devices/system/cpu/cpu0/topology/thread_siblings_list`, for
-a program to read and give to `Grid::on`. The grid's barrier is one cache line for the whole grid, whichever nodes its
+a program to read and give to `on`. The grid's barrier is one cache line for the whole grid, whichever nodes its
 threads are on, so a `grid.sync()` over threads on two nodes passes that line between them.
 
 The kernel's parameters keep the names they are written with, but `_`, which the macros name for Rust. The launcher
 names its grid `__kernite_grid`, and a compile-time argument may not be named so, for Rust cannot keep a const apart
-from a parameter of its name: that is an error at its name. A crate with a cooperative kernel needs a dependency named
-`kernite-cpu` for the grid, not renamed in `Cargo.toml`. kernite says at the kernel when it has none.
+from a parameter of its name: that is an error at its name. A crate with a kernel that runs on a grid needs a
+dependency named `kernite-cpu` for it, not renamed in `Cargo.toml`. kernite says at the kernel when it has none.
 
 A kernel calls the module's others, itself among them, as SysV calls a function: `call(g, gcd, (a, b))` moves `a` to
 `rdi` and `b` to `rsi`, and `g` from `rax`, and is checked against what `gcd` takes and returns. A move to a register
@@ -2237,12 +2275,13 @@ call: `the call at src/main.rs:20:9: the memory is another graph's`. A graph sta
 one of `'static`, which a call has beside its memory.
 
 `Cpu::on(&[0, 1, 2, 3])` is a place on these CPUs. The calls there are made one at a time, on a thread of the place's
-own on the first of them, which ends when the place is dropped. `cpu0.grid()` is a grid with a thread on each of them,
-for a call to launch a cooperative kernel on, `cpu0: unsafe { kernels::normalize(cpu0.grid(), &raw mut x, &raw mut sums,
-n) }`: the place's thread is the grid's first, and the others are kept for it. Threads of the place that wait spin for
-200 microseconds, and then sleep; `Cpu::on(..)?.spin(time)` says another time. A launch on another grid moves the
-place's thread, as a launch moves the thread that makes it, until the next one on the place's. What a launch on the grid
-refuses, `Cpu::on` does: a CPU that the thread may not run on, one given twice, and none.
+own on the first of them, which ends when the place is dropped. `cpu0.grid(blocks, threads)` is such a grid with a
+thread of its own on each of them, for a call to launch a kernel on,
+`cpu0: unsafe { kernels::normalize(cpu0.grid(1, 4), &raw mut x, &raw mut sums, n) }`: the place's thread is the grid's
+first, and the others are kept for it. Threads of the place that wait spin for 200 microseconds, and then sleep;
+`Cpu::on(..)?.spin(time)` says another time. A launch on another grid moves the place's thread, as a launch moves the
+thread that makes it, until the next one on the place's. What a launch on the grid refuses of its CPUs, `Cpu::on` does:
+a CPU that the thread may not run on, one given twice, and none.
 
 `Gpu::new(&cuda)` is a place on the null stream of a GPU, and `unsafe { Gpu::stream(&cuda)? }` is one on a stream of its
 own, whose work runs beside that of other such streams, a copy each way beside kernels. The calls there are made in
@@ -2424,7 +2463,7 @@ Each crate depends only on the layers inside it. `crates/kernite/tests/architect
 | composition | `kernite` | which machine and syntax each kernel compiles with |
 | delivery | `kernite-macros` | kernels as functions: `#[unsafe(naked)]`, and the safe functions that call them; launchers of a grid's threads, or launchers of PTX; the calls of a graph, as `calls!` writes them |
 | runtime | `kernite-cuda` | the CUDA driver: the GPUs, memory on each and how much of it is free, memory the host reaches too, even while kernels run, modules, launches and what a safe kernel's launch must hold, streams that launches, copies and zeroings go to, events that order and time them, graphs that record the work of a stream to launch it again, the part of a program that NVIDIA's profilers profile, copies between GPUs; `f16` and `bf16`; depends on no other crate |
-| runtime | `kernite-cpu` | the threads of a cooperative x86 kernel's grid, the CPUs they run on and the parts of slices they have, and the memory of a module of x86 kernels; depends on no other crate |
+| runtime | `kernite-cpu` | the threads of an x86 kernel's grid, the CPUs they run on and the parts of slices they have, and the memory of a module of x86 kernels; depends on no other crate |
 | runtime | `kernite-graph` | a graph of calls: which waits for which, by the memory each reads and writes; the places they are made at, CPUs and a GPU's streams, and the `Queue` port of another device's; depends on `kernite-cuda` and `kernite-cpu` |
 | runtime | `kernite-graph-engine` | a machine's NUMA nodes: their cores, a graph's places on them, memory near each; and what the graph's runs take; depends on `kernite-graph`, `kernite-cuda` and `kernite-cpu` |
 

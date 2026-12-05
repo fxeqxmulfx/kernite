@@ -36,6 +36,13 @@ pub mod cpu {
         mov(byte[p], N);
     }
 
+    #[expect(unused_braces)]
+    pub unsafe extern "sysv64" fn placed(p: *mut [u8; { 4 }]) {
+        let b: gpr;
+        mov(b, ctaid.x);
+        mov(byte[p + b], 1);
+    }
+
     #[cfg_attr(all(), allow(unused_braces))]
     #[instances(2, 3)]
     pub unsafe extern "sysv64" fn configured<const N: usize>(p: *mut [u8; { N }]) {

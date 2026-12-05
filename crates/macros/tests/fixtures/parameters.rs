@@ -21,8 +21,8 @@ pub fn on_the_gpu(kernels: &gpu::Kernels, xs: kernite_cuda::Ptr<u32>) -> Result<
 /// Each x86 kernel, called as Rust calls it, with the names it takes.
 pub fn on_the_cpu(xs: *mut u64) -> Result<u64, kernite_cpu::Error> {
     unsafe {
-        cpu::together(kernite_cpu::Grid::new(1), xs, 1, 2, 3)?;
-        cpu::pooled::<3>(kernite_cpu::Grid::new(1), xs)?;
+        cpu::together(kernite_cpu::Grid::new(1, 1), xs, 1, 2, 3)?;
+        cpu::pooled::<3>(kernite_cpu::Grid::new(1, 1), xs)?;
         Ok(cpu::indexed::<2>(40) + cpu::gridded::<3>(4))
     }
 }

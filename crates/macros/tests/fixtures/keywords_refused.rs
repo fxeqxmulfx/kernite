@@ -90,7 +90,7 @@ pub fn on_the_cpu() -> Result<(), kernite_cpu::Error> {
         by_value::path(r#dyn::Foo(1));
         by_value::name(r#mut(1));
         by_value::tiles::<1>(r#for(1u8));
-        by_value::together(kernite_cpu::Grid::new(1), r#mut(1))?;
+        by_value::together(kernite_cpu::Grid::new(1, 1), r#mut(1))?;
         let _: u64 = by_value::result(1);
         by_value::variable();
         slices::many(core::ptr::slice_from_raw_parts(core::ptr::null::<r#mut>(), 0));

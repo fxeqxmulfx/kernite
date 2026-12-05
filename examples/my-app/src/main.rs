@@ -10,8 +10,8 @@
 /// below its length by a compare of the kernel's own. Each other kernel reads what its pointers
 /// point at, or names the module's memory, or runs on a grid, so it is `unsafe`; all but
 /// `histogram`, `add_pairs`, `product_by_mulx` and `product_by_mul`, which take integers, need AVX, `dot` FMA as well,
-/// and `count_bytes`, `normalize`, `scale` and `scale_counted` AVX2. `add_pairs` needs ADX, which x86-64-v3 has not,
-/// and `product_by_mulx` BMI2.
+/// and `count_bytes`, `normalize`, `scale`, `scale_counted` and `scale_blocks` AVX2. `add_pairs` needs ADX, which
+/// x86-64-v3 has not, and `product_by_mulx` BMI2.
 #[kernite_macros::kernels]
 mod kernels {
     /// The sum of the eight floats at `xs`.
@@ -435,6 +435,41 @@ mod kernels {
         jnz(copy);
         add(c, grid.threads);
         jmp(back);
+        label(done);
+    }
+
+    /// `x[i] *= s` for each `i < n`, each product rounded once, in blocks of 1024 floats, as a GPU kernel runs them:
+    /// block `ctaid.x` takes the floats from `1024 * ctaid.x` to the end of its chunk, or of `x`, eight at a time, then
+    /// each of the rest. It names `ctaid.x`, so it runs on a grid, whose launch takes how many blocks,
+    /// `n.div_ceil(1024)` for all of the floats, of one thread each: two threads of a block would each scale its
+    /// floats. No block waits for another, or reads or writes what another does, so the blocks run in any order.
+    pub unsafe extern "sysv64" fn scale_blocks(x: *mut f32, n: usize, s: f32) {
+        let (i, end, next): (gpr, gpr, gpr);
+        let (w, v): (ymm, ymm);
+        vbroadcastss(w, s);
+        note("the block's floats, from the first of its chunk to its last, or the last of x");
+        mov(i, ctaid.x);
+        shl(i, 10);
+        lea(end, [i + 1024]);
+        cmp(end, n);
+        cmova(end, n);
+
+        label(eight);
+        lea(next, [i + 8]);
+        cmp(next, end);
+        ja(rest);
+        vmulps(v, w, [x + i * 4]);
+        vmovups([x + i * 4], v);
+        mov(i, next);
+        jmp(eight);
+
+        label(rest);
+        cmp(i, end);
+        jae(done);
+        vmulss(v.xmm, w.xmm, [x + i * 4]);
+        vmovss([x + i * 4], v.xmm);
+        inc(i);
+        jmp(rest);
         label(done);
     }
 
@@ -871,7 +906,7 @@ fn normalize_on_threads(x: &mut [f32], threads: usize) -> Run {
     let mut sums = vec![0.0; x.len().div_ceil(1024)];
     // SAFETY: `x.len()` floats behind `x` and a float a chunk behind `sums`, which nothing
     // else touches while the threads run, and the cpu has what the kernel needs.
-    unsafe { kernels::normalize(kernite_cpu::Grid::new(threads), x.as_mut_ptr(), sums.as_mut_ptr(), x.len()) }?;
+    unsafe { kernels::normalize(kernite_cpu::Grid::new(1, threads), x.as_mut_ptr(), sums.as_mut_ptr(), x.len()) }?;
     Ok(())
 }
 
@@ -885,7 +920,23 @@ fn diffuse_on_threads(x: &mut [f32], steps: usize, threads: usize) -> Run {
     let mut y = vec![0.0; x.len()];
     // SAFETY: `x.len()` floats behind each pointer, which nothing else touches while the
     // threads run, and the cpu has what the kernel needs.
-    unsafe { kernels::diffuse(kernite_cpu::Grid::new(threads), x.as_mut_ptr(), y.as_mut_ptr(), x.len(), steps) }?;
+    unsafe { kernels::diffuse(kernite_cpu::Grid::new(1, threads), x.as_mut_ptr(), y.as_mut_ptr(), x.len(), steps) }?;
+    Ok(())
+}
+
+/// `x[i] *= s` on the cpu, each product rounded once, in blocks of 1024 floats that wait for none: the threads of the
+/// grid take them one at a time, so a thread that comes late takes fewer. `on` says where the threads run, if anywhere:
+/// each of the CPUs it names runs one.
+fn scale_on_blocks(x: &mut [f32], s: f32, on: Option<&[usize]>) -> Run {
+    supported()?;
+    let grid = kernite_cpu::Grid::new(x.len().div_ceil(1024), 1);
+    let grid = match on {
+        Some(cpus) => grid.on(cpus),
+        None => grid,
+    };
+    // SAFETY: `x.len()` floats behind `x`, which nothing else touches while the blocks run, each of one thread, which
+    // writes its own 1024 of them and none past the last; and the cpu has what the kernel needs.
+    unsafe { kernels::scale_blocks(grid, x.as_mut_ptr(), x.len(), s) }?;
     Ok(())
 }
 
@@ -1185,6 +1236,11 @@ fn main() -> Run {
             println!("16 among cold floats, after two steps of heat spreading on {threads} threads: {heat:?}");
         }
         Err(e) => println!("the cpu's cooperative kernels failed: {e}"),
+    }
+    let mut x: Vec<f32> = Vec::from_fn(3000, |i| i as f32);
+    match scale_on_blocks(&mut x, 0.5, None) {
+        Ok(()) => println!("3000 floats halved on the cpu in 3 blocks, the last three: {:?}", x.get(2997..)),
+        Err(e) => println!("the cpu's kernel of blocks failed: {e}"),
     }
     let gpu = Cuda::new().and_then(|cuda| gpu::Kernels::load(&cuda).map(|kernels| (cuda, kernels)));
     match gpu {
@@ -2333,14 +2389,14 @@ mod tests {
         Ok(kernite_cpu::most()?.min(4))
     }
 
-    /// The error of a grid of more threads than the process runs at once.
+    /// The error of a block of more threads than the process runs at once.
     fn too_many(e: Box<dyn std::error::Error + Send + Sync>) -> Result {
         let e = e.downcast::<kernite_cpu::Error>().map_err(|e| format!("`{e}` is no error of a launch"))?;
         let most = kernite_cpu::most()?;
         assert_eq!(
             e.message,
             format!(
-                "the grid has {} threads, and the process runs {most} at once: the CPUs the caller's thread may run \
+                "each block has {} threads, and the process runs {most} at once: the CPUs the caller's thread may run \
                  on, or fewer where a cgroup limits the process to fewer",
                 most + 1
             )
@@ -2348,11 +2404,37 @@ mod tests {
         Ok(())
     }
 
+    /// The cpu's `scale_blocks`, which runs on a grid, against a scalar loop, bit for bit: of no float, of one, of a
+    /// block's floats and one more, and of a million, the last block partial, on the threads the system places and on
+    /// threads placed on the first CPUs the caller's thread may run on. A grid of no blocks runs nothing.
+    #[test]
+    fn scale_on_blocks_is_its_reference_bit_for_bit() -> Result {
+        super::supported()?;
+        let cpus = kernite_cpu::cpus()?;
+        let placed = &cpus[..threads()?];
+        for n in [0, 1, 1024, 1025, 1_000_000] {
+            let x = floats(n, n as u32 + 17);
+            let want: Vec<u32> = x.iter().map(|x| (x * 1.7).to_bits()).collect();
+            for on in [None, Some(placed)] {
+                let mut got = x.clone();
+                super::scale_on_blocks(&mut got, 1.7, on)?;
+                assert_eq!(bits(&got), want, "{n} floats, on {on:?}");
+            }
+        }
+        let mut x = floats(2048, 3);
+        let before = bits(&x);
+        // SAFETY: a grid of no blocks runs no kernel, and `x` is as long as it says.
+        unsafe { super::kernels::scale_blocks(kernite_cpu::Grid::new(0, 1), x.as_mut_ptr(), x.len(), 2.0) }?;
+        assert_eq!(bits(&x), before);
+        Ok(())
+    }
+
     /// The cpu's `normalize` against [`normalized`], the GPU's reference, bit for bit, on one
     /// thread to four, each time of ten: of no float and of one, of a chunk and a float less and
     /// more, and of chunks enough that each thread has several, the last partial, so that a
     /// thread that went on before the others had written their sums would show; and a grid of
-    /// more threads than the process runs at once is an error.
+    /// more threads than the process runs at once is an error, as is one of no block or of two,
+    /// for a cooperative kernel's grid is one block: no thread runs then.
     #[test]
     fn normalize_on_threads_is_the_gpus_reference_bit_for_bit() -> Result {
         super::supported()?;
@@ -2377,6 +2459,20 @@ mod tests {
                 .err()
                 .ok_or("normalize_on_threads gave Ok")?,
         )?;
+        for blocks in [0, 2] {
+            let (mut x, mut sums, grid) = ([1.0f32], [0.0], kernite_cpu::Grid::new(blocks, 1));
+            // SAFETY: a float behind `x` and one behind `sums`, which nothing else touches; the launcher refuses the
+            // grid, so no thread runs.
+            let refused = unsafe { super::kernels::normalize(grid, x.as_mut_ptr(), sums.as_mut_ptr(), 1) };
+            assert_eq!(
+                refused.err().ok_or("normalize gave Ok")?.message,
+                format!(
+                    "`normalize` is `#[cooperative]`, whose threads all wait for each other, so its grid is one block, \
+                     and this has [{blocks}, 1, 1]"
+                )
+            );
+            assert_eq!((x, sums), ([1.0], [0.0]));
+        }
         Ok(())
     }
 
@@ -2392,7 +2488,7 @@ mod tests {
                 let x: Vec<f32> = floats(n, n as u32 + 11).iter().map(|x| x / 2.0 + 1.0).collect();
                 let want: Vec<u32> = normalized(&x).iter().map(|v| v.to_bits()).collect();
                 let (mut got, mut sums) = (x.clone(), vec![0.0; n.div_ceil(1024)]);
-                let grid = kernite_cpu::Grid::on(&cpus[..threads]);
+                let grid = kernite_cpu::Grid::new(1, threads).on(&cpus[..threads]);
                 // SAFETY: `n` floats behind `got` and a float a chunk behind `sums`, which nothing
                 // else touches while the threads run, and the cpu has what the kernel needs.
                 unsafe { super::kernels::normalize(grid, got.as_mut_ptr(), sums.as_mut_ptr(), n) }?;
@@ -2423,13 +2519,13 @@ mod tests {
             assert_eq!(got.iter().map(|v| v.to_bits()).collect::<Vec<_>>(), want, "{threads} threads");
             Ok(())
         };
-        let blocks = |blocks: u64| -> Result {
+        let blocks = |blocks: usize| -> Result {
             let ran = Arc::new(AtomicU64::new(0));
             let into = Arc::clone(&ran);
-            kernite_cpu::launch_blocks(kernite_cpu::Grid::new(threads), blocks, move |_| {
+            kernite_cpu::launch(kernite_cpu::Grid::new(blocks, 1), move |_| {
                 into.fetch_add(1, Ordering::Relaxed);
             })?;
-            assert_eq!(ran.load(Ordering::Relaxed), blocks, "blocks that ran");
+            assert_eq!(ran.load(Ordering::Relaxed), blocks as u64, "blocks that ran");
             Ok(())
         };
         for count in [0, 1, 2, 3, 100] {
@@ -2481,7 +2577,7 @@ mod tests {
                 let mut out = vec![0u64; threads];
                 // SAFETY: a word a thread behind `out`, which nothing else touches while the
                 // threads run, and the kernel reaches nothing else.
-                unsafe { framed::framed(kernite_cpu::Grid::new(threads), out.as_mut_ptr()) }?;
+                unsafe { framed::framed(kernite_cpu::Grid::new(1, threads), out.as_mut_ptr()) }?;
                 assert_eq!(out, want, "{threads} threads, launch {launch}");
             }
         }

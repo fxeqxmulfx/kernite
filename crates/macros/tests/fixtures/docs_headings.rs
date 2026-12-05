@@ -414,6 +414,17 @@ pub mod cpu {
         popcnt(n, n);
         mov([WORD], n);
     }
+
+    /// A kernel that reads where it is, whose docs end with an example.
+    ///
+    /// # Examples
+    ///
+    /// Run it on two blocks.
+    pub unsafe extern "sysv64" fn placed() {
+        let n: gpr;
+        mov(n, ctaid.x);
+        mov([WORD], n);
+    }
 }
 
 /// GPU kernels.

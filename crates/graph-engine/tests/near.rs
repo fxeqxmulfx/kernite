@@ -41,7 +41,7 @@ fn nodes_of(near: &Near<u8>) -> io::Result<Vec<c_int>> {
 fn written(node: &Node, on: &Node) -> Result<Near<u8>> {
     let cpus = on.cpus();
     let write = || -> Result<Near<u8>> {
-        launch(Grid::on(cpus.get(..1).ok_or("a node of no core")?), |_| ())?;
+        launch(Grid::new(1, 1).on(cpus.get(..1).ok_or("a node of no core")?), |_| ())?;
         Ok(node.filled(10 * PAGE, 1)?)
     };
     thread::scope(|s| s.spawn(write).join()).map_err(|_| "the thread panicked")?

@@ -133,6 +133,10 @@ pub struct Fn {
     pub cooperative: Option<Cooperative>,
     /// Its tuning directives, `#[maxntid(..)]` and the like, among them, in the order written.
     pub directives: Vec<Directive>,
+    /// Whether its body, or that of a helper it calls, at any depth, names where a thread of a grid is, `ctaid.x` say,
+    /// as [`place_in_grid`](crate::place_in_grid) has the names: wherever it is written, whatever runs. An x86 kernel
+    /// that does runs on a grid.
+    pub names_place: bool,
     /// What comes before `fn`: visibility, `unsafe`, `extern "abi"`.
     pub head: Range<usize>,
     /// The ABI it names, which makes it a kernel for the machine that ABI belongs to.

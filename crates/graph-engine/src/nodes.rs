@@ -118,7 +118,7 @@ impl Node {
     /// let e = Engine::on(nodes, kernite_cpu::SPIN)?;
     /// // The engine's threads are on their CPUs: a launch of nothing puts this one on its own.
     /// if let Some(cpu) = cpu {
-    ///     kernite_cpu::launch(Grid::on(&[cpu]), |_| ())?;
+    ///     kernite_cpu::launch(Grid::new(1, 1).on(&[cpu]), |_| ())?;
     /// }
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```

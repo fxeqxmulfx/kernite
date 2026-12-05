@@ -190,11 +190,11 @@ macro_rules! x86_kernels_run {
         // SAFETY: each cooperative kernel writes the word it is given, which is there; `tile` is given none.
         unsafe {
             assert_eq!(($kernels::tile::<1>(10), $kernels::tile::<2>(10)), (11, 12));
-            $kernels::together(kernite_cpu::Grid::new(1), &mut word)?;
+            $kernels::together(kernite_cpu::Grid::new(1, 1), &mut word)?;
             assert_eq!(word, 1);
-            $kernels::together_tiles::<1>(kernite_cpu::Grid::new(1), &mut other)?;
+            $kernels::together_tiles::<1>(kernite_cpu::Grid::new(1, 1), &mut other)?;
             assert_eq!(other, 1);
-            $kernels::together_tiles::<2>(kernite_cpu::Grid::new(1), &mut other)?;
+            $kernels::together_tiles::<2>(kernite_cpu::Grid::new(1, 1), &mut other)?;
             assert_eq!(other, 2);
         }
     };

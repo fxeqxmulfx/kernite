@@ -25,7 +25,7 @@ pub fn on_the_cpu(
     unsafe {
         cpu::points(shape, out, pair, call, table, cell);
         cpu::tiles::<2>(out, table, cell);
-        cpu::together(kernite_cpu::Grid::new(1), out, table, cell)
+        cpu::together(kernite_cpu::Grid::new(1, 1), out, table, cell)
     }
 }
 

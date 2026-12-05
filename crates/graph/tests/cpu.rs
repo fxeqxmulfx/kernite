@@ -198,6 +198,7 @@ fn a_call_launches_a_kernel_on_the_grid_of_its_place_a_thread_on_each_of_its_cpu
     let cpus = kernite_cpu::cpus()?;
     let on: Vec<usize> = cpus.iter().copied().rev().take(3).collect();
     let mut cpu0 = Cpu::on(&on)?;
+    let threads_of_it = on.len();
     let threads = Log::default();
     let threads = &threads;
     graph(|g| -> Result {
@@ -205,9 +206,9 @@ fn a_call_launches_a_kernel_on_the_grid_of_its_place_a_thread_on_each_of_its_cpu
         cpu0.call(g, (), move |()| -> Result<(), kernite_cpu::Error> {
             let (outbox, inbox) = mpsc::channel();
             let outbox = Mutex::new(outbox);
-            kernite_cpu::launch(cpu0.grid(), move |place| {
+            kernite_cpu::launch(cpu0.grid(1, threads_of_it), move |place| {
                 let outbox = outbox.lock().unwrap_or_else(PoisonError::into_inner);
-                let _ = outbox.send((place.thread(), place.threads(), allowed()));
+                let _ = outbox.send((place.tid()[0], place.ntid()[0], allowed()));
             })?;
             let mut said: Vec<_> = inbox.try_iter().collect();
             said.sort();
@@ -218,7 +219,7 @@ fn a_call_launches_a_kernel_on_the_grid_of_its_place_a_thread_on_each_of_its_cpu
     })?;
     let want = on.iter().enumerate().map(|(thread, cpu)| {
         let cpu = allowed().map(|_| cpu.to_string());
-        format!("{:?}", (thread as u64, on.len() as u64, cpu))
+        format!("{:?}", (thread, on.len(), cpu))
     });
     assert_eq!(threads.said(), want.collect::<Vec<_>>());
     Ok(())
@@ -235,11 +236,11 @@ fn a_launch_on_another_grid_moves_the_places_thread_until_the_next_on_its_own() 
         let cpu0 = g.cpu(&mut cpu0);
         cpu0.call(g, (), move |()| {
             log.say(format!("{:?}", allowed()));
-            kernite_cpu::launch(kernite_cpu::Grid::new(1), |_| ())
+            kernite_cpu::launch(kernite_cpu::Grid::new(1, 1), |_| ())
         });
         cpu0.call(g, (), move |()| {
             log.say(format!("{:?}", allowed()));
-            kernite_cpu::launch(cpu0.grid(), |_| ())
+            kernite_cpu::launch(cpu0.grid(1, 1), |_| ())
         });
         cpu0.call(g, (), move |()| log.say(format!("{:?}", allowed())));
         Ok(g.run()?)
@@ -652,7 +653,7 @@ fn a_place_of_no_cpu_of_one_twice_or_of_one_that_the_thread_may_not_run_on_is_an
     let cpus = kernite_cpu::cpus()?;
     let first = *cpus.first().ok_or("no CPU")?;
     let error = |on: &[usize]| -> Result<String> { Ok(Cpu::on(on).err().ok_or("on gave Ok")?.to_string()) };
-    assert_eq!(error(&[])?, "a grid has one thread at least, and this has none");
+    assert_eq!(error(&[])?, "each block has one thread at least, and this grid's have none");
     let twice = format!(
         "threads 0 and 1 of the grid are both placed on CPU {first}, and a thread that waits needs a CPU of its own"
     );
