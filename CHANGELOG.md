@@ -7,6 +7,8 @@ release gives it its version.
 
 ## Unreleased
 
+- An x86 kernel's listing says, of each write of a kernel whose threads of a block may write one line of 64 bytes, how
+  many may, or why kernite cannot tell, and follows the numbers of the grid, `ctaid.x` or `grid.threads` say.
 - A build with `KERNITE_SANITIZE=address`, linked by clang with `-fsanitize=address`, has each access through a pointer
   of an `unsafe` x86 kernel checked by AddressSanitizer, on a stable toolchain: an access past a heap block or after a
   free is reported with the kernel's name. `kernite_x86::X86` has a field `sanitize`, of kernite-build's new

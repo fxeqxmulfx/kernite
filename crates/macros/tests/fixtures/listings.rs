@@ -65,7 +65,7 @@ const fn listings() {
         together.1.as_bytes(),
         b"# together(gpr, gpr) -> ()
 # A thread moves, in lines of 64 bytes:
-#   x: mov [x], 1: 4 bytes
+#   x: mov [x], 1: 4 bytes, every thread of a block may write one line
 # frame: 0 bytes aligned to 0, saves []
 # x=rdi grid=rsi
     mov dword ptr [rdi], 1

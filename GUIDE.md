@@ -1346,7 +1346,8 @@ instruction that stores at an address it does not write out, `vmaskmovdqu`, has 
 
 kernite follows the whole numbers a kernel works out in registers of 32 and 64 bits by `mov`, `movsxd`, `lea`, `add`,
 `sub`, `inc`, `dec`, `neg`, `shl` by a number, `imul` and the idioms that zero a register, round the loops that add the
-same to one each time round. Where it does not follow an address, the line says why:
+same to one each time round. A number of the grid, `ctaid.x` or `grid.threads` say, it follows as one that the kernel
+does not change. Where it does not follow an address, the line says why:
 ``4 bytes each time round, at an address not followed, as `b` is a value loaded from memory``. It does not follow a
 value loaded from memory, what a function returns, or what another instruction works out, ``what `shr` works out``;
 one that depends on the way a thread came, that a loop does not change by one step each time round, as a step that
@@ -1369,6 +1370,19 @@ through it uses, with the accesses of the same memory that move alike: `every by
 `1 of every 6 bytes of its lines used`. It says nothing of that for an access a jump may skip, nor where one that moves
 alike may be skipped and the rest do not use every byte.
 
+In a kernel whose block's threads may write one line, a `#[cooperative]` one or one that reads `tid.x`, a write says
+whether two of them may, for such a line moves from core to core at each write. kernite tells it by how far apart the
+addresses of two threads are whose numbers, `grid.thread` or `tid.x`, are one apart, with each write of the same memory
+that moves as it does. Numbers of 4 bytes at `out + t * 4`, for a thread `t`, are `16 threads of a block may write one
+line`, and 32 bytes at `out + t * 32` are `2 threads of a block may write one line`. Where each thread writes lines of
+its own, as 64 bytes at `out + t * 64` or a part of 4 096, it says nothing. An address that does not move with the
+thread, a counter's say, is `every thread of a block may write one line`, and where the distance is not known now it
+says `` threads of a block may write one line, `n` bytes apart ``. Where kernite cannot tell, the line says why,
+`` not told whether two threads of a block write one line, as `counters` is a value loaded from memory ``: a number it
+does not know, one that moves with `tid.y` or `tid.z`, a step that differs from thread to thread, or an address that
+moves with the thread's number times itself. A write at an address not followed round a loop says that alone. Stack
+memory is each thread's own.
+
 After them, for each pointer, array and slice the kernel loads from, a line says how many times at most a thread reads
 a byte of it: `x: each byte is read at most once`, `twice` or `3 times`. kernite counts it where the loads are in one
 loop or in none, and move alike, and else says why not, `x: not told how many times a byte is read, as ...`: a load of
@@ -1379,6 +1393,8 @@ known now; or it is read in a loop in a loop.
 What the report counts is what kernite takes as given:
 
 - It counts what the addresses of one thread say, not what a cache holds, and not what another thread reads.
+- Whether two threads of a block write one line, it tells by `tid.x`, or `grid.thread`, alone. A thread's loops are
+  taken to stay between where it starts and where the next thread does, and memory to start at a line.
 - A pointer is at a multiple of the bytes of what it points to, where that is a number, of 8 where it is a pointer, and
   else at any address; an array or a slice of its element's alignment; stack memory and a static as they say. A value
   kernite does not follow, one loaded from memory say, is any number.
