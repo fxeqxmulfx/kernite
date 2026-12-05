@@ -5,6 +5,9 @@ use std::mem::transmute;
 
 use kernite_cuda::{Buffer, Cuda, Grid, Memory, Module, arg, bf16, f16};
 
+mod common;
+use common::{gpu as cuda, gpus};
+
 type Result<T = (), E = Box<dyn std::error::Error + Send + Sync>> = std::result::Result<T, E>;
 
 /// `x[i] += 1` for each `i < n`, a thread each, written by hand.
@@ -37,11 +40,6 @@ done:
 	ret;
 }
 ";
-
-/// The GPU, or `None` and why not.
-fn cuda() -> Option<Cuda> {
-    Cuda::new().map_err(|e| eprintln!("no GPU: skipped. {e}")).ok()
-}
 
 #[test]
 fn a_kernel_runs_on_what_was_uploaded() -> Result {
@@ -1387,11 +1385,7 @@ fn the_kernels_block_is_said_after_the_gpus_limits_and_the_shared_memory() -> Re
 /// The indexes of the GPUs for a test of two: 0 and 1; or, on a machine with one GPU, 0 twice,
 /// and a line that says what the test could not show. `None`, and why, where the driver shows none.
 fn two_gpus() -> Result<Option<[usize; 2]>> {
-    // Where the driver shows none, `cuda` says so, and the test is skipped.
-    if cuda().is_none() {
-        return Ok(None);
-    }
-    let count = Cuda::count()?;
+    let Some(count) = gpus() else { return Ok(None) };
     if count < 2 {
         eprintln!("two GPUs: skipped, the driver shows {count}; the test runs on GPU 0 twice");
         return Ok(Some([0, 0]));
@@ -1647,7 +1641,11 @@ fn device_total(index: usize) -> Result<usize> {
 /// A buffer of 1 GiB on the GPU of `cuda`, or `None` and why not: a GPU that has not a GiB free is no GPU for the test.
 fn gib(cuda: &Cuda) -> Option<Buffer<u8>> {
     let held = cuda.alloc::<u8>(GIB);
-    held.map_err(|e| eprintln!("a GPU with 1 GiB free: skipped, this one refuses a buffer of it. {e}")).ok()
+    held.map_err(|e| {
+        assert!(e.message.starts_with("CUDA_ERROR_OUT_OF_MEMORY"), "{e}");
+        eprintln!("a GPU with 1 GiB free: skipped, this one refuses a buffer of it. {e}");
+    })
+    .ok()
 }
 
 #[test]

@@ -69,6 +69,9 @@ release gives it its version.
   rotates by `cl`. It gives a variable for each register they name, after their other operands, the high half of a
   pair first, `mulx(hi, lo, b, a)`, `div(b, hi, lo)`, `shl(x, n.r8)`, and kernite places each in its register. A
   division faults with SIGFPE where x86 says, so a safe kernel may divide.
+- kernite-cuda's `Cuda::count()` is 0 where there is no CUDA driver, as where the driver shows no GPU, and an error
+  only where the driver fails, so that a program tells a machine with no GPU from a GPU that fails by the count, as
+  GUIDE.md shows. kernite's own tests skip where it is 0, and a GPU that faults fails them.
 
 ## 0.8.1 (2026-11-30)
 

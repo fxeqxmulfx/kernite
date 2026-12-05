@@ -1,6 +1,6 @@
-//! What the tests of memory have in common: the words of GUIDE.md's refusals, a page, and the skips: for a GPU that
-//! cannot make a kind of memory, for a machine that makes no managed memory, and for a GPU that cannot page-lock a
-//! slice.
+//! What the tests have in common: the words of GUIDE.md's refusals, a page, and the skips: for no GPU, for a GPU
+//! that cannot make a kind of memory, for a machine that makes no managed memory, and for a GPU that cannot page-lock
+//! a slice. A skip takes the errors it names, and any other fails the test.
 #![allow(dead_code, reason = "a test file takes what it needs of this module, and rustc calls the rest dead")]
 
 use kernite_cuda::{Cuda, Error, Unified};
@@ -39,6 +39,27 @@ const NO_REGISTER: [&str; 2] = [
 
 /// A page, in words. The driver moves and advises whole pages.
 pub const PAGE: usize = 1024;
+
+/// How many GPUs the driver shows; or `None` where it shows none, after a line that says the test is skipped. A driver
+/// that fails fails the test.
+pub fn gpus() -> Option<usize> {
+    let count = Cuda::count();
+    assert_eq!(count.as_ref().err(), None);
+    let gpus = count.ok().filter(|&gpus| gpus > 0);
+    if gpus.is_none() {
+        eprintln!("no GPU: skipped, the driver shows none");
+    }
+    gpus
+}
+
+/// GPU 0, or `None` as [`gpus`] says. A GPU that the driver shows and does not give, one whose context a kernel has
+/// faulted say, fails the test.
+pub fn gpu() -> Option<Cuda> {
+    gpus()?;
+    let cuda = Cuda::new();
+    assert_eq!(cuda.as_ref().err(), None);
+    cuda.ok()
+}
 
 /// The index of the first word of `m` that starts a page. A buffer need not start at one, so the
 /// pages at its ends may be shared with other memory; the pages between are its own.
@@ -91,15 +112,13 @@ pub fn kinds(cuda: &Cuda, len: usize) -> Result<Vec<(&'static str, Unified<'stat
     if let Some(managed) = managed_or_skip(cuda.managed::<u32>(len)) {
         kinds.push(("managed memory", managed));
     }
-    match cuda.register(Vec::leak(vec![0u32; len])) {
-        Ok(registered) => kinds.push(("a slice registered for good", registered)),
-        Err(e) => eprintln!("a GPU that page-locks no slice: none is registered. {e}"),
+    if let Some(registered) = register_or_skip(cuda, Vec::leak(vec![0u32; len]))? {
+        kinds.push(("a slice registered for good", registered));
     }
     Ok(kinds)
 }
 
 /// `len` elements of a slice lent for good, if the GPU reaches pageable memory.
 pub fn lent(cuda: &Cuda, len: usize) -> Option<Unified<'static, u32>> {
-    let lent = cuda.lend(Vec::leak(vec![0u32; len]));
-    lent.inspect_err(|e| eprintln!("a GPU that reaches no pageable memory: no slice is lent. {e}")).ok()
+    or_skip(cuda.lend(Vec::leak(vec![0u32; len])), NO_PAGEABLE)
 }

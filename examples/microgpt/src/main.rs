@@ -150,7 +150,8 @@ fn main() -> ExitCode {
         Backend::Gpu => match Gpu::new(&params) {
             Ok(mut gpu) => run(&mut gpu, &names, &mut rng, STEPS, SAMPLES, print),
             Err(e) => {
-                eprintln!("no GPU to run the kernels on: {e}");
+                let what = if matches!(kernite_cuda::Cuda::count(), Ok(0)) { "no GPU" } else { "the GPU failed" };
+                eprintln!("{what}: {e}");
                 return ExitCode::FAILURE;
             }
         },

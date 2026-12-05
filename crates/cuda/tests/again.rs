@@ -7,21 +7,13 @@ use std::sync::{Mutex, PoisonError};
 
 use kernite_cuda::{Buffer, Cuda, Grid, Module, arg};
 
+mod common;
+use common::gpus;
+
 type Result<T = (), E = Box<dyn std::error::Error + Send + Sync>> = std::result::Result<T, E>;
 
 /// One test at a time: the `Cuda` that one holds keeps the context that another means to destroy.
 static ALONE: Mutex<()> = Mutex::new(());
-
-/// How many GPUs the driver shows, if it shows one at least; or a line that says the test is
-/// skipped.
-fn gpus() -> Option<usize> {
-    match Cuda::count() {
-        Ok(0) => eprintln!("no GPU: skipped, the driver shows none"),
-        Ok(count) => return Some(count),
-        Err(e) => eprintln!("no GPU: skipped. {e}"),
-    }
-    None
-}
 
 /// `x[0] = 7`, written by hand.
 const SEVEN: &str = "

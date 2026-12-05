@@ -49,7 +49,8 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }),
         "gpu" => on_gpu(&sizes).unwrap_or_else(|e| {
-            eprintln!("the GPU failed: {e}");
+            let what = if matches!(Cuda::count(), Ok(0)) { "no GPU" } else { "the GPU failed" };
+            eprintln!("{what}: {e}");
             ExitCode::FAILURE
         }),
         _ => usage(),

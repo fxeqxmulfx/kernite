@@ -792,7 +792,7 @@ mod tests {
             eprintln!("no ncu here: skipped; set NCU to run it");
             return Ok(());
         };
-        if !matches!(Cuda::count(), Ok(gpus) if gpus > 0) {
+        if Cuda::count()? == 0 {
             eprintln!("no GPU: skipped");
             return Ok(());
         }
@@ -802,7 +802,10 @@ mod tests {
             .flat_map(|(kind, _)| [metric("sectors", kind), metric("requests", kind)])
             .chain(["ld", "st"].iter().flat_map(|op| [banked_metric("wavefronts", op), banked_metric("conflicts", op)]))
             .collect();
+        // Two ncu take turns at a GPU's counters, by a lock each keeps under `TMPDIR`, `/tmp` where none is set: with
+        // two directories, as of two checks that each set their own, one of them fails instead.
         let out = Command::new(ncu)
+            .env_remove("TMPDIR")
             .args(["--csv", "--page", "details", "--print-kernel-base", "mangled", "--metrics", &metrics.join(",")])
             .arg("--log-file")
             .arg(&log)

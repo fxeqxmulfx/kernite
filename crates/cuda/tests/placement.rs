@@ -22,7 +22,7 @@ static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
 /// managed memory, which the call says.
 fn gpu() -> Option<(MutexGuard<'static, ()>, Cuda)> {
     let one = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
-    let cuda = Cuda::new().map_err(|e| eprintln!("no GPU: skipped. {e}")).ok()?;
+    let cuda = common::gpu()?;
     managed_or_skip(cuda.managed::<u32>(1)).map(|_probe| (one, cuda))
 }
 

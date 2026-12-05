@@ -4,10 +4,10 @@
 //! beside one another ask for theirs at once. A driver that places buffers another way fails this
 //! test, and then the sentence in GUIDE.md goes.
 
-use kernite_cuda::{Advice, Cuda};
+use kernite_cuda::Advice;
 
 mod common;
-use common::managed_or_skip;
+use common::{gpu, managed_or_skip};
 
 type Result<T = (), E = Box<dyn std::error::Error + Send + Sync>> = std::result::Result<T, E>;
 
@@ -16,7 +16,7 @@ const PAGE: u64 = 4096;
 
 #[test]
 fn an_advice_on_a_managed_buffer_reaches_the_buffer_before_it_on_the_page_they_share() -> Result {
-    let Ok(cuda) = Cuda::new().inspect_err(|e| eprintln!("no GPU: skipped. {e}")) else { return Ok(()) };
+    let Some(cuda) = gpu() else { return Ok(()) };
     let Some(before) = managed_or_skip(cuda.managed::<u32>(128)) else { return Ok(()) };
     let after = cuda.managed::<u32>(4096)?;
     let (a, b) = (before.ptr().addr(), after.ptr().addr());

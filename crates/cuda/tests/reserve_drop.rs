@@ -3,10 +3,13 @@
 //! `CUDA_ERROR_ILLEGAL_ADDRESS (700)`, as does each call after it. A test of its own, as a program of its own, as
 //! `sticky.rs` is: a drop that did not wait would fail the GPU's context for every test beside it.
 
-use kernite_cuda::{Cuda, Grid, Module, arg};
+use kernite_cuda::{Grid, Module, arg};
 
 mod gpu;
 use gpu::{HANG, peek, ptx, release_while};
+
+mod common;
+use common::{NO_VMM, gpu, or_skip};
 
 type Result<T = (), E = Box<dyn std::error::Error + Send + Sync>> = std::result::Result<T, E>;
 
@@ -45,10 +48,8 @@ WRITE:
 
 #[test]
 fn dropping_a_buffer_waits_for_the_kernel_that_writes_it_and_then_unmaps_it() -> Result {
-    let Ok(cuda) = Cuda::new().inspect_err(|e| eprintln!("no GPU: skipped. {e}")) else { return Ok(()) };
-    let Ok(mut cache) = cuda.reserve::<u32>(1 << 28).inspect_err(|e| eprintln!("the GPU cannot: skipped. {e}")) else {
-        return Ok(());
-    };
+    let Some(cuda) = gpu() else { return Ok(()) };
+    let Some(mut cache) = or_skip(cuda.reserve::<u32>(1 << 28), NO_VMM) else { return Ok(()) };
     let module = Module::load(&cuda, &ptx(PTX), &["later"], &[])?;
     let (mut go, mut flag) = (cuda.pinned::<u32>(1)?, cuda.pinned::<u32>(1)?);
     cache.grow(10_000_000)?;

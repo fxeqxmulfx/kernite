@@ -70,12 +70,12 @@ mod tests {
 
     /// What `tool`, with `args`, says of `test` of this binary run again, to launch as `launch` says; or `None`, said,
     /// where there is no GPU.
-    fn said(tool: &PathBuf, args: &[&str], test: &str, launch: &str) -> Result<Option<String>> {
+    fn said(tool: &mut Command, args: &[&str], test: &str, launch: &str) -> Result<Option<String>> {
         if !matches!(kernite_cuda::Cuda::count(), Ok(gpus) if gpus > 0) {
             eprintln!("no GPU: skipped");
             return Ok(None);
         }
-        let out = Command::new(tool)
+        let out = tool
             .args(args)
             .arg(std::env::current_exe()?)
             .args(["--exact", &format!("tests::{test}"), "--nocapture"])
@@ -102,7 +102,10 @@ mod tests {
         };
         let test = "memcheck_names_the_line_of_a_store_past_the_end_of_a_slice";
         for (module, value) in [("first", "30"), ("later", "62")] {
-            let Some(said) = said(&tool, &["--tool", "memcheck"], test, &format!("{module} 4"))? else { return Ok(()) };
+            let Some(said) = said(&mut Command::new(&tool), &["--tool", "memcheck"], test, &format!("{module} 4"))?
+            else {
+                return Ok(());
+            };
             let line = line_of(value);
             assert!(line > 0 && said.contains(&format!("in lib.rs:{line}\n")), "{module}, line {line}:\n{said}");
         }
@@ -121,7 +124,12 @@ mod tests {
         let args = ["--page", "source", "--print-source", "cuda,sass"];
         for (module, value) in [("first", "30"), ("later", "62")] {
             let test = "nsight_compute_shows_each_line_beside_its_sass";
-            let Some(said) = said(&tool, &args, test, &format!("{module} 3"))? else { return Ok(()) };
+            // Two ncu take turns at a GPU's counters, by a lock each keeps under `TMPDIR`, `/tmp` where none is set:
+            // with two directories, as of two checks that each set their own, one of them fails instead.
+            let mut ncu = Command::new(&tool);
+            let Some(said) = said(ncu.env_remove("TMPDIR"), &args, test, &format!("{module} 3"))? else {
+                return Ok(());
+            };
             if said.contains("ERR_NVGPUCTRPERM") {
                 eprintln!("ncu may not read the GPU's counters here: skipped. {said}");
                 return Ok(());

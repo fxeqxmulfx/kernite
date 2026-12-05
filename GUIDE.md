@@ -1187,8 +1187,8 @@ gives each block Rust allocates red zones, and Rust compiles no check of its own
 
 The runtime does more than the checks, and a program may need some of it off, in `ASAN_OPTIONS`:
 
-- It guards a range of addresses that the CUDA driver needs, its shadow gap: `cuInit` fails with
-  `CUDA_ERROR_OUT_OF_MEMORY`, and a program with GPU kernels finds no GPU, without `protect_shadow_gap=0`.
+- It guards a range of addresses that the CUDA driver needs, its shadow gap: without `protect_shadow_gap=0`, `cuInit`
+  fails with `CUDA_ERROR_OUT_OF_MEMORY`, which `Cuda::count()` and `Cuda::new()` give.
 - It reports, as the program ends, each block the program leaked, a slice leaked to lend or register it for good among
   them, unless `detect_leaks=0`.
 - It takes `SIGSEGV` and `SIGFPE` to report them: a program that is to be stopped by a fault itself, at a stack's guard
@@ -1268,9 +1268,24 @@ the GPU of `cuda`, and a buffer is on the GPU of the `Cuda` that made it.
 
 An index past the last GPU is an error that says how many there are:
 `cuDeviceGet: CUDA_ERROR_INVALID_DEVICE (101): invalid device ordinal: the driver shows 1 GPU, and none is numbered 1`.
-Where the driver shows none, because the machine has no GPU or `CUDA_VISIBLE_DEVICES` chooses none, `Cuda::count()` is 0
-and `Cuda::new()` is the error `cuInit` gives: `cuInit: CUDA_ERROR_NO_DEVICE (100): no CUDA-capable device is detected`.
-Where there is no driver, or `cuInit` fails any other way, `Cuda::count()` is an error, as `Cuda::new()` is.
+Where there is no GPU, `Cuda::count()` is 0, and `Cuda::new()` says why: where there is no driver,
+`dlopen: no CUDA driver: …`; where the machine has no GPU or `CUDA_VISIBLE_DEVICES` chooses none, the error `cuInit`
+gives, `cuInit: CUDA_ERROR_NO_DEVICE (100): no CUDA-capable device is detected`. Where the driver fails any other way,
+`Cuda::count()` is an error, as `Cuda::new()` is. A GPU that fails once taken is counted still: after a kernel faults,
+say, and the program's handles are gone, `Cuda::new()` is the fault's error. So a program tells a machine with no GPU
+from a GPU that fails by the count, and asks no error what it says:
+
+```rust
+use kernite_cuda::{Cuda, Error};
+
+/// GPU 0, or `None` on a machine with no GPU. A GPU that fails is an error.
+fn first_gpu() -> Result<Option<Cuda>, Error> {
+    if Cuda::count()? == 0 {
+        return Ok(None);
+    }
+    Cuda::new().map(Some)
+}
+```
 
 A `Cuda`, and the buffers and `Kernels` made on it, are for the thread that made it. A thread takes the GPU it uses with
 `Cuda::on`, and threads may take the same GPU. One thread may use the `Cuda` of each GPU in turn: each call, a launch, a

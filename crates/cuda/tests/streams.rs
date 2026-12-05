@@ -12,6 +12,7 @@ use std::thread;
 
 use kernite_cuda::{Buffer, Cuda, Error, Module, Ptr, Stream, Unified, arg};
 
+mod common;
 mod gpu;
 use gpu::{
     AT_ONCE, HANG, LOOKS, NOT_SEEN, SEEN, SETS, cuda, hold, launch, load, pause, peek, poke, release_while, run, until,
