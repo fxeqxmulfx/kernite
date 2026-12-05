@@ -153,8 +153,8 @@ fn as_many_blocks_run_at_once_as_the_grids_threads_have_room_for() -> Result {
 }
 
 /// A thread of a block of several that panics ends the launch, once every block taken has ended, with its panic in the
-/// caller: no thread of its block is left waiting for another block, and no block is taken after it. The threads run
-/// the next launch as before.
+/// caller: no thread of its block is left waiting for another block, and no block is taken once the launch has the
+/// panic. The threads run the next launch as before.
 #[test]
 fn a_thread_of_a_block_that_panics_ends_the_launch_with_every_thread_of_the_grid_free() -> Result {
     let (most, on) = (most()?, cpus()?);
@@ -162,24 +162,55 @@ fn a_thread_of_a_block_that_panics_ends_the_launch_with_every_thread_of_the_grid
         eprintln!("the process runs {most} threads at once: skipped");
         return Ok(());
     };
+    // Grid threads 0 and 1 run one block, whose thread `panics` panics once 2 and 3 have another. Those wait until the
+    // launch has the panic, which it has once the caller sleeps, after the unwinding began: the caller sleeps when it
+    // has no block to take, and waits for the other block's threads.
+    let caller = me()?;
     for panics in [0, 1] {
-        let ran = AtomicU64::new(0);
+        let (came, ran, unwinding) = (AtomicU64::new(0), AtomicU64::new(0), AtomicBool::new(false));
+        let waits = Mutex::new(vec![]);
+        let waited = |what: &str, now: &dyn Fn() -> Result<bool>| {
+            let waited = until(what, now).map_err(|e| e.to_string());
+            waits.lock().unwrap_or_else(PoisonError::into_inner).push(waited);
+        };
         let launched = panic::catch_unwind(panic::AssertUnwindSafe(|| {
-            launch(Grid::new(100_000, 2).on(placed), |place| {
+            launch(Grid::new(100, 2).on(placed), |_| {
                 ran.fetch_add(1, Relaxed);
-                if place.ctaid()[0] == 7 && place.tid()[0] == panics {
-                    panic::resume_unwind(Box::new("a thread of block 7 panics"));
+                let at = thread::current().name().and_then(|name| name.strip_prefix("grid thread ")?.parse().ok());
+                // The caller's thread, which is the test's, is thread 0 of the grid.
+                match at.unwrap_or(0) {
+                    t if t == panics => {
+                        waited("the other block", &|| Ok(came.load(Acquire) >= 2));
+                        let _unwinding = SetAsDropped(&unwinding);
+                        panic::resume_unwind(Box::new("a thread of a block panics"));
+                    }
+                    2 | 3 => {
+                        came.fetch_add(1, AcqRel);
+                        waited("the launch has the panic", &|| Ok(unwinding.load(Acquire) && asleep(&caller)?));
+                    }
+                    _ => {}
                 }
             })
         }));
         let payload = launched.err().ok_or("launched gave Ok")?;
-        assert_eq!(payload.downcast_ref::<&str>(), Some(&"a thread of block 7 panics"));
-        assert!(ran.load(Relaxed) < 200_000, "every block ran, after one panicked");
+        assert_eq!(payload.downcast_ref::<&str>(), Some(&"a thread of a block panics"));
+        let waits = waits.into_inner().unwrap_or_else(PoisonError::into_inner);
+        assert!(waits.iter().all(|wait| wait.is_ok()), "{waits:?}");
+        assert_eq!(ran.load(Relaxed), 4, "threads of the two blocks that were taken before the launch had the panic");
         let again = AtomicU64::new(0);
         launch(Grid::new(100, 2).on(placed), |_| _ = again.fetch_add(1, Relaxed))?;
         assert_eq!(again.load(Relaxed), 200, "threads of the blocks of the next launch");
     }
     Ok(())
+}
+
+/// Sets its flag as it is dropped: one that a panic drops, as the thread unwinds.
+struct SetAsDropped<'a>(&'a AtomicBool);
+
+impl Drop for SetAsDropped<'_> {
+    fn drop(&mut self) {
+        self.0.store(true, Release);
+    }
 }
 
 /// The place of each thread of each block, the last axis counting slowest, and the blocks before the threads.
