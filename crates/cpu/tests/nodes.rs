@@ -2,9 +2,9 @@
 //! first writes it, so a buffer is near the threads that use it when each writes its own part
 //! first. The test asks Linux which node each page is on with `move_pages`, which the C library has
 //! no function for, so it makes the call itself, in an `unsafe` block, and the grid's threads write
-//! their parts by address, in another: these are the only `unsafe` here. kernite-cpu makes no such
-//! call, for it places no memory: the pages are the system's, on the node of the thread that writes
-//! them first.
+//! their parts, and the test reads pages, by address, in others: these are the only `unsafe` here.
+//! kernite-cpu makes no such call, for it places no memory: the pages are the system's, on the node of
+//! the thread that writes them first.
 
 #![cfg(all(target_os = "linux", target_arch = "x86_64"))]
 #![allow(unsafe_code)]
@@ -33,7 +33,8 @@ fn each_of(cpus: &[usize]) -> Grid<'_> {
 /// The number of `move_pages` on x86-64.
 const MOVE_PAGES: c_long = 279;
 
-/// What `move_pages` says of a page that no thread has written: the error number, negated.
+/// What `move_pages` says of a page that is not there, the error number, negated: one that no thread has written, one
+/// that the system is moving, as it does to compact memory, or one that it has taken to swap.
 const NOT_THERE: c_int = -2;
 
 /// The size of a page on x86-64.
@@ -83,6 +84,31 @@ fn nodes_of(pages: &[usize]) -> io::Result<Vec<c_int>> {
         syscall(MOVE_PAGES, 0 as c_long, count, pages.as_ptr(), to, nodes.as_mut_ptr(), 0 as c_long)
     };
     if said == 0 { Ok(nodes) } else { Err(io::Error::last_os_error()) }
+}
+
+/// Where each of `pages` is, once those that have been written are there to be asked about. Those that say they are
+/// not there are given to `read`, which reads them: that waits for a page being moved, and brings back one that is in
+/// swap. They are then asked about again, until none says it is not there. A page that no thread has written reads as
+/// the system's page of zeros, and says it is on no node.
+fn nodes_once_read(pages: &[usize], read: impl Fn(&[usize]) -> Result) -> Result<Vec<c_int>> {
+    let mut nodes = nodes_of(pages)?;
+    loop {
+        let away: Vec<usize> =
+            pages.iter().zip(&nodes).filter(|&(_, &node)| node == NOT_THERE).map(|(&page, _)| page).collect();
+        if away.is_empty() {
+            return Ok(nodes);
+        }
+        read(&away)?;
+        for (node, now) in nodes.iter_mut().filter(|node| **node == NOT_THERE).zip(nodes_of(&away)?) {
+            *node = now;
+        }
+    }
+}
+
+/// Reads a byte of the page at `page`, which a buffer that the caller keeps holds.
+fn read_page(page: usize) {
+    // SAFETY: the page is in a buffer that the caller keeps, and no thread writes it now.
+    unsafe { ptr::with_exposed_provenance::<u8>(page).read_volatile() };
 }
 
 /// Whether the system says where pages are, which a container may keep a program from asking.
@@ -143,7 +169,12 @@ fn a_buffer_of_zeros_has_no_page_until_a_thread_writes_it_and_one_the_caller_fil
         return Ok(());
     }
     let (zeros, ones) = (vec![0.0f32; elements(1)], vec![1.0f32; elements(1)]);
-    let (of_zeros, of_ones) = (nodes_of(&looked_at(start(&zeros), 0))?, nodes_of(&looked_at(start(&ones), 0))?);
+    let of_zeros = nodes_of(&looked_at(start(&zeros), 0))?;
+    let _ = ones.as_ptr().expose_provenance();
+    let of_ones = nodes_once_read(&looked_at(start(&ones), 0), |pages| {
+        pages.iter().for_each(|&page| read_page(page));
+        Ok(())
+    })?;
     let there = of_zeros.iter().filter(|&&node| node != NOT_THERE).count();
     assert_eq!(there, 0, "of {LOOKED_AT} pages of the zeros");
     let missing = of_ones.iter().filter(|&&node| node < 0).count();
@@ -194,7 +225,14 @@ fn each_page_of_a_buffer_the_threads_of_a_placed_grid_write_first_is_on_the_node
         }
     })?;
 
-    let after = nodes_of(&pages)?;
+    // The thread that wrote a page reads it, for one in swap to come back to its node.
+    let after = nodes_once_read(&pages, |away| {
+        launch(each_of(&on), |place| {
+            let part = first + place.tid()[0] * PART * PAGE;
+            away.iter().filter(|&&page| (part..part + PART * PAGE).contains(&page)).for_each(|&page| read_page(page));
+        })?;
+        Ok(())
+    })?;
     for (t, &(cpu, node)) in placed.iter().enumerate() {
         let found: BTreeSet<c_int> = after[t * LOOKED_AT..][..LOOKED_AT].iter().copied().collect();
         let message = format!("the nodes of the pages thread {t} wrote, on CPU {cpu} of node {node}");
