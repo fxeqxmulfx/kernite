@@ -100,6 +100,9 @@ release gives it its version.
   to use all of each line and read no byte twice, as GUIDE.md shows.
 - kernite-compile follows the whole numbers a program works out through its loops, `follow`, each as a step times the
   rounds of each loop around it, and kernite-ptx's numbers are its `Poly`.
+- GUIDE.md names the driver its facts of the driver here hold on, NVIDIA's open kernel module 620.70.10, where one
+  sentence still said 620.70.06, and gives what recording an event costs on it: 0.7 microseconds a call, and 2.1 for
+  an event that times.
 
 ## 0.8.1 (2026-11-30)
 

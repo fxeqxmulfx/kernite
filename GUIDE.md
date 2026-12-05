@@ -1466,7 +1466,7 @@ a blocking stream are given after the call sees the words, and so does a `read`.
 nor does `shrink`, below: `cuda.sync()` waits for them. `read` and `read_into` return once the words are in the host's
 slice.
 
-The driver here is NVIDIA's open kernel module 620.70.06 on Linux 7.0, as `/proc/driver/nvidia/version` says it.
+The driver here is NVIDIA's open kernel module 620.70.10 on Linux 7.0, as `/proc/driver/nvidia/version` says it.
 
 A machine may have several GPUs. The GPUs are those the driver shows the program: all of the machine's, unless
 `CUDA_VISIBLE_DEVICES` chooses which, and the driver numbers them from 0 in its order. `Cuda::count()` says how many
@@ -1604,7 +1604,7 @@ for an event never recorded and `CUDA_ERROR_NOT_READY` for one not done. A `late
 is an error, as a `Duration` is not below zero: ask the one it reached later. The host may have recorded them in the
 other order, for the GPU reaches an event when the work before it on its own stream is done. Events of two GPUs, whose
 clocks are not one clock, are an error too, and the driver is not asked. An event made by `event()` does not time, and
-costs the driver less to record: on the driver here, 0.6 microseconds a call against 1.9 microseconds for one that
+costs the driver less to record: on the driver here, 0.7 microseconds a call against 2.1 microseconds for one that
 times. It is an `Event`, and one made by `timed_event()` an `Event<Timed>`, so `duration_since` is for events that time,
 and rustc refuses it for one that does not.
 
