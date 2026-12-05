@@ -625,8 +625,9 @@ fn grid_launcher(
     if !f.unsafe_fn {
         written += &format!(
             "#[doc = \"{space}The launch is checked first, and is an error that says what does not hold, with no \
-             kernel run: the grid runs its threads along x alone, fewer than 2^32 of them, and the memory it is lent \
-             is as long as the kernel's reads and writes need.\"]\n#[doc = \"\"]\n"
+             kernel run: the grid runs along x and the axes whose index the kernel's addresses have, fewer than 2^32 \
+             threads along each, and the memory it is lent is as long as the kernel's reads and writes need.\"]\n\
+             #[doc = \"\"]\n"
         );
     }
     docs.splice(lead..lead, parse(&written));

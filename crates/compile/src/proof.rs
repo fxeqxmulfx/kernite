@@ -20,10 +20,10 @@ use crate::numbers::{Poly, Term, gcd};
 /// A number a launch fixes, which a condition on the launch is over.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Quantity {
-    /// How many threads each block has: the kernel's `ntid.x`.
-    Threads,
-    /// How many blocks the grid has: the kernel's `nctaid.x`.
-    Blocks,
+    /// How many threads each block has along axis `.0`, 0 for x, 1 for y and 2 for z: the kernel's `ntid.x` say.
+    Threads(u8),
+    /// How many blocks the grid has along axis `.0`: the kernel's `nctaid.x` say.
+    Blocks(u8),
     /// The number that parameter `i` is, as the launch gives it.
     Param(usize),
     /// How many elements the memory has that pointer parameter `i` is lent.
@@ -46,11 +46,18 @@ pub enum Why {
     Aligned(usize, u64),
     /// Each element the kernel reaches of its blocks' shared memory is inside it.
     SharedInside,
+    /// No two threads of a block reach one byte of its shared memory between the same barriers, one writing it: the
+    /// block's threads run along x alone.
+    SharedApart,
+    /// The grid runs along the axes of `.0` alone, bit `d` for axis `d`, which are those whose index the kernel's
+    /// addresses have: along each other it has one block of one thread.
+    Along(u8),
 }
 
 /// A condition on a launch of a kernel that is no `unsafe fn`, which the host checks before the kernel runs: the sum of
 /// its terms is not negative. A term is a factor and the quantities multiplied by it, none for a number alone. One
-/// that is `Why::Aligned` has no terms: it says where the memory is.
+/// that is `Why::Aligned` or `Why::Along` has no terms: it says where the memory is, or which axes the grid runs
+/// along.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Requirement {
     /// The terms: each a factor, and the quantities multiplied by it.
@@ -62,10 +69,10 @@ pub struct Requirement {
 /// A number the proof reasons about, the same all through a run of the kernel.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Atom {
-    /// The thread's index in its block, `tid.x`: from 0 to one less than the block's threads.
-    Thread,
-    /// The block's index in its grid, `ctaid.x`: from 0 to one less than the grid's blocks.
-    Block,
+    /// The thread's index in its block along axis `.0`, `tid.x` say: from 0 to one less than the block's threads.
+    Thread(u8),
+    /// The block's index in its grid along axis `.0`, `ctaid.x` say: from 0 to one less than the grid's blocks.
+    Block(u8),
     /// A number the launch gives, not less than 0, and not less than 1 for a count of threads or of blocks.
     Launch(Quantity),
     /// A number that the threads of a warp loaded together at one address, and so see the same: by the load's item and
@@ -76,6 +83,22 @@ pub enum Atom {
     /// Where the memory that the kernel declares, by its place among its memory, starts, the same for each thread: in
     /// an address alone.
     Declared(usize),
+}
+
+/// The axes of a grid, x, y and z, as [`Atom::Thread`] and [`Atom::Block`] have them.
+const AXES: [u8; 3] = [0, 1, 2];
+
+/// The number that the register `register` along `axis` of a thread's place in its grid holds, `tid.y` say, if it is
+/// one a proof reads: an index of the thread's or its block's, or a size of the grid's.
+pub fn grid_atom(register: &str, axis: &str) -> Option<Atom> {
+    let (d, _) = AXES.into_iter().zip(["x", "y", "z"]).find(|(_, name)| *name == axis)?;
+    Some(match register {
+        "tid" => Atom::Thread(d),
+        "ctaid" => Atom::Block(d),
+        "ntid" => Atom::Launch(Quantity::Threads(d)),
+        "nctaid" => Atom::Launch(Quantity::Blocks(d)),
+        _ => return None,
+    })
 }
 
 /// A whole number as [`follow`](crate::follow) gives it: a sum of products of [`Atom`]s and of what its loops add, the
@@ -109,7 +132,7 @@ fn moving(atoms: &[Term<Atom>]) -> bool {
 
 /// Whether a product of atoms is not the same for each thread.
 fn varies(atoms: &[Term<Atom>]) -> bool {
-    moving(atoms) || atoms.iter().any(|a| matches!(a, Term::Its(Atom::Thread | Atom::Block)))
+    moving(atoms) || atoms.iter().any(|a| matches!(a, Term::Its(Atom::Thread(_) | Atom::Block(_))))
 }
 
 /// Whether `p` is not the same for each thread.
@@ -117,25 +140,39 @@ fn per_thread(p: &Number) -> bool {
     p.terms().any(|(atoms, _)| varies(atoms))
 }
 
-/// What `p` is for each thread, as the part that is the same for each thread, and what multiplies the block's index
-/// and the thread's, each as a sum of the launch's numbers alone: its terms with neither, with the block's, and with
-/// the thread's. `None` where a term has more than one, or a factor is past `i128`.
-pub fn parts(p: &Number) -> Option<(Number, Number, Number)> {
-    let (mut shift, mut block, mut thread) = (Poly::default(), Poly::default(), Poly::default());
-    let (t, b) = (Term::Its(Atom::Thread), Term::Its(Atom::Block));
+/// What `p` is for each thread, as the part that is the same for each thread, and, along each axis, what multiplies
+/// the thread's index in its block and the block's in its grid, each as a sum of the launch's numbers alone: its terms
+/// with no index, and with one. `None` where a term has more than one, or a factor is past `i128`.
+fn by_axis(p: &Number) -> Option<(Number, [(Number, Number); 3])> {
+    let (mut shift, mut axes) = (Poly::default(), <[(Number, Number); 3]>::default());
+    let index = |a: &Term<Atom>| match a {
+        Term::Its(Atom::Thread(d)) => Some((*d, true)),
+        Term::Its(Atom::Block(d)) => Some((*d, false)),
+        _ => None,
+    };
     for (k, c) in p.terms() {
-        let count = |x| k.iter().filter(|&&a| a == x).count();
-        let rest = k.iter().copied().filter(|&a| a != t && a != b).collect();
+        let rest = k.iter().copied().filter(|a| index(a).is_none()).collect();
         let term = Poly::term(rest, c);
-        let part = match (count(t), count(b)) {
-            (0, 0) => &mut shift,
-            (1, 0) => &mut thread,
-            (0, 1) => &mut block,
+        let mut indices = k.iter().filter_map(index);
+        let part = match (indices.next(), indices.next()) {
+            (None, _) => &mut shift,
+            (Some((d, thread)), None) => {
+                let (of_thread, of_block) = axes.get_mut(usize::from(d))?;
+                if thread { of_thread } else { of_block }
+            }
             _ => return None,
         };
         *part = part.add(&term)?;
     }
-    Some((shift, block, thread))
+    Some((shift, axes))
+}
+
+/// What `p` is for each thread of a grid that runs along x alone, as the part that is the same for each thread, and
+/// what multiplies the block's index and the thread's, each as a sum of the launch's numbers alone. `None` where a
+/// term has more than one index, or one along y or z, or a factor is past `i128`.
+pub fn parts(p: &Number) -> Option<(Number, Number, Number)> {
+    let (shift, [(thread, block), y, z]) = by_axis(p)?;
+    (y == <_>::default() && z == <_>::default()).then_some((shift, block, thread))
 }
 
 /// The most, or the least, `p` is over every thread of a launch, which is a sum of its own: each product of the
@@ -156,8 +193,8 @@ fn bound(p: &Number, high: bool) -> Option<Number> {
             for a in atoms {
                 let last = |q| launch(q).sub(&Poly::int(1));
                 t = t.mul(&match a {
-                    Term::Its(Atom::Thread) => last(Quantity::Threads)?,
-                    Term::Its(Atom::Block) => last(Quantity::Blocks)?,
+                    Term::Its(Atom::Thread(d)) => last(Quantity::Threads(*d))?,
+                    Term::Its(Atom::Block(d)) => last(Quantity::Blocks(*d))?,
                     a => Poly::atom(*a),
                 })?;
             }
@@ -232,11 +269,11 @@ impl Cmp {
     }
 }
 
-/// What every launch of a kernel with no `unsafe` holds, whether the kernel says it or not: its grid has fewer than
-/// 2^32 threads, and so the index `ctaid.x * ntid.x + tid.x` numbers each apart in 32 bits.
-fn grid() -> (Number, i128) {
-    let threads = launch(Quantity::Threads);
-    (threads.mul(&launch(Quantity::Blocks)).and_then(|p| p.scale(-1)).unwrap_or_default(), (1 << 32) - 1)
+/// What every launch of a kernel with no `unsafe` holds, whether the kernel says it or not: along each axis its grid
+/// has fewer than 2^32 threads, and so the index `ctaid.x * ntid.x + tid.x` numbers each apart in 32 bits.
+fn grid(d: u8) -> (Number, i128) {
+    let threads = launch(Quantity::Threads(d));
+    (threads.mul(&launch(Quantity::Blocks(d))).and_then(|p| p.scale(-1)).unwrap_or_default(), (1 << 32) - 1)
 }
 
 /// What each launch of a kernel must hold for it to be safe: sums of the launch's numbers that are not less than 0, and
@@ -248,13 +285,24 @@ pub struct Conditions {
     /// The most bytes an access through a pointer parameter, by its place among the parameters, moves at once, where
     /// that is more than the bytes of what it points to: its memory is to be at a multiple of them.
     aligned: BTreeMap<usize, u64>,
+    /// The axes whose index an address of the kernel's has, bit `d` for axis `d`.
+    along: u8,
+    /// For each pointer parameter that threads are kept apart in, by its place among the parameters, the axes whose
+    /// index its addresses have, bit `d` for axis `d`.
+    parted: BTreeMap<usize, u8>,
+    /// Whether the kernel reaches its shared memory.
+    shared: bool,
 }
 
 impl Default for Conditions {
     /// What every launch holds.
     fn default() -> Conditions {
-        let (grid, most) = grid();
-        Conditions { needs: BTreeMap::from([(grid, (most, Why::Fits))]), aligned: BTreeMap::new() }
+        let needs = AXES.map(|d| {
+            let (grid, most) = grid(d);
+            (grid, (most, Why::Fits))
+        });
+        let (aligned, along, parted, shared) = (BTreeMap::new(), 0, BTreeMap::new(), false);
+        Conditions { needs: BTreeMap::from(needs), aligned, along, parted, shared }
     }
 }
 
@@ -310,14 +358,41 @@ impl Conditions {
         *most = bytes.max(*most);
     }
 
-    /// Each condition, once the kernel's accesses are all in.
-    pub fn requires(self) -> Vec<Requirement> {
-        let skip = grid();
+    /// Notes the axes whose index `a`, an address of the kernel's, has.
+    fn note(&mut self, a: &Number) {
+        for atom in a.terms().flat_map(|(atoms, _)| atoms) {
+            if let Term::Its(Atom::Thread(d) | Atom::Block(d)) = atom {
+                self.along |= 1 << d;
+            }
+        }
+    }
+
+    /// Each condition, once the kernel's accesses are all in. The grid runs along x and the axes whose index an
+    /// address has: along y and z, where a pointer's threads are kept apart by none of the axis's indices, the grid
+    /// has one block of one thread; and so where the kernel reaches shared memory, whose threads of a block it keeps
+    /// apart along x alone.
+    pub fn requires(mut self) -> Vec<Requirement> {
+        let along = self.along | 1;
+        let beyond = || AXES.into_iter().skip(1).filter(move |d| along & 1 << d != 0);
+        for (pointer, uses) in std::mem::take(&mut self.parted) {
+            for d in beyond().filter(|d| uses & 1 << d == 0) {
+                for q in [Quantity::Threads(d), Quantity::Blocks(d)] {
+                    self.need(one_at_most(q), Why::Apart(pointer));
+                }
+            }
+        }
+        if self.shared {
+            for d in beyond() {
+                self.need(one_at_most(Quantity::Threads(d)), Why::SharedApart);
+            }
+        }
+        let skip = AXES.map(grid);
         let aligned =
             self.aligned.into_iter().map(|(i, bytes)| Requirement { terms: vec![], why: Why::Aligned(i, bytes) });
+        let axes = (along != 1).then(|| Requirement { terms: vec![], why: Why::Along(along) });
         self.needs
             .into_iter()
-            .filter(|(p, (c, _))| (p, *c) != (&skip.0, skip.1))
+            .filter(|(p, (c, _))| !skip.iter().any(|skip| (p, *c) == (&skip.0, skip.1)))
             .map(|(p, (c, why))| {
                 // No sum holds an atom of a thread's, for `need` refuses one that varies.
                 let given = |k: &[Term<Atom>]| {
@@ -329,8 +404,14 @@ impl Conditions {
                 Requirement { terms, why }
             })
             .chain(aligned)
+            .chain(axes)
             .collect()
     }
+}
+
+/// What is not less than 0 where `q`, a count of threads or blocks, is 1 at most.
+fn one_at_most(q: Quantity) -> Number {
+    Poly::int(1).sub(&launch(q)).unwrap_or_default()
 }
 
 /// How many facts one number may take.
@@ -350,11 +431,22 @@ struct Else {
 /// What a launch says of any number of a thread's, but a loop's: the most it is, or the least.
 const OVER_THE_LAUNCH: Else = Else { most: |k| !moving(k), none: |_| true };
 
+/// Whether `k` is an index of a thread alone, the thread's in its block or the block's in its grid.
+fn lone_index(k: &[Term<Atom>]) -> bool {
+    matches!(k, [Term::Its(Atom::Thread(_) | Atom::Block(_))])
+}
+
 /// A number of the launch's alone that is not more than `slack` is for any thread where `facts` hold: each thread's
 /// number that is taken from `slack` is taken out by a fact, times numbers of the launch's, and what is left of the
 /// threads' numbers is as `or` says. `None` where [`Search`] finds no such number.
 fn least(slack: &Number, facts: &[Number], or: Else) -> Option<Number> {
-    Search { facts, or, failed: BTreeMap::new(), tries: TRIES }.least(slack, DEPTH)
+    Search::new(facts, or, |_| true).least(slack, DEPTH)
+}
+
+/// Whether `p` is not less than 0 for any thread where `facts` hold, whatever the launch is: whether [`Search`] finds
+/// a number that says so, by one fact or by another.
+fn always(p: &Number, facts: &[Number]) -> bool {
+    Search::new(facts, OVER_THE_LAUNCH, |least| least.terms().all(|(_, f)| f > 0)).least(p, DEPTH).is_some()
 }
 
 /// A search for what [`least`] gives. Facts that put back what others took out lead it to one number by many ways, so
@@ -362,13 +454,19 @@ fn least(slack: &Number, facts: &[Number], or: Else) -> Option<Number> {
 struct Search<'a> {
     facts: &'a [Number],
     or: Else,
+    /// Whether a number it comes to is one it looks for.
+    wanted: fn(&Number) -> bool,
     /// The most facts that each number it found nothing for could take.
     failed: BTreeMap<Number, u32>,
     /// How many numbers it may still try.
     tries: u32,
 }
 
-impl Search<'_> {
+impl<'a> Search<'a> {
+    fn new(facts: &'a [Number], or: Else, wanted: fn(&Number) -> bool) -> Self {
+        Self { facts, or, wanted, failed: BTreeMap::new(), tries: TRIES }
+    }
+
     /// What [`least`] gives, of `slack`, taking `depth` facts at most.
     fn least(&mut self, slack: &Number, depth: u32) -> Option<Number> {
         if self.failed.get(slack).is_some_and(|&most| most >= depth) {
@@ -387,7 +485,7 @@ impl Search<'_> {
         let or = self.or;
         let Some((k, c)) = slack.terms().find(|&(k, c)| c < 0 && varies(k)) else {
             let stays = slack.terms().any(|(k, _)| varies(k) && !(or.none)(k));
-            return if stays { None } else { bound(slack, false) };
+            return if stays { None } else { bound(slack, false).filter(|found| (self.wanted)(found)) };
         };
         let depth = depth.checked_sub(1)?;
         let facts = self.facts;
@@ -462,14 +560,55 @@ pub fn facts<Op>(
 }
 
 /// The part of a pointer's memory that a thread has for itself, as each access to it says: its offset is `shift`, the
-/// same for every thread, and `block` times the thread's block, and `thread` times its index in its block, and its
-/// bytes are in the `thread` bytes from there, if there are any. What the loops of the kernel add to the offset moves
-/// every thread's part by whole parts of the grid.
+/// same for every thread, and what multiplies the block's index and the thread's along each axis, `axes`, and its
+/// bytes are within the first step of the first axis of `order`, if there is one. What the loops of the kernel add to
+/// the offset moves a thread's part by whole grids along an axis.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Frame {
     shift: Number,
-    block: Number,
-    thread: i128,
+    axes: [(Number, Number); 3],
+    /// The axes whose indices the offset has, from the one whose steps are the smallest: what the offsets along those
+    /// before each add stays within one of its steps.
+    order: Vec<u8>,
+}
+
+/// One axis of a frame: its smallest step, what its grid's threads reach, past all of them, and what a thread of it
+/// adds to the offset by its indices.
+struct Axis {
+    d: u8,
+    step: Number,
+    grid: Number,
+    digit: Number,
+}
+
+/// The axis `d` of a frame that has the steps `thread` and `block` of its threads' and blocks' indices, if either is
+/// not 0.
+fn axis(d: u8, (thread, block): &(Number, Number)) -> Option<Axis> {
+    let zero = Number::default();
+    if (thread, block) == (&zero, &zero) {
+        return None;
+    }
+    let step = if thread == &zero { block } else { thread };
+    let grid = match block == &zero {
+        true => thread.mul(&launch(Quantity::Threads(d)))?,
+        false => block.mul(&launch(Quantity::Blocks(d)))?,
+    };
+    let index = |atom| Poly::atom(Term::Its(atom));
+    let digit = thread.mul(&index(Atom::Thread(d)))?.add(&block.mul(&index(Atom::Block(d)))?)?;
+    Some(Axis { d, step: step.clone(), grid, digit })
+}
+
+/// Each order of `axes`.
+fn orders(axes: &[u8]) -> Vec<Vec<u8>> {
+    if axes.len() <= 1 {
+        return vec![axes.to_vec()];
+    }
+    axes.iter()
+        .flat_map(|&first| {
+            let rest: Vec<u8> = axes.iter().copied().filter(|&d| d != first).collect();
+            orders(&rest).into_iter().map(move |after| [vec![first], after].concat())
+        })
+        .collect()
 }
 
 /// An access of an array of a block's shared memory that [`Proof::shared`] proved inside it: `bytes` at `at` bytes from
@@ -508,8 +647,10 @@ impl Proof {
     ) -> Result<Reach, &'static str> {
         // A block's threads are as many as the launch says, so an index that is the thread's or the block's alone,
         // counted up or down, has its least and its most whatever the launch is.
-        let alone = Else { most: |k| matches!(k, [Term::Its(Atom::Thread | Atom::Block)]), none: |_| true };
+        let alone = Else { most: lone_index, none: |_| true };
         self.within(c, size, a, bytes, Why::SharedInside, alone)?;
+        c.note(a);
+        c.shared = true;
         let (from, to) = self.threads();
         Ok(Reach { array, at: a.clone(), bytes, write, from, to })
     }
@@ -521,7 +662,7 @@ impl Proof {
         for f in &self.facts {
             let (rest, c) = f.split();
             let mut terms = rest.terms();
-            let (Some((&[Term::Its(Atom::Thread)], m)), None) = (terms.next(), terms.next()) else { continue };
+            let (Some((&[Term::Its(Atom::Thread(0))], m)), None) = (terms.next(), terms.next()) else { continue };
             // `c + m * tid.x >= 0`: `tid.x <= floor(c / -m)`, or `tid.x >= -floor(c / m)`.
             if m < 0 {
                 let most = c.div_euclid(m.saturating_neg());
@@ -547,8 +688,10 @@ impl Proof {
         let size = launch(Quantity::Len(pointer)).scale(target).ok_or(FAR)?;
         // Or its index is a block's or a thread's alone, as many as the launch says there are. An index that a loop
         // counts down is least where it has gone round none.
-        let alone = Else { most: |k| matches!(k, [Term::Its(Atom::Thread | Atom::Block)]), none: moving };
-        self.within(c, &size, a, bytes, Why::Inside(pointer), alone)
+        let alone = Else { most: lone_index, none: moving };
+        self.within(c, &size, a, bytes, Why::Inside(pointer), alone)?;
+        c.note(a);
+        Ok(())
     }
 
     /// That `bytes` at `a` bytes from the start of memory of `size` bytes are in it, which a launch holds, so that
@@ -581,6 +724,11 @@ impl Proof {
 
     /// That `bytes` at `a` bytes from pointer `pointer`, which the kernel writes, are in the part of its memory that
     /// only this thread reaches, which each access to it says the same; or why not.
+    ///
+    /// The offset of a thread's part is a number of digits, one along each axis whose indices it has, as in a number
+    /// written in several bases: two threads' offsets differ by a step of the highest axis that they differ along at
+    /// least, and what the axes before it add stays within one step of it, which the compares that hold here, or the
+    /// steps themselves, prove.
     pub fn apart(
         &mut self,
         c: &mut Conditions,
@@ -601,53 +749,91 @@ impl Proof {
                 false => still = still.add(&Poly::term(k.to_vec(), f)).ok_or(not)?,
             }
         }
-        let (shift, block, thread) = parts(&still).ok_or(not)?;
-        let width = thread.constant().filter(|&w| w >= 0).ok_or(not)?;
-        let (shift, at) = shift.split();
-        let end = at.checked_add(bytes).ok_or(not)?;
-        let frame = Frame { shift, block: block.clone(), thread: width };
-        let known = self.frames.get(&pointer).cloned();
-        if known.as_ref().is_some_and(|f| *f != frame) {
+        let (shift, axes) = by_axis(&still).ok_or(not)?;
+        // A thread's step is not less than 0 whatever the launch is, and a block's holds the steps of its block's
+        // threads, which the launch checks.
+        if axes.iter().any(|(thread, _)| thread.terms().any(|(_, f)| f < 0)) {
             return Err(not);
         }
-        let (threads, blocks) = (launch(Quantity::Threads), launch(Quantity::Blocks));
-        let at_most_one = |q: &Number| Poly::int(1).sub(q).ok_or(not);
+        let (shift, at) = shift.split();
+        let end = at.checked_add(bytes).ok_or(not)?;
+        let known = self.frames.get(&pointer).cloned();
+        if known.as_ref().is_some_and(|f| f.shift != shift || f.axes != axes) {
+            return Err(not);
+        }
+        let used: Vec<Axis> = AXES.into_iter().zip(&axes).filter_map(|(d, steps)| axis(d, steps)).collect();
         if known.is_none() {
-            // Each thread has a part of its own: a block has one thread if the offset has no thread, one block if it
-            // has no block, and else the part of a block holds its threads' parts.
+            // Each thread has a part of its own: along x, and along each other axis whose indices the offset has, a
+            // block has one thread if the offset has no thread, one block if it has no block, and else the part of a
+            // block holds its threads' parts.
             let mut holds = true;
-            if width == 0 {
-                holds &= c.need(at_most_one(&threads)?, Why::Apart(pointer));
-            }
-            if block.constant() == Some(0) {
-                holds &= c.need(at_most_one(&blocks)?, Why::Apart(pointer));
-            } else if width > 0 {
-                holds &= c.need(block.sub(&threads.scale(width).ok_or(not)?).ok_or(not)?, Why::Apart(pointer));
+            let zero = Number::default();
+            let beyond = |d| used.iter().any(|axis| axis.d == d);
+            for (d, (thread, block)) in AXES.into_iter().zip(&axes).filter(|&(d, _)| d == 0 || beyond(d)) {
+                if thread == &zero {
+                    holds &= c.need(one_at_most(Quantity::Threads(d)), Why::Apart(pointer));
+                }
+                if block == &zero {
+                    holds &= c.need(one_at_most(Quantity::Blocks(d)), Why::Apart(pointer));
+                } else if thread != &zero {
+                    let threads = thread.mul(&launch(Quantity::Threads(d))).ok_or(not)?;
+                    holds &= c.need(block.sub(&threads).ok_or(not)?, Why::Apart(pointer));
+                }
             }
             if !holds {
                 return Err(not);
             }
-            self.frames.insert(pointer, frame);
         }
-        // And the bytes of the access are in that part.
-        let inside = match (width, block.constant() == Some(0)) {
-            (0, true) => true,
-            (0, false) => at >= 0 && c.need(block.sub(&Poly::int(end)).ok_or(not)?, Why::Apart(pointer)),
-            (w, _) => at >= 0 && end <= w,
+        // The axes in an order that keeps them apart: the one the first access found.
+        let digits: Vec<u8> = used.iter().map(|axis| axis.d).collect();
+        let candidates = known.as_ref().map_or_else(|| orders(&digits), |f| vec![f.order.clone()]);
+        let order = candidates.into_iter().find(|order| self.stacked(order, &used, &loops) == Some(true));
+        let order = order.ok_or(not)?;
+        // And the bytes of the access are in a thread's part, the first step.
+        let first = order.first().and_then(|&d| used.iter().find(|axis| axis.d == d));
+        let inside = match first {
+            None => true,
+            Some(first) => {
+                let rest = first.step.sub(&Poly::int(end)).ok_or(not)?;
+                at >= 0 && c.need(rest, Why::Apart(pointer))
+            }
         };
-        // And the loops move it by whole parts of the grid, the parts of all its threads, so that no round of one
-        // reaches what a round of another does. A grid of one thread has no other.
-        let grid = match block.constant() {
-            Some(0) => threads.scale(width),
-            _ => block.mul(&blocks),
-        };
-        let grid = grid.ok_or(not)?;
-        let whole = grid.constant() == Some(0)
-            || loops.iter().all(|&(k, f)| match grid.terms().collect::<Vec<_>>().as_slice() {
+        if !inside {
+            return Err(not);
+        }
+        *c.parted.entry(pointer).or_default() |= digits.iter().fold(0, |bits, d| bits | 1 << d);
+        self.frames.insert(pointer, Frame { shift, axes, order });
+        Ok(())
+    }
+
+    /// Whether the digits of `used` along the axes in `order` keep to their places, with what `loops` add to the
+    /// offset: each loop moves the offset by whole grids of an axis, and what the axes before each add stays from 0 to
+    /// one step of it less the first step, which the part of a thread is within.
+    fn stacked(&self, order: &[u8], used: &[Axis], loops: &[(&[Term<Atom>], i128)]) -> Option<bool> {
+        let axes: Vec<&Axis> = order.iter().filter_map(|&d| used.iter().find(|axis| axis.d == d)).collect();
+        let Some(first) = axes.first() else { return Some(true) };
+        // The rounds of each loop are in the digit of the last axis whose whole grid its step is a multiple of.
+        let mut digits: Vec<Number> = axes.iter().map(|axis| axis.digit.clone()).collect();
+        for &(k, f) in loops {
+            let whole = |axis: &&Axis| match axis.grid.terms().collect::<Vec<_>>().as_slice() {
                 [(j, g)] => without(k, j).is_some() && f.checked_rem(*g) == Some(0),
                 _ => false,
-            });
-        if inside && whole { Ok(()) } else { Err(not) }
+            };
+            let Some(place) = axes.iter().rposition(whole) else { return Some(false) };
+            let digit = digits.get_mut(place)?;
+            *digit = digit.add(&Poly::term(k.to_vec(), f))?;
+        }
+        let mut lower = Number::default();
+        for (axis, digit) in axes.iter().zip(&digits) {
+            if axis.d != first.d {
+                let rest = axis.step.sub(&first.step)?.sub(&lower)?;
+                if !(always(&lower, &self.facts) && always(&rest, &self.facts)) {
+                    return Some(false);
+                }
+            }
+            lower = lower.add(digit)?;
+        }
+        Some(true)
     }
 }
 
@@ -666,7 +852,7 @@ const FAR: &str = "reaches an address too far for kernite to follow";
 fn affine(p: &Number) -> Option<(Number, Number)> {
     let (mut shift, mut step) = (Poly::default(), Poly::default());
     for (k, c) in p.terms() {
-        let thread = Term::Its(Atom::Thread);
+        let thread = Term::Its(Atom::Thread(0));
         let rest: Vec<Term<Atom>> = k.iter().copied().filter(|&a| a != thread).collect();
         let part = match k.len() - rest.len() {
             0 => &mut shift,
@@ -724,7 +910,7 @@ fn distance_apart(a: &Reach, b: &Reach, step: i128, d: i128) -> bool {
 fn ranges_apart(a: &Reach, s: &Number, v: i128, b: &Reach, t: &Number, w: i128) -> bool {
     let index = |to: Option<i128>| match to {
         Some(to) => Some(Poly::int(to)),
-        None => launch(Quantity::Threads).sub(&Poly::int(1)),
+        None => launch(Quantity::Threads(0)).sub(&Poly::int(1)),
     };
     let at = |shift: &Number, step: i128, k: &Number| shift.add(&k.scale(step)?);
     let a_end = index(if v > 0 { a.to } else { Some(a.from) })
@@ -796,7 +982,7 @@ pub fn unequal<Op>(p: &Program<Op>, splits: &[Split]) -> Result<Vec<Option<usize
         let alike = |n: &Number| {
             n.terms().flat_map(|(atoms, _)| atoms).all(|a| match a {
                 // What a warp loaded together, another may not have.
-                Term::Its(a) => !matches!(a, Atom::Thread | Atom::Loaded(..)),
+                Term::Its(a) => !matches!(a, Atom::Thread(_) | Atom::Loaded(..)),
                 Term::Opaque { .. } => false,
                 Term::Round(head) | Term::Rounds(head) => apart.get(*head).is_some_and(Option::is_none),
             })
@@ -827,7 +1013,7 @@ mod tests {
         let (a, b) = (Poly::atom(Term::<Atom>::Round(0)), Poly::atom(Term::<Atom>::Round(1)));
         let slack = Poly::int(100).sub(&b).unwrap_or_default();
         let tries = |facts: &[Number]| {
-            let mut search = Search { facts, or: OVER_THE_LAUNCH, failed: BTreeMap::new(), tries: TRIES };
+            let mut search = Search::new(facts, OVER_THE_LAUNCH, |_| true);
             let found = search.least(&slack, DEPTH);
             (found.is_some(), TRIES - search.tries)
         };

@@ -132,7 +132,7 @@ use std::collections::BTreeSet;
 use std::ops::Range;
 
 use kernite_build::taken;
-use kernite_compile::{Atom, Quantity, Requirement, Spill};
+use kernite_compile::{Atom, Quantity, Requirement, Spill, grid_atom};
 use kernite_core::Access::{self, Ignored, Read, ReadWrite, Write};
 use kernite_core::Width::{self, W8, W32, W64, W128, W256};
 use kernite_core::{
@@ -1511,14 +1511,11 @@ impl Kernel {
     /// The register the thread's place in the grid is at, if the kernel reads it, and each number of it that a proof
     /// reads, at its displacement.
     fn places(&self) -> Option<(VReg, Vec<(i32, Atom)>)> {
-        let atoms = [
-            ("tid", Atom::Thread),
-            ("ctaid", Atom::Block),
-            ("ntid", Atom::Launch(Quantity::Threads)),
-            ("nctaid", Atom::Launch(Quantity::Blocks)),
-        ];
-        let at = |register| i32::try_from(kernite_lang::place_in_grid(register, "x")?).ok();
-        let numbers = atoms.iter().filter_map(|&(register, atom)| Some((PLACE + 8 * at(register)?, atom)));
+        let names = (0..).map_while(kernite_lang::name_in_grid);
+        let numbers = (0..).zip(names).filter_map(|(at, name): (i32, &str)| {
+            let (register, axis) = name.split_once('.')?;
+            Some((PLACE + 8 * at, grid_atom(register, axis)?))
+        });
         self.grid.map(|grid| (grid, numbers.collect()))
     }
 

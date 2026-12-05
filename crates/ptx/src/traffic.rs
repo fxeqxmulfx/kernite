@@ -102,7 +102,7 @@ impl Here<'_> {
         if std::iter::once(&base).chain(strides()).any(|p| has(p, |a| matches!(a, Term::Rounds(_)))) {
             return Err("it goes on from where a loop left off".into());
         }
-        if strides().any(|p| has(p, |a| *a == Term::Its(Atom::Thread))) {
+        if strides().any(|p| has(p, |a| matches!(a, Term::Its(Atom::Thread(_))))) {
             return Err("its step from one thread to the next changes each time round".into());
         }
         let every = followed.every_round.get(self.at) == Some(&true);
@@ -118,16 +118,16 @@ fn var_name(p: &Program<Op>, var: u32) -> &str {
 /// What the source calls `atom`, of a step of `p`'s: a number of the thread's or of the launch's, or one loaded from
 /// memory, as no step has another.
 fn named(p: &Program<Op>, atom: &Term<Atom>) -> String {
-    let name = match atom {
-        Term::Its(Atom::Thread) => "tid.x",
-        Term::Its(Atom::Block) => "ctaid.x",
-        Term::Its(Atom::Launch(Quantity::Threads)) => "ntid.x",
-        Term::Its(Atom::Launch(Quantity::Blocks)) => "nctaid.x",
-        Term::Its(Atom::Launch(Quantity::Param(i))) => p.params.get(*i).map_or("", |&(v, _)| p.var_name(v)),
-        Term::Its(Atom::Loaded(_, var)) => var_name(p, *var),
-        _ => "",
-    };
-    name.to_string()
+    let along = |d: &u8| ["x", "y", "z"].get(usize::from(*d)).copied().unwrap_or_default();
+    match atom {
+        Term::Its(Atom::Thread(d)) => format!("tid.{}", along(d)),
+        Term::Its(Atom::Block(d)) => format!("ctaid.{}", along(d)),
+        Term::Its(Atom::Launch(Quantity::Threads(d))) => format!("ntid.{}", along(d)),
+        Term::Its(Atom::Launch(Quantity::Blocks(d))) => format!("nctaid.{}", along(d)),
+        Term::Its(Atom::Launch(Quantity::Param(i))) => p.params.get(*i).map_or("", |&(v, _)| p.var_name(v)).into(),
+        Term::Its(Atom::Loaded(_, var)) => var_name(p, *var).into(),
+        _ => String::new(),
+    }
 }
 
 /// The pointer parameters that each variable of the kernel may be worked out from before each item of its body: what
@@ -310,6 +310,16 @@ fn through(here: &Here, i: &Step, m: &Mem<Var>, space: Space) -> Result<(Passes,
 /// The shift of `offset`, its step from one block to the next, and its step from one thread to the next, which is a
 /// number; or why kernite does not count an access at it.
 fn split(offset: &Poly) -> Result<(Poly, Poly, i128), &'static str> {
+    let y_or_z = offset.terms().flat_map(|(atoms, _)| atoms).find_map(|atom| match atom {
+        Term::Its(Atom::Thread(1)) => Some("it moves with `tid.y`"),
+        Term::Its(Atom::Thread(2)) => Some("it moves with `tid.z`"),
+        Term::Its(Atom::Block(1)) => Some("it moves with `ctaid.y`"),
+        Term::Its(Atom::Block(2)) => Some("it moves with `ctaid.z`"),
+        _ => None,
+    });
+    if let Some(why) = y_or_z {
+        return Err(why);
+    }
     let (shift, block, thread) =
         parts(offset).ok_or("its address is not a sum of steps of its thread's index and its block's")?;
     let step = thread.constant().ok_or(match loaded(&thread) {
@@ -364,7 +374,7 @@ fn moves(a: &At, name: impl Fn(&Term<Atom>) -> String) -> String {
     // holds: the rest of a step is taken to be a multiple of a sector's bytes, as the launch's numbers are, but for a
     // step with the block's index, which may start it anywhere its bytes are.
     let apart = a.round.loops.iter().filter_map(|(_, stride)| stride.as_ref().ok()).fold(SECTOR, |apart, stride| {
-        let block = stride.terms().any(|(atoms, _)| atoms.contains(&Term::Its(Atom::Block)));
+        let block = stride.terms().any(|(atoms, _)| atoms.iter().any(|a| matches!(a, Term::Its(Atom::Block(_)))));
         gcd(apart, if block { a.bytes } else { stride.split().1 })
     });
     let warp = |start: i128| {
@@ -443,7 +453,7 @@ fn reads(loads: &[&At]) -> Result<String, String> {
     let span = loads.iter().map(|l| l.shift + l.bytes).max().unwrap_or(0) - start;
     // Where a block's step is `ntid.x` steps of a thread, the grid's threads are one run of the step, which `covers`
     // counts whole. Other blocks read bytes apart if a block's step is not less than the bytes its threads cover.
-    let threads = launch(Quantity::Threads).scale(step);
+    let threads = launch(Quantity::Threads(0)).scale(step);
     let run = threads.as_ref() == Some(&first.block);
     let cover = threads.and_then(|w| w.add(&Poly::int((span - step).max(0))));
     let apart = match (blocks_differ, threads_differ) {

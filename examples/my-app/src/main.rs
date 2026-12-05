@@ -491,6 +491,61 @@ mod kernels {
         label(done);
     }
 
+    /// `y[i] += x[i]` over matrices of `cols` columns, row after row, by the thread of a grid whose row is
+    /// `ctaid.y * ntid.y + tid.y` and column `ctaid.x * ntid.x + tid.x`; a thread past the last column or element does
+    /// nothing. It is safe: the compare of the column keeps each thread's element its own, and the launcher checks that
+    /// `x` is no shorter than `y`.
+    pub extern "sysv64" fn add_matrix(x: &[f32], y: &mut [f32], cols: usize) {
+        let (i, col): (gpr, gpr);
+        let v: xmm;
+        mov(col, ctaid.x);
+        imul(col, ntid.x);
+        add(col, tid.x);
+        cmp(col, cols);
+        jae(done);
+        mov(i, ctaid.y);
+        imul(i, ntid.y);
+        add(i, tid.y);
+        imul(i, cols);
+        add(i, col);
+        cmp(i, y.len);
+        jae(done);
+        vmovss(v, [y + i * 4]);
+        vaddss(v, v, [x + i * 4]);
+        vmovss([y + i * 4], v);
+        label(done);
+    }
+
+    /// `y[i] *= a` over a volume of planes of `rows` rows of `cols` columns, one after another, by the thread of a grid
+    /// whose column is along x, row along y and plane along z. It is safe: the compares of the column and the row keep
+    /// each thread's element its own.
+    pub extern "sysv64" fn scale_volume(y: &mut [f32], rows: usize, cols: usize, a: f32) {
+        let (i, row, col): (gpr, gpr, gpr);
+        let v: xmm;
+        mov(col, ctaid.x);
+        imul(col, ntid.x);
+        add(col, tid.x);
+        cmp(col, cols);
+        jae(done);
+        mov(row, ctaid.y);
+        imul(row, ntid.y);
+        add(row, tid.y);
+        cmp(row, rows);
+        jae(done);
+        mov(i, ctaid.z);
+        imul(i, ntid.z);
+        add(i, tid.z);
+        imul(i, rows);
+        add(i, row);
+        imul(i, cols);
+        add(i, col);
+        cmp(i, y.len);
+        jae(done);
+        vmulss(v, a, [y + i * 4]);
+        vmovss([y + i * 4], v);
+        label(done);
+    }
+
     /// `saxpy` for each `i` below `y.len`, by however many threads the grid has: each takes every one of the grid's
     /// threads'th from its own, a grid-stride loop. It is safe: each round moves a thread's element by whole grids, so
     /// no thread reaches another's.
@@ -831,6 +886,26 @@ fn saxpys() -> Run {
     Ok(())
 }
 
+/// `grid` with `blocks` blocks of `threads` threads along x, y and z.
+fn volume(blocks: [usize; 3], threads: [usize; 3]) -> kernite_cpu::Grid<'static> {
+    let mut grid = kernite_cpu::Grid::new(1, 1);
+    (grid.blocks, grid.threads) = (blocks, threads);
+    grid
+}
+
+/// Prints what `add_matrix` and `scale_volume` give: safe functions on a grid that runs along x and y, and z.
+#[target_feature(enable = "avx")]
+fn matrices() -> Run {
+    // Two rows of three columns, by a block of 4 columns for each row.
+    let (x, mut y) = ([1.0, 2.0, 3.0, 4.0, 5.0, 6.0], [10.0; 6]);
+    kernels::add_matrix(volume([1, 2, 1], [4, 1, 1]), &x, &mut y, 3)?;
+    println!("a matrix of 2 rows of 3 added to one of tens, a thread each element: {y:?}");
+    let mut cube = [1.0; 8];
+    kernels::scale_volume(volume([2, 2, 2], [1, 1, 1]), &mut cube, 2, 2, 3.0)?;
+    println!("a volume of 2 planes of 2 rows of 2, times 3: {cube:?}");
+    Ok(())
+}
+
 /// Prints what `sum8` and `sum16` give. They are safe functions that need AVX, so a function that has it calls them,
 /// as it calls any function.
 #[target_feature(enable = "avx")]
@@ -1005,6 +1080,28 @@ fn saxpy(cuda: &Cuda, kernels: &gpu::Kernels, a: f32, x: &[f32], y: &mut [f32]) 
     let (xs, mut ys) = (cuda.upload(x)?, cuda.upload(y)?);
     kernels.saxpy(Grid::new(n.div_ceil(256), 256), a, &xs, &mut ys, n)?;
     Ok(ys.read_into(y)?)
+}
+
+/// `c = a + b` on the GPU, over matrices of `rows` rows of `cols` columns, row after row, each element rounded once;
+/// `a` and `b` must have `rows * cols` floats each, or it is an error.
+fn add_matrices(cuda: &Cuda, kernels: &gpu::Kernels, a: &[f32], b: &[f32], rows: usize, cols: usize) -> Run<Vec<f32>> {
+    let n = rows.checked_mul(cols).ok_or("rows * cols is more than a count holds")?;
+    if a.len() != n || b.len() != n {
+        return Err("a and b must have rows * cols floats each".into());
+    }
+    if n == 0 {
+        return Ok(vec![]);
+    }
+    let (rows, cols) = (count(rows, "rows")?, count(cols, "columns")?);
+    let (xs, ys) = (cuda.upload(a)?, cuda.upload(b)?);
+    let mut sums = cuda.upload(a)?;
+    // Blocks of 64 threads along x and 4 along y: the grid runs its rows along y.
+    let mut grid = Grid::new(cols.div_ceil(64), 64);
+    (grid.blocks[1], grid.threads[1]) = (rows.div_ceil(4), 4);
+    kernels.add_matrices(grid, &xs, &ys, &mut sums, rows, cols)?;
+    let mut c = vec![0.0; n];
+    sums.read_into(&mut c)?;
+    Ok(c)
 }
 
 /// `y = a * x` on the GPU, four floats a thread, each rounded once; `x` and `y` must be as long as each other, and a
@@ -1243,6 +1340,8 @@ fn main() -> Run {
     unsafe { scales() };
     // SAFETY: `supported` found AVX2, which is AVX and more, and `saxpys` needs AVX alone.
     unsafe { saxpys() }?;
+    // SAFETY: `supported` found AVX2, which is AVX and more, and `matrices` needs AVX alone.
+    unsafe { matrices() }?;
     for n in [1024, 1000] {
         let x: Vec<f32> = Vec::from_fn(n, |i| (i % 7) as f32 - 3.0);
         let y: Vec<f32> = Vec::from_fn(n, |i| (i % 5) as f32 / 2.0);
@@ -1304,6 +1403,10 @@ fn main() -> Run {
             match saxpy(&cuda, &kernels, 2.0, &x, &mut y) {
                 Ok(()) => println!("saxpy on the {}: 2 * {} + 1 = {}", cuda.name(), x[999], y[999]),
                 Err(e) => println!("saxpy failed on the {}: {e}", cuda.name()),
+            }
+            match add_matrices(&cuda, &kernels, &x[..6], &y[..6], 2, 3) {
+                Ok(c) => println!("a matrix of 2 rows of 3 added to another on the {}: {c:?}", cuda.name()),
+                Err(e) => println!("add_matrices failed on the {}: {e}", cuda.name()),
             }
             let mut scaled = [0.0; 8];
             match scale4(&cuda, &kernels, 0.5, &x[..8], &mut scaled) {
@@ -2572,6 +2675,58 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn matrices_on_a_grid_are_their_references_bit_for_bit() -> Result {
+        super::supported()?;
+        // SAFETY: `supported` found AVX2, which is AVX and more, and `matrices_against_their_references` needs AVX
+        // alone.
+        unsafe { matrices_against_their_references() }
+    }
+
+    /// The cpu's `add_matrix` and `scale_volume`, safe functions on a grid that runs along x, y and z, against scalar
+    /// loops, bit for bit: of no element, of one and of several, by grids that cover them, with threads past the last
+    /// column and row, and by blocks of one thread and of more. A matrix shorter than its other, and a grid along z
+    /// for the kernel that has none, are each an error that says so, and no thread runs.
+    #[target_feature(enable = "avx")]
+    fn matrices_against_their_references() -> Result {
+        let a = 1.7;
+        let block = threads()?.min(2);
+        for (planes, rows, cols) in [(1, 0, 0), (1, 1, 1), (1, 5, 7), (3, 4, 9), (2, 11, 1)] {
+            let n = planes * rows * cols;
+            let (x, y) = (floats(n, n as u32 + 7), floats(n, n as u32 + 8));
+            let sum: Vec<u32> = x.iter().zip(&y).map(|(x, y)| (x + y).to_bits()).collect();
+            let scaled: Vec<u32> = y.iter().map(|y| (a * y).to_bits()).collect();
+            for (across, down) in [(1, 1), (block, 1), (1, block)] {
+                // A thread past the last column and row of each, which does nothing.
+                let blocks = [cols.div_ceil(across) + 1, rows.div_ceil(down) + 1, planes];
+                if planes == 1 {
+                    let mut got = y.clone();
+                    super::kernels::add_matrix(super::volume(blocks, [across, down, 1]), &x, &mut got, cols)?;
+                    assert_eq!(bits(&got), sum, "{rows} rows of {cols}, blocks of {across} by {down}");
+                }
+                let mut got = y.clone();
+                super::kernels::scale_volume(super::volume(blocks, [across, down, 1]), &mut got, rows, cols, a)?;
+                assert_eq!(
+                    bits(&got),
+                    scaled,
+                    "{planes} planes of {rows} rows of {cols}, blocks of {across} by {down}"
+                );
+            }
+        }
+        let (x, mut y) = (floats(3, 1), floats(4, 2));
+        let before = bits(&y);
+        let short = super::kernels::add_matrix(super::volume([2, 2, 1], [1, 1, 1]), &x, &mut y, 2);
+        let said = "`add_matrix` is safe on this launch only if `x.len() >= y.len()`, so that each element it reaches \
+                    of `x` is inside it, and that does not hold: `x.len()` is 3, `y.len()` is 4";
+        assert_eq!(short.map_err(|e| e.message), Err(said.to_string()));
+        let along = super::kernels::add_matrix(super::volume([1, 1, 3], [1, 1, 1]), &floats(4, 1), &mut y, 2);
+        let said = "`add_matrix` is safe on a grid that runs along x and y alone, for kernite proves that its threads \
+                    reach memory apart by their index along x and y: the grid has 3 blocks along z";
+        assert_eq!(along.map_err(|e| e.message), Err(said.to_string()));
+        assert_eq!(bits(&y), before);
+        Ok(())
+    }
+
     /// The cpu's `normalize` against [`normalized`], the GPU's reference, bit for bit, on one
     /// thread to four, each time of ten: of no float and of one, of a chunk and a float less and
     /// more, and of chunks enough that each thread has several, the last partial, so that a
@@ -2773,6 +2928,31 @@ mod tests {
             super::saxpy(&cuda, &kernels, 1.5, &x, &mut y)?;
             assert_eq!(y.iter().map(|y| y.to_bits()).collect::<Vec<_>>(), want, "{n} floats");
         }
+        Ok(())
+    }
+
+    /// `add_matrices` on the GPU, rows along y, against a loop: of one element, of a row and of more rows and columns
+    /// than a block has threads along either; on a machine with no GPU, skipped.
+    #[test]
+    fn add_matrices_is_its_reference_bit_for_bit() -> Result {
+        let Some((cuda, kernels)) = cuda()? else { return Ok(()) };
+        for (rows, cols) in [(1, 1), (1, 100), (3, 64), (9, 130), (130, 5)] {
+            let n = rows * cols;
+            let (a, b) = (floats(n, 5 * n as u32 + 1), floats(n, 5 * n as u32 + 2));
+            let want: Vec<u32> = a.iter().zip(&b).map(|(a, b)| (a + b).to_bits()).collect();
+            let got = super::add_matrices(&cuda, &kernels, &a, &b, rows, cols)?;
+            assert_eq!(bits(&got), want, "{rows} rows of {cols}");
+        }
+        // The launcher refuses a grid whose rows would take the index past 32 bits.
+        let (a, mut c) = (cuda.upload(&[1.0f32])?, cuda.upload(&[0.0f32])?);
+        let mut grid = kernite_cuda::Grid::new(1, 64);
+        grid.blocks[1] = 8;
+        let said = "cuLaunchKernel: `add_matrices` is safe on this launch only if `cols + 4294967296 >= \
+                    grid.threads[0] * grid.blocks[0] + grid.threads[1] * grid.blocks[1] * cols`, so that no number it \
+                    works out wraps, and that does not hold: `cols` is 1073741824, `grid.threads[0]` is 64, \
+                    `grid.blocks[0]` is 1, `grid.threads[1]` is 1, `grid.blocks[1]` is 8";
+        let wraps = kernels.add_matrices(grid, &a, &a, &mut c, 8, 1 << 30);
+        assert_eq!(wraps.err().map(|e| e.to_string()), Some(said.to_string()));
         Ok(())
     }
 

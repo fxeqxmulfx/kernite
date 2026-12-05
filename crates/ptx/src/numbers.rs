@@ -10,7 +10,9 @@
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 
-use kernite_compile::{Atom, Cmp, Conditions, Followed, Quantity, Term, Vars, follow, launch, may_fit, sources};
+use kernite_compile::{
+    Atom, Cmp, Conditions, Followed, Quantity, Term, Vars, follow, grid_atom, launch, may_fit, sources,
+};
 use kernite_core::{Item, Program, VReg};
 use kernite_lang::{Mem, Operand as Given, Span};
 
@@ -314,14 +316,8 @@ impl Known<'_> {
             Given::Var(Var::Mem(i)) => Some(Val::Declared { memory: *i, offset: Poly::default() }),
             Given::Int(x) if *x >= 0 => Some(Val::Num(Poly::int(*x))),
             Given::Special(s) => {
-                let atom = match s.as_str() {
-                    "tid.x" => Atom::Thread,
-                    "ctaid.x" => Atom::Block,
-                    "ntid.x" => Atom::Launch(Quantity::Threads),
-                    "nctaid.x" => Atom::Launch(Quantity::Blocks),
-                    _ => return None,
-                };
-                Some(Val::Num(its(atom)))
+                let (register, axis) = s.split_once('.')?;
+                Some(Val::Num(its(grid_atom(register, axis)?)))
             }
             _ => None,
         }
@@ -375,7 +371,7 @@ impl Known<'_> {
         Some((memory, offset.add(&Poly::int(m.disp.into()))?))
     }
 
-    /// Whether `i` is a load that the threads of a warp make at one address, which `tid.x` is no part of, and so load
+    /// Whether `i` is a load that the threads of a warp make at one address, which `tid` is no part of, and so load
     /// the same: `ld` or `ldu` of global, shared or constant memory, or at a generic address of a pointer's, which is
     /// of global memory. What a thread loads of local memory is its own.
     fn alike(&self, i: &Step) -> bool {
@@ -386,7 +382,7 @@ impl Known<'_> {
                     let (Val::Num(p) | Val::Declared { offset: p, .. } | Val::Addr { offset: p, .. }) = &held else {
                         return false;
                     };
-                    if p.terms().any(|(k, _)| k.contains(&Term::Its(Atom::Thread))) {
+                    if p.terms().any(|(k, _)| k.iter().any(|a| matches!(a, Term::Its(Atom::Thread(_))))) {
                         return false;
                     }
                     Some(held)

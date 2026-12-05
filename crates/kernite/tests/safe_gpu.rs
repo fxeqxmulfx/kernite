@@ -92,7 +92,7 @@ fn show(r: &Requirement) -> String {
         })
         .collect();
     match r.why {
-        Why::Aligned(..) => format!("{:?}", r.why),
+        Why::Aligned(..) | Why::Along(_) => format!("{:?}", r.why),
         why => format!("{} >= 0 ({why:?})", terms.join(" + ")),
     }
 }
@@ -660,7 +660,7 @@ fn a_launch_holds_what_each_shape_of_a_safe_kernel_reaches() -> Result {
     // One thread of one block writes the float at `y`, which has one.
     assert_eq!(
         holds("y: *mut f32", &["let one: f32;", "mov.f32(one, 1.0);", "st.global.f32([y], one);"])?,
-        ["-1*Blocks + 1 >= 0 (Apart(0))", "-1*Threads + 1 >= 0 (Apart(0))", "1*Len(0) + -1 >= 0 (Inside(0))",]
+        ["-1*Blocks(0) + 1 >= 0 (Apart(0))", "-1*Threads(0) + 1 >= 0 (Apart(0))", "1*Len(0) + -1 >= 0 (Inside(0))",]
     );
     // A thread for each row of 2 floats, from row `t0`, in one block: the second of each. `x` and `y` have as many rows
     // as `t0` and the threads.
@@ -677,10 +677,10 @@ fn a_launch_holds_what_each_shape_of_a_safe_kernel_reaches() -> Result {
     assert_eq!(
         holds("y: *mut f32, x: *const f32, t0: u32", &rows)?,
         [
-            "-1*Blocks + 1 >= 0 (Apart(0))",
-            "-1*Threads + -1*Param(2) + 4294967296 >= 0 (Fits)",
-            "-2*Threads + -2*Param(2) + 1*Len(0) >= 0 (Inside(0))",
-            "-2*Threads + -2*Param(2) + 1*Len(1) >= 0 (Inside(1))",
+            "-1*Blocks(0) + 1 >= 0 (Apart(0))",
+            "-1*Threads(0) + -1*Param(2) + 4294967296 >= 0 (Fits)",
+            "-2*Threads(0) + -2*Param(2) + 1*Len(0) >= 0 (Inside(0))",
+            "-2*Threads(0) + -2*Param(2) + 1*Len(1) >= 0 (Inside(1))",
         ]
     );
     // A block for each row of 16 floats and a thread for each, at most 16 in a block.
@@ -699,10 +699,10 @@ fn a_launch_holds_what_each_shape_of_a_safe_kernel_reaches() -> Result {
     assert_eq!(
         holds("y: *mut f32, x: *const f32", &blocks)?,
         [
-            "-1*Threads + -16*Blocks + 1*Len(0) + 16 >= 0 (Inside(0))",
-            "-1*Threads + -16*Blocks + 1*Len(1) + 16 >= 0 (Inside(1))",
-            "-1*Threads + -16*Blocks + 4294967312 >= 0 (Fits)",
-            "-1*Threads + 16 >= 0 (Apart(0))",
+            "-1*Threads(0) + -16*Blocks(0) + 1*Len(0) + 16 >= 0 (Inside(0))",
+            "-1*Threads(0) + -16*Blocks(0) + 1*Len(1) + 16 >= 0 (Inside(1))",
+            "-1*Threads(0) + -16*Blocks(0) + 4294967312 >= 0 (Fits)",
+            "-1*Threads(0) + 16 >= 0 (Apart(0))",
         ]
     );
     Ok(())
@@ -740,7 +740,7 @@ fn the_proof_follows_the_sums_products_and_shifts_of_a_threads_numbers() -> Resu
     ];
     assert_eq!(
         holds(&to(&by_mul))?,
-        ["-1*Param(1) + 1*Len(0) >= 0 (Inside(0))", "1*Threads + -1*Threads*Blocks + 4294967295 >= 0 (Fits)"]
+        ["-1*Param(1) + 1*Len(0) >= 0 (Inside(0))", "1*Threads(0) + -1*Threads(0)*Blocks(0) + 4294967295 >= 0 (Fits)"]
     );
     // A product of 64 bits, and the sum of the address and it.
     assert_eq!(holds(&to(&["mul.wide.u32(w, i, 4);", "add.u64(at, y, w);"]))?, plain);
@@ -748,7 +748,7 @@ fn the_proof_follows_the_sums_products_and_shifts_of_a_threads_numbers() -> Resu
     let by_shl = ["shl.b32(j, i, 2);", "cvt.u64.u32(w, j);", "add.u64(at, y, w);"];
     assert_eq!(
         holds(&to(&by_shl))?,
-        ["-1*Param(1) + 1*Len(0) >= 0 (Inside(0))", "-1*Threads*Blocks + 1073741824 >= 0 (Fits)"]
+        ["-1*Param(1) + 1*Len(0) >= 0 (Inside(0))", "-1*Threads(0)*Blocks(0) + 1073741824 >= 0 (Fits)"]
     );
     let by_shl = ["cvt.u64.u32(w, i);", "shl.b64(w, w, 2);", "add.u64(at, y, w);"];
     assert_eq!(holds(&to(&by_shl))?, plain);
@@ -933,8 +933,8 @@ fn threads_that_write_their_own_shared_words_and_wait_before_they_read_are_safe(
     let global = ["-1*Param(2) + 1*Len(0) >= 0 (Inside(0))", "-1*Param(2) + 1*Len(1) >= 0 (Inside(1))"];
     // The launch's memory has a float for each thread only if the launch says so, and `ntid.x - tid.x` fits 32 bits.
     for (memory, shared) in [
-        ("shared<[f32; 256], 16>", &["-1*Threads + 256 >= 0 (SharedInside)"][..]),
-        ("shared<[f32]>", &["-4*Threads + 1*Shared >= 0 (SharedInside)", "-1*Threads + 4294967295 >= 0 (Fits)"]),
+        ("shared<[f32; 256], 16>", &["-1*Threads(0) + 256 >= 0 (SharedInside)"][..]),
+        ("shared<[f32]>", &["-4*Threads(0) + 1*Shared >= 0 (SharedInside)", "-1*Threads(0) + 4294967295 >= 0 (Fits)"]),
     ] {
         let src = reverse(memory);
         assert_eq!(requires(&src, "k")?, [shared, &global].concat(), "{memory}");
@@ -1067,10 +1067,10 @@ fn each_rule_of_a_safe_kernels_shared_memory_holds() -> Result {
         "ld.shared.v2.f32((v, w), [at]);",
     ];
     for (lines, holds) in [
-        (&tree[..], "-1*Threads + 16 >= 0 (SharedInside)"),
-        (&named[..], "-1*Threads + 16 >= 0 (SharedInside)"),
-        (&compared[..], "-1*Threads + 16 >= 0 (SharedInside)"),
-        (&pairs[..], "-1*Threads + 8 >= 0 (SharedInside)"),
+        (&tree[..], "-1*Threads(0) + 16 >= 0 (SharedInside)"),
+        (&named[..], "-1*Threads(0) + 16 >= 0 (SharedInside)"),
+        (&compared[..], "-1*Threads(0) + 16 >= 0 (SharedInside)"),
+        (&pairs[..], "-1*Threads(0) + 8 >= 0 (SharedInside)"),
     ] {
         let src = src(lines);
         assert_eq!(requires(&src, "k")?, [holds], "{src}");
@@ -1239,7 +1239,7 @@ fn a_safe_kernel_may_loop_and_branch() -> Result {
             "a: f32, x: *const f32, y: *mut f32, n: u32",
             &strided(&saxpy),
             &[
-                "-1*Threads*Blocks + -1*Param(3) + 4294967296 >= 0 (Fits)",
+                "-1*Threads(0)*Blocks(0) + -1*Param(3) + 4294967296 >= 0 (Fits)",
                 "-1*Param(3) + 1*Len(1) >= 0 (Inside(1))",
                 "-1*Param(3) + 1*Len(2) >= 0 (Inside(2))",
             ],
@@ -1261,7 +1261,7 @@ fn a_safe_kernel_may_loop_and_branch() -> Result {
             "a: *const f32, x: *const f32, y: *mut f32, n: u32, m: u32",
             &rows,
             &[
-                "-1*Threads*Blocks + -1*Param(3) + 4294967296 >= 0 (Fits)",
+                "-1*Threads(0)*Blocks(0) + -1*Param(3) + 4294967296 >= 0 (Fits)",
                 "-1*Param(3) + 1*Len(2) >= 0 (Inside(2))",
                 "-1*Param(3)*Param(4) + 4294967296 >= 0 (Fits)",
                 "-1*Param(3)*Param(4) + 1*Len(0) >= 0 (Inside(0))",
@@ -1719,5 +1719,132 @@ fn compares_that_take_back_what_others_gave_leave_a_number_unproved() -> Result 
     let wraps = "`add.u32` works out a number that a loop may wrap past what 32 bits hold";
     let want = format!("{}: {}", place(&src, "u32(b, b")?, cannot(wraps));
     assert_eq!(requires(&src, "k").err().ok_or("requires gave Ok")?, want);
+    Ok(())
+}
+
+/// A kernel of a matrix, or of a volume, whose threads each take the element at their row, `ctaid.y * ntid.y + tid.y`,
+/// and column, along x, and their depth along z: `bounds` compares each below a number the kernel takes, and `stride`
+/// is the row's step, in elements.
+fn matrix(bounds: &[&str], stride: &str) -> String {
+    let mut lines = vec![
+        "let (b, n, t): (u32, u32, u32);",
+        "let (col, row, at): (u32, u32, u32);",
+        "mov.u32(b, ctaid.x); mov.u32(n, ntid.x); mov.u32(t, tid.x);",
+        "mad.lo.u32(col, b, n, t);",
+        "mov.u32(b, ctaid.y); mov.u32(n, ntid.y); mov.u32(t, tid.y);",
+        "mad.lo.u32(row, b, n, t);",
+        "let past: pred;",
+    ];
+    lines.extend(bounds);
+    let at = format!("mad.lo.u32(at, row, {stride}, col);");
+    let rest = [
+        "let (pa, pc): (u64, u64);",
+        "mad.wide.u32(pa, at, 4, a);",
+        "mad.wide.u32(pc, at, 4, c);",
+        "let v: f32;",
+        "ld.global.f32(v, [pa]);",
+        "add.rn.f32(v, v, v);",
+        "st.global.f32([pc], v);",
+    ];
+    lines.push(&at);
+    lines.extend(rest);
+    kernel("a: *const f32, c: *mut f32, rows: u32, cols: u32, end: u32", &lines)
+}
+
+/// The compares of a [`matrix`] kernel that keep its column and its row in the matrix, with the column below `width`.
+fn within(width: &str) -> [String; 2] {
+    [
+        format!("setp.ge.u32(past, col, {width}); if past {{ ret(); }}"),
+        "setp.ge.u32(past, row, rows); if past { ret(); }".into(),
+    ]
+}
+
+/// A kernel's threads are kept apart along x, y and z: by compares that keep the column below the row's step, or by a
+/// step that is the grid's width, `ntid.x * nctaid.x`. The launch holds that no index wraps and the memory is as long
+/// as the kernel reaches, and the PTX is that of the kernel with `unsafe`.
+#[test]
+fn a_kernel_of_a_matrix_is_proved_along_each_of_its_axes() -> Result {
+    let bounds = within("cols");
+    let bounds: Vec<&str> = bounds.iter().map(String::as_str).collect();
+    let src = matrix(&bounds, "cols");
+    assert_eq!(
+        requires(&src, "k")?,
+        [
+            "-1*Threads(0)*Blocks(0) + -1*Threads(1)*Blocks(1)*Param(3) + 1*Param(3) + 4294967296 >= 0 (Fits)",
+            "-1*Param(2)*Param(3) + 1*Len(0) >= 0 (Inside(0))",
+            "-1*Param(2)*Param(3) + 1*Len(1) >= 0 (Inside(1))",
+            "Along(3)",
+        ]
+    );
+    assert_eq!(kernite::ptx_str(&src)?, kernite::ptx_str(&trusted(&src))?);
+    // A step that is the grid's width needs no compare of the column against it, as the column is below it.
+    let width = [
+        "let w: u32;",
+        "mov.u32(n, ntid.x); mov.u32(b, nctaid.x); mul.lo.u32(w, n, b);",
+        "setp.ge.u32(past, row, rows); if past { ret(); }",
+        "mad.lo.u32(at, row, w, col);",
+        "setp.ge.u32(past, at, end); if past { ret(); }",
+    ];
+    let src = matrix(&width, "w");
+    assert_eq!(
+        requires(&src, "k")?,
+        [
+            "-1*Threads(0)*Threads(1)*Blocks(0)*Blocks(1) + 4294967296 >= 0 (Fits)",
+            "-1*Param(4) + 1*Len(0) >= 0 (Inside(0))",
+            "-1*Param(4) + 1*Len(1) >= 0 (Inside(1))",
+            "Along(3)",
+        ]
+    );
+    // A column compared with another number than the row's step is not kept apart from the next row's columns.
+    let other = within("rows");
+    let other: Vec<&str> = other.iter().map(String::as_str).collect();
+    let src = matrix(&other, "cols");
+    let said = cannot("`st.global.f32` writes at an address that is not only its thread's");
+    assert_eq!(requires(&src, "k"), Err(format!("{}: {said}", place(&src, "[pc], v")?)), "{src}");
+    // Memory written at an index along x alone is written by one thread along y, which the launch holds, though the
+    // grid runs its other memory along y; and threads of a block that reach shared memory run along x alone.
+    let lines = [
+        "let (b, n, t, col, row, at): (u32, u32, u32, u32, u32, u32);",
+        "mov.u32(b, ctaid.x); mov.u32(n, ntid.x); mov.u32(t, tid.x); mad.lo.u32(col, b, n, t);",
+        "mov.u32(b, ctaid.y); mov.u32(n, ntid.y); mov.u32(t, tid.y); mad.lo.u32(row, b, n, t);",
+        "let past: pred;",
+        "setp.ge.u32(past, col, cols); if past { ret(); }",
+        "setp.ge.u32(past, row, rows); if past { ret(); }",
+        "mad.lo.u32(at, row, cols, col);",
+        "let (pc, pd): (u64, u64);",
+        "mad.wide.u32(pc, at, 4, c);",
+        "mad.wide.u32(pd, col, 4, d);",
+        "st.global.f32([pc], 1.0);",
+        "st.global.f32([pd], 1.0);",
+    ];
+    let src = kernel("c: *mut f32, d: *mut f32, rows: u32, cols: u32", &lines);
+    let held = requires(&src, "k")?;
+    for one in ["-1*Blocks(1) + 1 >= 0 (Apart(1))", "-1*Threads(1) + 1 >= 0 (Apart(1))"] {
+        assert!(held.iter().any(|r| r == one), "{one}: {held:?}");
+    }
+    assert_eq!(kernite::ptx_str(&src)?, kernite::ptx_str(&trusted(&src))?);
+    let lines = [
+        "let tile: shared<[u32; 64]>;",
+        "let (b, n, t, col, row, at): (u32, u32, u32, u32, u32, u32);",
+        "mov.u32(b, ctaid.x); mov.u32(n, ntid.x); mov.u32(t, tid.x); mad.lo.u32(col, b, n, t);",
+        "mov.u32(b, ctaid.y); mov.u32(n, ntid.y); mov.u32(t, tid.y); mad.lo.u32(row, b, n, t);",
+        "let (base, mine): (u32, u32);",
+        "mov.u32(base, tile);",
+        "mov.u32(t, tid.x);",
+        "mad.lo.u32(mine, t, 4, base);",
+        "st.shared.u32([mine], row);",
+        "let past: pred;",
+        "setp.ge.u32(past, col, cols); if past { ret(); }",
+        "setp.ge.u32(past, row, rows); if past { ret(); }",
+        "mad.lo.u32(at, row, cols, col);",
+        "let pc: u64;",
+        "mad.wide.u32(pc, at, 4, c);",
+        "st.global.u32([pc], row);",
+    ];
+    let src = kernel("c: *mut u32, rows: u32, cols: u32", &lines);
+    let held = requires(&src, "k")?;
+    for one in ["-1*Threads(1) + 1 >= 0 (SharedApart)", "-1*Threads(0) + 64 >= 0 (SharedInside)"] {
+        assert!(held.iter().any(|r| r == one), "{one}: {held:?}");
+    }
     Ok(())
 }

@@ -7,6 +7,10 @@ release gives it its version.
 
 ## Unreleased
 
+- A safe kernel, on a GPU or a CPU, may run on a grid along y and z too: kernite proves its threads apart by their
+  index along each axis, so that a thread of each row and column of a matrix writes its own element. Its launcher checks
+  that the grid runs along no other axis, and that no index wraps. kernite-launch's `Quantity::Threads` and `Blocks`
+  say the axis, and `Why` which axes the grid runs along.
 - A GPU kernel's listing says what each warp's access moves in a kernel that jumps too: in a loop, each time round, and
   how far it moves then, as an x86 kernel's says.
 - A safe x86 kernel of many gprs that hold one number, 1024 copies of a length say, compiles within a second

@@ -1248,20 +1248,22 @@ slice by the facts on every way to it:
 - where the slice is `&mut`, no two threads write one element of it, and none reads one that another writes: each thread
   keeps to a part of its own, the same at every access, an element, a vector or a run of them at its index.
 
-A grid-stride loop, whose threads each take every `ntid.x * nctaid.x`th element from their own, is safe as on a GPU:
-each round moves a thread's element by whole grids, `stride_saxpy` of [`examples/my-app`](examples/my-app/src/main.rs).
+A matrix or a volume keeps its threads apart along two or three axes as on a GPU, by `ctaid.y` and `tid.y` beside x's. A
+grid-stride loop, whose threads each take every `ntid.x * nctaid.x`th element from their own, is safe as on a GPU: each
+round moves a thread's element by whole grids, `stride_saxpy` of [`examples/my-app`](examples/my-app/src/main.rs).
 
 Any thread reads any element of a `&[f32]`, and of an array it takes, `&[f32; 8]`, which it may pass to a safe kernel
 that reads it. An array it writes, `&mut [f32; 8]`, is an error, as every thread would write the same elements of it,
 and so is a static of the module's. A condition may say how many threads or blocks the grid has: a kernel whose threads
 all store at `[y]` is safe on a grid of one block of one thread.
 
-The launcher is a safe function, with the kernel's name and parameters after the grid. It checks that the grid runs its
-threads along x alone, fewer than 2^32 of them, and that each condition holds, and no thread runs where one does not:
-the error is a `kernite_cpu::Error` that says which, as the GPU's does: `` `saxpy` is safe on this launch only if
-`x.len() >= y.len()`, so that each element it reaches of `x` is inside it, and that does not hold: `x.len()` is 3,
-`y.len()` is 4 ``. The code is that of the same kernel written as an `unsafe fn` with a pointer and a length for each
-slice. `saxpy` needs `avx`, so a function that has it calls it, as above.
+The launcher is a safe function, with the kernel's name and parameters after the grid. It checks that the grid runs
+along x, and along y and z where an address has an index along them, fewer than 2^32 threads along each, and that each
+condition holds, and no thread runs where one does not: the error is a `kernite_cpu::Error` that says which, as the
+GPU's does: `` `saxpy` is safe on this launch only if `x.len() >= y.len()`, so that each element it reaches of `x` is
+inside it, and that does not hold: `x.len()` is 3, `y.len()` is 4 ``. The code is that of the same kernel written as an
+`unsafe fn` with a pointer and a length for each slice. `saxpy` needs `avx`, so a function that has it calls it, as
+above.
 
 What kernite cannot prove it refuses, at the instruction or the operand, and the error says that the kernel is then an
 `unsafe fn`, as the GPU's does: `` `vmovss` writes at an address that is not only its thread's, and kernite cannot prove
@@ -2320,14 +2322,26 @@ one; a slice the host lends is where the host has it. An error says where the me
 of `x` is at a multiple of the bytes it moves, and that does not hold: `x` is at 0x7f6e4a000004, 4 bytes past a multiple
 of 16``.
 
-The grid of a safe kernel runs along x alone, with fewer than 2^32 threads, so that `ctaid.x * ntid.x + tid.x` numbers
-each of them apart in 32 bits. A grid with more than one block or thread along y or z is an error before the kernel
-runs, ``cuLaunchKernel: `saxpy` is safe on a grid that runs along x alone, for kernite proves that its threads reach
-memory apart by their index along x: the grid has 2 blocks along y``, and so is one of 2^32 threads or more,
-``cuLaunchKernel: `saxpy` numbers its threads in 32 bits, so its grid has fewer than 4294967296 of them: the grid has
-16777216 blocks of 256 threads, 4294967296 in all``. Memory of another GPU than the kernels are loaded on is an error
-too, ``cuLaunchKernel: the memory is on another GPU than the kernels are loaded on``. The code of a safe kernel is that
-of the same kernel written with `unsafe`: kernite adds none to the kernel, and the launcher's checks run on the host.
+A kernel over a matrix keeps its threads apart along two axes, and one over a volume along three: the thread's row is
+`ctaid.y * ntid.y + tid.y` and its column `ctaid.x * ntid.x + tid.x`, each below its length by a compare, and its
+element is at `row * cols + col`. kernite tells such an address as a number of one digit for each axis, as in a number
+written in several bases: along each axis the threads of a block are apart as along x, and a block's step holds theirs;
+and what the axes before one add stays within one step of it, which the compares keep, `col < cols` here, or the steps
+themselves do, as in `row * (ntid.x * nctaid.x) + col`. So a kernel that does not compare its column with the row's
+step, or compares it with another number, `col < n`, writes at an address that is not only its thread's. A loop moves a
+thread's part by whole grids along one axis, and what a loop moves along an axis before the last stays within the next
+one's step too. An address with no index along an axis that another address has keeps its threads along that axis to
+one, which the launch holds, `` `1 >= grid.threads[1]` ``.
+
+The grid of a safe kernel runs along x, and along y and z where an address has an index along them, `tid.y` or `ctaid.y`
+say, with fewer than 2^32 threads along each, so that `ctaid.x * ntid.x + tid.x` numbers each of them apart in 32 bits.
+A grid with more than one block or thread along another axis is an error before the kernel runs, ``cuLaunchKernel:
+`saxpy` is safe on a grid that runs along x alone, for kernite proves that its threads reach memory apart by their index
+along x: the grid has 2 blocks along y``, and so is one of 2^32 threads or more, ``cuLaunchKernel: `saxpy` numbers its
+threads in 32 bits, so its grid has fewer than 4294967296 of them: the grid has 16777216 blocks of 256 threads,
+4294967296 in all``. Memory of another GPU than the kernels are loaded on is an error too, ``cuLaunchKernel: the memory
+is on another GPU than the kernels are loaded on``. The code of a safe kernel is that of the same kernel written with
+`unsafe`: kernite adds none to the kernel, and the launcher's checks run on the host.
 
 What kernite cannot prove it refuses: an instruction it does not follow where it is, and else, once the kernel is all
 in, the first load, store or number it cannot prove, at its instruction or operand. The error says what kernite cannot
@@ -2381,7 +2395,9 @@ is a condition on the launch: that the variable has an element for each thread o
 that the launch gives the bytes for them, `grid.shared >= 4 * grid.threads[0]`. The launcher checks it as it checks a
 length, and an error says what does not hold: ``cuLaunchKernel: `reverse` is safe on this launch only if `256 >=
 grid.threads[0]`, so that each element it reaches of its shared memory is inside it, and that does not hold:
-`grid.threads[0]` is 512``.
+`grid.threads[0]` is 512``. kernite keeps the threads of a block apart in shared memory along x alone, so a kernel that
+reaches it launches with one thread along y and z in each block, however many blocks the grid has along them: `` `1 >=
+grid.threads[1]` ``.
 
 A barrier splits what a block's threads do into phases: what one of them did before it, the others see after it. In one
 phase, no two threads of a block may reach one byte of shared memory, one writing. So each thread may write its own
