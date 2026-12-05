@@ -1,4 +1,5 @@
 /target
+/lean/.lake/
 __pycache__/
 # Claude Code's worktrees and local settings
 /.claude/worktrees/
