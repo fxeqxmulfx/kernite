@@ -7,6 +7,8 @@ release gives it its version.
 
 ## Unreleased
 
+- GUIDE.md gives what a launch on CPUs costs on a Ryzen 5 5600H, where it gave a Xeon's: 49 ns on one thread and 0.17 to
+  0.35 microseconds on 2 to 12, back to back.
 - kernite-cuda's `write` and `upload` say that they return once the driver has read the host's slice, when the words may
   not be on the GPU yet; `shrink`, a split's move on a stream apart and `Stream::run` name them among the work still
   running, which `cuda.sync()` waits for.

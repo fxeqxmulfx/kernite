@@ -767,28 +767,28 @@ borrow what the caller has, as each thread has ended its part when the launch re
 nothing.
 
 The grid's other threads are kept. The first launch from a thread starts them, each with the stack Rust gives a thread,
-and the launches after it from that thread hand them the kernel and start none. On two Xeon E5-2680 v4, which have 14
-cores each, a launch of a kernel that returns at once costs 75 ns on one thread, which makes no system call, and 0.28
-microseconds on two, 0.4 on 7, 0.52 on 14 and 2.3 on 28, placed one on each core, as the mean of ten hot runs of 20 000
-launches, the middle one of three. A grid whose threads the system places costs 0.2 microseconds on two, 0.35 on 7, 1.0
-to 1.7 on 14 and 2.1 to 2.6 on 28. A kept thread with no kernel to run spins for 200 microseconds, `kernite_cpu::SPIN`,
-for the next to come, and then sleeps, using no CPU, and the caller spins as long for each of the others to end. A
-launch that comes 0.4 milliseconds after the last, and finds the threads asleep, costs 12 microseconds on two threads,
-73 on 7 and 87 on 14, and 64, 81 and 104 when the machine has been idle for 2.4 milliseconds, as the system wakes its
-cores; these are medians of 400 launches. The threads end when the thread that launched does.
+and the launches after it from that thread hand them the kernel and start none. On a Ryzen 5 5600H, of 6 cores of 2 CPUs
+each, its clock held at 3.3 GHz, a launch of a kernel that returns at once costs 49 ns on one thread, which makes no
+system call, and 0.17 microseconds on two and 0.23 on 6, placed one on each core, and 0.35 on 12, as the mean of ten hot
+runs of 20 000 launches, the middle one of three. A grid whose threads the system places costs 0.17 microseconds on two,
+0.23 on 6 and 0.34 on 12. A kept thread with no kernel to run spins for 200 microseconds, `kernite_cpu::SPIN`, for the
+next to come, and then sleeps, using no CPU, and the caller spins as long for each of the others to end. A launch that
+comes 0.4 milliseconds after the last, and finds the threads asleep, costs 6.5 microseconds on two threads, 10 on 6 and
+19 on 12, and 76, 89 and 420 when the machine has been idle for 2.4 milliseconds, as the system wakes its cores; these
+are medians of 400 launches. The threads end when the thread that launched does.
 
 A grid whose launches come further apart than 200 microseconds finds its threads asleep each time.
 `kernite_cpu::Grid::on(&cpus).spin(Duration::from_millis(10))` has its threads, the caller's too, spin for 10
-milliseconds in place of the 200 microseconds, so that a launch that comes within them finds the threads awake. On 14
-threads placed one on each core of a Xeon E5-2680 v4, a launch of nothing that comes 0.4 milliseconds after the last
-costs 0.9 microseconds with the spin, where back to back it costs 0.5, and 76 without; one that comes 5 milliseconds
-after costs 2.7, and 104 without. A launch of 224 chunks of 2 microseconds each, which takes 34 back to back, takes 33
-to 35 with the spin however far apart, and 116 and 137 without it, 0.4 and 5 milliseconds apart. These are medians of
-1 000 launches, the middle one of three runs; the slowest launch of nothing in a hundred, 5 milliseconds after the last,
-took 3 to 4 microseconds with the spin and 120 to 136 without it, in the three runs. A spin costs CPU: each kept thread
-uses its CPU for the spin after each launch that uses it, whether another launch comes or not. A grid that launches once
-an hour spends 10 milliseconds of the CPU of each kept thread on each launch, and `Duration::ZERO` has its threads sleep
-at once.
+milliseconds in place of the 200 microseconds, so that a launch that comes within them finds the threads awake. On 6
+threads placed one on each core of the same machine, a launch of nothing that comes 0.4 milliseconds after the last
+costs 0.29 microseconds with the spin, where back to back it costs 0.25, and 10 without; one that comes 5 milliseconds
+after costs 0.34, and 270 without. A launch of 96 chunks of 2 microseconds each, which takes 33 back to back, takes 33
+with the spin however far apart, and 41 and 260 without it, 0.4 and 5 milliseconds apart. These are medians of 1 000
+launches, the middle one of three runs; the slowest launch of nothing in a hundred, 5 milliseconds after the last, took
+0.7 to 0.9 microseconds with the spin and 480 without it, in the three runs. A spin costs CPU: each kept thread uses its
+CPU for the spin after each launch that uses it, whether another launch comes or not. A grid that launches once an hour
+spends 10 milliseconds of the CPU of each kept thread on each launch, and `Duration::ZERO` has its threads sleep at
+once.
 
 A kernel whose blocks wait for none runs by `kernite_cpu::launch_blocks(grid, blocks, kernel)`: `kernel(block)`, a Rust
 closure, runs once for each `block` below `blocks`, on the threads of the grid, the caller's the first, and the launch
@@ -800,11 +800,11 @@ launch anew, spinning as after the last it ran. The kernel is given the index of
 `grid.sync()`: no block waits for another, and a block that waits for one taken later waits for ever, if every thread is
 in one. A launch of `n` blocks wakes `n - 1` threads at most. A block that panics ends the launch, once every block
 taken has ended, with its panic in the caller, the first if more than one panicked, and no block is taken after it. A
-launch of blocks and a launch of threads share the grid's kept threads, and each can follow the other. On 14 threads
-placed one on each core of a Xeon E5-2680 v4, a launch of 14 blocks that do nothing costs 2.1 to 2.6 microseconds back
-to back and 1.5 to 1.8 when it comes 100 microseconds after the last, where a launch of threads costs 0.5 and 0.9. These
-are medians: the slowest launch of blocks in a hundred costs 3.3 to 3.9 microseconds back to back and 2.1 to 2.3 when
-100 apart, in three runs. A launch of 224 blocks of 2 microseconds takes 35 microseconds.
+launch of blocks and a launch of threads share the grid's kept threads, and each can follow the other. On 6 threads
+placed one on each core of the same machine, a launch of 6 blocks that do nothing costs 0.53 microseconds back to back
+and 0.50 when it comes 100 microseconds after the last, where a launch of threads costs 0.25 and 0.27. These are
+medians: the slowest launch of blocks in a hundred costs 0.6 to 0.7 microseconds back to back and 2.8 to 3.0 when 100
+apart, in three runs. A launch of 96 blocks of 2 microseconds takes 33 microseconds.
 
 A closure that `launch` runs has what its threads write in an atomic, or behind a lock, or the thread's own part of a
 slice, which `kernite_cpu::launch_parts(grid, of, kernel)` gives it beside its place, with no `unsafe`. `Rows::new(&mut
