@@ -69,10 +69,11 @@ list of crates in the repository's `README.md`, and a `LICENSE` that links to th
   implements.
 - `kernite-compile`: the allocator: liveness, register allocation, spilling, and the frame's slots; the
   ports `Machine` and `Spill` a machine implements for it. It also says which items every path of a
-  program runs, and follows the whole numbers its variables hold through its loops.
+  program runs, follows the whole numbers its variables hold through its loops, and proves that a
+  grid's threads keep to their memory.
 - `kernite-build`: what kernite does with a module of kernels, whatever machine compiles them: what
   its items are, the ports `Backend`, `Native` and `Device` a machine implements, and the use cases
-  that call them. It depends on kernite-lang alone.
+  that call them. It depends on kernite-lang and kernite-compile.
 - `kernite-x86`, `kernite-ptx`: each machine, `X86` and `Ptx`: its forms, the language's binding to it, its
   printer.
 - `kernite`: which machine each kernel compiles with, `X86` or `Ptx`; kernite-build's use cases do the

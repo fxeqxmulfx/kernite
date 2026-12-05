@@ -10,6 +10,7 @@ keywords.workspace = true
 categories.workspace = true
 
 [dependencies]
+kernite-compile = { workspace = true }
 kernite-lang = { workspace = true }
 
 [lints]

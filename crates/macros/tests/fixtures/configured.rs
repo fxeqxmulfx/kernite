@@ -128,7 +128,7 @@ pub mod gpu {
     /// A kernel that is not `unsafe`, and kernite cannot prove it safe.
     #[cfg(feature = "cpu")]
     pub extern "ptx-kernel" fn safe(p: *mut u32) {
-        bar.sync(0);
+        bar.arrive(1, 32);
     }
 
     /// A kernel of instances, whose errors are one for each.

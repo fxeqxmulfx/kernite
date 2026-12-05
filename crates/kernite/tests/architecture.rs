@@ -16,7 +16,7 @@ const RULE: &[(&str, &[&str])] = &[
     ("kernite-core", &[]),
     ("kernite-lang", &[]),
     ("kernite-compile", &["kernite-core"]),
-    ("kernite-build", &["kernite-lang"]),
+    ("kernite-build", &["kernite-lang", "kernite-compile"]),
     ("kernite-x86", &["kernite-core", "kernite-lang", "kernite-compile", "kernite-build"]),
     ("kernite-ptx", &["kernite-core", "kernite-lang", "kernite-compile", "kernite-build"]),
     // kernite-core and kernite-compile are dev-dependencies: the tests of PTX read the items of an

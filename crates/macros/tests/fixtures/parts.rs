@@ -12,7 +12,7 @@ pub mod gpu {
     extern "ptx-func" fn f() {}
 
     // It is not `unsafe`, and kernite cannot prove it safe.
-    pub extern "ptx-kernel" fn old() { bar.sync(0); }
+    pub extern "ptx-kernel" fn old() { bar.arrive(1, 32); }
 }
 
 #[kernite_macros::consts]

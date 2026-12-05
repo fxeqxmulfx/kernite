@@ -49,7 +49,7 @@ pub mod cpu {
 #[cfg_attr(feature = "taken", kernite_macros::kernels)]
 pub mod gpu {
     pub extern "ptx-kernel" fn plain(x: *mut u32) {
-        bar.sync(0);
+        bar.arrive(1, 32);
     }
 
     #[instances(1)]

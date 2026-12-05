@@ -1,5 +1,6 @@
 //! The data kernite-build and the machines hand on: plain values, whatever the machine.
 
+use kernite_compile::Requirement;
 use kernite_lang::{Error, Mention, Module, Span, Value};
 
 use crate::Assembly;
@@ -314,42 +315,4 @@ pub struct DeviceOut {
     /// [`Kept::Static`](crate::Kept::Static): a static of the GPU's memory that was laid out, in
     /// the order of the items.
     pub static_items: Vec<usize>,
-}
-
-/// A number a launch fixes, which a condition on the launch is over.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub enum Quantity {
-    /// How many threads each block has: the kernel's `ntid.x`.
-    Threads,
-    /// How many blocks the grid has: the kernel's `nctaid.x`.
-    Blocks,
-    /// The number that parameter `i` is, as the launch gives it.
-    Param(usize),
-    /// How many elements the memory has that pointer parameter `i` is lent.
-    Len(usize),
-}
-
-/// What a condition on a launch keeps true of the kernel.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Why {
-    /// No number the kernel works out wraps.
-    Fits,
-    /// Each element the kernel reaches of the memory of pointer parameter `i` is inside it.
-    Inside(usize),
-    /// No two threads write one element of the memory of pointer parameter `i`, and none reads one another writes.
-    Apart(usize),
-    /// Each load and store of the memory of pointer parameter `i` is at a multiple of the bytes it moves, the most of
-    /// which is `.1`: the memory is at a multiple of them.
-    Aligned(usize, u64),
-}
-
-/// A condition on a launch of a kernel that is no `unsafe fn`, which the host checks before the kernel runs: the sum of
-/// its terms is not negative. A term is a factor and the quantities multiplied by it, none for a number alone. One
-/// that is `Why::Aligned` has no terms: it says where the memory is.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Requirement {
-    /// The terms: each a factor, and the quantities multiplied by it.
-    pub terms: Vec<(i128, Vec<Quantity>)>,
-    /// What it keeps true.
-    pub why: Why,
 }

@@ -7,6 +7,10 @@ release gives it its version.
 
 ## Unreleased
 
+- A GPU kernel that is no `unsafe fn` may use its blocks' shared memory and wait at `bar.sync(0)`: kernite proves each
+  access of a shared variable inside it, that between two barriers no two threads of a block reach one byte with one
+  writing, and that every thread of a block reaches each barrier. The launcher checks that the launch gives the shared
+  memory the proof needs.
 - A build with `KERNITE_SANITIZE=address`, linked by clang with `-fsanitize=address`, has each access through a pointer
   of an `unsafe` x86 kernel checked by AddressSanitizer, on a stable toolchain: an access past a heap block or after a
   free is reported with the kernel's name. `kernite_x86::X86` has a field `sanitize`, of kernite-build's new

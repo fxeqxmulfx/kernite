@@ -8,8 +8,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use kernite_build::{Quantity, Requirement, Why};
-use kernite_compile::gcd;
+use kernite_compile::{Atom, Cmp, Conditions, Quantity, launch};
 use kernite_core::VReg;
 use kernite_lang::{Mem, Operand as Given};
 
@@ -17,102 +16,15 @@ use crate::forms::{Bound, Space};
 use crate::ty::Ty;
 use crate::var::Var;
 
-/// A number the proof reasons about.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) enum Atom {
-    /// The thread's index in its block, `tid.x`: from 0 to one less than the block's threads.
-    Thread,
-    /// The block's index in its grid, `ctaid.x`: from 0 to one less than the grid's blocks.
-    Block,
-    /// A number the launch gives, not less than 0, and not less than 1 for a count of threads or of blocks.
-    Launch(Quantity),
-    /// A number that the threads of a warp loaded together at one address, and so see the same: each by its place
-    /// among those the kernel loads. Only a kernel with `unsafe` has one, as [`Numbers::follow`] says.
-    Loaded(u32),
-}
-
 /// What a number worked out from one loaded from memory is, where kernite says why it is not followed.
 const LOADED: &str = "a value loaded from memory";
-
-/// Whether a product of atoms is not the same for each thread.
-pub(crate) fn varies(atoms: &[Atom]) -> bool {
-    atoms.iter().any(|a| matches!(a, Atom::Thread | Atom::Block))
-}
 
 /// A whole number, as a sum of products of [`Atom`]s.
 pub(crate) type Poly = kernite_compile::Poly<Atom>;
 
-/// The number the launch gives, `q`.
-pub(crate) fn launch(q: Quantity) -> Poly {
-    Poly::atom(Atom::Launch(q))
-}
-
-/// Whether `p` is not the same for each thread.
-pub(crate) fn per_thread(p: &Poly) -> bool {
-    p.terms().any(|(atoms, _)| varies(atoms))
-}
-
 /// Whether `p` holds a number loaded from memory.
 pub(crate) fn loaded(p: &Poly) -> bool {
     p.terms().any(|(atoms, _)| atoms.iter().any(|a| matches!(a, Atom::Loaded(_))))
-}
-
-/// What `p` is for each thread, as the part that is the same for each thread, and what multiplies the block's index
-/// and the thread's, each as a sum of the launch's numbers alone: its terms with neither, with the block's, and with
-/// the thread's. `None` where a term has more than one, or a factor is past `i128`.
-pub(crate) fn parts(p: &Poly) -> Option<(Poly, Poly, Poly)> {
-    let (mut shift, mut block, mut thread) = (Poly::default(), Poly::default(), Poly::default());
-    for (k, c) in p.terms() {
-        let count = |x| k.iter().filter(|&&a| a == x).count();
-        let rest = k.iter().copied().filter(|a| !matches!(a, Atom::Thread | Atom::Block)).collect();
-        let term = Poly::term(rest, c);
-        let part = match (count(Atom::Thread), count(Atom::Block)) {
-            (0, 0) => &mut shift,
-            (1, 0) => &mut thread,
-            (0, 1) => &mut block,
-            _ => return None,
-        };
-        *part = part.add(&term)?;
-    }
-    Some((shift, block, thread))
-}
-
-/// The most, or the least, `p` is over every thread of a launch, which is a sum of its own: each product of the
-/// thread's or the block's index, with a factor above 0, takes the index's greatest value, and one below, its least,
-/// 0, or the other way about; the launch's numbers are not less than 0.
-pub(crate) fn bound(p: &Poly, high: bool) -> Option<Poly> {
-    let mut out = Poly::default();
-    for (atoms, c) in p.terms() {
-        let term = if !varies(atoms) {
-            Poly::term(atoms.to_vec(), c)
-        } else if (c > 0) != high {
-            continue;
-        } else {
-            let mut t = Poly::int(c);
-            for a in atoms {
-                let last = |q| launch(q).sub(&Poly::int(1));
-                t = t.mul(&match a {
-                    Atom::Thread => last(Quantity::Threads)?,
-                    Atom::Block => last(Quantity::Blocks)?,
-                    a => Poly::atom(*a),
-                })?;
-            }
-            t
-        };
-        out = out.add(&term)?;
-    }
-    Some(out)
-}
-
-/// How two numbers compare, as `setp` says.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Cmp {
-    Lt,
-    Le,
-    Gt,
-    Ge,
-    Eq,
-    Ne,
 }
 
 /// What is known of a variable.
@@ -122,8 +34,9 @@ pub(crate) enum Val {
     Num(Poly),
     /// An address `offset` bytes from where the pointer parameter `pointer` points.
     Addr { pointer: usize, offset: Poly },
-    /// An address `offset` bytes into memory that the kernel declares, from a start that is the same for each thread.
-    Declared(Poly),
+    /// An address `offset` bytes into memory `memory` that the kernel declares, by its place among the kernel's, from
+    /// a start that is the same for each thread.
+    Declared { memory: usize, offset: Poly },
     /// What `setp` compared: `left` and `right` are whole numbers.
     Cmp { left: Poly, cmp: Cmp, right: Poly },
     /// Nothing: where it comes from is none that kernite follows, as the words say, which end what the variable is
@@ -135,21 +48,14 @@ pub(crate) enum Val {
 impl Val {
     /// Whether it is a number worked out from one loaded from memory that kernite follows, or an address with one.
     fn loaded(&self) -> bool {
-        matches!(self, Val::Num(p) | Val::Addr { offset: p, .. } | Val::Declared(p) if loaded(p))
+        matches!(self, Val::Num(p) | Val::Addr { offset: p, .. } | Val::Declared { offset: p, .. } if loaded(p))
     }
 
-    /// A number not less than 0 that holds where `left cmp right` holds, if `holds`, and where it does not, if not.
+    /// A number not less than 0 that holds where what `setp` compared holds, if `holds`, and where it does not, if
+    /// not.
     pub(crate) fn fact(&self, holds: bool) -> Option<Poly> {
         let Val::Cmp { left, cmp, right } = self else { return None };
-        let (up, down) = (right.sub(left)?, left.sub(right)?);
-        let one = Poly::int(1);
-        match (cmp, holds) {
-            (Cmp::Lt, true) | (Cmp::Ge, false) => up.sub(&one),
-            (Cmp::Le, true) | (Cmp::Gt, false) => Some(up),
-            (Cmp::Gt, true) | (Cmp::Le, false) => down.sub(&one),
-            (Cmp::Ge, true) | (Cmp::Lt, false) => Some(down),
-            (Cmp::Eq | Cmp::Ne, _) => None,
-        }
+        cmp.fact(left, right, holds)
     }
 }
 
@@ -161,9 +67,6 @@ pub(crate) struct Pointer {
     /// The bytes of what it points to, and so how it is aligned: 0 if kernite does not know them.
     pub(crate) bytes: i128,
     pub(crate) writable: bool,
-    /// The most bytes an access through it moves at once, where that is more than the bytes of what it points to: its
-    /// memory is to be at a multiple of them. 0 if no access does.
-    pub(crate) aligned: u64,
 }
 
 /// The bytes of the type `ty`, a type of a pointer's target: 0 for one kernite does not know the size of.
@@ -198,13 +101,6 @@ impl<'a> Step<'a> {
     }
 }
 
-/// What every launch of a kernel with no `unsafe` holds, whether the kernel says it or not: its grid has fewer than
-/// 2^32 threads, and so the index `ctaid.x * ntid.x + tid.x` numbers each apart in 32 bits.
-fn grid() -> (Poly, i128) {
-    let threads = launch(Quantity::Threads);
-    (threads.mul(&launch(Quantity::Blocks)).and_then(|p| p.scale(-1)).unwrap_or_default(), (1 << 32) - 1)
-}
-
 /// What is known of a kernel's variables so far.
 #[derive(Debug)]
 pub(crate) struct Numbers {
@@ -212,8 +108,8 @@ pub(crate) struct Numbers {
     pub(crate) vals: BTreeMap<u32, Val>,
     /// Each pointer parameter, by its place among the parameters.
     pub(crate) pointers: BTreeMap<usize, Pointer>,
-    /// What each launch must hold: for each sum that is not less than 0, but for its constant, the least constant.
-    pub(crate) needs: BTreeMap<Poly, (i128, Why)>,
+    /// What each launch must hold for a kernel with no `unsafe` to be safe, so far.
+    pub(crate) conditions: Conditions,
     /// How many numbers loaded from memory are followed so far.
     loads: u32,
 }
@@ -221,9 +117,7 @@ pub(crate) struct Numbers {
 impl Numbers {
     /// What is known of a kernel that has no instruction yet.
     pub(crate) fn new() -> Numbers {
-        let (grid, most) = grid();
-        let needs = BTreeMap::from([(grid, (most, Why::Fits))]);
-        Numbers { vals: BTreeMap::new(), pointers: BTreeMap::new(), needs, loads: 0 }
+        Numbers { vals: BTreeMap::new(), pointers: BTreeMap::new(), conditions: Conditions::default(), loads: 0 }
     }
 
     /// The parameter number `index` of the kernel, `name`, of type `ty` as written, which is in register `reg`, of type
@@ -232,36 +126,12 @@ impl Numbers {
         let pointer =
             ty.strip_prefix("*const ").map(|to| (to, false)).or_else(|| ty.strip_prefix("*mut ").map(|to| (to, true)));
         if let Some((to, writable)) = pointer {
-            let pointer = Pointer { name: name.to_string(), bytes: size(to), writable, aligned: 0 };
+            let pointer = Pointer { name: name.to_string(), bytes: size(to), writable };
             self.pointers.insert(index, pointer);
             self.vals.insert(reg.id, Val::Addr { pointer: index, offset: Poly::default() });
         } else if matches!(t, Ty::U32 | Ty::U64) {
             self.vals.insert(reg.id, Val::Num(launch(Quantity::Param(index))));
         }
-    }
-
-    /// What each launch must hold for the kernel to be safe, once its instructions are all in.
-    pub(crate) fn requires(self) -> Vec<Requirement> {
-        let skip = grid();
-        let aligned = self
-            .pointers
-            .iter()
-            .filter(|(_, p)| p.aligned > 0)
-            .map(|(&i, p)| Requirement { terms: vec![], why: Why::Aligned(i, p.aligned) });
-        self.needs
-            .into_iter()
-            .filter(|(p, (c, _))| (p, *c) != (&skip.0, skip.1))
-            .map(|(p, (c, why))| {
-                // No sum holds an atom of a thread's, for `need` refuses one that varies.
-                let given = |k: &[Atom]| {
-                    k.iter().filter_map(|&a| if let Atom::Launch(q) = a { Some(q) } else { None }).collect()
-                };
-                let mut terms: Vec<(i128, Vec<Quantity>)> = p.terms().map(|(k, f)| (f, given(k))).collect();
-                terms.extend((c != 0).then_some((c, vec![])));
-                Requirement { terms, why }
-            })
-            .chain(aligned)
-            .collect()
     }
 
     /// Takes in the instruction `i`: what it makes of the variables. In a kernel that is `proved` safe no load is
@@ -294,7 +164,7 @@ impl Numbers {
         let Some((_, m)) = i.memory().filter(|_| matches!(i.bound.form.op, "ld" | "ldu")) else { return false };
         let held = match m.base {
             Some(Var::Reg { reg, .. }) => match self.vals.get(&reg.id) {
-                Some(held @ (Val::Num(p) | Val::Declared(p) | Val::Addr { offset: p, .. }))
+                Some(held @ (Val::Num(p) | Val::Declared { offset: p, .. } | Val::Addr { offset: p, .. }))
                     if !p.terms().any(|(k, _)| k.contains(&Atom::Thread)) =>
                 {
                     Some(held)
@@ -359,14 +229,6 @@ impl Numbers {
         found.into_iter().collect()
     }
 
-    /// Makes each launch hold that the memory of pointer parameter `pointer` is at a multiple of `bytes`, which an
-    /// access through it moves at once.
-    pub(crate) fn align(&mut self, pointer: usize, bytes: u64) {
-        if let Some(p) = self.pointers.get_mut(&pointer) {
-            p.aligned = p.aligned.max(bytes);
-        }
-    }
-
     /// Where `m` is, as a pointer parameter and the bytes from where it points, or why it is not followed, and the
     /// pointer it is worked out from, if that is known.
     pub(crate) fn address(&self, m: &Mem<Var>) -> Result<(usize, Poly), (Option<usize>, String)> {
@@ -397,7 +259,7 @@ impl Numbers {
         };
         // A number is an address of shared memory too: the bytes from its start.
         match held {
-            Some(Val::Num(offset) | Val::Declared(offset)) => Ok(offset.clone()),
+            Some(Val::Num(offset) | Val::Declared { offset, .. }) => Ok(offset.clone()),
             Some(Val::Lost { why, .. }) => Err(format!("its address comes from {why}")),
             _ => Err("its address is not one of shared memory that kernite follows".into()),
         }
@@ -407,7 +269,7 @@ impl Numbers {
     fn val(&self, a: &Given<Var>) -> Option<Val> {
         match a {
             Given::Var(Var::Reg { reg, .. }) => self.vals.get(&reg.id).cloned(),
-            Given::Var(Var::Mem(_)) => Some(Val::Declared(Poly::default())),
+            Given::Var(Var::Mem(i)) => Some(Val::Declared { memory: *i, offset: Poly::default() }),
             Given::Int(x) if *x >= 0 => Some(Val::Num(Poly::int(*x))),
             Given::Special(s) => {
                 let atom = match s.as_str() {
@@ -449,12 +311,12 @@ impl Numbers {
             _ => None,
         };
         let v = match (words.as_slice(), src.as_slice()) {
-            (["mov", _], [Some(v @ (Val::Num(_) | Val::Addr { .. } | Val::Declared(_)))]) if bits > 0 => v.clone(),
+            (["mov", _], [Some(v @ (Val::Num(_) | Val::Addr { .. } | Val::Declared { .. }))]) if bits > 0 => v.clone(),
             (["add", _], [Some(a), Some(b)]) if bits > 0 => self.sum(a, b, bits, false)?,
             (["sub", _], [Some(a), Some(b)]) if bits > 0 => self.sum(a, b, bits, true)?,
             (["mul", "lo", _], [a, b]) if bits > 0 => self.whole(num(a)?.mul(&num(b)?)?, bits)?,
             (["mul", "wide", "u32"], [a, b]) => self.whole(num(a)?.mul(&num(b)?)?, 64)?,
-            (["mad", "lo", _], [a, b, Some(c @ Val::Declared(_))]) if bits > 0 => {
+            (["mad", "lo", _], [a, b, Some(c @ Val::Declared { .. })]) if bits > 0 => {
                 self.sum(&Val::Num(num(a)?.mul(&num(b)?)?), c, bits, false)?
             }
             (["mad", "lo", _], [a, b, c]) if bits > 0 => self.whole(num(a)?.mul(&num(b)?)?.add(&num(c)?)?, bits)?,
@@ -492,8 +354,12 @@ impl Numbers {
             (Val::Num(n), Val::Addr { pointer, offset }) if bits == 64 && !minus => {
                 Some(Val::Addr { pointer: *pointer, offset: offset.add(n)? })
             }
-            (Val::Declared(offset), Val::Num(n)) => Some(Val::Declared(with(offset, n)?)),
-            (Val::Num(n), Val::Declared(offset)) if !minus => Some(Val::Declared(offset.add(n)?)),
+            (Val::Declared { memory, offset }, Val::Num(n)) => {
+                Some(Val::Declared { memory: *memory, offset: with(offset, n)? })
+            }
+            (Val::Num(n), Val::Declared { memory, offset }) if !minus => {
+                Some(Val::Declared { memory: *memory, offset: offset.add(n)? })
+            }
             _ => None,
         }
     }
@@ -501,40 +367,6 @@ impl Numbers {
     /// The whole number `p`, which a result of `bits` bits holds exactly if no thread of a launch wraps it past 0 or
     /// past what the bits hold: a condition on the launch; none if one wraps whatever the launch is.
     fn whole(&mut self, p: Poly, bits: u32) -> Option<Val> {
-        let low = bound(&p, false)?;
-        let high = Poly::int((1 << bits) - 1).sub(&bound(&p, true)?)?;
-        if [&low, &high].iter().any(|b| b.constant().is_some_and(|c| c < 0)) {
-            return None;
-        }
-        self.need(low, Why::Fits);
-        self.need(high, Why::Fits);
-        Some(Val::Num(p))
-    }
-
-    /// Makes each launch hold `p >= 0`, a sum of the launch's numbers alone. `false` if no launch can: it does not
-    /// hold, whatever they are.
-    pub(crate) fn need(&mut self, p: Poly, why: Why) -> bool {
-        if per_thread(&p) {
-            return false;
-        }
-        let (rest, c) = p.split();
-        let g = rest.terms().fold(0, |g, (_, k)| gcd(g, k));
-        if g == 0 {
-            return c >= 0;
-        }
-        // Whole numbers: `g * q + c >= 0` is `q + floor(c / g) >= 0`.
-        let (rest, c) = (rest.divide(g), c.div_euclid(g));
-        // The numbers are not less than 0.
-        if c >= 0 && rest.terms().all(|(_, f)| f > 0) {
-            return true;
-        }
-        match self.needs.get_mut(&rest) {
-            Some((least, _)) if *least <= c => {}
-            Some(entry) => *entry = (c, why),
-            None => {
-                self.needs.insert(rest, (c, why));
-            }
-        }
-        true
+        self.conditions.whole(&p, bits).then_some(Val::Num(p))
     }
 }

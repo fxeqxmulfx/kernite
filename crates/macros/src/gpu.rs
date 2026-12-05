@@ -526,6 +526,7 @@ fn table(requires: &[Requirement]) -> String {
         Quantity::Blocks => "::kernite_cuda::Quantity::Blocks".to_string(),
         Quantity::Param(i) => format!("::kernite_cuda::Quantity::Param({i})"),
         Quantity::Len(i) => format!("::kernite_cuda::Quantity::Len({i})"),
+        Quantity::Shared => "::kernite_cuda::Quantity::Shared".to_string(),
     };
     let written: Vec<String> = requires
         .iter()
@@ -543,6 +544,7 @@ fn table(requires: &[Requirement]) -> String {
                 Why::Inside(i) => format!("Inside({i})"),
                 Why::Apart(i) => format!("Apart({i})"),
                 Why::Aligned(i, bytes) => format!("Aligned({i}, {bytes})"),
+                Why::SharedInside => "SharedInside".to_string(),
             };
             format!("::kernite_cuda::Requirement {{ terms: &[{}], why: ::kernite_cuda::Why::{why} }}", terms.join(", "))
         })

@@ -2,7 +2,8 @@
 
 The allocator of kernite: it gives the variables of a program registers, spills to the stack the ones that do not fit,
 and lays out the frame. It knows the machine only through two ports, `Machine` and `Spill`, so it runs for any
-instruction set. A crate of kernels does not add it: it adds `kernite-macros`.
+instruction set. It also follows the numbers a program works out, and proves that a grid's threads keep to their memory.
+A crate of kernels does not add it: it adds `kernite-macros`.
 
 ```sh
 cargo add kernite-compile kernite-x86
