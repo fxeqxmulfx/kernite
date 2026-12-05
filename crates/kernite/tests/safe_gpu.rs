@@ -379,7 +379,7 @@ fn what_kernite_cannot_prove_safe_is_refused_unless_the_kernel_is_unsafe() -> Re
                 .into(),
         ),
         case(ONE, "n: u32", &["let r: u32;", "call(r, one, (n));"], "call(r", cannot("`call` calls a function")),
-        // An atomic, a jump, a vote of a warp's threads, and a conversion of an address.
+        // An atomic, a jump through a table, a vote of a warp's threads, and a conversion of an address.
         case(
             "",
             "y: *mut u32",
@@ -387,7 +387,13 @@ fn what_kernite_cannot_prove_safe_is_refused_unless_the_kernel_is_unsafe() -> Re
             "u32(old",
             cannot("`atom.global.add.u32` reaches memory that other threads reach at once"),
         ),
-        case("", "y: *mut u32", &["label(top);", "bra(top);"], "bra(top)", cannot("`bra` jumps")),
+        case(
+            "",
+            "y: *mut u32, n: u32",
+            &["label(a);", "brx.idx(n, (a,));"],
+            "idx(n",
+            cannot("`brx.idx` jumps through a table of labels"),
+        ),
         case(
             "",
             "n: u32",
@@ -1101,5 +1107,554 @@ fn each_rule_of_a_safe_kernels_shared_memory_holds() -> Result {
         let want = format!("{}: {}", place(&src, needle)?, cannot(error));
         assert_eq!(requires(&src, "k").err().ok_or("requires gave Ok")?, want, "{src}");
     }
+    Ok(())
+}
+
+/// The lines of a kernel's loop whose thread takes every `ntid.x * nctaid.x`th element from its own, `i`, while `i` is
+/// below `n`: `body` for each.
+fn strided(body: &[&str]) -> Vec<String> {
+    let head = [
+        "let (i, step, threads, blocks): (u32, u32, u32, u32);",
+        "global_index(i);",
+        "mov.u32(threads, ntid.x);",
+        "mov.u32(blocks, nctaid.x);",
+        "mul.lo.u32(step, threads, blocks);",
+        "let past: pred;",
+        "label(top);",
+        "setp.ge.u32(past, i, n);",
+        "if past {",
+        "    bra(done);",
+        "}",
+    ];
+    let tail = ["add.u32(i, i, step);", "bra(top);", "label(done);"];
+    head.iter().chain(body).chain(&tail).map(ToString::to_string).collect()
+}
+
+/// A module of kernel `k`, with no `unsafe`, of parameters `params` and body `lines`, and the helper `global_index`.
+fn looping(params: &str, lines: &[String]) -> String {
+    module("", &kernel(params, &lines.iter().map(String::as_str).collect::<Vec<_>>()))
+}
+
+/// A kernel that jumps is proved safe along its jumps: a loop whose step is the grid's threads, one that counts its
+/// own numbers up or down below what the launch gives, one inside another, and a branch on what a thread loaded. What
+/// a loop reaches, a launch holds as for any kernel, that the memory has the elements the loop's compares keep it
+/// below, and that no number it works out wraps; and the PTX is that of the kernel with `unsafe`.
+#[test]
+fn a_safe_kernel_may_loop_and_branch() -> Result {
+    let saxpy = [
+        "let (at_x, at_y): (u64, u64);",
+        "mad.wide.u32(at_x, i, 4, x);",
+        "mad.wide.u32(at_y, i, 4, y);",
+        "let (xi, yi): (f32, f32);",
+        "ld.global.f32(xi, [at_x]);",
+        "ld.global.f32(yi, [at_y]);",
+        "fma.rn.f32(yi, a, xi, yi);",
+        "st.global.f32([at_y], yi);",
+    ];
+    // The sum of a thread's row of `a`, of `m` floats, and `x`, in a loop over `k` below `m`.
+    let sum_row = [
+        "let (k, e): (u32, u32);",
+        "let sum: f32;",
+        "mov.f32(sum, 0.0);",
+        "mov.u32(k, 0);",
+        "label(inner);",
+        "let end: pred;",
+        "setp.ge.u32(end, k, m);",
+        "if end {",
+        "    bra(out);",
+        "}",
+        "mad.lo.u32(e, i, m, k);",
+        "let (at_a, at_x): (u64, u64);",
+        "mad.wide.u32(at_a, e, 4, a);",
+        "mad.wide.u32(at_x, k, 4, x);",
+        "let (av, xv): (f32, f32);",
+        "ld.global.f32(av, [at_a]);",
+        "ld.global.f32(xv, [at_x]);",
+        "fma.rn.f32(sum, av, xv, sum);",
+        "add.u32(k, k, 1);",
+        "bra(inner);",
+        "label(out);",
+        "let at_y: u64;",
+        "mad.wide.u32(at_y, i, 4, y);",
+        "st.global.f32([at_y], sum);",
+    ];
+    let matvec: Vec<String> = ["let i: u32;", "global_index(i);", "let past: pred;", "setp.ge.u32(past, i, n);"]
+        .iter()
+        .chain(&["if past {", "    ret();", "}"])
+        .chain(&sum_row)
+        .map(ToString::to_string)
+        .collect();
+    // The same, of each row, each thread's `step` rows apart.
+    let rows = strided(&sum_row);
+    // A loop that counts down: `y[i] = x[k]` for each `k` below `m`, the last of which is `x[0]`.
+    let down = [
+        "let (i, k): (u32, u32);",
+        "global_index(i);",
+        "let past: pred;",
+        "setp.ge.u32(past, i, n);",
+        "if past {",
+        "    ret();",
+        "}",
+        "mov.u32(k, m);",
+        "label(top);",
+        "setp.le.u32(past, k, 0);",
+        "if past {",
+        "    bra(done);",
+        "}",
+        "sub.u32(k, k, 1);",
+        "let (at_x, at_y): (u64, u64);",
+        "mad.wide.u32(at_x, k, 4, x);",
+        "mad.wide.u32(at_y, i, 4, y);",
+        "let v: f32;",
+        "ld.global.f32(v, [at_x]);",
+        "st.global.f32([at_y], v);",
+        "bra(top);",
+        "label(done);",
+    ];
+    let positive = [
+        "let i: u32;",
+        "global_index(i);",
+        "let past: pred;",
+        "setp.ge.u32(past, i, n);",
+        "if past {",
+        "    ret();",
+        "}",
+        "let (at_x, at_y): (u64, u64);",
+        "mad.wide.u32(at_x, i, 4, x);",
+        "let v: f32;",
+        "ld.global.f32(v, [at_x]);",
+        "setp.le.f32(past, v, 0.0);",
+        "if past {",
+        "    bra(done);",
+        "}",
+        "mad.wide.u32(at_y, i, 4, y);",
+        "st.global.f32([at_y], v);",
+        "label(done);",
+    ];
+    let down: Vec<String> = down.iter().map(ToString::to_string).collect();
+    let positive: Vec<String> = positive.iter().map(ToString::to_string).collect();
+    let cases: [(&str, &str, &[String], &[&str]); 5] = [
+        (
+            "grid-stride",
+            "a: f32, x: *const f32, y: *mut f32, n: u32",
+            &strided(&saxpy),
+            &[
+                "-1*Threads*Blocks + -1*Param(3) + 4294967296 >= 0 (Fits)",
+                "-1*Param(3) + 1*Len(1) >= 0 (Inside(1))",
+                "-1*Param(3) + 1*Len(2) >= 0 (Inside(2))",
+            ],
+        ),
+        (
+            "dot product",
+            "a: *const f32, x: *const f32, y: *mut f32, n: u32, m: u32",
+            &matvec,
+            &[
+                "-1*Param(3) + 1*Len(2) >= 0 (Inside(2))",
+                "-1*Param(3)*Param(4) + 4294967296 >= 0 (Fits)",
+                "-1*Param(3)*Param(4) + 1*Len(0) >= 0 (Inside(0))",
+                "-1*Param(4) + 4294967295 >= 0 (Fits)",
+                "-1*Param(4) + 1*Len(1) >= 0 (Inside(1))",
+            ],
+        ),
+        (
+            "dot product of each row",
+            "a: *const f32, x: *const f32, y: *mut f32, n: u32, m: u32",
+            &rows,
+            &[
+                "-1*Threads*Blocks + -1*Param(3) + 4294967296 >= 0 (Fits)",
+                "-1*Param(3) + 1*Len(2) >= 0 (Inside(2))",
+                "-1*Param(3)*Param(4) + 4294967296 >= 0 (Fits)",
+                "-1*Param(3)*Param(4) + 1*Len(0) >= 0 (Inside(0))",
+                "-1*Param(4) + 4294967295 >= 0 (Fits)",
+                "-1*Param(4) + 1*Len(1) >= 0 (Inside(1))",
+            ],
+        ),
+        (
+            "counting down",
+            "x: *const f32, y: *mut f32, n: u32, m: u32",
+            &down,
+            &[
+                "-1*Param(2) + 1*Len(1) >= 0 (Inside(1))",
+                "-1*Param(3) + 1*Len(0) >= 0 (Inside(0))",
+                "-1*Param(3) + 4294967296 >= 0 (Fits)",
+            ],
+        ),
+        (
+            "a branch on a loaded value",
+            "x: *const f32, y: *mut f32, n: u32",
+            &positive,
+            &["-1*Param(2) + 1*Len(0) >= 0 (Inside(0))", "-1*Param(2) + 1*Len(1) >= 0 (Inside(1))"],
+        ),
+    ];
+    for (what, params, lines, want) in cases {
+        let src = looping(params, lines);
+        let mut holds = requires(&src, "k").map_err(|e| format!("{what}: {e}"))?;
+        holds.sort();
+        let mut want: Vec<&str> = want.to_vec();
+        want.sort_unstable();
+        assert_eq!(holds, want, "{what}");
+        assert_eq!(kernite::ptx_str(&src)?, kernite::ptx_str(&trusted(&src))?, "{what}");
+    }
+    Ok(())
+}
+
+/// What kernite cannot prove of a kernel that jumps is refused at the instruction that it cannot, and the kernel is
+/// then an `unsafe fn`: an access that no compare reaches first on every way, one whose rounds meet another thread's, a
+/// number that a loop works out which no compare keeps from wrapping, one that changes by no fixed step round a loop,
+/// and a loop that a jump enters in its middle.
+#[test]
+fn what_kernite_cannot_prove_of_a_loop_is_refused_unless_the_kernel_is_unsafe() -> Result {
+    let store = ["let at: u64;", "mad.wide.u32(at, i, 4, y);", "st.global.f32([at], 1.0);"];
+    let own = ["let i: u32;", "global_index(i);"];
+    let params = "y: *mut f32, n: u32";
+    let lines = |parts: &[&[&str]]| -> Vec<String> { parts.concat().iter().map(ToString::to_string).collect() };
+    let stride = ["mov.u32(threads, ntid.x);", "mov.u32(blocks, nctaid.x);", "mul.lo.u32(step, threads, blocks);"];
+    let vars = ["let (step, threads, blocks, k): (u32, u32, u32, u32);", "let (past, skip): (pred, pred);"];
+    let below = ["setp.ge.u32(past, i, n);", "if past {", "    ret();", "}"];
+    let round = ["add.u32(i, i, step);", "bra(top);"];
+    // The compare comes after the access, at the end of each round.
+    let after = lines(&[
+        &own,
+        &vars,
+        &stride,
+        &["label(top);"],
+        &store,
+        &["add.u32(i, i, step);", "setp.lt.u32(past, i, n);", "if past {", "    bra(top);", "}"],
+    ]);
+    // One way round skips the compare.
+    let one_way = lines(&[
+        &own,
+        &vars,
+        &["mov.u32(k, 0);", "label(top);", "setp.eq.u32(skip, k, 0);", "if skip {", "    bra(write);", "}"],
+        &below,
+        &["label(write);"],
+        &store,
+        &["mov.u32(k, 1);", "bra(top);"],
+    ]);
+    // The step is a block's threads alone, not the grid's: the threads of other blocks meet.
+    let by_block = lines(&[&own, &vars, &["mov.u32(step, ntid.x);", "label(top);"], &below, &store, &round]);
+    let next = lines(&[
+        &own,
+        &vars,
+        &stride,
+        &["label(top);"],
+        &below,
+        &["let (j, at): (u32, u64);", "add.u32(j, i, 1);", "mad.wide.u32(at, j, 4, y);", "st.global.f32([at], 1.0);"],
+        &round,
+    ]);
+    // A count that the compare does not keep below what 32 bits hold.
+    let wraps = lines(&[
+        &["let k: u32;", "mov.u32(k, 0);", "let past: pred;", "label(top);", "setp.eq.u32(past, k, n);"],
+        &["if past {", "    ret();", "}", "add.u32(k, k, 1);", "bra(top);"],
+    ]);
+    let doubled = lines(&[&own, &vars, &["label(top);"], &below, &store, &["add.u32(i, i, i);", "bra(top);"]]);
+    let by_loaded = lines(&[&own, &vars, &["ld.global.u32(step, [s]);", "label(top);"], &below, &store, &round]);
+    let middle = lines(&[
+        &["let (k, step): (u32, u32);", "mov.u32(k, 0);", "let past: pred;", "setp.eq.u32(past, n, 0);"],
+        &["if past {", "    bra(mid);", "}", "label(top);", "add.u32(k, k, 1);", "label(mid);"],
+        &["setp.lt.u32(past, k, n);", "if past {", "    bra(top);", "}"],
+    ]);
+    // A number that one way gives the index and the other the index and 1.
+    let two_ways = lines(&[
+        &own,
+        &["let past: pred;"],
+        &below,
+        &["let skip: pred;", "setp.eq.u32(skip, n, 7);", "let j: u32;", "if skip {", "    bra(other);", "}"],
+        &["mov.u32(j, i);", "bra(join);", "label(other);", "add.u32(j, i, 1);", "label(join);"],
+        &["let at: u64;", "mad.wide.u32(at, j, 4, y);", "st.global.f32([at], 1.0);"],
+    ]);
+    // An instruction that kernite does not follow is refused where it is, before what the whole kernel cannot prove.
+    let barrier = lines(&[&own, &store, &["membar.gl();"]]);
+    // Of two that kernite cannot prove, the error is at the first.
+    let twice = lines(&[
+        &own,
+        &["let past: pred;"],
+        &below,
+        &["let (j, at): (u32, u64);", "add.u32(j, i, 1);", "mad.wide.u32(at, j, 4, y);", "st.global.f32([at], 1.0);"],
+        &["st.global.f32([at], 2.0);"],
+    ]);
+    let no_compare = "reaches an element at an index that no compare keeps below the memory's length";
+    let lost = "reaches memory at an address that kernite cannot follow to a pointer of the kernel's";
+    let not_only = "at an address that is not only its thread's";
+    let waits = "makes threads wait for each other, or orders what they write";
+    let cases = [
+        (params, twice, "[at], 1.0", format!("`st.global.f32` writes {not_only}")),
+        (params, two_ways, "[at], 1.0", format!("`st.global.f32` {lost}")),
+        (params, barrier, "gl()", format!("`membar.gl` {waits}")),
+        (params, after, "[at], 1.0", format!("`st.global.f32` {no_compare}")),
+        (params, one_way, "[at], 1.0", format!("`st.global.f32` {no_compare}")),
+        (params, by_block, "[at], 1.0", format!("`st.global.f32` writes {not_only}")),
+        (params, next, "[at], 1.0", format!("`st.global.f32` writes {not_only}")),
+        (params, wraps, "u32(k, k", "`add.u32` works out a number that a loop may wrap past what 32 bits hold".into()),
+        (params, doubled, "[at], 1.0", format!("`st.global.f32` {lost}")),
+        ("y: *mut f32, s: *const u32, n: u32", by_loaded, "[at], 1.0", format!("`st.global.f32` {lost}")),
+        (params, middle, "bra(mid)", "`bra` enters a loop in its middle, which kernite does not follow".into()),
+    ];
+    for (params, lines, needle, error) in cases {
+        let src = looping(params, &lines);
+        let want = format!("{}: {}", place(&src, needle)?, cannot(&error));
+        assert_eq!(requires(&src, "k").err().ok_or_else(|| format!("proved: {src}"))?, want, "{src}");
+        // As an `unsafe fn` the kernel is what it is without this, and a launch holds nothing for it.
+        assert_eq!(requires(&trusted(&src), "k")?, Vec::<String>::new(), "{src}");
+    }
+    Ok(())
+}
+
+/// The lines of a safe kernel whose block's threads exchange numbers through shared memory, `body`, with `t` their
+/// index, `s` their count, `mine` the address of `tile[t]` and `other` of `tile[s - 1 - t]`.
+fn exchanging(body: &[&str]) -> String {
+    let head = [
+        "let tile: shared<[u32; 256]>;",
+        "let (t, s, base, mine, other, v, k, b): (u32, u32, u32, u32, u32, u32, u32, u32);",
+        "mov.u32(t, tid.x);",
+        "mov.u32(s, ntid.x);",
+        "mov.u32(b, ctaid.x);",
+        "mov.u32(base, tile);",
+        "mad.lo.u32(mine, t, 4, base);",
+        "sub.u32(other, s, t);",
+        "sub.u32(other, other, 1);",
+        "mad.lo.u32(other, other, 4, base);",
+        "mov.u32(v, t);",
+        "mov.u32(k, 0);",
+        "let (past, skip): (pred, pred);",
+    ];
+    let lines: Vec<&str> = head.iter().chain(body).copied().collect();
+    module("", &kernel("n: u32", &lines))
+}
+
+/// The lines of a loop of `body` that goes round while `k` is below `bound`.
+fn rounds(bound: &str, body: &[&str]) -> Vec<String> {
+    let head = format!("setp.ge.u32(past, k, {bound});");
+    let top = ["label(top);", &head, "if past {", "    bra(done);", "}"];
+    let tail = ["add.u32(k, k, 1);", "bra(top);", "label(done);"];
+    top.iter().chain(body).chain(&tail).map(ToString::to_string).collect()
+}
+
+/// The words of `list`, to put lines of kernels together with.
+fn words(list: &[&str]) -> Vec<String> {
+    list.iter().map(ToString::to_string).collect()
+}
+
+/// A safe kernel of `lines`, after those of [`exchanging`].
+fn exchange(lines: &[String]) -> String {
+    exchanging(&lines.iter().map(String::as_str).collect::<Vec<_>>())
+}
+
+/// A tiled loop: each thread writes its own word, waits, reads all of the block's in a loop, and waits again.
+fn tiled() -> Vec<String> {
+    let round = [
+        "st.shared.u32([mine], v);",
+        "bar.sync(0);",
+        "mov.u32(v, 0);",
+        "mov.u32(b, 0);",
+        "label(each);",
+        "setp.ge.u32(skip, b, s);",
+        "if skip {",
+        "    bra(next);",
+        "}",
+        "mad.lo.u32(other, b, 4, base);",
+        "ld.shared.u32(other, [other]);",
+        "add.u32(v, v, other);",
+        "add.u32(b, b, 1);",
+        "bra(each);",
+        "label(next);",
+        "bar.sync(0);",
+    ];
+    rounds("n", &round)
+}
+
+/// That a safe kernel of `src` is proved, as the `unsafe` one is written.
+fn proved(src: &str) -> Result {
+    requires(src, "k").map_err(|e| format!("{e}\n{src}"))?;
+    assert_eq!(kernite::ptx_str(src)?, kernite::ptx_str(&trusted(src))?, "{src}");
+    Ok(())
+}
+
+/// That a safe kernel of `src` is refused at `needle` with `error`, and the `unsafe` one is not.
+fn refused(src: &str, needle: &str, error: &str) -> Result {
+    let want = format!("{}: {}", place(src, needle)?, cannot(error));
+    assert_eq!(requires(src, "k").err().ok_or_else(|| format!("proved: {src}"))?, want, "{src}");
+    assert_eq!(requires(&trusted(src), "k")?, Vec::<String>::new(), "{src}");
+    Ok(())
+}
+
+/// A barrier may be in a loop where each thread of a block goes round it as often: one that counts to what the launch
+/// gives. A block may skip one together, a loop with no barrier may go round as often as each thread has it before one,
+/// and a block's threads may end together before the loop. A barrier that some thread would reach more often than
+/// another is refused.
+#[test]
+fn a_barrier_in_a_loop_is_reached_by_every_thread_as_often() -> Result {
+    let exchanged = ["st.shared.u32([mine], v);", "bar.sync(0);", "ld.shared.u32(v, [other]);", "bar.sync(0);"];
+    // The block's threads skip it together.
+    let together = words(&["setp.lt.u32(skip, b, n);", "if skip {", "    bra(on);", "}", "bar.sync(0);", "label(on);"]);
+    // A loop of each thread's own count, with no barrier in it.
+    let own = [rounds("t", &["add.u32(v, v, 1);"]), words(&["bar.sync(0);"])].concat();
+    // The threads of a block end together, or not at all, before the barrier of a loop.
+    let ended = [words(&["setp.ge.u32(skip, b, n);", "if skip {", "    ret();", "}"]), rounds("n", &["bar.sync(0);"])];
+    for lines in [rounds("n", &exchanged), together, own, ended.concat(), tiled()] {
+        proved(&exchange(&lines))?;
+    }
+    let often = "`bar.sync` is on the way of a jump that not every thread of its block takes alike, so that they may \
+                 not all reach it as often";
+    let ends =
+        "`bar.sync` comes after a guard that ends some threads of a block and not others, which would not reach it";
+    // A loop that each thread goes round as often as its own index has it.
+    let uneven = rounds("t", &["bar.sync(0);"]);
+    // A barrier that some threads of the block jump past.
+    let past = words(&["setp.lt.u32(skip, t, 32);", "if skip {", "    bra(on);", "}", "bar.sync(0);", "label(on);"]);
+    // Some of the block's threads jump past an end that the others take, so that they do not all come to the barrier.
+    let half = words(&["setp.lt.u32(skip, t, 32);", "if skip {", "    bra(on);", "}"]);
+    let end = words(&["setp.ge.u32(past, b, n);", "if past {", "    ret();", "}", "label(on);", "bar.sync(0);"]);
+    // One thread of a block ends in a round, and not the others.
+    let leaves = ["setp.eq.u32(skip, t, k);", "if skip {", "    ret();", "}", "bar.sync(0);"];
+    // A grid-stride loop, whose threads go round it as often as their index has it.
+    let stride = words(&[
+        "mov.u32(other, nctaid.x);",
+        "mul.lo.u32(other, s, other);",
+        "mad.lo.u32(k, b, s, t);",
+        "label(top);",
+        "setp.ge.u32(past, k, n);",
+        "if past {",
+        "    bra(done);",
+        "}",
+        "bar.sync(0);",
+        "add.u32(k, k, other);",
+        "bra(top);",
+        "label(done);",
+    ]);
+    // How often a loop that a thread goes round as its index says has gone round differs between threads, though the
+    // number counted holds no index: a thread that ends by it does not reach a barrier after the loop.
+    let counted = words(&[
+        "mov.u32(k, t);",
+        "mov.u32(b, 0);",
+        "label(top);",
+        "setp.ge.u32(past, k, n);",
+        "if past {",
+        "    bra(done);",
+        "}",
+        "add.u32(k, k, 1);",
+        "add.u32(b, b, 1);",
+        "bra(top);",
+        "label(done);",
+        "setp.eq.u32(past, b, n);",
+        "if past {",
+        "    ret();",
+        "}",
+        "bar.sync(0);",
+    ]);
+    for (lines, error) in [
+        (uneven, often),
+        (past, often),
+        ([half, end].concat(), often),
+        (rounds("n", &leaves), ends),
+        (stride, often),
+        (counted, ends),
+    ] {
+        refused(&exchange(&lines), "sync(0)", error)?;
+    }
+    Ok(())
+}
+
+/// A barrier in a loop parts what its rounds do, but what a round does after its last barrier and what the next does
+/// before its first run in one phase, and so do all the rounds of a loop with none. An access of one that may meet an
+/// access of another in one phase is refused, whichever way each is on, as is a write at an address of shared memory
+/// that a loop moves.
+#[test]
+fn a_phase_of_shared_memory_runs_on_across_rounds_and_ways() -> Result {
+    // Each thread writes its own word, waits, and reads another's, and waits again.
+    proved(&exchange(&[words(&["st.shared.u32([mine], v);", "bar.sync(0);"]), tiled()].concat()))?;
+    let writes = "`st.shared.u32` writes a word of shared memory that another thread of its block may reach between \
+                  the same barriers";
+    let reads = "`ld.shared.u32` reads a word of shared memory that another thread of its block may write between the \
+                 same barriers";
+    // Between the read at the end of a round and the write at the start of the next, no barrier is.
+    let round = rounds("n", &["st.shared.u32([mine], v);", "bar.sync(0);", "ld.shared.u32(v, [other]);"]);
+    // The word that a thread writes is one that the loop moves.
+    let moved = rounds("n", &["mad.lo.u32(v, k, 4, mine);", "st.shared.u32([v], k);", "bar.sync(0);"]);
+    // A loop with one barrier, whose round writes `tile[t]` after it and reads `tile[t + 1]` before it.
+    let one = rounds("n", &["ld.shared.u32(v, [mine + 4]);", "bar.sync(0);", "st.shared.u32([mine], v);"]);
+    // A loop with no barrier, whose rounds write `tile[t]` and read `tile[t + 1]`.
+    let none = rounds("n", &["st.shared.u32([mine], v);", "ld.shared.u32(v, [mine + 4]);"]);
+    // The read at the start of a round may meet the write at the end of the round before it: the error is at the later
+    // of the two.
+    let late = rounds("n", &["ld.shared.u32(v, [other]);", "bar.sync(0);", "st.shared.u32([mine], v);"]);
+    // Two threads of a block that take different ways between the same barriers meet, though no way goes from one
+    // access to the other: those below 32 write the word of the thread 32 past them.
+    let ways = words(&[
+        "setp.lt.u32(skip, t, 32);",
+        "if skip {",
+        "    bra(low);",
+        "}",
+        "st.shared.u32([mine], v);",
+        "bra(on);",
+        "label(low);",
+        "add.u32(k, mine, 128);",
+        "st.shared.u32([k], v);",
+        "label(on);",
+        "bar.sync(0);",
+    ]);
+    for (lines, needle, error) in [
+        (round, "[other]);", reads),
+        (moved, "[v], k", writes),
+        (one, "[mine], v", writes),
+        (none, "[mine + 4]", reads),
+        (late, "[mine], v", writes),
+        (ways, "[k], v", writes),
+    ] {
+        refused(&exchange(&lines), needle, error)?;
+    }
+    Ok(())
+}
+
+/// Each variable of shared memory has a start of its own: a write of one and a read of another between the same
+/// barriers never meet, however their addresses move.
+#[test]
+fn an_access_of_one_shared_variable_meets_none_of_another() -> Result {
+    let src = exchanging(&[
+        "let four: shared<[u32; 256]>;",
+        "let at: u32;",
+        "mov.u32(at, four);",
+        "mad.lo.u32(at, t, 4, at);",
+        "st.shared.u32([mine], v);",
+        "ld.shared.u32(v, [at + 4]);",
+        "st.shared.u32([at], v);",
+    ]);
+    let writes = "`st.shared.u32` writes a word of shared memory that another thread of its block may reach between \
+                  the same barriers";
+    refused(&src, "[at], v", writes)?;
+    let apart = src.replace("ld.shared.u32(v, [at + 4]);", "ld.shared.u32(v, [at]);");
+    requires(&apart, "k")?;
+    Ok(())
+}
+
+/// Compares that each take out of a number what another put in, as many of one loop's count with another's as a kernel
+/// makes, leave the proof of a number that wraps an error at its instruction.
+#[test]
+fn compares_that_take_back_what_others_gave_leave_a_number_unproved() -> Result {
+    let mut lines: Vec<&str> = vec![
+        "let (a, b): (u32, u32);",
+        "let p: pred;",
+        "mov.u32(a, 0);",
+        "label(outer);",
+        "setp.eq.u32(p, a, n);",
+        "if p {",
+        "    ret();",
+        "}",
+        "mov.u32(b, 0);",
+        "label(inner);",
+        "setp.eq.u32(p, b, n);",
+        "if p {",
+        "    bra(next);",
+        "}",
+    ];
+    for _ in 0..8 {
+        lines.extend(["setp.lt.u32(p, a, b);", "if p {", "    ret();", "}"]);
+        lines.extend(["setp.lt.u32(p, b, a);", "if p {", "    ret();", "}"]);
+    }
+    lines.extend(["add.u32(b, b, 1);", "bra(inner);", "label(next);", "add.u32(a, a, 1);", "bra(outer);"]);
+    let src = looping("n: u32", &lines.iter().map(ToString::to_string).collect::<Vec<_>>());
+    let wraps = "`add.u32` works out a number that a loop may wrap past what 32 bits hold";
+    let want = format!("{}: {}", place(&src, "u32(b, b")?, cannot(wraps));
+    assert_eq!(requires(&src, "k").err().ok_or("requires gave Ok")?, want);
     Ok(())
 }

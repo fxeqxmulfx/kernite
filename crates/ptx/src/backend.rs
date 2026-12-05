@@ -96,9 +96,9 @@ impl Backend for Ptx {
     fn finish(&self, mut kernel: Kernel, _: &[Done<Entry>]) -> Result<Entry, Unfinished> {
         let decls = std::mem::take(&mut kernel.decls);
         let (masks, leaves) = (std::mem::take(&mut kernel.masks), std::mem::take(&mut kernel.leaves));
-        let code = kernel.finish();
         let blame = |e: kernite_compile::Error| Unfinished::blaming(e.var(), &decls, e.to_string());
-        kernite_compile::check(&code.program).map_err(blame)?;
+        kernite_compile::check(&kernel.p).map_err(blame)?;
+        let code = kernel.finish()?;
         // Thread 0 is in lane 0 and runs each instruction that is on every path, which PTX leaves
         // undefined for one whose mask leaves lane 0 out.
         if !masks.is_empty() {

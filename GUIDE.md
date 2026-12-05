@@ -2183,8 +2183,8 @@ takes a `*const f32`, memory it reads, and `&mut ys` where it takes a `*mut f32`
 lent or registered for less is not, as a `mem::forget` of what `lend` or `register` gave would give it back to the host
 while the kernel may still write it. Rust keeps the host from touching `ys` while the launcher has it, and from lending
 the same memory twice; the kernel keeps what it is lent until it is done, so that `read`, `write`, `host` and dropping
-the memory wait for the kernel first. What is left is the kernel's own threads, and kernite proves, as each instruction
-comes, that they keep to what they are lent:
+the memory wait for the kernel first. What is left is the kernel's own threads, and kernite proves that they keep to
+what they are lent:
 
 - each load and store of global memory is of whole elements, one for each of its scalars, at an address worked out from
   one of the kernel's pointers, at a multiple of the bytes it moves, and inside the memory the launcher lent for it;
@@ -2213,6 +2213,18 @@ the value of each number in it, and no kernel runs: ``cuLaunchKernel: `saxpy` is
 bigger one: the least of `-2^126 * ntid.x - 2^126 * tid.x` over a launch is `-2^127 * ntid.x + 2^126`, so an address
 made of it is an error at the address, as for any number kernite does not follow.
 
+The kernel may jump, with `bra`, under an `if` or not, and kernite proves it along each way: a load or a store is inside
+the memory where the compares on every way to it keep it, so a compare that comes after it on one way round a loop keeps
+nothing. A number that a loop changes by the same step each round, `add.u32(i, i, step)`, where the loop changes no part
+of `step`, kernite follows as what it is where the loop starts and the step times the rounds; one that a loop changes
+otherwise, or that two ways leave different, it follows no more. So a loop may count a number up or down below what the
+launch gives, as a thread's dot product of its row does, over `k` below `m`, where `x.len() >= m`, and a loop may be
+inside another. A grid-stride loop, whose threads each take every `ntid.x * nctaid.x`th element from their own, writes
+only its thread's own: its rounds move each thread's part by whole parts of the grid, where a step of `ntid.x` alone
+would meet the threads of other blocks. A number that arithmetic works out round a loop, and that an address or a
+compare reads, the compares keep from wrapping, with what the launch must hold for it, `n + ntid.x * nctaid.x <= 2^32`
+for the grid-stride loop; one that they do not is an error at its instruction.
+
 Memory is at a multiple of the bytes of one of its numbers, as Rust lays it out, and kernite takes it to be at no more.
 So a kernel that loads four floats with one `ld.global.v4.f32`, `scale4` of
 [`examples/my-app`](examples/my-app/src/gpu.rs), asks the launch for its `x` to be at a multiple of 16 bytes, and one
@@ -2233,16 +2245,19 @@ memory apart by their index along x: the grid has 2 blocks along y``, and so is 
 too, ``cuLaunchKernel: the memory is on another GPU than the kernels are loaded on``. The code of a safe kernel is that
 of the same kernel written with `unsafe`: kernite adds none to the kernel, and the launcher's checks run on the host.
 
-What kernite cannot prove it refuses, at the first instruction or operand it cannot, and the error says what kernite
-cannot prove there, and that a kernel that does it is an `unsafe fn`, which compiles as it always has, and whose
-launcher takes pointers, `xs.ptr()`, or `Ptr::new(at)` for an address `at` that the program works out, and is `unsafe`.
-A kernel is an `unsafe fn` when it:
+What kernite cannot prove it refuses: an instruction it does not follow where it is, and else, once the kernel is all
+in, the first load, store or number it cannot prove, at its instruction or operand. The error says what kernite cannot
+prove there, and that a kernel that does it is an `unsafe fn`, which compiles as it always has, and whose launcher takes
+pointers, `xs.ptr()`, or `Ptr::new(at)` for an address `at` that the program works out, and is `unsafe`. A kernel is an
+`unsafe fn` when it:
 
 - writes at an address that is not only its thread's, `[y + (i + 1) * 4]`, or reads memory the kernel may write at one
   that is not, so that a thread may race with another;
 - reaches an element at an index that no compare keeps below the memory's length, as a compare with a number loaded from
-  memory keeps none, or one that a compare keeps below it only after the access, or reaches memory before it starts,
-  `[at - 4]`;
+  memory keeps none, or one that a compare keeps below it only after the access, on every way to it or on one way round
+  a loop, or reaches memory before it starts, `[at - 4]`;
+- works out in a loop, by arithmetic, a number that an address or a compare reads and that no compare keeps from
+  wrapping, `add.u32(k, k, 1)` with a loop that ends only where `k == n`;
 - reaches an address that kernite cannot follow to a pointer of the kernel's, as a number is, or one worked out from a
   loaded word; one that is not a multiple of the bytes it moves from its pointer, `ld.global.v4.f32` at
   `[x + i * 16 + 4]` or at `[x + i * 8]`, where a thread's part holds fewer bytes than it moves, part of an element,
@@ -2255,11 +2270,13 @@ A kernel is an `unsafe fn` when it:
   or at an address kernite cannot follow to a variable, or one that is not a multiple of the bytes it moves;
 - names local memory, or a static of the module's, which every kernel and the host reach;
 - waits at another barrier than 0, or for a count of threads, `bar.sync(1)` or `bar.sync(0, n)`, or at a barrier under
-  an `if`, or after a thread of its block may have ended;
+  an `if`, after a thread of its block may have ended, or on the way of a jump that compares numbers that differ between
+  the threads of a block, before its ways come together again;
 - orders what threads write or waits for them in another way, `membar`, `fence`, `bar.arrive`, `bar.red`; or works on
   the registers of the threads of a warp together, `shfl`, `vote`, `mma`;
 - reaches memory that other threads reach at once, as an atomic, `atom` and `red`, or `cp.async`, does;
-- reaches a texture or a surface, jumps, or calls a function, `call`, which kernite does not follow;
+- reaches a texture or a surface, jumps through a table of labels, `brx.idx`, or into a loop past its first
+  instruction, or calls a function, `call`, which kernite does not follow;
 - is `#[cooperative]`, whose blocks wait for each other, so that kernite cannot prove that they reach memory apart.
 
 A crate may `forbid(unsafe_code)` and have safe GPU kernels, and launch them: the Rust the macro writes for a launcher
@@ -2288,14 +2305,24 @@ float, `st.shared.f32([mine], v)`, wait at `bar.sync(0)`, and read the float of 
 but not without the barrier, and no two threads may write one float, as `st.shared.f32([tile], v)` by each of them
 would. kernite tells the threads apart by how their addresses move from one to the next, and by the compares that hold:
 the threads under `setp.lt.u32(low, t, half); if low` are those below `half`, so that each level of a tree that adds the
-upper half of a block to the lower is safe.
+upper half of a block to the lower is safe. An access of one variable meets none of another. A phase holds what the
+threads of a block do on every way between its barriers, so two threads that jump to different places meet where one
+writes what the other reaches.
 
-Every thread of a block reaches each barrier. So a barrier is under no `if`, and no thread may have ended before it, by
-a `ret`, `exit` or `trap` under a guard that compares numbers that differ between the threads of a block, as `if past {
-ret(); }` for `past`, a thread's index not below `n`. A guard that compares the block's index or numbers of the launch's
-ends a block's threads together. A kernel that waits at a barrier guards its accesses with `if` instead of ending the
-threads past `n`. This one reverses each block's floats of `x` into `y`, as many as the launch gives threads, with no
-`unsafe`:
+Every thread of a block reaches each barrier, and as often. So a barrier is under no `if`, and no thread may have ended
+before it, by a `ret`, `exit` or `trap` under a guard that compares numbers that differ between the threads of a block,
+as `if past { ret(); }` for `past`, a thread's index not below `n`. A guard that compares the block's index or numbers
+of the launch's ends a block's threads together. A kernel that waits at a barrier guards its accesses with `if` instead
+of ending the threads past `n`. A jump that compares numbers that differ between the threads of a block parts them until
+their ways come together again, and no barrier may be on the way: a loop that a thread's index counts, `k < tid.x`, has
+none inside it, and may have one after it. A loop that every thread of a block goes round as often, as one that counts
+to what the launch gives, may have one inside, and each round's phases run on into the next round's: what a thread does
+after the last barrier of a round and before the first of the next is one phase, so a round that writes and then reads
+what another thread wrote ends with a barrier too. A read of shared memory and a write that may meet it across a round,
+with no barrier between, are refused, and so is a write at an address that a loop moves, `tile[4 * t + k]`, which
+kernite does not tell apart from another thread's.
+
+This one reverses each block's floats of `x` into `y`, as many as the launch gives threads, with no `unsafe`:
 
 ```rust
 pub extern "ptx-kernel" fn reverse(x: *const f32, y: *mut f32, n: u32) {
@@ -2328,8 +2355,9 @@ pub extern "ptx-kernel" fn reverse(x: *const f32, y: *mut f32, n: u32) {
 }
 ```
 
-`tests/safe_gpu.rs` of `crates/kernite` holds each rule here, and `fixtures/safe_shared.rs` of `crates/macros` runs this
-kernel and its like through the launch's memory on the GPU.
+`tests/safe_gpu.rs` of `crates/kernite` holds each rule here, `fixtures/safe_shared.rs` of `crates/macros` runs this
+kernel and its like through the launch's memory on the GPU, and `fixtures/safe_gpu_loops.rs` rounds of exchanges between
+barriers.
 
 ## What a GPU kernel's memory moves
 

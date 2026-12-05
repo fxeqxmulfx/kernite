@@ -63,8 +63,9 @@
 //!
 //! What an instruction needs of PTX and of the GPU, its [`Needs`], the kernel needs.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
+use kernite_build::{Requirement, Unfinished};
 use kernite_core::Width::{W8, W16, W32, W64, W128};
 use kernite_core::{
     Access, Arg, Base, Class, Flow, Inst, Item, Label, Mem, Operand, PReg, Program, RegInfo, Signature, VReg, Width,
@@ -75,13 +76,12 @@ use crate::call::{NO_PRED, Prototype, Returns, fits_param, formal};
 use crate::entry::{Entry, Op, Param};
 use crate::forms::{self, Bound, Check, Count, Imm, Part, Role, Space, Spec, TyRef};
 use crate::needs::Needs;
-use crate::numbers::{Numbers, Step};
+use crate::numbers::{self, Numbers, Record, Step};
 use crate::safety;
 use crate::statics::{Memory, Static, shape};
-use crate::traffic::Traffic;
+use crate::traffic;
 use crate::ty::{Kind, Ty};
 use crate::var::Var;
-use kernite_compile::Proof;
 
 /// Shared memory a kernel declares, at most, beside what the launch gives it: 48 KB.
 const SHARED: u64 = 48 << 10;
@@ -94,7 +94,7 @@ pub struct Kernel {
     /// What the source calls it, for messages: `saxpy`, or `tile::<4>` for an instance. Its
     /// program is called by its symbol, as PTX names it.
     name: String,
-    p: Program<Op>,
+    pub(crate) p: Program<Op>,
     params: Vec<Param>,
     regs: Vec<(String, Ty)>,
     taken: BTreeSet<String>,
@@ -131,8 +131,9 @@ pub struct Kernel {
     /// Each variable the source declares in a register, and where: what goes wrong with it
     /// when the program is checked is placed there.
     pub(crate) decls: Vec<(VReg, Span)>,
-    /// Where the instruction that `inst` is given next is, as [`Target::inst_at`] tells.
+    /// Where the instruction that `inst` is given next is, and its operands, as [`Target::inst_at`] tells.
     at: Span,
+    operands_at: Vec<Span>,
     /// Where the `fn` names the kernel.
     pub(crate) start: Span,
     /// Each instruction of a kernel, by its place in the body, that has a mask of lanes known now
@@ -141,12 +142,12 @@ pub struct Kernel {
     /// Each instruction of a kernel, by its place in the body, where a thread may end or never
     /// come back while others go on: a guarded `ret`, `exit` or `trap`, or a call.
     pub(crate) leaves: Vec<usize>,
-    /// What the kernel's numbers are, as its instructions come.
+    /// What the kernel's numbers start from, its pointers, and what each launch must hold.
     numbers: Numbers,
-    /// What the kernel's loads and stores of global memory move, as its instructions come.
-    traffic: Traffic,
-    /// For a kernel with no `unsafe`, what proves it safe as its instructions come.
-    proof: Option<Proof>,
+    /// Each instruction and call of the body, by its item, as what follows its numbers reads it.
+    records: BTreeMap<usize, Record>,
+    /// Whether the kernel has no `unsafe`, and so is proved safe once it is all in.
+    safe: bool,
 }
 
 /// What a kernel makes of a function or a kernel of its module, which it may name.
@@ -263,12 +264,13 @@ impl Kernel {
             directives: vec![],
             decls: vec![],
             at: Span::default(),
+            operands_at: vec![],
             start: Span::default(),
             masks: vec![],
             leaves: vec![],
             numbers: Numbers::new(),
-            traffic: Traffic::default(),
-            proof: None,
+            records: BTreeMap::new(),
+            safe: false,
         }
     }
 
@@ -304,19 +306,25 @@ impl Kernel {
         self.needs = self.needs.and(Needs { ptx: 50, sm: 60 });
     }
 
-    /// Makes the kernel one with no `unsafe`, which kernite proves safe as its instructions come: an instruction that
-    /// it cannot follow is an error, and what each launch must hold is in the [`Entry`].
+    /// Makes the kernel one with no `unsafe`, which kernite proves safe: an instruction that it cannot follow is an
+    /// error where it is, one that it cannot prove safe an error once the kernel is all in, and what each launch must
+    /// hold is in the [`Entry`].
     pub fn safe(&mut self) {
-        self.proof = Some(Proof::default());
+        self.safe = true;
     }
 
-    /// The kernel as written.
-    pub fn finish(self) -> Entry {
-        // What a kernel's memory moves is said of the kernels, not of the functions they call.
-        let report = if self.func.is_none() { self.traffic.report(&self.numbers) } else { vec![] };
+    /// The kernel as written, once [`kernite_compile::check`] has taken it: an error where a kernel with no `unsafe`
+    /// cannot be proved safe.
+    pub fn finish(mut self) -> Result<Entry, Unfinished> {
+        // What a kernel's memory moves is said of the kernels, not of the functions they call, which are not proved
+        // either.
+        let (report, requires) = match self.func {
+            None => self.followed()?,
+            Some(_) => (vec![], vec![]),
+        };
         // The module's memory the module declares.
         let memory = self.memory.into_iter().filter(|m| matches!(m.space, Space::Shared | Space::Local)).collect();
-        Entry {
+        Ok(Entry {
             name: self.name,
             at: self.start,
             program: self.p,
@@ -328,9 +336,44 @@ impl Kernel {
             func: self.func,
             calls: self.calls,
             directives: self.directives,
-            requires: self.proof.map(|_| self.numbers.conditions.requires()).unwrap_or_default(),
+            requires,
             report,
+        })
+    }
+
+    /// Follows the kernel's numbers, along its jumps if it is to be proved safe, and proves it if it is: what the
+    /// listing says its memory moves, and what each launch of it must hold.
+    fn followed(&mut self) -> Result<(Vec<String>, Vec<Requirement>), Unfinished> {
+        let unfinished = |records: &BTreeMap<usize, Record>, item: Option<usize>, fault: Fault| {
+            let at = item.and_then(|item| records.get(&item)).and_then(|record| match record {
+                // At the operand that is at fault, if one is, as `kernite-lang` places a fault.
+                Record::Inst { at, operands, .. } => {
+                    Some(fault.arg.and_then(|arg| operands.get(arg)).copied().unwrap_or(*at))
+                }
+                Record::Call { .. } => None,
+            });
+            Unfinished { at, message: fault.message }
+        };
+        let jumps = self
+            .p
+            .body
+            .iter()
+            .any(|item| matches!(item, Item::Inst(inst) if matches!(inst.flow, Flow::Jump(_) | Flow::Branch(_))));
+        let flat = !(self.safe && jumps);
+        let traced = numbers::trace(&self.p, &self.numbers, &self.records, self.safe, flat)
+            .map_err(|e| unfinished(&self.records, None, Fault::new(e.to_string())))?
+            .map_err(|jump| {
+                let what = "enters a loop in its middle, which kernite does not follow";
+                unfinished(&self.records, Some(jump), safety::cannot("bra", what))
+            })?;
+        if self.safe {
+            safety::prove(&self.records, &traced, &mut self.numbers, &self.memory)
+                .map_err(|(item, fault)| unfinished(&self.records, item, fault))?;
         }
+        let report = traffic::report(&self.numbers, &self.records, &traced);
+        let numbers = std::mem::replace(&mut self.numbers, Numbers::new());
+        let requires = if self.safe { numbers.conditions.requires() } else { vec![] };
+        Ok((report, requires))
     }
 
     /// A new variable, its register named after it, as `ident` writes it: with `_` after a
@@ -440,11 +483,13 @@ impl Kernel {
         }
     }
 
-    /// What the proof of a kernel with no `unsafe`, if it is one, makes of the instruction `i`: an error where it
-    /// cannot prove it safe. A kernel that names local memory it declares, or the module's memory, is not proved: it
-    /// is an `unsafe fn`.
-    fn prove(&mut self, i: &Step) -> Result<(), Fault> {
-        let Some(proof) = &mut self.proof else { return Ok(()) };
+    /// What a kernel with no `unsafe`, if it is one, refuses of the instruction `i` where it is: an instruction that
+    /// the proof does not follow, and local memory it declares, or the module's memory, which a kernel that names is an
+    /// `unsafe fn`.
+    fn refuse(&self, i: &Step) -> Result<(), Fault> {
+        if !self.safe {
+            return Ok(());
+        }
         for (at, m) in i.args.iter().enumerate().filter_map(|(at, a)| Some((at, safety::memory(a)?))) {
             let what = match self.memory.get(m).map(|m| m.space) {
                 Some(Space::Shared) => continue,
@@ -454,7 +499,10 @@ impl Kernel {
             let v = self.declared.get(m).map_or("", |d| d.0.as_str());
             return Err(Fault::at(at, format!("`{v}` is {what}, so a kernel that names it is an `unsafe fn`")));
         }
-        safety::inst(proof, &mut self.numbers, &self.memory, i)
+        match safety::follows(&i.name, i.bound.form.op) {
+            true => Ok(()),
+            false => Err(safety::refused(&i.name, i.bound.form.op)),
+        }
     }
 
     /// Adds the instruction, under the predicate `guard` if there is one, held or not; keeping
@@ -1212,8 +1260,9 @@ impl Kernel {
         if flow == Flow::Next {
             self.may_leave();
         }
-        self.traffic.call(&self.numbers, &passed, line.get(listed..).unwrap_or_default());
-        self.numbers.lose(&written(&reads), "what a function returns", None);
+        let passed = passed.into_iter().cloned().collect();
+        let listed = line.get(listed..).unwrap_or_default().to_string();
+        self.records.insert(self.p.body.len(), Record::Call { passed, line: listed });
         self.push(line, reads, guard, flow);
         Ok(())
     }
@@ -1983,7 +2032,7 @@ impl Target for Kernel {
             return Err(Fault::at(i, format!("`{word}` is not defined")));
         }
         let op = name.split('.').next().unwrap_or_default();
-        if self.proof.is_some() && matches!(op, "call" | "grid") {
+        if self.safe && matches!(op, "call" | "grid") {
             return Err(safety::refused(name, op));
         }
         if op == "call" {
@@ -2025,8 +2074,15 @@ impl Target for Kernel {
                 None => Fault::new(format!("`{name}` takes {}, not {}", counts(&ranges), args.len())),
             });
         };
-        let step = Step { name, bound: b, args, guard, written: written(&w.args), reach: w.reach };
-        self.prove(&step)?;
+        let step = Step {
+            name: name.to_string(),
+            bound: b.clone(),
+            args: args.to_vec(),
+            guard,
+            written: written(&w.args),
+            reach: w.reach,
+        };
+        self.refuse(&step)?;
         self.needs = self.needs.and(b.needs).and(w.needs);
         for f in &w.funcs {
             self.named_fn(f);
@@ -2067,8 +2123,8 @@ impl Target for Kernel {
         if guard.is_some() && matches!(b.form.op, "ret" | "exit" | "trap") {
             self.may_leave();
         }
-        self.traffic.step(&self.numbers, &step, &line);
-        self.numbers.follow(&step, self.proof.is_some());
+        let record = Record::Inst { step, line: line.clone(), at: self.at, operands: self.operands_at.clone() };
+        self.records.insert(self.p.body.len(), record);
         self.push(line, w.args, guard, flow);
         Ok(())
     }
@@ -2108,7 +2164,8 @@ impl Target for Kernel {
         }
     }
 
-    fn inst_at(&mut self, at: Span, _operands: &[Span]) {
+    fn inst_at(&mut self, at: Span, operands: &[Span]) {
         self.at = at;
+        self.operands_at = operands.to_vec();
     }
 }

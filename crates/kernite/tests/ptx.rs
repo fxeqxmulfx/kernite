@@ -4639,7 +4639,7 @@ fn instance(n: usize, name: &str, b: &Bound, style: Style, retype: bool) -> Resu
         m.kernel.label(1);
     }
     m.kernel.end()?;
-    let mut entry = m.kernel.finish();
+    let mut entry = m.kernel.finish().map_err(|e| e.message)?;
     if retype {
         for id in m.packed {
             entry.regs.get_mut(id).ok_or("get_mut gave None")?.1 = Ty::F16x2;
@@ -4726,7 +4726,7 @@ fn others(n: &mut usize) -> Result<Vec<Entry>> {
         let v = kernel.var("v", t.name())?;
         kernel.inst(name, &[Given::Var(v), a], None).map_err(|f| format!("kernite refuses `{name}`: {}", f.message))?;
         kernel.end()?;
-        out.push(kernel.finish());
+        out.push(kernel.finish().map_err(|e| e.message)?);
         Ok(())
     };
     for r in forms::sregs() {
@@ -4750,7 +4750,7 @@ fn others(n: &mut usize) -> Result<Vec<Entry>> {
         let (v, m) = (kernel.var("v", t.name())?, kernel.global(name)?);
         kernel.inst(&format!("mov.{}", t.name()), &[Given::Var(v), Given::Var(m)], None).map_err(|f| f.message)?;
         kernel.end()?;
-        out.push(kernel.finish());
+        out.push(kernel.finish().map_err(|e| e.message)?);
     }
     // A kernel's address, its own, for the GPU to launch it.
     for t in [Ty::U32, Ty::U64, Ty::B32, Ty::B64] {
@@ -4763,7 +4763,7 @@ fn others(n: &mut usize) -> Result<Vec<Entry>> {
             .inst(&format!("mov.{}", t.name()), &[Given::Var(v), Given::Func(name.clone())], None)
             .map_err(|f| f.message)?;
         kernel.end()?;
-        out.push(kernel.finish());
+        out.push(kernel.finish().map_err(|e| e.message)?);
     }
     Ok(out)
 }
@@ -4773,7 +4773,7 @@ fn others(n: &mut usize) -> Result<Vec<Entry>> {
 fn callee() -> Result<Entry> {
     let mut f = Kernel::func("f", "f");
     f.end()?;
-    Ok(f.finish())
+    Ok(f.finish().map_err(|e| e.message)?)
 }
 
 /// The module of `entries`, with the function they name and the memory they reach,

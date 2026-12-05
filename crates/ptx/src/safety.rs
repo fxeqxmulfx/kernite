@@ -1,20 +1,26 @@
-//! What proves a kernel with no `unsafe` safe, as its instructions are written: each load and store of global memory
-//! reaches whole elements, one for each of its scalars, inside its memory at its alignment, no two threads write one
-//! address, and none reads what another writes; each of the kernel's shared memory is inside its variable at its
-//! alignment, and no two threads of a block reach one byte between the same barriers, one writing; and every thread of
-//! a block reaches each `bar.sync(0)`.
+//! What proves a kernel with no `unsafe` safe: each load and store of global memory reaches whole elements, one for
+//! each of its scalars, inside its memory at its alignment, no two threads write one address, and none reads what
+//! another writes; each of the kernel's shared memory is inside its variable at its alignment, and no two threads of a
+//! block reach one byte between the same barriers, one writing; and every thread of a block reaches each `bar.sync(0)`
+//! as often.
 //!
-//! The proof reads what [`Numbers`] knows of the kernel's variables, the thread's and the launch's numbers and the
-//! addresses they make of a pointer parameter or of a variable of shared memory. What it cannot prove at once,
-//! because it is about a number the launch gives, it leaves as a condition on the launch, which the host checks before
-//! the kernel runs: that the memory has as many elements as the kernel reaches, and that no number wraps. What no
-//! launch can mend, or the kernel's instructions are none that it follows, is an error at the instruction.
+//! An instruction that it does not follow is refused where it is written. The rest it proves once the kernel is all in,
+//! of what [`Traced`] has of the kernel's variables through its jumps: the thread's and the launch's numbers, the
+//! rounds of its loops, and the addresses they make of a pointer parameter or of a variable of shared memory; and of
+//! the compares that each way to an instruction passed. [`Proof`], which no machine owns, does the proving. What it
+//! cannot prove at once, because it is about a number the launch gives, it leaves as a condition on the launch, which
+//! the host checks before the kernel runs: that the memory has as many elements as the kernel reaches, and that no
+//! number wraps. What no launch can mend, or the kernel's instructions are none that it follows, is an error at the
+//! instruction.
 
-use kernite_compile::{Atom, Proof, Quantity, launch};
-use kernite_lang::{Fault, Mem, Operand as Given};
+use std::collections::BTreeMap;
+
+use kernite_compile::{Proof, Quantity, Reach, Split, facts, launch, races, unequal};
+use kernite_core::VReg;
+use kernite_lang::{Fault, Operand as Given};
 
 use crate::forms::Space;
-use crate::numbers::{Numbers, Pointer, Poly, Step, Val};
+use crate::numbers::{Numbers, Pointer, Poly, Record, Step, Traced, Val, value};
 use crate::statics::Memory;
 use crate::ty::Ty;
 use crate::var::Var;
@@ -36,7 +42,7 @@ const REFUSED: &[(&str, &str)] = &[
     ),
     ("atom red cp sured", "reaches memory that other threads reach at once"),
     ("tex tld4 txq istypep suld sust suq", "reaches a texture or a surface"),
-    ("bra brx", "jumps"),
+    ("brx", "jumps through a table of labels"),
     ("call", "calls a function"),
     (
         "cvta ldu prefetch prefetchu applypriority discard createpolicy stacksave stackrestore alloca",
@@ -47,10 +53,15 @@ const REFUSED: &[(&str, &str)] = &[
 /// The instructions that end a thread: with a guard, the threads that go on know it did not hold.
 const ENDS: [&str; 3] = ["ret", "exit", "trap"];
 
+/// Whether the proof follows the instruction `name`, of `op`.
+pub(crate) fn follows(name: &str, op: &str) -> bool {
+    waits(name) || why_not(op).is_none()
+}
+
 /// Why the proof does not follow the instruction `op`, `None` for one it does.
 fn why_not(op: &str) -> Option<&'static str> {
     let has = |list: &str| list.split_whitespace().any(|o| o == op);
-    if matches!(op, "ld" | "st") || ENDS.contains(&op) || has(PURE) {
+    if matches!(op, "ld" | "st" | "bra") || ENDS.contains(&op) || has(PURE) {
         return None;
     }
     Some(
@@ -59,7 +70,7 @@ fn why_not(op: &str) -> Option<&'static str> {
 }
 
 /// The error for `name`, which does `what`, where it cannot be proved safe: a kernel that does is an `unsafe fn`.
-fn cannot(name: &str, what: &str) -> Fault {
+pub(crate) fn cannot(name: &str, what: &str) -> Fault {
     Fault::new(format!(
         "`{name}` {what}, and kernite cannot prove that this is safe, so a kernel that does is an `unsafe fn`"
     ))
@@ -96,74 +107,177 @@ fn waits(name: &str) -> bool {
         && words.all(|w| matches!(w, "cta" | "sync" | "aligned"))
 }
 
-/// Takes in the instruction `i`, before `n` follows it, of a kernel that declares `memory`: an error if it is one the
-/// proof does not follow, or reaches what it cannot prove safe, and else the compares it ends threads by.
-pub(crate) fn inst(proof: &mut Proof, n: &mut Numbers, memory: &[Memory], i: &Step) -> Result<(), Fault> {
-    let op = i.bound.form.op;
-    if waits(i.name) {
-        return barrier(proof, i);
+/// Why the proof fails, and the item of the instruction where it does, if it is one.
+pub(crate) type Unproved = (Option<usize>, Fault);
+
+/// The instruction at item `at`, if it is one.
+fn instruction(records: &BTreeMap<usize, Record>, at: usize) -> Option<&Step> {
+    match records.get(&at) {
+        Some(Record::Inst { step, .. }) => Some(step),
+        _ => None,
     }
-    if why_not(op).is_some() {
-        return Err(refused(i.name, op));
+}
+
+/// Proves the kernel that `traced` follows, whose instructions are `records` and whose memory is `memory`, safe: each
+/// load and store, each barrier, and each number that arithmetic works out for an address or a compare. What each
+/// launch must hold goes into `numbers`. The error is at the first instruction that the proof fails at.
+pub(crate) fn prove(
+    records: &BTreeMap<usize, Record>,
+    traced: &Traced,
+    numbers: &mut Numbers,
+    memory: &[Memory],
+) -> Result<(), Unproved> {
+    let whole = |e: kernite_compile::Error| (None, Fault::new(e.to_string()));
+    // The threads that go on past a guarded end did not meet its guard, and each way of a jump says what it did.
+    let says = |at: usize| {
+        let Some(step) = instruction(records, at) else { return [None, None] };
+        let Some((p, negated)) = step.guard else { return [None, None] };
+        let says = |holds| compare(records, traced, at, p, holds);
+        match step.bound.form.op {
+            "bra" => [says(!negated), says(negated)],
+            op if ENDS.contains(&op) => [None, says(negated)],
+            _ => [None, None],
+        }
+    };
+    let held = facts(&traced.program, says).map_err(whole)?;
+    // Which instructions the threads of a block may not all run as often: after a jump or an end they take apart.
+    let splits: Vec<Split> = records
+        .keys()
+        .filter_map(|&at| {
+            let step = instruction(records, at)?;
+            let (p, _) = step.guard?;
+            let ends = ENDS.contains(&step.bound.form.op);
+            (ends || step.bound.form.op == "bra").then(|| {
+                let compared = match compared(records, traced, at, p) {
+                    Some(Val::Cmp { left, right, .. }) => Some([left, right]),
+                    _ => None,
+                };
+                Split { at, ends, compared }
+            })
+        })
+        .collect();
+    let apart = unequal(&traced.program, &splits).map_err(whole)?;
+    let mut proof = Proof::default();
+    let mut reaches: BTreeMap<usize, Reach> = BTreeMap::new();
+    let mut first: Option<(usize, Fault)> = None;
+    for (&at, record) in records {
+        let Record::Inst { step, .. } = record else { continue };
+        // What no way comes to never runs.
+        let Some(Some(held)) = held.get(at) else { continue };
+        let done = if waits(&step.name) {
+            barrier(records, step, apart.get(at).copied().flatten())
+        } else {
+            let checked = if matches!(step.bound.form.op, "ld" | "st") {
+                // The instruction runs only where its guard holds.
+                let own = step.guard.and_then(|(p, negated)| compare(records, traced, at, p, !negated));
+                proof.facts = held.iter().cloned().chain(own).collect();
+                access(&mut proof, numbers, traced, memory, at, step).map(|reach| {
+                    reaches.extend(reach.map(|reach| (at, reach)));
+                })
+            } else {
+                Ok(())
+            };
+            checked.and_then(|()| match traced.worked.get(&at) {
+                Some((p, bits)) if !numbers.conditions.fits(p, *bits, held) => {
+                    let what = format!("works out a number that a loop may wrap past what {bits} bits hold");
+                    Err(cannot(&step.name, &what))
+                }
+                _ => Ok(()),
+            })
+        };
+        if let Err(fault) = done {
+            first.get_or_insert((at, fault));
+        }
     }
-    // The instruction runs only where its guard holds.
-    let own = i.guard.and_then(|(p, negated)| n.vals.get(&p.id)?.fact(!negated));
-    let facts = proof.facts.len();
-    proof.facts.extend(own);
-    let done = if matches!(op, "ld" | "st") { access(proof, n, memory, i) } else { Ok(()) };
-    proof.facts.truncate(facts);
-    done?;
-    if let Some((p, negated)) = i.guard
-        && ENDS.contains(&op)
+    // An access races with another that comes after it round a loop, so all are known before any is held against them.
+    let waiting = |at| instruction(records, at).is_some_and(|step| waits(&step.name));
+    if let Some((at, why)) = races(&traced.program, &reaches, waiting).map_err(whole)?
+        && first.as_ref().is_none_or(|(first, _)| at < *first)
     {
-        // The threads of a block end together where the guard compares numbers that are the same for each of them.
-        let held = n.vals.get(&p.id);
-        proof.end(matches!(held, Some(Val::Cmp { left, right, .. }) if same(left) && same(right)));
-        // The threads that go on past a guarded end did not meet its guard.
-        proof.facts.extend(held.and_then(|v| v.fact(negated)));
+        let step = instruction(records, at);
+        let name = step.map_or("", |step| step.name.as_str());
+        let arg = step.and_then(Step::memory).map(|(arg, _)| arg);
+        first = Some((at, Fault { arg, ..cannot(name, why) }));
     }
-    Ok(())
+    match first {
+        Some((at, fault)) => Err((Some(at), fault)),
+        None => Ok(()),
+    }
 }
 
-/// Whether `p` is the same for each thread of a block.
-fn same(p: &Poly) -> bool {
-    p.terms().all(|(atoms, _)| !atoms.contains(&Atom::Thread))
+/// What the predicate `p` holds before item `at`, if it holds what a `setp` with no guard compared.
+fn compared(records: &BTreeMap<usize, Record>, traced: &Traced, at: usize, p: VReg) -> Option<Val> {
+    let (set, var) = traced.before(at)?.own(p.id)?;
+    let step = instruction(records, set)?;
+    if var != p.id || step.guard.is_some() {
+        return None;
+    }
+    let (reg, compared, _) = value(&traced.before(set)?, step)?;
+    (reg == p.id).then_some(compared)
 }
 
-/// A barrier: `bar.sync(0)`, which every thread of its block reaches.
-fn barrier(proof: &mut Proof, i: &Step) -> Result<(), Fault> {
+/// What it says that the predicate `p` holds `holds` before item `at`: a number not less than 0, if `p` holds what a
+/// `setp` with no guard compared.
+fn compare(records: &BTreeMap<usize, Record>, traced: &Traced, at: usize, p: VReg, holds: bool) -> Option<Poly> {
+    compared(records, traced, at, p)?.fact(holds)
+}
+
+/// A barrier, `i`, which the threads of a block may not run as often where `apart` says what parts them: `bar.sync(0)`,
+/// which every thread of its block reaches.
+fn barrier(records: &BTreeMap<usize, Record>, i: &Step, apart: Option<usize>) -> Result<(), Fault> {
     let other =
-        |at| Fault { arg: Some(at), ..cannot(i.name, "waits at another barrier than 0, or for a count of threads") };
-    match i.args {
-        [Given::Int(0)] => proof.barrier(i.guard.is_some()).map_err(|why| cannot(i.name, why)),
-        [Given::Int(0), ..] => Err(other(1)),
-        _ => Err(other(0)),
+        |at| Fault { arg: Some(at), ..cannot(&i.name, "waits at another barrier than 0, or for a count of threads") };
+    match i.args.as_slice() {
+        [Given::Int(0)] => {}
+        [Given::Int(0), ..] => return Err(other(1)),
+        _ => return Err(other(0)),
     }
+    if i.guard.is_some() {
+        return Err(cannot(&i.name, "runs under a guard, so that a thread of its block may not reach it"));
+    }
+    let Some(split) = apart.and_then(|split| instruction(records, split)) else { return Ok(()) };
+    let why = match ENDS.contains(&split.bound.form.op) {
+        true => "comes after a guard that ends some threads of a block and not others, which would not reach it",
+        false => {
+            "is on the way of a jump that not every thread of its block takes alike, so that they may not all reach \
+             it as often"
+        }
+    };
+    Err(cannot(&i.name, why))
 }
 
-/// A load or a store: each of its checks is an error at the instruction, or a condition on the launch.
-fn access(proof: &mut Proof, n: &mut Numbers, memory: &[Memory], i: &Step) -> Result<(), Fault> {
-    let name = i.name;
+/// A load or a store, `i` at item `at`: each of its checks is an error at the instruction, or a condition on the
+/// launch. One of shared memory is also an access that no other may race with.
+fn access(
+    proof: &mut Proof,
+    numbers: &mut Numbers,
+    traced: &Traced,
+    memory: &[Memory],
+    at: usize,
+    i: &Step,
+) -> Result<Option<Reach>, Fault> {
+    let name = &i.name;
     if let Some(w) = i.bound.words().find(|w| !plain(w)) {
         return Err(cannot(name, &format!("has `.{w}`, which a plain load or store has not")));
     }
     match i.bound.spaces().first().copied().unwrap_or(Space::Generic) {
         Space::Global => {}
-        Space::Shared => return shared(proof, n, memory, i),
+        Space::Shared => return shared(proof, numbers, traced, memory, at, i).map(Some),
         Space::Generic => {
             let any = "reaches memory by a generic address, which may be shared or local memory as well as global";
             return Err(cannot(name, any));
         }
         s => return Err(cannot(name, &format!("reaches {} memory, which no pointer of a kernel is to", s.noun()))),
     }
-    let Some((at, m)) = i.memory() else {
+    let Some((arg, m)) = i.memory() else {
         return Err(cannot(name, "reaches memory at no address"));
     };
     // From here on, the address is what is at fault.
-    let here = |what: &str| Fault { arg: Some(at), ..cannot(name, what) };
+    let here = |what: &str| Fault { arg: Some(arg), ..cannot(name, what) };
     let lost = || here("reaches memory at an address that kernite cannot follow to a pointer of the kernel's");
-    let (pointer, a) = n.address(m).map_err(|_| lost())?;
-    let Some(&Pointer { bytes: target, writable, .. }) = n.pointers.get(&pointer).filter(|p| p.bytes > 0) else {
+    let known = traced.before(at).ok_or_else(lost)?;
+    let (pointer, a) = known.address(m).map_err(|_| lost())?;
+    let Some(&Pointer { bytes: target, writable, .. }) = numbers.pointers.get(&pointer).filter(|p| p.bytes > 0) else {
         return Err(lost());
     };
     let write = i.bound.form.op == "st";
@@ -171,10 +285,10 @@ fn access(proof: &mut Proof, n: &mut Numbers, memory: &[Memory], i: &Step) -> Re
         return Err(here("writes through a `*const` pointer, memory lent to be read"));
     }
     let bytes = i128::from(i.reach);
-    // PTX takes a vector as one access for each of its scalars, and each scalar is one access, which must be one
-    // whole element: one of fewer bytes reaches part of an element and one of more reaches more than one, and the
-    // host may store each element whole, by its atomics, while the kernel runs, and a race of two sizes is outside
-    // PTX's memory model.
+    // PTX takes a vector as one access for each of its scalars, and each scalar is one access, which must be one whole
+    // element: one of fewer bytes reaches part of an element and one of more reaches more than one, and the host may
+    // store each element whole, by its atomics, while the kernel runs, and a race of two sizes is outside PTX's memory
+    // model.
     let scalar = i128::from(i.bound.scalar().unwrap_or(i.reach));
     if scalar < target {
         let what = format!("reaches part of an element, {scalar} of the {target} bytes of what its pointer is to");
@@ -188,27 +302,35 @@ fn access(proof: &mut Proof, n: &mut Numbers, memory: &[Memory], i: &Step) -> Re
         let what = format!("reaches an address that is not a multiple of {bytes} bytes from its pointer");
         return Err(here(&what));
     }
-    proof.inside(&mut n.conditions, pointer, target, &a, bytes).map_err(here)?;
+    proof.inside(&mut numbers.conditions, pointer, target, &a, bytes).map_err(here)?;
     if writable {
-        proof.apart(&mut n.conditions, pointer, &a, bytes, write).map_err(here)?;
+        proof.apart(&mut numbers.conditions, pointer, &a, bytes, write).map_err(here)?;
     }
-    // The memory of a pointer is at a multiple of the bytes of what it points to, as Rust lays it out, and no more:
-    // an access that moves more is at a multiple of them if the launch says the memory is.
+    // The memory of a pointer is at a multiple of the bytes of what it points to, as Rust lays it out, and no more: an
+    // access that moves more is at a multiple of them if the launch says the memory is.
     if bytes > target {
-        n.conditions.align(pointer, i.reach);
+        numbers.conditions.align(pointer, i.reach);
     }
-    Ok(())
+    Ok(None)
 }
 
 /// A load or a store of the kernel's shared memory: whole bytes inside a variable of it, at an address that is a
-/// multiple of them, which no other thread of the block writes, or reads where it writes, before the next barrier.
-fn shared(proof: &mut Proof, n: &mut Numbers, memory: &[Memory], i: &Step) -> Result<(), Fault> {
-    let name = i.name;
-    let Some((at, m)) = i.memory() else {
+/// multiple of them.
+fn shared(
+    proof: &Proof,
+    numbers: &mut Numbers,
+    traced: &Traced,
+    memory: &[Memory],
+    at: usize,
+    i: &Step,
+) -> Result<Reach, Fault> {
+    let name = &i.name;
+    let Some((arg, m)) = i.memory() else {
         return Err(cannot(name, "reaches memory at no address"));
     };
-    let here = |what: &str| Fault { arg: Some(at), ..cannot(name, what) };
-    let Some((j, a, array)) = variable(n, m).and_then(|(j, a)| Some((j, a, memory.get(j)?))) else {
+    let here = |what: &str| Fault { arg: Some(arg), ..cannot(name, what) };
+    let found = traced.before(at).and_then(|known| known.variable(m));
+    let Some((j, a, array)) = found.and_then(|(j, a)| Some((j, a, memory.get(j)?))) else {
         return Err(here(
             "reaches shared memory at an address that kernite cannot follow to a variable of the kernel's",
         ));
@@ -219,21 +341,7 @@ fn shared(proof: &mut Proof, n: &mut Numbers, memory: &[Memory], i: &Step) -> Re
     }
     let size = array.bytes.map_or_else(|| launch(Quantity::Shared), |bytes| Poly::int(bytes.into()));
     let write = i.bound.form.op == "st";
-    proof.shared(&mut n.conditions, j, &size, &a, bytes, write).map_err(here)
-}
-
-/// The variable of the kernel's, by its place among its memory, that `m` is an address in, and the bytes from where it
-/// starts, if kernite follows it to one.
-fn variable(n: &Numbers, m: &Mem<Var>) -> Option<(usize, Poly)> {
-    let (j, offset) = match m.base.as_ref()? {
-        Var::Mem(j) => (*j, Poly::default()),
-        Var::Reg { reg, .. } => match n.vals.get(&reg.id)? {
-            Val::Declared { memory, offset } => (*memory, offset.clone()),
-            _ => return None,
-        },
-        Var::Part { .. } => return None,
-    };
-    Some((j, offset.add(&Poly::int(m.disp.into()))?))
+    proof.shared(&mut numbers.conditions, j, &size, &a, bytes, write).map_err(here)
 }
 
 /// Whether `word` of a load's or a store's name is one that leaves it a plain access: its state space, how many it
@@ -256,7 +364,7 @@ mod tests {
     /// The instructions the proof sorts, each by the list it is in.
     fn sorted() -> Vec<&'static str> {
         let words = |list: &'static str| list.split_whitespace().collect::<Vec<_>>();
-        let mut sorted = [words(PURE), vec!["ld", "st"], ENDS.to_vec()].concat();
+        let mut sorted = [words(PURE), vec!["ld", "st", "bra"], ENDS.to_vec()].concat();
         sorted.extend(REFUSED.iter().flat_map(|(ops, _)| words(ops)));
         sorted
     }
@@ -278,10 +386,10 @@ mod tests {
 
     #[test]
     fn the_proof_follows_the_instructions_that_use_no_memory_but_a_pointers_and_refuses_the_rest() {
-        for op in ["add", "mad", "setp", "mov", "cvt", "ld", "st", "ret", "exit", "trap"] {
+        for op in ["add", "mad", "setp", "mov", "cvt", "ld", "st", "bra", "ret", "exit", "trap"] {
             assert_eq!(why_not(op), None, "{op}");
         }
-        for op in ["bar", "shfl", "atom", "red", "tex", "bra", "cvta", "call", "grid", "mma"] {
+        for op in ["bar", "shfl", "atom", "red", "tex", "brx", "cvta", "call", "grid", "mma"] {
             assert!(why_not(op).is_some(), "{op}");
         }
         let refused = refused("bar.arrive", "bar").message;

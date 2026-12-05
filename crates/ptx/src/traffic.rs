@@ -1,17 +1,17 @@
 //! What a kernel's memory moves, which the listing says before the kernel: for each load, store, atomic and copy of
 //! global memory, the sectors of 32 bytes that a warp moves against the bytes its threads use, in a line that begins
 //! with the pointer it is of, for each pointer, how many times at most the launch reads a byte of it, and for each load
-//! and store of shared memory, the times a warp's passes through the banks. [`Numbers`] says where each access is,
+//! and store of shared memory, the times a warp's passes through the banks. [`Known`] says where each access is,
 //! whether the kernel has `unsafe` or not, and this counts, with [`banks`] for shared memory. GUIDE.md says what it
 //! takes as given.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use kernite_lang::{Mem, Operand as Given};
 
 use crate::banks::{self, Passes, WARP};
 use crate::forms::Space;
-use crate::numbers::{Numbers, Poly, Step, loaded};
+use crate::numbers::{Known, Numbers, Poly, Record, Step, Traced, loaded};
 use crate::var::Var;
 use kernite_compile::{Quantity, fraction, launch, most_read, parts, times};
 
@@ -54,9 +54,24 @@ struct Access {
 /// does not count it.
 type Shared = (String, Result<Passes, String>);
 
+/// The lines the listing says before the kernel whose instructions are `records`, which `traced` follows and whose
+/// pointers `numbers` has: none if it moves no global memory and reaches no shared memory.
+pub(crate) fn report(numbers: &Numbers, records: &BTreeMap<usize, Record>, traced: &Traced) -> Vec<String> {
+    let mut traffic = Traffic::default();
+    for (&at, record) in records {
+        // What no way comes to moves nothing.
+        let Some(known) = traced.before(at) else { continue };
+        match record {
+            Record::Inst { step, line, .. } => traffic.step(&known, step, line),
+            Record::Call { passed, line } => traffic.call(&known, passed, line),
+        }
+    }
+    traffic.report(numbers)
+}
+
 /// The accesses of global and of shared memory of a kernel so far.
 #[derive(Debug, Default)]
-pub(crate) struct Traffic {
+struct Traffic {
     accesses: Vec<Access>,
     shared: Vec<Shared>,
     /// Whether the kernel has a jump.
@@ -64,8 +79,8 @@ pub(crate) struct Traffic {
 }
 
 impl Traffic {
-    /// Takes in the instruction `i`, which is listed as `line`, before `n` follows it.
-    pub(crate) fn step(&mut self, n: &Numbers, i: &Step, line: &str) {
+    /// Takes in the instruction `i`, which is listed as `line`, and what the variables hold before it.
+    fn step(&mut self, n: &Known, i: &Step, line: &str) {
         self.jumps |= matches!(i.bound.form.op, "bra" | "brx");
         if let Some((read, m, space)) = global(i) {
             self.accesses.push(Access { text: listed(line), read, at: locate(n, i, m, space) });
@@ -75,18 +90,18 @@ impl Traffic {
         }
     }
 
-    /// Takes in the call listed as `line`, which is passed the operands `passed`, before `n` follows it. kernite does
-    /// not follow a function, so what it moves is not counted, and no pointer it is passed an address of is told.
-    pub(crate) fn call(&mut self, n: &Numbers, passed: &[&Given<Var>], line: &str) {
-        let pointers = n.pointers_in(passed.iter().copied());
+    /// Takes in the call listed as `line`, which is passed the operands `passed`. kernite does not follow a function,
+    /// so what it moves is not counted, and no pointer it is passed an address of is told.
+    fn call(&mut self, n: &Known, passed: &[Given<Var>], line: &str) {
+        let pointers = n.pointers_in(passed);
         if !pointers.is_empty() {
             let why = "kernite does not follow a function a kernel calls".to_string();
             self.accesses.push(Access { text: listed(line), read: true, at: Err((pointers, why)) });
         }
     }
 
-    /// The lines the listing says before the kernel: none if it moves no global memory and reaches no shared memory.
-    pub(crate) fn report(&self, n: &Numbers) -> Vec<String> {
+    /// The lines the listing says before the kernel, as [`report`] says.
+    fn report(&self, n: &Numbers) -> Vec<String> {
         if self.accesses.is_empty() && self.shared.is_empty() {
             return vec![];
         }
@@ -148,7 +163,7 @@ fn listed(line: &str) -> String {
 /// `atom`, `red` and `cp.async`, and says that it does not count `wmma`'s yet. The rest of what reaches global memory
 /// has no line: `prefetch`, `prefetchu`, `applypriority` and `discard` move no value, and `tex`, `tld4`, `suld`, `sust`
 /// and `sured` reach it by a handle.
-fn global<'a>(i: &Step<'a>) -> Option<(bool, &'a Mem<Var>, Space)> {
+fn global(i: &Step) -> Option<(bool, &Mem<Var>, Space)> {
     let read = match i.bound.form.op {
         "ld" | "ldu" | "atom" | "red" => true,
         "cp" if i.bound.has("global") => true,
@@ -163,7 +178,7 @@ fn global<'a>(i: &Step<'a>) -> Option<(bool, &'a Mem<Var>, Space)> {
 
 /// The address of `i`, and the space it is in, if `i` loads from shared memory or stores to it, as `ld`, `st` and
 /// `ldmatrix` do. A generic address of `ld` and `st` is not told apart: the report of global memory has their lines.
-fn shared<'a>(i: &Step<'a>) -> Option<(&'a Mem<Var>, Space)> {
+fn shared(i: &Step) -> Option<(&Mem<Var>, Space)> {
     let ((_, m), space) = (i.memory()?, *i.bound.spaces().first()?);
     match i.bound.form.op {
         "ld" | "st" if space == Space::Shared => Some((m, space)),
@@ -173,7 +188,7 @@ fn shared<'a>(i: &Step<'a>) -> Option<(&'a Mem<Var>, Space)> {
 }
 
 /// What the banks do for a warp's `i`, at the address `m` in `space`, or why kernite does not count it.
-fn through(n: &Numbers, i: &Step, m: &Mem<Var>, space: Space) -> Result<Passes, String> {
+fn through(n: &Known, i: &Step, m: &Mem<Var>, space: Space) -> Result<Passes, String> {
     if space == Space::Generic {
         return Err("it reaches shared memory by a generic address, which kernite does not follow".into());
     }
@@ -201,7 +216,7 @@ fn split(offset: &Poly) -> Result<(Poly, Poly, i128), &'static str> {
 
 /// Where the access `i`, at the address `m` in `space`, is, if kernite follows it to a pointer and a step of the
 /// thread's index; or why not.
-fn locate(n: &Numbers, i: &Step, m: &Mem<Var>, space: Space) -> Result<At, Missed> {
+fn locate(n: &Known, i: &Step, m: &Mem<Var>, space: Space) -> Result<At, Missed> {
     let found = n.address(m);
     let pointers = || match &found {
         Ok((pointer, _)) => vec![*pointer],

@@ -72,14 +72,31 @@ pub(crate) fn blocks<Op, R>(body: &[Item<Op, R>]) -> Result<Vec<Block>, Error> {
 /// the flow it has.
 pub fn on_every_path<Op>(p: &Program<Op>, leaves: &[usize]) -> Result<Vec<bool>, Error> {
     let blocks = blocks(&p.body)?;
-    // The end is a block of its own, after the last.
-    let end = blocks.len();
     // The first place a thread may end in a block, if one does. An index that is no item of the body is no such place.
     let leaving = |b: &Block| leaves.iter().copied().filter(|leave| b.items.contains(leave)).min();
     // How far every path into each block runs it: through its first leave, if it has one.
     let runs: Vec<usize> = blocks.iter().map(|b| leaving(b).map_or(b.items.end, |leave| leave + 1)).collect();
+    let after = post_dominators(&blocks, |b| leaving(b).is_some());
+    // The blocks tile the body in order: a block that every path runs has its items on every path, as far as it runs.
+    let first = after.first();
+    Ok(blocks
+        .iter()
+        .zip(&runs)
+        .enumerate()
+        .flat_map(|(b, (block, &run))| {
+            let on = first.is_some_and(|every| every.contains(b));
+            block.items.clone().map(move |i| on && i < run)
+        })
+        .collect())
+}
+
+/// For each of `blocks`, and for the end, a block of its own after the last: the blocks that every path from it to the
+/// end passes through, itself among them. A path may end at any block that `leaves` says it may. A loop that has no way
+/// out is taken as one that may end after any round, at the jump that goes back.
+fn post_dominators(blocks: &[Block], leaves: impl Fn(&Block) -> bool) -> Vec<Bits> {
+    let end = blocks.len();
     let mut succs: Vec<Vec<usize>> =
-        blocks.iter().map(|b| b.succs.iter().copied().chain(leaving(b).map(|_| end)).collect()).collect();
+        blocks.iter().map(|b| b.succs.iter().copied().chain(leaves(b).then_some(end)).collect()).collect();
     for s in succs.iter_mut().filter(|s| s.is_empty()) {
         s.push(end);
     }
@@ -100,7 +117,6 @@ pub fn on_every_path<Op>(p: &Program<Op>, leaves: &[usize]) -> Result<Vec<bool>,
             s.push(end);
         }
     }
-    // The blocks that every path from `b` to the end passes through, `b` among them.
     let mut last = Bits::new(end + 1);
     last.insert(end);
     let mut after = vec![Bits::full(end + 1); end];
@@ -122,17 +138,47 @@ pub fn on_every_path<Op>(p: &Program<Op>, leaves: &[usize]) -> Result<Vec<bool>,
             }
         }
     }
-    // The blocks tile the body in order: a block that every path runs has its items on every path, as far as it runs.
-    let first = after.first();
-    Ok(blocks
-        .iter()
-        .zip(&runs)
-        .enumerate()
-        .flat_map(|(b, (block, &run))| {
-            let on = first.is_some_and(|every| every.contains(b));
-            block.items.clone().map(move |i| on && i < run)
-        })
-        .collect())
+    after
+}
+
+/// For each item of `p`'s body that the threads that split at one of `splits` may not all run as often, the first of
+/// them in `splits` that parts them there: an item where a jump is taken, or a thread ends, by some threads and not
+/// others. What parts them is what a way from it runs before the first place that every way from it runs, where they
+/// come together again. A thread that ends comes together with none, and any of the items `leaves` may end one.
+pub(crate) fn parted<Op>(p: &Program<Op>, splits: &[usize], leaves: &[usize]) -> Result<Vec<Option<usize>>, Error> {
+    let blocks = blocks(&p.body)?;
+    let after = post_dominators(&blocks, |b| leaves.iter().any(|leave| b.items.contains(leave)));
+    let mut parted = vec![None; p.body.len()];
+    for &split in splits {
+        let Some(b) = blocks.iter().position(|b| b.items.contains(&split)) else { continue };
+        let Some(block) = blocks.get(b) else { continue };
+        let Some(Item::Inst(inst)) = p.body.get(split) else { continue };
+        // A jump parts the threads until their ways meet; an end of a thread, for good.
+        let ends = inst.flow == Flow::Next;
+        let together = |to: usize| !ends && to != b && after.get(b).is_some_and(|after| after.contains(to));
+        let mut mark = |items: std::ops::Range<usize>| {
+            for at in items {
+                if let Some(parted) = parted.get_mut(at) {
+                    parted.get_or_insert(split);
+                }
+            }
+        };
+        if ends {
+            mark(split + 1..block.items.end);
+        }
+        let mut seen = Bits::new(blocks.len());
+        let mut todo = block.succs.clone();
+        while let Some(to) = todo.pop() {
+            let Some(next) = blocks.get(to) else { continue };
+            if together(to) || seen.contains(to) {
+                continue;
+            }
+            seen.insert(to);
+            mark(next.items.clone());
+            todo.extend(&next.succs);
+        }
+    }
+    Ok(parted)
 }
 
 /// Follows a value over `p`'s body to a fixed point: `start` is the value at the top of the body, `step` what the
@@ -141,9 +187,10 @@ pub fn on_every_path<Op>(p: &Program<Op>, leaves: &[usize]) -> Result<Vec<bool>,
 /// out of a jump that goes to its label or on to the next item, one the flags decide, changes the value as `edge` says,
 /// given the jump, and whether the way is to its label. It gives what `step` said of each item, the last time `step`
 /// ran on it, once the values stop changing: `None` for an item that no way comes to, which is not stepped, and for one
-/// that is not an instruction. For the loop to end, `meet` gives no more than its first value, and, on a way back, lets
-/// a value go down only so many times. It fails, as [`check`](crate::check) does, if control leaves the body or a jump
-/// has no label.
+/// that is not an instruction. For the loop to end, a value changes only so many times at each place: `meet` only takes
+/// from its first value, as of what every way says, or only adds to it, as of what any way says, and, on a way back,
+/// lets a value change only so many times. It fails, as [`check`](crate::check) does, if control leaves the body or a
+/// jump has no label.
 pub fn forward<Op, S: Clone + PartialEq, T>(
     p: &Program<Op>,
     start: S,
