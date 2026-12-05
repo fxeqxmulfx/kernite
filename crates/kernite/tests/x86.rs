@@ -3260,6 +3260,96 @@ fn a_kernel_that_reads_where_it_is_waits_for_no_block() -> Result {
     Ok(())
 }
 
+/// A safe kernel of a matrix or a volume keeps its threads apart along each axis: by compares that keep the column
+/// below the row's step, or by a step that is the grid's width, with loops along either, and its code is that of the
+/// same kernel written with `unsafe` and pointers. A step that does not hold the columns of a row apart from the next
+/// row's, or a compare of the column with another number, is refused.
+#[test]
+fn a_safe_kernel_of_a_matrix_keeps_its_threads_apart_along_each_axis() -> Result {
+    const COL: &str = "mov(col, ctaid.x); imul(col, ntid.x); add(col, tid.x);";
+    const ROW: &str = "mov(row, ctaid.y); imul(row, ntid.y); add(row, tid.y);";
+    const WIDTH: &str = "mov(j, ntid.x); imul(j, nctaid.x);";
+    // `y[at] *= 2` for the `at` that `body` leaves in `i`, where `len` is `y`'s length.
+    let kernel = |signature: &str, len: &str, body: &str| {
+        format!(
+            "{signature} {{\nlet (i, j, col, row): (gpr, gpr, gpr, gpr); let v: xmm;\n{body}\n\
+             cmp(i, {len}); jae(done);\n\
+             vmovss(v, [y + i * 4]);\n\
+             vaddss(v, v, v);\n\
+             vmovss([y + i * 4], v);\n\
+             label(done);\n}}\n"
+        )
+    };
+    let safe = "extern \"sysv64\" fn k(y: &mut [f32], rows: usize, cols: usize, n: usize)";
+    let pointers = "unsafe extern \"sysv64\" fn k(y: *mut f32, ny: usize, rows: usize, cols: usize, n: usize)";
+    let add = |col: &str, stride: &str| format!("{COL}\n{col}\n{ROW}\nmov(i, row); imul(i, {stride}); add(i, col);");
+    let volume = format!(
+        "{COL}\ncmp(col, cols); jae(done);\n{ROW}\ncmp(row, rows); jae(done);\n\
+         mov(i, ctaid.z); imul(i, ntid.z); add(i, tid.z);\nimul(i, rows); add(i, row); imul(i, cols); add(i, col);"
+    );
+    let accepted = [add("cmp(col, cols); jae(done);", "cols"), add(WIDTH, "j"), volume];
+    for body in &accepted {
+        let by_pointers = kernite::x86_str(&kernel(pointers, "ny", body), "k")?.to_string();
+        let renamed = by_pointers.replace("ny=", "y.len=");
+        assert_eq!(kernite::x86_str(&kernel(safe, "y.len", body), "k")?.to_string(), renamed, "{body}");
+    }
+    // A matrix added to another, each thread's index worked out in `i` itself.
+    let two = "extern \"sysv64\" fn k(x: &[f32], y: &mut [f32], cols: usize) {\n\
+               let (i, col): (gpr, gpr); let v: xmm;\n\
+               mov(col, ctaid.x); imul(col, ntid.x); add(col, tid.x); cmp(col, cols); jae(done);\n\
+               mov(i, ctaid.y); imul(i, ntid.y); add(i, tid.y); imul(i, cols); add(i, col);\n\
+               cmp(i, y.len); jae(done);\n\
+               vmovss(v, [y + i * 4]); vaddss(v, v, [x + i * 4]); vmovss([y + i * 4], v);\n\
+               label(done);\n}\n";
+    assert_eq!(kernite::x86_str(two, "k").map(|_| ()), Ok(()));
+    // A grid-stride loop moves a thread's part along x, or along y, by whole grids along it.
+    let loops = |body: String| {
+        let src = format!(
+            "extern \"sysv64\" fn k(y: &mut [f32], rows: usize, cols: usize) {{\n\
+             let (i, j, col, row): (gpr, gpr, gpr, gpr); let v: xmm;\nvxorps(v, v, v);\n{body}\nlabel(done);\n}}\n"
+        );
+        kernite::x86_str(&src, "k").map(|_| ())
+    };
+    let store = "mov(i, row); imul(i, cols); add(i, col); cmp(i, y.len); jae(done); vmovss([y + i * 4], v);";
+    let along_x =
+        format!("{COL}\n{ROW}\n{WIDTH}\nlabel(top);\ncmp(col, cols); jae(done);\n{store}\nadd(col, j);\njmp(top);");
+    let along_y = format!(
+        "{COL}\ncmp(col, cols); jae(done);\n{ROW}\nmov(j, ntid.y); imul(j, nctaid.y);\nlabel(top);\n\
+         cmp(row, rows); jae(done);\n{store}\nadd(row, j);\njmp(top);"
+    );
+    assert_eq!(loops(along_x.clone()), Ok(()));
+    assert_eq!(loops(along_y), Ok(()));
+    // A loop along x that goes on past the row's step is not kept apart from the next row's columns.
+    let past = along_x.replace("cmp(col, cols)", "cmp(col, y.len)");
+    let said = loops(past).err().unwrap_or_default();
+    assert!(said.contains("`vmovss` writes at an address that is not only its thread's"), "{said}");
+    // What is not kept apart is refused, at the read, which comes first.
+    let refused = [("", "cols"), ("cmp(col, n); jae(done);", "cols"), ("cmp(col, cols); jae(done);", "n")];
+    for (col, stride) in refused {
+        let src = kernel(safe, "y.len", &add(col, stride));
+        let line = src.lines().position(|l| l.starts_with("vmovss(v")).ok_or("no load")? + 1;
+        let what = "reads memory the kernel may write, at an address that is not only its thread's";
+        let said = format!(
+            "{line}:11: `vmovss` {what}, and kernite cannot prove that this is safe, so a kernel that does is an \
+             `unsafe fn`"
+        );
+        assert_eq!(kernite::x86_str(&src, "k").map(|_| ()), Err(said), "{src}");
+    }
+    // An index along y that no compare keeps inside the memory is refused where it is read.
+    let src = format!(
+        "{safe} {{\nlet (i, j, col, row): (gpr, gpr, gpr, gpr); let v: xmm;\n{COL}\ncmp(col, cols); jae(done);\n{ROW}\n\
+         mov(i, row); imul(i, cols); add(i, col);\nvmovss(v, [y + i * 4]);\nlabel(done);\n}}\n"
+    );
+    let line = src.lines().position(|l| l.starts_with("vmovss(v")).ok_or("no load")? + 1;
+    let what = "reaches an element at an index that no compare keeps below the memory's length";
+    let said = format!(
+        "{line}:11: `vmovss` {what}, and kernite cannot prove that this is safe, so a kernel that does is an \
+         `unsafe fn`"
+    );
+    assert_eq!(kernite::x86_str(&src, "k").map(|_| ()), Err(said), "{src}");
+    Ok(())
+}
+
 /// A kernel of a grid that is no `unsafe fn` keeps each thread to its own part of the memory it is lent, by the GPU's
 /// proof, and its code is that of the same kernel written with `unsafe` and pointers.
 #[test]
@@ -3310,6 +3400,8 @@ fn a_safe_kernel_of_a_grid_keeps_each_thread_to_its_part() -> Result {
          jmp(top);",
         // A loop over every element, which a launch holds to one thread.
         "xor(j, j); label(top); cmp(j, y.len); jae(done); vmovss([y + j * 4], v); inc(j); jmp(top);",
+        // An index along y alone, which a launch holds to one thread along x, and one in each block along y.
+        "mov(j, ctaid.y); cmp(j, y.len); jae(done); vmovss([y + j * 4], v);",
     ] {
         assert_eq!(k(body), Ok(()), "{body}");
     }
@@ -3337,7 +3429,6 @@ fn a_safe_kernel_of_a_grid_keeps_each_thread_to_its_part() -> Result {
         ("cmp(i, y.len); jge(done); vmovss([y + i * 4], v);", "6:34", index),
         ("mov(j, y.len); test(i, j); je(done); vmovss([y + i * 4], v);", "6:45", index),
         ("mov(j, [x]); cmp(j, y.len); jae(done); vmovss([y + j * 4], v);", "6:47", follow),
-        ("mov(j, ctaid.y); cmp(j, y.len); jae(done); vmovss([y + j * 4], v);", "6:51", follow),
         // A stride of the block's threads alone meets the threads of other blocks.
         (
             "mov(j, ntid.x); label(top); cmp(i, y.len); jae(done); vmovss([y + i * 4], v); add(i, j); jmp(top);",

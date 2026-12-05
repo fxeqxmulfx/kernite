@@ -706,3 +706,76 @@
 	.loc 1 195 39
 	ret;
 }
+
+// A warp of 32 threads moves, in sectors of 32 bytes:
+//   a: ld.global.f32 %x, [%at_a]: not counted, as it moves with `tid.y`
+//   b: ld.global.f32 %y, [%at_b]: not counted, as it moves with `tid.y`
+//   c: st.global.f32 [%at_c], %x: not counted, as it moves with `tid.y`
+//   a: not told how many times a byte is read, as a load of it is not counted
+//   b: not told how many times a byte is read, as a load of it is not counted
+.visible .entry _ZN7kernite6my_app3gpu12add_matricesE(
+	.param .u64 _ZN7kernite6my_app3gpu12add_matricesE_param_0,
+	.param .u64 _ZN7kernite6my_app3gpu12add_matricesE_param_1,
+	.param .u64 _ZN7kernite6my_app3gpu12add_matricesE_param_2,
+	.param .u32 _ZN7kernite6my_app3gpu12add_matricesE_param_3,
+	.param .u32 _ZN7kernite6my_app3gpu12add_matricesE_param_4
+)
+{
+	.reg .pred %past;
+	.reg .u32 %rows, %cols, %col, %row, %i, %block, %size, %thread;
+	.reg .u32 %block_1, %size_1, %thread_1;
+	.reg .f32 %x, %y;
+	.reg .u64 %a, %b, %c, %at_a, %at_b, %at_c;
+
+	.loc 1 229 32
+	ld.param.u64 %a, [_ZN7kernite6my_app3gpu12add_matricesE_param_0];
+	cvta.to.global.u64 %a, %a;
+	ld.param.u64 %b, [_ZN7kernite6my_app3gpu12add_matricesE_param_1];
+	cvta.to.global.u64 %b, %b;
+	ld.param.u64 %c, [_ZN7kernite6my_app3gpu12add_matricesE_param_2];
+	cvta.to.global.u64 %c, %c;
+	ld.param.u32 %rows, [_ZN7kernite6my_app3gpu12add_matricesE_param_3];
+	ld.param.u32 %cols, [_ZN7kernite6my_app3gpu12add_matricesE_param_4];
+	.loc 1 220 13
+	mov.u32 %block, %ctaid.x;
+	.loc 1 221 13
+	mov.u32 %size, %ntid.x;
+	.loc 1 222 13
+	mov.u32 %thread, %tid.x;
+	.loc 1 223 16
+	mad.lo.u32 %col, %block, %size, %thread;
+	.loc 1 257 13
+	mov.u32 %block_1, %ctaid.y;
+	.loc 1 258 13
+	mov.u32 %size_1, %ntid.y;
+	.loc 1 259 13
+	mov.u32 %thread_1, %tid.y;
+	.loc 1 260 16
+	mad.lo.u32 %row, %block_1, %size_1, %thread_1;
+	.loc 1 234 17
+	setp.ge.u32 %past, %col, %cols;
+	.loc 1 236 13
+	@%past ret;
+	.loc 1 238 17
+	setp.ge.u32 %past, %row, %rows;
+	.loc 1 240 13
+	@%past ret;
+	.loc 1 242 16
+	mad.lo.u32 %i, %row, %cols, %col;
+	.loc 1 244 18
+	mad.wide.u32 %at_a, %i, 4, %a;
+	.loc 1 245 18
+	mad.wide.u32 %at_b, %i, 4, %b;
+	.loc 1 246 18
+	mad.wide.u32 %at_c, %i, 4, %c;
+	.loc 1 248 19
+	ld.global.f32 %x, [%at_a];
+	.loc 1 249 19
+	ld.global.f32 %y, [%at_b];
+	.loc 1 250 16
+	add.rn.f32 %x, %x, %y;
+	.loc 1 251 19
+	st.global.f32 [%at_c], %x;
+	.loc 1 229 32
+	ret;
+}

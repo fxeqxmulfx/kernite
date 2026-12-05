@@ -774,8 +774,8 @@ pub(crate) fn requirements_table(requires: &[Requirement], of: &str) -> String {
         return "&[]".to_string();
     }
     let quantity = |q: &Quantity| match q {
-        Quantity::Threads => format!("{of}::Quantity::Threads"),
-        Quantity::Blocks => format!("{of}::Quantity::Blocks"),
+        Quantity::Threads(d) => format!("{of}::Quantity::Threads({d})"),
+        Quantity::Blocks(d) => format!("{of}::Quantity::Blocks({d})"),
         Quantity::Param(i) => format!("{of}::Quantity::Param({i})"),
         Quantity::Len(i) => format!("{of}::Quantity::Len({i})"),
         Quantity::Shared => format!("{of}::Quantity::Shared"),
@@ -797,6 +797,8 @@ pub(crate) fn requirements_table(requires: &[Requirement], of: &str) -> String {
                 Why::Apart(i) => format!("Apart({i})"),
                 Why::Aligned(i, bytes) => format!("Aligned({i}, {bytes})"),
                 Why::SharedInside => "SharedInside".to_string(),
+                Why::SharedApart => "SharedApart".to_string(),
+                Why::Along(axes) => format!("Along({axes})"),
             };
             format!("{of}::Requirement {{ terms: &[{}], why: {of}::Why::{why} }}", terms.join(", "))
         })

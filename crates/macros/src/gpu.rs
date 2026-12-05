@@ -354,8 +354,9 @@ fn launcher(f: &Fn, launched: Option<&[Launched]>, top: &[TokenTree], places: To
     if !f.unsafe_fn {
         written += &format!(
             "#[doc = \"\"]\n#[doc = \"{space}The launch is checked first, and is an error that says what does not \
-             hold, with no kernel run: the grid runs its threads along x alone, fewer than 2^32 of them; the \
-             memory it is lent is as long as the kernel's reads and writes need; and it is at a multiple of the \
+             hold, with no kernel run: the grid runs along x and the axes whose index the kernel's addresses have, \
+             fewer than 2^32 threads along each; the memory it is lent is as long as the kernel's reads and writes \
+             need; and it is at a multiple of the \
              bytes the kernel moves at once, where that is more than one number.\"]\n#[doc = \"\"]\n"
         );
     }

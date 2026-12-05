@@ -469,8 +469,7 @@ fn an_access_that_kernite_cannot_follow_says_why() -> Result {
             "  ld.global.f32 %v, [%p]: not counted, as its address comes from a value loaded from memory",
             "  x: ld.f32 %v, [%at]: not counted, as it reaches memory by a generic address, which may be shared or \
              local memory as well as global",
-            "  x: ld.global.f32 %v, [%below]: not counted, as its address comes from `tid.y`, which kernite does not \
-             follow",
+            "  x: ld.global.f32 %v, [%below]: not counted, as it moves with `tid.y`",
             "  x: not told how many times a byte is read, as a load of it is not counted",
             "  table: each byte is read at most once by every thread",
             BANKED,

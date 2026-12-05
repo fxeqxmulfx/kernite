@@ -222,4 +222,41 @@ mod gpu {
         mov.u32(thread, tid.x);
         mad.lo.u32(i, block, size, thread);
     }
+
+    /// `c[i] = a[i] + b[i]` over matrices of `rows` rows of `cols` columns, row after row, rounded once, by the thread
+    /// whose row is `ctaid.y * ntid.y + tid.y` and column `ctaid.x * ntid.x + tid.x`: the grid's rows run along y. Each
+    /// compare keeps a thread's element inside the matrix and apart from every other thread's, so it is safe.
+    pub extern "ptx-kernel" fn add_matrices(a: *const f32, b: *const f32, c: *mut f32, rows: u32, cols: u32) {
+        let (col, row, i): (u32, u32, u32);
+        global_index(col);
+        global_row(row);
+        let past: pred;
+        setp.ge.u32(past, col, cols);
+        if past {
+            ret();
+        }
+        setp.ge.u32(past, row, rows);
+        if past {
+            ret();
+        }
+        mad.lo.u32(i, row, cols, col);
+        let (at_a, at_b, at_c): (u64, u64, u64);
+        mad.wide.u32(at_a, i, 4, a);
+        mad.wide.u32(at_b, i, 4, b);
+        mad.wide.u32(at_c, i, 4, c);
+        let (x, y): (f32, f32);
+        ld.global.f32(x, [at_a]);
+        ld.global.f32(y, [at_b]);
+        add.rn.f32(x, x, y);
+        st.global.f32([at_c], x);
+    }
+
+    /// This thread's index along y among all the grid's.
+    fn global_row(row: u32) {
+        let (block, size, thread): (u32, u32, u32);
+        mov.u32(block, ctaid.y);
+        mov.u32(size, ntid.y);
+        mov.u32(thread, tid.y);
+        mad.lo.u32(row, block, size, thread);
+    }
 }
