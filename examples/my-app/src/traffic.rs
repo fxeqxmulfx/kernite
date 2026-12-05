@@ -662,6 +662,7 @@ fn ncu() -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Write;
 
     /// Kernels that a program holds to their report, as GUIDE.md shows: `whole` reads each byte of `q` once and uses
     /// all it moves, as `beside` does, which reads `s` twice. Each of the others does not.
@@ -834,23 +835,32 @@ mod tests {
             .chain(["ld", "st"].iter().flat_map(|op| [banked_metric("wavefronts", op), banked_metric("conflicts", op)]))
             .collect();
         // Two ncu take turns at a GPU's counters, by a lock each keeps under `TMPDIR`, `/tmp` where none is set: with
-        // two directories, as of two checks that each set their own, one of them fails instead.
-        let out = Command::new(ncu)
-            .env_remove("TMPDIR")
+        // two directories, as of two checks that each set their own, one of them fails instead. A turn leaves out ncu's
+        // start, so one may fail with the locks in one place too.
+        let mut ncu = Command::new(ncu);
+        ncu.env_remove("TMPDIR")
             .args(["--csv", "--page", "details", "--print-kernel-base", "mangled", "--metrics", &metrics.join(",")])
             .arg("--log-file")
             .arg(&log)
             .arg(std::env::current_exe()?)
             .args(["--exact", "traffic::tests::ncu_counts_what_the_listing_says_a_warp_moves", "--nocapture"])
-            .env(PROFILED, "1")
-            .output()?;
-        let said_by_ncu = String::from_utf8_lossy(&out.stdout) + String::from_utf8_lossy(&out.stderr);
+            .env(PROFILED, "1");
+        let (status, said_by_ncu, csv) = loop {
+            let out = ncu.output()?;
+            // With `--log-file`, what ncu says of itself goes to the log alone, not to stdout or stderr.
+            let csv = std::fs::read_to_string(&log).unwrap_or_default();
+            let said = String::from_utf8_lossy(&out.stdout) + String::from_utf8_lossy(&out.stderr) + csv.as_str();
+            if !said.contains("a driver resource was unavailable") {
+                break (out.status, said.into_owned(), csv);
+            }
+            // Straight to stderr, which the harness does not hold back: a wait that goes on says why.
+            writeln!(std::io::stderr(), "traffic: ncu says a driver resource was unavailable: running it again")?;
+        };
         if said_by_ncu.contains("ERR_NVGPUCTRPERM") {
             eprintln!("ncu may not read the GPU's counters here: skipped. {said_by_ncu}");
             return Ok(());
         }
-        assert!(out.status.success(), "{said_by_ncu}");
-        let csv = std::fs::read_to_string(&log)?;
+        assert!(status.success(), "{said_by_ncu}");
         std::fs::remove_file(&log)?;
         let (said, counted) = (said()?, counted(&csv)?);
         for Shape { name, threads, shares, .. } in launches() {

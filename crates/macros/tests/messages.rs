@@ -7,9 +7,11 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
+use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
+use std::thread;
 
 mod common;
 
@@ -150,7 +152,34 @@ fn cargo_out(format: &str, command: &[&str], dir: &Path) -> Result<Output> {
     for var in BUILD_ENV {
         run.env_remove(var);
     }
-    Ok(run.env("CARGO_INCREMENTAL", "1").output()?)
+    output_telling(run.env("CARGO_INCREMENTAL", "1"))
+}
+
+/// What a fixture's test prints each time it runs a tool again.
+const AGAIN: &str = "ncu says a driver resource was unavailable: running it again";
+
+/// What `run` did, as `Command::output` says it, with each line of its stdout that has `AGAIN` said on stderr as soon
+/// as it comes: a test that waits for another's `ncu` is seen to.
+fn output_telling(run: &mut Command) -> Result<Output> {
+    let mut child = run.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
+    let mut errors = child.stderr.take().ok_or("no stderr")?;
+    // Read beside stdout: a pipe that no one reads fills, and the child waits.
+    let errors = thread::spawn(move || {
+        let mut all = Vec::new();
+        errors.read_to_end(&mut all).map(|_| all)
+    });
+    let mut lines = BufReader::new(child.stdout.take().ok_or("no stdout")?);
+    let (mut stdout, mut line) = (Vec::new(), Vec::new());
+    while lines.read_until(b'\n', &mut line)? > 0 {
+        let said = String::from_utf8_lossy(&line);
+        if said.contains(AGAIN) {
+            // Not `eprint!`, which the harness holds back until the test ends.
+            write!(io::stderr(), "{said}")?;
+        }
+        stdout.append(&mut line);
+    }
+    let stderr = errors.join().map_err(|_| "the thread that read stderr panicked")??;
+    Ok(Output { status: child.wait()?, stdout, stderr })
 }
 
 /// That Cargo builds fixture `name` without a word.
