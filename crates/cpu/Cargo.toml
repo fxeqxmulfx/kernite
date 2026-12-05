@@ -10,6 +10,7 @@ keywords.workspace = true
 categories.workspace = true
 
 [dependencies]
+kernite-launch = { workspace = true }
 
 # Not the workspace's lints: placing a thread is a call to the C library, which only `unsafe`
 # reaches. `unsafe` is denied here but in the module `affinity`, which makes the calls, in the module

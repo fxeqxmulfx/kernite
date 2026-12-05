@@ -23,8 +23,9 @@ const RULE: &[(&str, &[&str])] = &[
     // entry, and those of x86 compile what the builder wrote.
     ("kernite", &["kernite-core", "kernite-compile", "kernite-lang", "kernite-build", "kernite-x86", "kernite-ptx"]),
     ("kernite-macros", &["kernite"]),
-    ("kernite-cuda", &[]),
-    ("kernite-cpu", &[]),
+    ("kernite-launch", &[]),
+    ("kernite-cuda", &["kernite-launch"]),
+    ("kernite-cpu", &["kernite-launch"]),
     ("kernite-graph", &["kernite-cuda", "kernite-cpu"]),
     ("kernite-graph-engine", &["kernite-cuda", "kernite-cpu", "kernite-graph"]),
 ];

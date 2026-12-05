@@ -36,10 +36,16 @@ version = "0.8.1"
 [[package]]
 name = "kernite-cpu"
 version = "0.8.1"
+dependencies = [
+ "kernite-launch",
+]
 
 [[package]]
 name = "kernite-cuda"
 version = "0.8.1"
+dependencies = [
+ "kernite-launch",
+]
 
 [[package]]
 name = "kernite-graph"
@@ -60,6 +66,10 @@ dependencies = [
 
 [[package]]
 name = "kernite-lang"
+version = "0.8.1"
+
+[[package]]
+name = "kernite-launch"
 version = "0.8.1"
 
 [[package]]
@@ -129,6 +139,7 @@ dependencies = [
  "kernite-graph",
  "kernite-graph-engine",
  "kernite-lang",
+ "kernite-launch",
  "kernite-macros",
  "kernite-ptx",
  "kernite-x86",

@@ -9,6 +9,9 @@ repository.workspace = true
 keywords.workspace = true
 categories.workspace = true
 
+[dependencies]
+kernite-launch = { workspace = true }
+
 # Not the workspace's lints: the driver is C, reached only through `unsafe`, and this crate is
 # where that happens. Each `unsafe` block says why it holds.
 [lints.rust]

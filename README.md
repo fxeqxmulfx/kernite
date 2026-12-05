@@ -66,6 +66,8 @@ behind `kernite-macros`, each depending only on those below it.
   wait for.
 - [`kernite-graph-engine`](crates/graph-engine): a graph, with a place on each NUMA node of a machine, memory near it,
   and a profile of its runs.
+- [`kernite-launch`](crates/launch): what a launch of a safe kernel must hold, which kernite-cuda and kernite-cpu
+  check.
 - [`kernite`](crates/kernite): kernels compiled from text, `x86_str` and `ptx_str`, for tools and tests.
 - [`kernite-x86`](crates/x86): x86-64-v3 and ADX: its instructions, the System V calling convention, Intel syntax.
 - [`kernite-ptx`](crates/ptx): PTX for NVIDIA GPUs: each instruction checked against the types its name gives.

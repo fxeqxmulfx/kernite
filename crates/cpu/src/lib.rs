@@ -80,13 +80,13 @@
 //! assert_eq!(cpu::RUNS.read(), [1]);
 //! ```
 //!
-//! The crate depends on no other. kernite-x86 writes the kernels, which read a place as [`Place`] lays it out, and the
-//! macro writes the launchers, which call [`launch`] and, in each thread, the kernel, and the statics. The only
-//! `unsafe` here is in `affinity`, which reads and sets the CPUs a thread may run on through the C library, as Rust has
-//! no call for that, in `post`, which lends a kernel that borrows from its caller to threads that outlast it, as Rust
-//! has no type for that, in `split`, which lends the threads of a launch parts of a slice that Rust does not see are
-//! apart, and in the one function of `Global` that reads its elements, which Rust does not check one at a time, for
-//! that takes it 0.3 seconds for each MiB of a static. Each block says why it holds. Calling the kernel is `unsafe`
+//! The crate depends on kernite-launch alone. kernite-x86 writes the kernels, which read a place as [`Place`] lays it
+//! out, and the macro writes the launchers, which call [`launch`] and, in each thread, the kernel, and the statics. The
+//! only `unsafe` here is in `affinity`, which reads and sets the CPUs a thread may run on through the C library, as
+//! Rust has no call for that, in `post`, which lends a kernel that borrows from its caller to threads that outlast it,
+//! as Rust has no type for that, in `split`, which lends the threads of a launch parts of a slice that Rust does not
+//! see are apart, and in the one function of `Global` that reads its elements, which Rust does not check one at a time,
+//! for that takes it 0.3 seconds for each MiB of a static. Each block says why it holds. Calling the kernel is `unsafe`
 //! too, and the launcher does that.
 
 // The modules the crate's lints let have `unsafe` in them; `Global` has one function that does.
@@ -105,6 +105,7 @@ use affinity::Cpus;
 #[doc(hidden)]
 pub use global::Stub;
 pub use global::{Align, Alignment, Element, Global};
+pub use kernite_launch::{Quantity, Requirement, Why};
 #[doc(hidden)]
 pub use order::{acquire, release};
 pub use split::{Items, Rows, Shares, Split, Tiles, launch_parts};
@@ -259,6 +260,22 @@ impl fmt::Display for Error {
 }
 
 impl std::error::Error for Error {}
+
+/// Checks a launch of `kernel`, which is no `unsafe fn`, over `grid`, before the kernel runs, as
+/// [`kernite_launch::check`] does, given `params`, `values`, `addresses` and `requires` as it takes them: the error
+/// says what does not hold, and no kernel runs.
+pub fn holds(
+    grid: &Grid,
+    kernel: &str,
+    params: &[&str],
+    values: &[i128],
+    addresses: &[u64],
+    requires: &[Requirement],
+) -> Result<(), Error> {
+    let (blocks, threads) = (grid.blocks.map(|n| n as u64), grid.threads.map(|n| n as u64));
+    kernite_launch::check(blocks, threads, 0, kernel, params, values, addresses, requires)
+        .map_err(|message| Error { message })
+}
 
 /// How many threads a grid has at most: as many as the process runs at once, as
 /// [`std::thread::available_parallelism`] says the first time it is asked, since a thread that
@@ -869,8 +886,25 @@ mod tests {
     use std::thread;
     use std::time::Duration;
 
-    use super::{Barrier, Cpus, Grid, Place, SPIN, Worker, checked, cpus, launch, most, post, put_on, rest};
+    use super::{
+        Barrier, Cpus, Grid, Place, Quantity, Requirement, SPIN, Why, Worker, checked, cpus, holds, launch, most, post,
+        put_on, rest,
+    };
     use crate::waits::{HANG, Result, asleep, me, spun, until};
+
+    #[test]
+    fn a_launch_that_does_not_hold_what_the_kernel_needs_says_what_does_not_hold() {
+        let n = Requirement { terms: &[(1, &[Quantity::Len(0)]), (-1, &[Quantity::Param(1)])], why: Why::Inside(0) };
+        assert_eq!(holds(&Grid::new(4, 2), "saxpy", &["x", "n"], &[8, 8], &[0; 2], &[n]), Ok(()));
+        let e = holds(&Grid::new(4, 2), "saxpy", &["x", "n"], &[7, 8], &[0; 2], &[n]).err();
+        assert_eq!(
+            e.map(|e| e.to_string()).as_deref(),
+            Some(
+                "`saxpy` is safe on this launch only if `x.len() >= n`, so that each element it reaches of `x` is \
+                 inside it, and that does not hold: `x.len()` is 7, `n` is 8"
+            )
+        );
+    }
 
     #[test]
     fn each_thread_runs_the_kernel_once_given_its_place() -> Result {
