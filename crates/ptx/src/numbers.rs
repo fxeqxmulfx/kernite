@@ -3,15 +3,15 @@
 //! bytes from a pointer parameter. What proves a kernel with no `unsafe` safe, and what says what a kernel moves, both
 //! read them, so that kernite follows numbers by one code.
 //!
-//! A kernel that jumps is followed along its jumps where it is proved, and else as its instructions come. What it
-//! cannot know at once, because the launch gives it, is a condition on the launch, which the host checks before a
-//! kernel with no `unsafe` runs: that the memory has as many elements as the kernel reaches, and that no number wraps.
+//! A kernel is followed along its jumps. What kernite cannot know at once, because the launch gives it, is a condition
+//! on the launch, which the host checks before a kernel with no `unsafe` runs: that the memory has as many elements as
+//! the kernel reaches, and that no number wraps.
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 
 use kernite_compile::{Atom, Cmp, Conditions, Followed, Quantity, Term, Vars, follow, launch, may_fit, sources};
-use kernite_core::{Flow, Item, Program, VReg};
+use kernite_core::{Item, Program, VReg};
 use kernite_lang::{Mem, Operand as Given, Span};
 
 use crate::entry::Op;
@@ -49,9 +49,8 @@ pub(crate) enum Val {
     /// What `setp` compared: `left` and `right` are whole numbers.
     Cmp { left: Poly, cmp: Cmp, right: Poly },
     /// Nothing: where it comes from is none that kernite follows, as the words say, which end what the variable is
-    /// worked out from: `a value loaded from memory`. `from` is the pointer parameter it is worked out from, if it is
-    /// one, by its place among the parameters, so that an address that is lost is still some pointer's.
-    Lost { why: String, from: Option<usize> },
+    /// worked out from: `a value loaded from memory`.
+    Lost(String),
 }
 
 impl Val {
@@ -74,7 +73,7 @@ impl Val {
             Val::Num(p) => Some(p.clone()),
             Val::Addr { pointer, offset } => offset.add(&its(Atom::Pointer(*pointer))),
             Val::Declared { memory, offset } => offset.add(&its(Atom::Declared(*memory))),
-            Val::Cmp { .. } | Val::Lost { .. } => None,
+            Val::Cmp { .. } | Val::Lost(_) => None,
         }
     }
 }
@@ -163,16 +162,11 @@ impl Numbers {
     }
 }
 
-/// Why kernite does not follow each number of its own that an instruction gives, by the instruction's item and the
-/// variable, and the pointer parameter it is worked out from, if it is.
-type Lost = BTreeMap<(usize, u32), (String, Option<usize>)>;
-
 /// What a kernel's variables hold before each of its instructions.
 pub(crate) struct Traced {
-    /// The kernel as it was followed: with its jumps, or as its instructions come.
+    /// The kernel as it was followed: with the writes alone that something asks for.
     pub(crate) program: Program<Op>,
-    followed: Followed<Atom>,
-    lost: Lost,
+    pub(crate) followed: Followed<Atom>,
     /// Each number that arithmetic works out for a variable that is followed, by the item of the instruction: the
     /// number, which must not wrap, and its bits.
     pub(crate) worked: BTreeMap<usize, (Poly, u32)>,
@@ -182,14 +176,13 @@ impl Traced {
     /// What the variables hold before item `at`, if a way comes to it.
     pub(crate) fn before(&self, at: usize) -> Option<Known<'_>> {
         let vars = self.followed.before.get(at)?.as_ref()?;
-        Some(Known { vars, lost: &self.lost })
+        Some(Known { vars, followed: &self.followed })
     }
 }
 
 /// Follows the kernel `p`, whose instructions are `records`, from the top, where its numbers are as `numbers` has
-/// them: along its jumps, or, if `flat`, as its instructions come, with no jump taken and no end met before the last.
-/// In a kernel that is `proved` safe no load is followed: no launch can be told what it loads, and a number worked out
-/// from it may wrap where the proof would take it not to.
+/// them, along its jumps. In a kernel that is `proved` safe no load is followed: no launch can be told what it loads,
+/// and a number worked out from it may wrap where the proof would take it not to.
 ///
 /// The inner `Err` is the item of a jump that enters a loop in its middle.
 pub(crate) fn trace(
@@ -197,19 +190,8 @@ pub(crate) fn trace(
     numbers: &Numbers,
     records: &BTreeMap<usize, Record>,
     proved: bool,
-    flat: bool,
 ) -> Result<Result<Traced, usize>, kernite_compile::Error> {
     let mut program = p.clone();
-    if flat {
-        let last = program.body.iter().rposition(|item| matches!(item, Item::Inst(_)));
-        for (at, item) in program.body.iter_mut().enumerate() {
-            if let Item::Inst(inst) = item
-                && Some(at) != last
-            {
-                inst.flow = Flow::Next;
-            }
-        }
-    }
     // The rest hold nothing that anything asks for, and `follow` keeps what each variable holds before each item.
     let read = read(&program, records);
     for item in &mut program.body {
@@ -219,38 +201,38 @@ pub(crate) fn trace(
             }
         }
     }
-    let lost = RefCell::new(Lost::new());
     let worked = RefCell::new(BTreeMap::new());
-    let followed = follow(&program, numbers.start.clone(), |at, _, vars, var| {
-        let (why, from) = {
-            let lost = lost.borrow();
-            let known = Known { vars, lost: &lost };
-            match records.get(&at) {
-                Some(Record::Inst { step, .. }) => {
-                    let found = value(&known, step).filter(|&(r, ..)| r == var.id && step.guard.is_none());
-                    if let Some((_, v, bits)) = found
-                        && let Some(number) = v.number()
-                    {
-                        if let Some(bits) = bits {
-                            worked.borrow_mut().insert(at, (number.clone(), bits));
-                        }
-                        return Ok(number);
+    let followed = follow(&program, numbers.start.clone(), |at, _, vars, followed, var| {
+        let why = match records.get(&at) {
+            Some(Record::Inst { step, .. }) => {
+                let known = Known { vars, followed };
+                let found = value(&known, step).filter(|&(r, ..)| r == var.id && step.guard.is_none());
+                if let Some((_, v, bits)) = found
+                    && let Some(number) = v.number()
+                {
+                    if let Some(bits) = bits {
+                        worked.borrow_mut().insert(at, (number.clone(), bits));
                     }
-                    // Each load's numbers are its own: what is at an address may change from one load to the next.
-                    if !proved && step.guard.is_none() && known.alike(step) {
+                    return Ok(number);
+                }
+                if !proved && step.guard.is_none() && known.alike(step) {
+                    // Each load's numbers are its own: what is at an address may change from one load to the next,
+                    // and so from one time round a loop to the next.
+                    if followed.loops.get(at).is_none_or(Vec::is_empty) {
                         return Ok(its(Atom::Loaded(at, var.id)));
                     }
+                    LOADED.into()
+                } else {
                     known.why_lost(step)
                 }
-                Some(Record::Call { .. }) | None => ("what a function returns".into(), None),
             }
+            Some(Record::Call { .. }) | None => "what a function returns".into(),
         };
-        lost.borrow_mut().insert((at, var.id), (why.clone(), from));
         worked.borrow_mut().remove(&at);
         Err(why)
     })?;
-    let (lost, worked) = (lost.into_inner(), worked.into_inner());
-    Ok(followed.map(|followed| Traced { program, followed, lost, worked }))
+    let worked = worked.into_inner();
+    Ok(followed.map(|followed| Traced { program, followed, worked }))
 }
 
 /// The variables that the kernel's numbers are asked about: those of the addresses of its instructions, of what `setp`
@@ -288,7 +270,7 @@ fn read(p: &Program<Op>, records: &BTreeMap<usize, Record>) -> BTreeSet<u32> {
 /// What the variables hold before one instruction.
 pub(crate) struct Known<'a> {
     vars: &'a Vars<Atom>,
-    lost: &'a Lost,
+    followed: &'a Followed<Atom>,
 }
 
 impl Known<'_> {
@@ -304,15 +286,13 @@ impl Known<'_> {
     /// What the variable of register `reg` holds, if it is followed or lost.
     fn held(&self, reg: u32) -> Option<Val> {
         let p = self.vars.get(&reg)?;
-        if let Some(own) = self.own(reg) {
-            let unsaid = || ("a number that kernite does not follow".into(), None);
-            let (why, from) = self.lost.get(&own).cloned().unwrap_or_else(unsaid);
-            return Some(Val::Lost { why, from });
+        if let Some((at, var)) = self.own(reg) {
+            return Some(Val::Lost(self.followed.why(at, var).to_string()));
         }
         // Where an address starts is one of its terms, with a factor of 1.
         let start = |a: &Term<Atom>| matches!(a, Term::Its(Atom::Pointer(_) | Atom::Declared(_)));
         let starts: Vec<_> = p.terms().filter(|(atoms, _)| atoms.iter().any(start)).collect();
-        let none = || Some(Val::Lost { why: "no address of one pointer".into(), from: None });
+        let none = || Some(Val::Lost("no address of one pointer".into()));
         Some(match starts.as_slice() {
             [] => Val::Num(p.clone()),
             [([Term::Its(Atom::Pointer(pointer))], 1)] => {
@@ -347,24 +327,8 @@ impl Known<'_> {
         }
     }
 
-    /// The pointer parameter that the operand `a` is, or an address of, or is lost from, if there is one.
-    fn pointer_in(&self, a: &Given<Var>) -> Option<usize> {
-        match self.val(a) {
-            Some(Val::Addr { pointer, .. }) => Some(pointer),
-            Some(Val::Lost { from, .. }) => from,
-            _ => None,
-        }
-    }
-
-    /// Each pointer parameter that one of the operands `args` is, or an address of, or is lost from.
-    pub(crate) fn pointers_in<'a>(&self, args: impl IntoIterator<Item = &'a Given<Var>>) -> Vec<usize> {
-        let found: BTreeSet<usize> = args.into_iter().filter_map(|a| self.pointer_in(a)).collect();
-        found.into_iter().collect()
-    }
-
-    /// Where `m` is, as a pointer parameter and the bytes from where it points, or why it is not followed, and the
-    /// pointer it is worked out from, if that is known.
-    pub(crate) fn address(&self, m: &Mem<Var>) -> Result<(usize, Poly), (Option<usize>, String)> {
+    /// Where `m` is, as a pointer parameter and the bytes from where it points, or why it is not followed.
+    pub(crate) fn address(&self, m: &Mem<Var>) -> Result<(usize, Poly), String> {
         let held = match m.base {
             Some(Var::Reg { reg, .. }) => self.held(reg.id),
             _ => None,
@@ -373,11 +337,11 @@ impl Known<'_> {
             Some(Val::Addr { pointer, offset }) => offset
                 .add(&Poly::int(i128::from(m.disp)))
                 .map(|offset| (pointer, offset))
-                .ok_or_else(|| (Some(pointer), "its address is too far from its pointer for kernite to follow".into())),
-            Some(Val::Lost { why, from }) => Err((from, format!("its address comes from {why}"))),
+                .ok_or_else(|| "its address is too far from its pointer for kernite to follow".into()),
+            Some(Val::Lost(why)) => Err(format!("its address comes from {why}")),
             // A pointer loaded from memory is none of the kernel's.
-            Some(Val::Num(p)) if loaded(&p) => Err((None, format!("its address comes from {LOADED}"))),
-            _ => Err((None, "its address is not an address of a pointer of the kernel's".into())),
+            Some(Val::Num(p)) if loaded(&p) => Err(format!("its address comes from {LOADED}")),
+            _ => Err("its address is not an address of a pointer of the kernel's".into()),
         }
     }
 
@@ -392,7 +356,7 @@ impl Known<'_> {
         // A number is an address of shared memory too: the bytes from its start.
         match held {
             Some(Val::Num(offset) | Val::Declared { offset, .. }) => Ok(offset),
-            Some(Val::Lost { why, .. }) => Err(format!("its address comes from {why}")),
+            Some(Val::Lost(why)) => Err(format!("its address comes from {why}")),
             _ => Err("its address is not one of shared memory that kernite follows".into()),
         }
     }
@@ -439,26 +403,23 @@ impl Known<'_> {
         }
     }
 
-    /// Why what `i` writes is not followed, as `Val::Lost` says, and the pointer it is worked out from, if it is: a
-    /// guard that may leave a variable as it was, a load, an operand that is not followed, or the instruction itself.
-    fn why_lost(&self, i: &Step) -> (String, Option<usize>) {
-        // The pointer parameter that an operand of `i` is, or an address of, or is lost from, if there is one.
-        let pointer_of = || i.args.iter().skip(1).find_map(|a| self.pointer_in(a));
+    /// Why what `i` writes is not followed, as `Val::Lost` says: a guard that may leave a variable as it was, a load,
+    /// an operand that is not followed, or the instruction itself.
+    fn why_lost(&self, i: &Step) -> String {
         if i.guard.is_some() {
-            return ("an instruction under a guard".into(), pointer_of());
+            return "an instruction under a guard".into();
         }
         if matches!(i.bound.form.op, "ld" | "ldu") {
-            return ("what each thread loads from memory".into(), None);
+            return "what each thread loads from memory".into();
         }
         let unfollowed = |a: &Given<Var>| match (a, self.val(a)) {
             (Given::Special(s), None) => Some(format!("`{s}`, which kernite does not follow")),
-            (_, Some(Val::Lost { why, .. })) => Some(why),
+            (_, Some(Val::Lost(why))) => Some(why),
             (_, Some(held)) if held.loaded() => Some(LOADED.into()),
             _ => None,
         };
         let why = i.args.iter().skip(1).find_map(unfollowed);
-        let why = why.unwrap_or_else(|| format!("what `{}` works out, which kernite does not follow", i.name));
-        (why, pointer_of())
+        why.unwrap_or_else(|| format!("what `{}` works out, which kernite does not follow", i.name))
     }
 }
 

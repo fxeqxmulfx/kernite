@@ -5,7 +5,39 @@
 .address_size 64
 .file 1 "examples/my-app/src/pascal.rs"
 
-// kernite does not follow a kernel that jumps yet: what its memory moves is not counted
+// A warp of 32 threads moves, in sectors of 32 bytes:
+//   x: @%inside ld.global.f32 %v0, [%at]: 4 sectors for 128 bytes, all used
+//   x: @%inside ld.global.f32 %v1, [%at+1024]: 4 sectors for 128 bytes, all used
+//   x: @%inside ld.global.f32 %v2, [%at+2048]: 4 sectors for 128 bytes, all used
+//   x: @%inside ld.global.f32 %v3, [%at+3072]: 4 sectors for 128 bytes, all used
+//   sums: @!%others st.global.f32 [%to], %s: not counted, as its address comes from an instruction under a guard
+//   sums: ld.global.f32 %w, [%to]: 1 sector for 4 bytes each time round, 4 on, an eighth used
+//   x: @%inside st.global.f32 [%at], %v0: 4 sectors for 128 bytes, all used
+//   x: @%inside st.global.f32 [%at+1024], %v1: 4 sectors for 128 bytes, all used
+//   x: @%inside st.global.f32 [%at+2048], %v2: 4 sectors for 128 bytes, all used
+//   x: @%inside st.global.f32 [%at+3072], %v3: 4 sectors for 128 bytes, all used
+//   x: not told how many times a byte is read, as its blocks may read the same bytes
+//   sums: not told how many times a byte is read, as a load of it is in a loop, and kernite does not know how many times a thread goes round it
+// A warp of 32 threads reaches shared memory, in 32 banks of 4 bytes:
+//   st.shared.f32 [%mine], %s: once through the banks
+//   @%lower ld.shared.f32 %w, [%mine+512]: once through the banks
+//   @%lower st.shared.f32 [%mine], %s: once through the banks
+//   @%lower ld.shared.f32 %w, [%mine+256]: once through the banks
+//   @%lower st.shared.f32 [%mine], %s: once through the banks
+//   @%lower ld.shared.f32 %w, [%mine+128]: once through the banks
+//   @%lower st.shared.f32 [%mine], %s: once through the banks
+//   @%lower ld.shared.f32 %w, [%mine+64]: once through the banks
+//   @%lower st.shared.f32 [%mine], %s: once through the banks
+//   @%lower ld.shared.f32 %w, [%mine+32]: once through the banks
+//   @%lower st.shared.f32 [%mine], %s: once through the banks
+//   @%lower ld.shared.f32 %w, [%mine+16]: once through the banks
+//   @%lower st.shared.f32 [%mine], %s: once through the banks
+//   @%lower ld.shared.f32 %w, [%mine+8]: once through the banks
+//   @%lower st.shared.f32 [%mine], %s: once through the banks
+//   @%lower ld.shared.f32 %w, [%mine+4]: once through the banks
+//   @%lower st.shared.f32 [%mine], %s: once through the banks
+//   st.shared.f32 [tile], %s: once through the banks
+//   ld.shared.f32 %s, [tile]: once through the banks
 .visible .entry _ZN7kernite6my_app6pascal9normalizeE(
 	.param .u64 _ZN7kernite6my_app6pascal9normalizeE_param_0,
 	.param .u64 _ZN7kernite6my_app6pascal9normalizeE_param_1,
@@ -271,7 +303,14 @@ $L1:
 	ret;
 }
 
-// kernite does not follow a kernel that jumps yet: what its memory moves is not counted
+// A warp of 32 threads moves, in sectors of 32 bytes:
+//   x: @!%outside ld.global.f32 %v, [%at]: not counted, as its address comes from an instruction under a guard
+//   @%end ld.global.f32 %l, [%at+-4]: not counted, as its address comes from a number that does not change by one step each time round a loop
+//   @%end ld.global.f32 %r, [%at+4]: not counted, as its address comes from a number that does not change by one step each time round a loop
+//   st.global.f32 [%at], %v: not counted, as its address comes from a number that does not change by one step each time round a loop
+//   x: @!%outside st.global.f32 [%at], %v: not counted, as its address comes from an instruction under a guard
+//   x: not told how many times a byte is read, as a load of it is not counted
+//   y: not told how many times a byte is read, as a load of it is not counted
 .visible .entry _ZN7kernite6my_app6pascal7diffuseE(
 	.param .u64 _ZN7kernite6my_app6pascal7diffuseE_param_0,
 	.param .u64 _ZN7kernite6my_app6pascal7diffuseE_param_1,

@@ -7,7 +7,72 @@
 
 .extern .shared .align 128 .b8 _ZZN7kernite6matmul6tensor7kernels5hgemmEE4smem[];
 
-// kernite does not follow a kernel that jumps yet: what its memory moves is not counted
+// A warp of 32 threads moves, in sectors of 32 bytes:
+//   a: cp.async.cg.shared.global [%sa], [%pa0], 16, !%ok: not counted, as its address comes from what `div.u32` works out, which kernite does not follow
+//   a: cp.async.cg.shared.global [%sa+4096], [%pa1], 16, !%ok: not counted, as its address comes from what `div.u32` works out, which kernite does not follow
+//   b: cp.async.cg.shared.global [%sb], [%pb0], 16, !%ok: not counted, as its address comes from what `div.u32` works out, which kernite does not follow
+//   b: cp.async.cg.shared.global [%sb+4096], [%pb1], 16, !%ok: not counted, as its address comes from what `div.u32` works out, which kernite does not follow
+//   a: cp.async.cg.shared.global [%sa], [%pa0], 16, !%ok_1: not counted, as its address comes from what `div.u32` works out, which kernite does not follow
+//   a: cp.async.cg.shared.global [%sa+4096], [%pa1], 16, !%ok_1: not counted, as its address comes from what `div.u32` works out, which kernite does not follow
+//   b: cp.async.cg.shared.global [%sb], [%pb0], 16, !%ok_1: not counted, as its address comes from what `div.u32` works out, which kernite does not follow
+//   b: cp.async.cg.shared.global [%sb+4096], [%pb1], 16, !%ok_1: not counted, as its address comes from what `div.u32` works out, which kernite does not follow
+//   a: cp.async.cg.shared.global [%sa], [%pa0], 16, !%ok_2: not counted, as its address comes from what `div.u32` works out, which kernite does not follow
+//   a: cp.async.cg.shared.global [%sa+4096], [%pa1], 16, !%ok_2: not counted, as its address comes from what `div.u32` works out, which kernite does not follow
+//   b: cp.async.cg.shared.global [%sb], [%pb0], 16, !%ok_2: not counted, as its address comes from what `div.u32` works out, which kernite does not follow
+//   b: cp.async.cg.shared.global [%sb+4096], [%pb1], 16, !%ok_2: not counted, as its address comes from what `div.u32` works out, which kernite does not follow
+//   c: @%ok_3 st.global.v2.f32 [%pc], {%acc0, %acc1}: not counted, as its address comes from what `shr.u32` works out, which kernite does not follow
+//   c: @%ok_3 st.global.v2.f32 [%pc+32], {%acc4, %acc5}: not counted, as its address comes from what `shr.u32` works out, which kernite does not follow
+//   c: @%ok_3 st.global.v2.f32 [%pc+64], {%acc8, %acc9}: not counted, as its address comes from what `shr.u32` works out, which kernite does not follow
+//   c: @%ok_3 st.global.v2.f32 [%pc+96], {%acc12, %acc13}: not counted, as its address comes from what `shr.u32` works out, which kernite does not follow
+//   c: @%ok_3 st.global.v2.f32 [%pc], {%acc2, %acc3}: not counted, as its address comes from what `shr.u32` works out, which kernite does not follow
+//   c: @%ok_3 st.global.v2.f32 [%pc+32], {%acc6, %acc7}: not counted, as its address comes from what `shr.u32` works out, which kernite does not follow
+//   c: @%ok_3 st.global.v2.f32 [%pc+64], {%acc10, %acc11}: not counted, as its address comes from what `shr.u32` works out, which kernite does not follow
+//   c: @%ok_3 st.global.v2.f32 [%pc+96], {%acc14, %acc15}: not counted, as its address comes from what `shr.u32` works out, which kernite does not follow
+//   c: @%ok_3 st.global.v2.f32 [%pc], {%acc16, %acc17}: not counted, as its address comes from what `shr.u32` works out, which kernite does not follow
+//   c: @%ok_3 st.global.v2.f32 [%pc+32], {%acc20, %acc21}: not counted, as its address comes from what `shr.u32` works out, which kernite does not follow
+//   c: @%ok_3 st.global.v2.f32 [%pc+64], {%acc24, %acc25}: not counted, as its address comes from what `shr.u32` works out, which kernite does not follow
+//   c: @%ok_3 st.global.v2.f32 [%pc+96], {%acc28, %acc29}: not counted, as its address comes from what `shr.u32` works out, which kernite does not follow
+//   c: @%ok_3 st.global.v2.f32 [%pc], {%acc18, %acc19}: not counted, as its address comes from what `shr.u32` works out, which kernite does not follow
+//   c: @%ok_3 st.global.v2.f32 [%pc+32], {%acc22, %acc23}: not counted, as its address comes from what `shr.u32` works out, which kernite does not follow
+//   c: @%ok_3 st.global.v2.f32 [%pc+64], {%acc26, %acc27}: not counted, as its address comes from what `shr.u32` works out, which kernite does not follow
+//   c: @%ok_3 st.global.v2.f32 [%pc+96], {%acc30, %acc31}: not counted, as its address comes from what `shr.u32` works out, which kernite does not follow
+//   c: @%ok_3 st.global.v2.f32 [%pc], {%acc32, %acc33}: not counted, as its address comes from what `shr.u32` works out, which kernite does not follow
+//   c: @%ok_3 st.global.v2.f32 [%pc+32], {%acc36, %acc37}: not counted, as its address comes from what `shr.u32` works out, which kernite does not follow
+//   c: @%ok_3 st.global.v2.f32 [%pc+64], {%acc40, %acc41}: not counted, as its address comes from what `shr.u32` works out, which kernite does not follow
+//   c: @%ok_3 st.global.v2.f32 [%pc+96], {%acc44, %acc45}: not counted, as its address comes from what `shr.u32` works out, which kernite does not follow
+//   c: @%ok_3 st.global.v2.f32 [%pc], {%acc34, %acc35}: not counted, as its address comes from what `shr.u32` works out, which kernite does not follow
+//   c: @%ok_3 st.global.v2.f32 [%pc+32], {%acc38, %acc39}: not counted, as its address comes from what `shr.u32` works out, which kernite does not follow
+//   c: @%ok_3 st.global.v2.f32 [%pc+64], {%acc42, %acc43}: not counted, as its address comes from what `shr.u32` works out, which kernite does not follow
+//   c: @%ok_3 st.global.v2.f32 [%pc+96], {%acc46, %acc47}: not counted, as its address comes from what `shr.u32` works out, which kernite does not follow
+//   c: @%ok_3 st.global.v2.f32 [%pc], {%acc48, %acc49}: not counted, as its address comes from what `shr.u32` works out, which kernite does not follow
+//   c: @%ok_3 st.global.v2.f32 [%pc+32], {%acc52, %acc53}: not counted, as its address comes from what `shr.u32` works out, which kernite does not follow
+//   c: @%ok_3 st.global.v2.f32 [%pc+64], {%acc56, %acc57}: not counted, as its address comes from what `shr.u32` works out, which kernite does not follow
+//   c: @%ok_3 st.global.v2.f32 [%pc+96], {%acc60, %acc61}: not counted, as its address comes from what `shr.u32` works out, which kernite does not follow
+//   c: @%ok_3 st.global.v2.f32 [%pc], {%acc50, %acc51}: not counted, as its address comes from what `shr.u32` works out, which kernite does not follow
+//   c: @%ok_3 st.global.v2.f32 [%pc+32], {%acc54, %acc55}: not counted, as its address comes from what `shr.u32` works out, which kernite does not follow
+//   c: @%ok_3 st.global.v2.f32 [%pc+64], {%acc58, %acc59}: not counted, as its address comes from what `shr.u32` works out, which kernite does not follow
+//   c: @%ok_3 st.global.v2.f32 [%pc+96], {%acc62, %acc63}: not counted, as its address comes from what `shr.u32` works out, which kernite does not follow
+//   a: not told how many times a byte is read, as a load of it is not counted
+//   b: not told how many times a byte is read, as a load of it is not counted
+// A warp of 32 threads reaches shared memory, in 32 banks of 4 bytes:
+//   ldmatrix.sync.aligned.m8n8.x4.shared.b16 {%fa0, %fa1, %fa2, %fa3}, [%x_1]: not counted, as its address comes from what `shr.u32` works out, which kernite does not follow
+//   ldmatrix.sync.aligned.m8n8.x4.shared.b16 {%fa4, %fa5, %fa6, %fa7}, [%x_1+1024]: not counted, as its address comes from what `shr.u32` works out, which kernite does not follow
+//   ldmatrix.sync.aligned.m8n8.x4.shared.b16 {%fa8, %fa9, %fa10, %fa11}, [%x_1+2048]: not counted, as its address comes from what `shr.u32` works out, which kernite does not follow
+//   ldmatrix.sync.aligned.m8n8.x4.shared.b16 {%fa12, %fa13, %fa14, %fa15}, [%x_1+3072]: not counted, as its address comes from what `shr.u32` works out, which kernite does not follow
+//   ldmatrix.sync.aligned.m8n8.x4.trans.shared.b16 {%fb0, %fb1, %fb2, %fb3}, [%y_1]: not counted, as its address comes from what `and.b32` works out, which kernite does not follow
+//   ldmatrix.sync.aligned.m8n8.x4.trans.shared.b16 {%fb4, %fb5, %fb6, %fb7}, [%y_1]: not counted, as its address comes from what `and.b32` works out, which kernite does not follow
+//   ldmatrix.sync.aligned.m8n8.x4.shared.b16 {%fa16, %fa17, %fa18, %fa19}, [%x_2]: not counted, as its address comes from what `shr.u32` works out, which kernite does not follow
+//   ldmatrix.sync.aligned.m8n8.x4.shared.b16 {%fa20, %fa21, %fa22, %fa23}, [%x_2+1024]: not counted, as its address comes from what `shr.u32` works out, which kernite does not follow
+//   ldmatrix.sync.aligned.m8n8.x4.shared.b16 {%fa24, %fa25, %fa26, %fa27}, [%x_2+2048]: not counted, as its address comes from what `shr.u32` works out, which kernite does not follow
+//   ldmatrix.sync.aligned.m8n8.x4.shared.b16 {%fa28, %fa29, %fa30, %fa31}, [%x_2+3072]: not counted, as its address comes from what `shr.u32` works out, which kernite does not follow
+//   ldmatrix.sync.aligned.m8n8.x4.trans.shared.b16 {%fb8, %fb9, %fb10, %fb11}, [%y_2+4096]: not counted, as its address comes from what `and.b32` works out, which kernite does not follow
+//   ldmatrix.sync.aligned.m8n8.x4.trans.shared.b16 {%fb12, %fb13, %fb14, %fb15}, [%y_2+4096]: not counted, as its address comes from what `and.b32` works out, which kernite does not follow
+//   ldmatrix.sync.aligned.m8n8.x4.shared.b16 {%fa0, %fa1, %fa2, %fa3}, [%x_3]: not counted, as its address comes from what `shr.u32` works out, which kernite does not follow
+//   ldmatrix.sync.aligned.m8n8.x4.shared.b16 {%fa4, %fa5, %fa6, %fa7}, [%x_3+1024]: not counted, as its address comes from what `shr.u32` works out, which kernite does not follow
+//   ldmatrix.sync.aligned.m8n8.x4.shared.b16 {%fa8, %fa9, %fa10, %fa11}, [%x_3+2048]: not counted, as its address comes from what `shr.u32` works out, which kernite does not follow
+//   ldmatrix.sync.aligned.m8n8.x4.shared.b16 {%fa12, %fa13, %fa14, %fa15}, [%x_3+3072]: not counted, as its address comes from what `shr.u32` works out, which kernite does not follow
+//   ldmatrix.sync.aligned.m8n8.x4.trans.shared.b16 {%fb0, %fb1, %fb2, %fb3}, [%y_3]: not counted, as its address comes from what `and.b32` works out, which kernite does not follow
+//   ldmatrix.sync.aligned.m8n8.x4.trans.shared.b16 {%fb4, %fb5, %fb6, %fb7}, [%y_3]: not counted, as its address comes from what `and.b32` works out, which kernite does not follow
 .visible .entry _ZN7kernite6matmul6tensor7kernels5hgemmE(
 	.param .u64 _ZN7kernite6matmul6tensor7kernels5hgemmE_param_0,
 	.param .u64 _ZN7kernite6matmul6tensor7kernels5hgemmE_param_1,

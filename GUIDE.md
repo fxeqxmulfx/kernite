@@ -2449,13 +2449,13 @@ barriers.
 Memory serves the threads of a warp in sectors of 32 bytes, each moved whole. A warp whose threads each use 4 bytes of a
 sector of their own moves 8 times the bytes it uses. The listing of a GPU kernel says what its global memory moves, in
 comments before the kernel, so that a change that makes a kernel move more shows in review, as a spill does. It says it
-for each load, store, atomic and copy of global memory, `ld`, `ldu`, `st`, `atom`, `red` and `cp.async`, of every kernel
-that does not jump, `unsafe` or not, and for each load and store of shared memory, as
-[Shared memory's banks](#shared-memorys-banks) says. A kernel with neither has no report, and nor has a function it
-calls. A call that is passed an address of a pointer of the kernel's has a line, `x: call (%w), peek, (%at): not
-counted, as kernite does not follow a function a kernel calls`, and leaves that pointer not told how many times a byte
-of it is read, whether the function loads from it or gives it back for a load to use. For `saxpy` of
-[`examples/my-app`](examples/my-app/src/gpu.rs):
+for each load, store, atomic and copy of global memory, `ld`, `ldu`, `st`, `atom`, `red` and `cp.async`, of every
+kernel, `unsafe` or not, and for each load and store of shared memory, as [Shared memory's banks](#shared-memorys-banks)
+says. A kernel with neither has no report, and nor has a function it calls. A call that is passed an address of a
+pointer of the kernel's has a line,
+`x: call (%w), peek, (%at): not counted, as kernite does not follow a function a kernel calls`, and leaves that pointer
+not told how many times a byte of it is read, whether the function loads from it or gives it back for a load to use. For
+`saxpy` of [`examples/my-app`](examples/my-app/src/gpu.rs):
 
 ```
 // A warp of 32 threads moves, in sectors of 32 bytes:
@@ -2467,25 +2467,48 @@ of it is read, whether the function loads from it or gives it back for a load to
 ```
 
 The line of an access begins with the pointer the access is of, as the kernel names it, `x: `, where kernite knows the
-one: an access it does not count too, and a call passed the addresses of one pointer. It begins with the instruction
-where kernite knows no pointer of the access, or a call is passed those of more than one. Then it says how many sectors
-the warp reaches, how many bytes its threads use of them, each once though two threads reach it, and how much of the
-sectors that is, in a word where one says it: `all`, `half`, `a quarter`, `an eighth`, `a sixteenth`, `a thirty-second`,
-or a number of one, `11 sixteenths`. A thread that loads the first float of 8, `[x + i * 32]`, makes it
+one: an access it does not count too, whose address is worked out from that pointer, round a loop too, and a call passed
+the addresses of one pointer. It begins with the instruction where kernite knows no pointer of the access, or its
+address is worked out from more than one, or a call is passed those of more than one. Then it says how many sectors the
+warp reaches, how many bytes its threads use of them, each once though two threads reach it, and how much of the sectors
+that is, in a word where one says it: `all`, `half`, `a quarter`, `an eighth`, `a sixteenth`, `a thirty-second`, or a
+number of one, `11 sixteenths`. A thread that loads the first float of 8, `[x + i * 32]`, makes it
 `32 sectors for 128 bytes, an eighth used`, and a warp that starts 4 bytes past a sector, `[x + i * 4 + 4]`, moves 5
 sectors where 4 would do. The line of a pointer says how many times at most the launch reads a byte of it, `once`,
 `twice` or `3 times`, and by whom where each thread alone does not: `by every block`, where the blocks read the same
 bytes, `by every thread of a block`, `by every thread`. Not a byte of the code of the kernel changes: the report is
 comments.
 
-A kernel that jumps says `kernite does not follow a kernel that jumps yet: what its memory moves is not counted`, and no
-more. A `ret` under an `if` is no jump.
+In a loop, a line says what the warp moves each time round the innermost loop its access is in, and how far on the
+address moves then, as an x86 kernel's line does: `4 on`, `32 back`, `` `4 * n` bytes on `` where a register holds a
+step the launch gives, or `the same each time round`. For each loop around that one it says how far the address moves
+each time round it, `128 on round the loop around it`, and an access that a jump may skip moves its sectors
+`some times round`:
+
+```
+//   x: ld.global.f32 %v, [%at]: 32 sectors for 128 bytes each time round, 4 on, an eighth used
+//   x: ld.global.f32 %v, [%at]: 4 sectors for 128 bytes each time round, `4 * n` bytes on, all used
+```
+
+Where a warp starts in a sector may be another each time round, as `[x + (j + tid.x) * 4]` has it, which moves 4 bytes
+on each time round: then the line gives the fewest sectors and the most,
+`4 to 5 sectors for 128 bytes each time round, 4 on`, and says nothing of how much of them is used. The threads of a
+warp are taken to be in the same round of each loop. kernite follows a loop as it follows an x86 kernel's, by the same
+code: a number grows by one step each time round where each time round adds the same to it, by the instructions that
+kernite follows outside a loop. Where it does not follow an address round a loop, the line says why: a number that does
+not change by one step each time round, as one that is doubled; one that depends on the way a thread came; one that goes
+on from where a loop left off; one loaded in the loop, which may be another each time round; or a step from one thread
+to the next that changes each time round, as `j * tid.x` has it. A number already not followed as it comes into a loop,
+which the loop only adds to, as `t >> 1` that grows by 4 each time round, says why it was not. A kernel with a loop that
+a jump enters in its middle has one line only:
+`kernite does not follow a loop that a jump enters in its middle: what its memory moves is not counted`. A load that no
+way through the kernel comes to has no line. A `ret` under an `if` is no jump.
 
 What the report counts is what kernite takes as given of a launch:
 
 - A warp is 32 threads of consecutive `tid.x`, which run an access together. A block's threads are whole warps. A
-  thread that a guard may stop is counted as if it ran the access, and a copy as if it read all it copies, though its
-  fourth operand may have it read fewer.
+  thread that a guard may stop is counted as if it ran the access, and so is one that has left a loop its warp goes
+  round, and a copy as if it read all it copies, though its fourth operand may have it read fewer.
 - A warp starts at a multiple of 32 bytes from its pointer where kernite knows no better, and it knows no better of the
   pointer, of `ntid.x`, of a number the launch gives, as `n` in `[x + (i + n) * 4]`, or of one loaded at one address, as
   below. It knows the bytes the kernel adds, `+ 4`. A warp whose start moves from one block to the next by bytes that
@@ -2502,17 +2525,18 @@ What the report counts is what kernite takes as given of a launch:
 - Sectors are as NVIDIA's CUDA C++ Best Practices Guide says memory serves a warp, and as Nsight Compute counts them,
   which PTX's ISA does not say. A test of `examples/my-app` runs kernels of the shapes of access that the listing counts
   under `ncu`, where `ncu` and a GPU are here, and holds `l1tex__t_sectors_pipe_lsu_mem_global_op_ld.sum` and its `_st`,
-  `_atom` and `_red` to what the listing says, times the warps, and the requests, one for an instruction a warp runs, to
-  the instructions. The GPU counts `ldu` and `cp.async` as loads. Stores, atomics and reductions are exact. A load is as
-  many or fewer, by a sector for each warp at most, where the last sector of a warp's load is the first of the next
-  warp's, and the GPU counts it once.
+  `_atom` and `_red` to what the listing says, times the warps and, in a loop, the times round, and the requests, one
+  for an instruction a warp runs, to the instructions. The GPU counts `ldu` and `cp.async` as loads. Stores, atomics and
+  reductions are exact. A load is as many or fewer, by a sector for each warp at most, where the last sector of a warp's
+  load is the first of the next warp's, and the GPU counts it once.
 - Each pointer is to memory of its own, which no other pointer of the launch is to, and which the kernel reaches by no
   other address: one it loads from memory, or a number. A load at such an address is counted of no pointer, though it
   may reach the memory of one. A test of `crates/kernite/tests/traffic.rs` holds it, with a pointer, an address loaded
   from memory and a number, and the line each is told.
 - A number the kernel works out does not wrap: `ctaid.x * ntid.x + tid.x` is less than 2^32, as kernite checks at the
-  launch of a kernel it proves safe. One that wraps on every launch, `i - 1` where `i` may be 0, is not followed. A test
-  of the same file holds it, with `i + n` and `i - 1`.
+  launch of a kernel it proves safe. One that wraps on every launch, `i - 1` where `i` may be 0, is not followed, in the
+  first round of a loop as outside one; the rounds after are taken not to wrap. A test of the same file holds it, with
+  `i + n`, `i - 1` and a number that counts down round a loop.
 
 Where kernite does not follow an access to a pointer and a step of the thread's index, it does not count it, and says
 why in its line, `not counted, as its address comes from what each thread loads from memory`, of a gather. The address
@@ -2526,7 +2550,9 @@ The loads and stores of `wmma` are not counted yet: its line says
 ``not counted, as kernite does not count what `wmma.load` moves yet``. A pointer that a load is not counted of, or a
 call is passed, is not told how many times a byte of it is read, and says so, as does one whose loads step differently,
 whose loads start apart by a number the launch gives, whose loads' addresses hold a number loaded from memory, or
-whose blocks may read the same bytes. What reaches global memory and has no line: `prefetch`, `prefetchu`,
+whose blocks may read the same bytes. Nor is a pointer with a load in a loop,
+`a load of it is in a loop, and kernite does not know how many times a thread goes round it`; one whose loads a jump may
+skip, in no loop, is told as if each ran. What reaches global memory and has no line: `prefetch`, `prefetchu`,
 `applypriority` and `discard`, which move no value, and `tex`, `tld4`, `suld`, `sust` and `sured`, which reach it by a
 handle that is no pointer of the kernel's. What reaches local or constant memory has no line either.
 
@@ -2562,11 +2588,11 @@ fn once(ptx: &str, kernel: &str, pointer: &str) -> Result<(), String> {
 
 `once(held::PTX, "whole", "q")` is `Ok` where each access of `q` uses all it moves and no byte of `q` is read twice, and
 otherwise says what the report does: `ld.global.f32 %v, [%from]: 32 sectors for 128 bytes, an eighth used`, say, or
-`each byte is read at most twice`, or ``the report says nothing of `q` ``, of a kernel that jumps. It holds what the
-report counts, and takes as given what the report does: an access of no pointer kernite knows is not one of `q`'s. A
-test of `examples/my-app` holds kernels of one module with it: one that reads `q` once and whole; ones that use an
-eighth of what they move, read a byte twice, load at an index they loaded, and jump; one that reads `q` once and `s`
-twice; and `x5whole`, whose `.entry` ends as `whole`'s does.
+`each byte is read at most twice`, or ``the report says nothing of `q` ``, of a pointer the kernel does not reach. It
+holds what the report counts, and takes as given what the report does: an access of no pointer kernite knows is not one
+of `q`'s. A test of `examples/my-app` holds kernels of one module with it: one that reads `q` once and whole; ones that
+use an eighth of what they move, read a byte twice, load at an index they loaded, and load in a loop; one that reads
+`q` once and `s` twice; and `x5whole`, whose `.entry` ends as `whole`'s does.
 
 ### Shared memory's banks
 
@@ -2574,7 +2600,7 @@ Shared memory is in 32 banks, a word of 4 bytes to a bank in turn, and what a wa
 each of one word of each bank at most, however many threads reach that word. Threads whose words are in one bank wait
 for each other: a tile of 32 by 32 floats read down a column, `tile[tid.x * 32 + j]`, passes 32 times, and a tile
 padded to 33, `tile[tid.x * 33 + j]`, once. The listing says it for each load and store of shared memory, `ld`, `st`
-and `ldmatrix`, of every kernel that does not jump, after what its global memory moves:
+and `ldmatrix`, of every kernel, after what its global memory moves:
 
 ```
 // A warp of 32 threads reaches shared memory, in 32 banks of 4 bytes:
@@ -2583,9 +2609,10 @@ and `ldmatrix`, of every kernel that does not jump, after what its global memory
 ```
 
 A line begins with its instruction, as shared memory is no pointer of the kernel's. It says how many times the warp's
-access passes through the banks and, where there are any, its bank conflicts. 16 bytes a thread, side by side, pass 4
-times, and 8 bytes twice, with no conflict. The counts are those of an RTX 3050, `sm_86`, as Nsight Compute counts them;
-PTX's ISA says nothing of banks, and another GPU may count otherwise. There:
+access passes through the banks and, where there are any, its bank conflicts; in a loop, each time round, and how far
+the address moves then, `32 times through the banks each time round, 4 on, 31 bank conflicts`. 16 bytes a thread, side
+by side, pass 4 times, and 8 bytes twice, with no conflict. The counts are those of an RTX 3050, `sm_86`, as Nsight
+Compute counts them; PTX's ISA says nothing of banks, and another GPU may count otherwise. There:
 
 - An access of 4 bytes a thread or fewer is served whole. One of 8 bytes is served as two halves of the warp, lanes 0
   to 15 and 16 to 31, and one of 16 bytes as four quarters, each by itself: a store of the same 8 bytes by every thread

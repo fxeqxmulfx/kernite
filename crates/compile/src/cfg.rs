@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use kernite_core::{Flow, Inst, Item, Label, Program, VReg};
 
@@ -72,6 +72,43 @@ pub(crate) fn loops(blocks: &[Block]) -> BTreeMap<usize, usize> {
         }
     }
     ends
+}
+
+/// What each variable's value may be worked out from, by the variable's number.
+pub type Sources<A> = BTreeMap<u32, BTreeSet<A>>;
+
+/// What each variable of `p` may be worked out from before each item of the body, from `start` at its top: `from` says
+/// what the instruction at an item works out what it writes from, of what the variables were worked out from before it.
+/// It is what any way says, so a way a thread came adds to it, and so does a loop. `None` for an item that no way comes
+/// to, and for one that is not an instruction.
+///
+/// # Errors
+///
+/// As [`forward`] says.
+pub fn derived<Op, A: Clone + Ord>(
+    p: &Program<Op>,
+    start: Sources<A>,
+    from: impl Fn(usize, &Inst<Op, VReg>, &Sources<A>) -> BTreeSet<A>,
+) -> Result<Vec<Option<Sources<A>>>, Error> {
+    let meet = |a: &Sources<A>, b: &Sources<A>, _| {
+        let mut met = a.clone();
+        for (v, from) in b {
+            met.entry(*v).or_default().extend(from.iter().cloned());
+        }
+        met
+    };
+    let step = |at, inst: &Inst<Op, VReg>, now: &mut Sources<A>| {
+        let before = now.clone();
+        let from = from(at, inst, &before);
+        for v in inst.writes() {
+            match from.is_empty() {
+                true => drop(now.remove(&v.id)),
+                false => drop(now.insert(v.id, from.clone())),
+            }
+        }
+        before
+    };
+    forward(p, start, meet, step, |_, _, _| {})
 }
 
 /// For each item of `p`'s body, whether every path from the start to the end runs it: whether it

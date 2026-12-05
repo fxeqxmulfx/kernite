@@ -5,7 +5,16 @@
 .address_size 64
 .file 1 "examples/my-app/src/ampere.rs"
 
-// kernite does not follow a kernel that jumps yet: what its memory moves is not counted
+// A warp of 32 threads moves, in sectors of 32 bytes:
+//   a: cp.async.cg.shared.global [%to_a], [%at_a], 16: not counted, as its address comes from what `shr.u32` works out, which kernite does not follow
+//   bt: @%copies_b cp.async.cg.shared.global [%to_b], [%at_b], 16: not counted, as its address comes from what `shr.u32` works out, which kernite does not follow
+//   c: st.global.v2.f32 [%at_c], {%d0, %d1}: not counted, as its address comes from what `shr.u32` works out, which kernite does not follow
+//   c: st.global.v2.f32 [%at_c], {%d2, %d3}: not counted, as its address comes from what `shr.u32` works out, which kernite does not follow
+//   a: not told how many times a byte is read, as a load of it is not counted
+//   bt: not told how many times a byte is read, as a load of it is not counted
+// A warp of 32 threads reaches shared memory, in 32 banks of 4 bytes:
+//   ldmatrix.sync.aligned.m8n8.x4.shared.b16 {%a0, %a1, %a2, %a3}, [%from_a]: not counted, as its address comes from what `shr.u32` works out, which kernite does not follow
+//   ldmatrix.sync.aligned.m8n8.x2.shared.b16 {%b0, %b1}, [%from_b]: not counted, as its address comes from what `shr.u32` works out, which kernite does not follow
 .visible .entry _ZN7kernite6my_app6ampere6matmulE(
 	.param .u64 _ZN7kernite6my_app6ampere6matmulE_param_0,
 	.param .u64 _ZN7kernite6my_app6ampere6matmulE_param_1,

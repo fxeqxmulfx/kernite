@@ -1585,7 +1585,30 @@
 	ret;
 }
 
-// kernite does not follow a kernel that jumps yet: what its memory moves is not counted
+// A warp of 32 threads moves, in sectors of 32 bytes:
+//   qkv: ld.global.f32 %q0, [%qs]: 16 sectors for 128 bytes, a quarter used
+//   qkv: ld.global.f32 %q1, [%qs+4]: 16 sectors for 128 bytes, a quarter used
+//   qkv: ld.global.f32 %q2, [%qs+8]: 16 sectors for 128 bytes, a quarter used
+//   qkv: ld.global.f32 %q3, [%qs+12]: 16 sectors for 128 bytes, a quarter used
+//   qkv: ld.global.f32 %k, [%ks]: 16 sectors for 128 bytes each time round, 192 on, a quarter used
+//   qkv: ld.global.f32 %k_1, [%ks+4]: 16 sectors for 128 bytes each time round, 192 on, a quarter used
+//   qkv: ld.global.f32 %k_2, [%ks+8]: 16 sectors for 128 bytes each time round, 192 on, a quarter used
+//   qkv: ld.global.f32 %k_3, [%ks+12]: 16 sectors for 128 bytes each time round, 192 on, a quarter used
+//   aw: st.global.f32 [%ws], %l: 32 sectors for 128 bytes each time round, 4 on, an eighth used
+//   aw: ld.global.f32 %x, [%ws]: 32 sectors for 128 bytes each time round, 4 on, an eighth used
+//   aw: st.global.f32 [%ws], %x: 32 sectors for 128 bytes each time round, 4 on, an eighth used
+//   aw: ld.global.f32 %ww, [%ws]: 32 sectors for 128 bytes each time round, 4 on, an eighth used
+//   aw: st.global.f32 [%ws], %ww: 32 sectors for 128 bytes each time round, 4 on, an eighth used
+//   qkv: ld.global.f32 %v, [%vs]: 16 sectors for 128 bytes each time round, 192 on, a quarter used
+//   qkv: ld.global.f32 %v_1, [%vs+4]: 16 sectors for 128 bytes each time round, 192 on, a quarter used
+//   qkv: ld.global.f32 %v_2, [%vs+8]: 16 sectors for 128 bytes each time round, 192 on, a quarter used
+//   qkv: ld.global.f32 %v_3, [%vs+12]: 16 sectors for 128 bytes each time round, 192 on, a quarter used
+//   att: st.global.f32 [%outs], %out0: 16 sectors for 128 bytes, a quarter used
+//   att: st.global.f32 [%outs+4], %out1: 16 sectors for 128 bytes, a quarter used
+//   att: st.global.f32 [%outs+8], %out2: 16 sectors for 128 bytes, a quarter used
+//   att: st.global.f32 [%outs+12], %out3: 16 sectors for 128 bytes, a quarter used
+//   aw: not told how many times a byte is read, as a load of it is in a loop, and kernite does not know how many times a thread goes round it
+//   qkv: not told how many times a byte is read, as a load of it is in a loop, and kernite does not know how many times a thread goes round it
 .visible .entry _ZN7kernite8microgpt3gpu7kernels9attentionE(
 	.param .u64 _ZN7kernite8microgpt3gpu7kernels9attentionE_param_0,
 	.param .u64 _ZN7kernite8microgpt3gpu7kernels9attentionE_param_1,
@@ -4995,7 +5018,14 @@ $L2:
 	ret;
 }
 
-// kernite does not follow a kernel that jumps yet: what its memory moves is not counted
+// A warp of 32 threads moves, in sectors of 32 bytes:
+//   g: ld.global.f32 %acc, [%at_1]: 4 sectors for 128 bytes, all used
+//   x: ld.global.f32 %xt, [%xs]: 1 sector for 4 bytes each time round, 64 on, an eighth used
+//   dy: ld.global.f32 %dyt, [%dys]: 4 sectors for 128 bytes each time round, 192 on, all used
+//   g: st.global.f32 [%at_2], %acc: 4 sectors for 128 bytes, all used
+//   g: not told how many times a byte is read, as its blocks may read the same bytes
+//   x: not told how many times a byte is read, as a load of it is in a loop, and kernite does not know how many times a thread goes round it
+//   dy: not told how many times a byte is read, as a load of it is in a loop, and kernite does not know how many times a thread goes round it
 .visible .entry _ZN7kernite8microgpt3gpu7kernels9qkv_bwd_wE(
 	.param .u64 _ZN7kernite8microgpt3gpu7kernels9qkv_bwd_wE_param_0,
 	.param .u64 _ZN7kernite8microgpt3gpu7kernels9qkv_bwd_wE_param_1,
@@ -5062,7 +5092,14 @@ $L1:
 	ret;
 }
 
-// kernite does not follow a kernel that jumps yet: what its memory moves is not counted
+// A warp of 32 threads moves, in sectors of 32 bytes:
+//   g: ld.global.f32 %acc, [%at_1]: 4 sectors for 128 bytes, all used
+//   x: ld.global.f32 %xt, [%xs]: 1 sector for 4 bytes each time round, 64 on, an eighth used
+//   dy: ld.global.f32 %dyt, [%dys]: 4 sectors for 128 bytes each time round, 64 on, all used
+//   g: st.global.f32 [%at_2], %acc: 4 sectors for 128 bytes, all used
+//   g: not told how many times a byte is read, as its blocks may read the same bytes
+//   x: not told how many times a byte is read, as a load of it is in a loop, and kernite does not know how many times a thread goes round it
+//   dy: not told how many times a byte is read, as a load of it is in a loop, and kernite does not know how many times a thread goes round it
 .visible .entry _ZN7kernite8microgpt3gpu7kernels8wo_bwd_wE(
 	.param .u64 _ZN7kernite8microgpt3gpu7kernels8wo_bwd_wE_param_0,
 	.param .u64 _ZN7kernite8microgpt3gpu7kernels8wo_bwd_wE_param_1,
@@ -5129,7 +5166,14 @@ $L1:
 	ret;
 }
 
-// kernite does not follow a kernel that jumps yet: what its memory moves is not counted
+// A warp of 32 threads moves, in sectors of 32 bytes:
+//   g: ld.global.f32 %acc, [%at_1]: 4 sectors for 128 bytes, all used
+//   x: ld.global.f32 %xt, [%xs]: 1 sector for 4 bytes each time round, 64 on, an eighth used
+//   dy: ld.global.f32 %dyt, [%dys]: 4 sectors for 128 bytes each time round, 256 on, all used
+//   g: st.global.f32 [%at_2], %acc: 4 sectors for 128 bytes, all used
+//   g: not told how many times a byte is read, as its blocks may read the same bytes
+//   x: not told how many times a byte is read, as a load of it is in a loop, and kernite does not know how many times a thread goes round it
+//   dy: not told how many times a byte is read, as a load of it is in a loop, and kernite does not know how many times a thread goes round it
 .visible .entry _ZN7kernite8microgpt3gpu7kernels9fc1_bwd_wE(
 	.param .u64 _ZN7kernite8microgpt3gpu7kernels9fc1_bwd_wE_param_0,
 	.param .u64 _ZN7kernite8microgpt3gpu7kernels9fc1_bwd_wE_param_1,
@@ -5196,7 +5240,14 @@ $L1:
 	ret;
 }
 
-// kernite does not follow a kernel that jumps yet: what its memory moves is not counted
+// A warp of 32 threads moves, in sectors of 32 bytes:
+//   g: ld.global.f32 %acc, [%at_1]: 4 sectors for 128 bytes, all used
+//   x: ld.global.f32 %xt, [%xs]: 1 sector for 4 bytes each time round, 256 on, an eighth used
+//   dy: ld.global.f32 %dyt, [%dys]: 4 sectors for 128 bytes each time round, 64 on, all used
+//   g: st.global.f32 [%at_2], %acc: 4 sectors for 128 bytes, all used
+//   g: not told how many times a byte is read, as its blocks may read the same bytes
+//   x: not told how many times a byte is read, as a load of it is in a loop, and kernite does not know how many times a thread goes round it
+//   dy: not told how many times a byte is read, as a load of it is in a loop, and kernite does not know how many times a thread goes round it
 .visible .entry _ZN7kernite8microgpt3gpu7kernels9fc2_bwd_wE(
 	.param .u64 _ZN7kernite8microgpt3gpu7kernels9fc2_bwd_wE_param_0,
 	.param .u64 _ZN7kernite8microgpt3gpu7kernels9fc2_bwd_wE_param_1,
@@ -5263,7 +5314,14 @@ $L1:
 	ret;
 }
 
-// kernite does not follow a kernel that jumps yet: what its memory moves is not counted
+// A warp of 32 threads moves, in sectors of 32 bytes:
+//   g: ld.global.f32 %acc, [%at_1]: 4 sectors for 128 bytes, all used
+//   x: ld.global.f32 %xt, [%xs]: 1 sector for 4 bytes each time round, 64 on, an eighth used
+//   dy: ld.global.f32 %dyt, [%dys]: 4 sectors for 128 bytes each time round, 128 on, all used
+//   g: st.global.f32 [%at_2], %acc: 4 sectors for 128 bytes, all used
+//   g: not told how many times a byte is read, as its blocks may read the same bytes
+//   x: not told how many times a byte is read, as a load of it is in a loop, and kernite does not know how many times a thread goes round it
+//   dy: not told how many times a byte is read, as a load of it is in a loop, and kernite does not know how many times a thread goes round it
 .visible .entry _ZN7kernite8microgpt3gpu7kernels8lm_bwd_wE(
 	.param .u64 _ZN7kernite8microgpt3gpu7kernels8lm_bwd_wE_param_0,
 	.param .u64 _ZN7kernite8microgpt3gpu7kernels8lm_bwd_wE_param_1,
@@ -5753,7 +5811,53 @@ $L1:
 	ret;
 }
 
-// kernite does not follow a kernel that jumps yet: what its memory moves is not counted
+// A warp of 32 threads moves, in sectors of 32 bytes:
+//   qkv: ld.global.f32 %q0, [%qs]: 16 sectors for 128 bytes each time round, 192 on, a quarter used
+//   datt: ld.global.f32 %dout0, [%ds]: 16 sectors for 128 bytes each time round, 64 on, a quarter used
+//   qkv: ld.global.f32 %q1, [%qs+4]: 16 sectors for 128 bytes each time round, 192 on, a quarter used
+//   datt: ld.global.f32 %dout1, [%ds+4]: 16 sectors for 128 bytes each time round, 64 on, a quarter used
+//   qkv: ld.global.f32 %q2, [%qs+8]: 16 sectors for 128 bytes each time round, 192 on, a quarter used
+//   datt: ld.global.f32 %dout2, [%ds+8]: 16 sectors for 128 bytes each time round, 64 on, a quarter used
+//   qkv: ld.global.f32 %q3, [%qs+12]: 16 sectors for 128 bytes each time round, 192 on, a quarter used
+//   datt: ld.global.f32 %dout3, [%ds+12]: 16 sectors for 128 bytes each time round, 64 on, a quarter used
+//   qkv: ld.global.f32 %x, [%vs]: 16 sectors for 128 bytes each time round, 192 on, the same round the loop around it, a quarter used
+//   qkv: ld.global.f32 %x_1, [%vs+4]: 16 sectors for 128 bytes each time round, 192 on, the same round the loop around it, a quarter used
+//   qkv: ld.global.f32 %x_2, [%vs+8]: 16 sectors for 128 bytes each time round, 192 on, the same round the loop around it, a quarter used
+//   qkv: ld.global.f32 %x_3, [%vs+12]: 16 sectors for 128 bytes each time round, 192 on, the same round the loop around it, a quarter used
+//   aw: ld.global.f32 %w, [%ws]: 32 sectors for 128 bytes each time round, 4 on, 256 on round the loop around it, an eighth used
+//   qkv: ld.global.f32 %x_4, [%vs]: 16 sectors for 128 bytes each time round, 192 on, the same round the loop around it, a quarter used
+//   qkv: ld.global.f32 %x_5, [%vs+4]: 16 sectors for 128 bytes each time round, 192 on, the same round the loop around it, a quarter used
+//   qkv: ld.global.f32 %x_6, [%vs+8]: 16 sectors for 128 bytes each time round, 192 on, the same round the loop around it, a quarter used
+//   qkv: ld.global.f32 %x_7, [%vs+12]: 16 sectors for 128 bytes each time round, 192 on, the same round the loop around it, a quarter used
+//   aw: ld.global.f32 %w, [%ws]: 32 sectors for 128 bytes each time round, 4 on, 256 on round the loop around it, an eighth used
+//   qkv: ld.global.f32 %k, [%ks]: 16 sectors for 128 bytes each time round, 192 on, the same round the loop around it, a quarter used
+//   dqkv: ld.global.f32 %dk, [%dks]: 16 sectors for 128 bytes each time round, 192 on, the same round the loop around it, a quarter used
+//   dqkv: st.global.f32 [%dks], %dk: 16 sectors for 128 bytes each time round, 192 on, the same round the loop around it, a quarter used
+//   dqkv: ld.global.f32 %dv, [%dks+64]: 16 sectors for 128 bytes each time round, 192 on, the same round the loop around it, a quarter used
+//   dqkv: st.global.f32 [%dks+64], %dv: 16 sectors for 128 bytes each time round, 192 on, the same round the loop around it, a quarter used
+//   qkv: ld.global.f32 %k_1, [%ks+4]: 16 sectors for 128 bytes each time round, 192 on, the same round the loop around it, a quarter used
+//   dqkv: ld.global.f32 %dk_1, [%dks+4]: 16 sectors for 128 bytes each time round, 192 on, the same round the loop around it, a quarter used
+//   dqkv: st.global.f32 [%dks+4], %dk_1: 16 sectors for 128 bytes each time round, 192 on, the same round the loop around it, a quarter used
+//   dqkv: ld.global.f32 %dv_1, [%dks+68]: 16 sectors for 128 bytes each time round, 192 on, the same round the loop around it, a quarter used
+//   dqkv: st.global.f32 [%dks+68], %dv_1: 16 sectors for 128 bytes each time round, 192 on, the same round the loop around it, a quarter used
+//   qkv: ld.global.f32 %k_2, [%ks+8]: 16 sectors for 128 bytes each time round, 192 on, the same round the loop around it, a quarter used
+//   dqkv: ld.global.f32 %dk_2, [%dks+8]: 16 sectors for 128 bytes each time round, 192 on, the same round the loop around it, a quarter used
+//   dqkv: st.global.f32 [%dks+8], %dk_2: 16 sectors for 128 bytes each time round, 192 on, the same round the loop around it, a quarter used
+//   dqkv: ld.global.f32 %dv_2, [%dks+72]: 16 sectors for 128 bytes each time round, 192 on, the same round the loop around it, a quarter used
+//   dqkv: st.global.f32 [%dks+72], %dv_2: 16 sectors for 128 bytes each time round, 192 on, the same round the loop around it, a quarter used
+//   qkv: ld.global.f32 %k_3, [%ks+12]: 16 sectors for 128 bytes each time round, 192 on, the same round the loop around it, a quarter used
+//   dqkv: ld.global.f32 %dk_3, [%dks+12]: 16 sectors for 128 bytes each time round, 192 on, the same round the loop around it, a quarter used
+//   dqkv: st.global.f32 [%dks+12], %dk_3: 16 sectors for 128 bytes each time round, 192 on, the same round the loop around it, a quarter used
+//   dqkv: ld.global.f32 %dv_3, [%dks+76]: 16 sectors for 128 bytes each time round, 192 on, the same round the loop around it, a quarter used
+//   dqkv: st.global.f32 [%dks+76], %dv_3: 16 sectors for 128 bytes each time round, 192 on, the same round the loop around it, a quarter used
+//   dqkv: st.global.f32 [%dqs], %dq0: 16 sectors for 128 bytes each time round, 192 on, a quarter used
+//   dqkv: st.global.f32 [%dqs+4], %dq1: 16 sectors for 128 bytes each time round, 192 on, a quarter used
+//   dqkv: st.global.f32 [%dqs+8], %dq2: 16 sectors for 128 bytes each time round, 192 on, a quarter used
+//   dqkv: st.global.f32 [%dqs+12], %dq3: 16 sectors for 128 bytes each time round, 192 on, a quarter used
+//   dqkv: not told how many times a byte is read, as a load of it is in a loop, and kernite does not know how many times a thread goes round it
+//   qkv: not told how many times a byte is read, as a load of it is in a loop, and kernite does not know how many times a thread goes round it
+//   aw: not told how many times a byte is read, as a load of it is in a loop, and kernite does not know how many times a thread goes round it
+//   datt: not told how many times a byte is read, as a load of it is in a loop, and kernite does not know how many times a thread goes round it
 .visible .entry _ZN7kernite8microgpt3gpu7kernels13attention_bwdE(
 	.param .u64 _ZN7kernite8microgpt3gpu7kernels13attention_bwdE_param_0,
 	.param .u64 _ZN7kernite8microgpt3gpu7kernels13attention_bwdE_param_1,
@@ -6016,7 +6120,16 @@ $L2:
 	ret;
 }
 
-// kernite does not follow a kernel that jumps yet: what its memory moves is not counted
+// A warp of 32 threads moves, in sectors of 32 bytes:
+//   tokens: ld.global.u32 %tok, [%at]: 1 sector for 4 bytes each time round, 4 on, an eighth used
+//   dx0: ld.global.f32 %d, [%at_1]: 4 sectors for 128 bytes each time round, 64 on, all used
+//   g: ld.global.f32 %x, [%at_2]: not counted, as its address comes from a value loaded from memory
+//   g: st.global.f32 [%at_3], %x: not counted, as its address comes from a value loaded from memory
+//   g: ld.global.f32 %x, [%at_4]: 4 sectors for 128 bytes each time round, 64 on, all used
+//   g: st.global.f32 [%at_5], %x: 4 sectors for 128 bytes each time round, 64 on, all used
+//   g: not told how many times a byte is read, as a load of it is not counted
+//   dx0: not told how many times a byte is read, as a load of it is in a loop, and kernite does not know how many times a thread goes round it
+//   tokens: not told how many times a byte is read, as a load of it is in a loop, and kernite does not know how many times a thread goes round it
 .visible .entry _ZN7kernite8microgpt3gpu7kernels9embed_bwdE(
 	.param .u64 _ZN7kernite8microgpt3gpu7kernels9embed_bwdE_param_0,
 	.param .u64 _ZN7kernite8microgpt3gpu7kernels9embed_bwdE_param_1,

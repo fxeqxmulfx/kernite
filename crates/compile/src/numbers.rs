@@ -111,6 +111,168 @@ impl<A: Clone + Ord> Poly<A> {
     }
 }
 
+/// Why kernite does not count a kernel's memory where a jump enters a loop in its middle, which [`follow`] does not
+/// follow.
+pub const ENTERED: &str =
+    "kernite does not follow a loop that a jump enters in its middle: what its memory moves is not counted";
+
+/// Why an address that is a number too big to count with is not followed.
+pub const TOO_BIG: &str = "its address is a number too big to follow";
+
+/// How far an address moves each time round each loop it is in, the outermost first, by the loop's head, as sums of
+/// type `P`, or why that is not followed.
+pub type Strides<P> = Vec<(usize, Result<P, String>)>;
+
+/// Where an address is, round the loops it is in: what it is but for what moves it round them, and how far it moves
+/// each time round each.
+#[derive(Clone, Debug)]
+pub struct Place<A> {
+    /// The address, but for what moves it round the loops.
+    pub base: Poly<Term<A>>,
+    /// Each loop it is in, and how far it moves each time round it.
+    pub loops: Strides<Poly<Term<A>>>,
+}
+
+impl<A: Clone + Ord> Followed<A> {
+    /// Why the number of its own that item `at` gave variable `var`, [`Term::Opaque`], is not worked out.
+    pub fn why(&self, at: usize, var: u32) -> &str {
+        self.why.get(&(at, var)).map_or("a number that kernite does not follow", String::as_str)
+    }
+
+    /// Why kernite does not say what `atom` is, where `name` is what the source calls a variable, by its number.
+    pub fn unknown<'n>(&self, atom: &Term<A>, name: impl Fn(u32) -> &'n str) -> String {
+        match *atom {
+            Term::Opaque { at, var } => format!("`{}` is {}", name(var), self.why(at, var)),
+            Term::Rounds(_) => "it goes on from where a loop inside left off".to_string(),
+            Term::Round(_) | Term::Its(_) => "it does not move by the same step each time round".to_string(),
+        }
+    }
+
+    /// Where `address`, of an instruction in `loops`, is, where `name` is what the source calls a variable; or why not.
+    pub fn place<'n>(
+        &self,
+        loops: &[usize],
+        address: &Poly<Term<A>>,
+        name: impl Fn(u32) -> &'n str,
+    ) -> Result<Place<A>, String> {
+        let within = |head: usize, item: usize| self.loops.get(item).is_some_and(|heads| heads.contains(&head));
+        let varies = |head: usize, atom: &Term<A>| match *atom {
+            Term::Its(_) => false,
+            Term::Opaque { at, .. } => within(head, at),
+            Term::Round(h) => h == head || within(head, h),
+            Term::Rounds(h) => within(head, h),
+        };
+        let mut around = vec![];
+        for (depth, &head) in loops.iter().enumerate() {
+            let inner = loops.get(depth + 1..).unwrap_or_default();
+            let mut stride = Ok(Poly::default());
+            for (atoms, factor) in address.terms() {
+                let mut changing = atoms.iter().filter(|atom| varies(head, atom));
+                match (changing.next(), changing.next()) {
+                    (None, _) => {}
+                    (Some(Term::Round(h)), None) if *h == head => {
+                        let rest = atoms.iter().filter(|&atom| *atom != Term::Round(head)).cloned().collect();
+                        stride = stride.and_then(|s: Poly<Term<A>>| {
+                            s.add(&Poly::term(rest, factor)).ok_or_else(|| "a step too big to follow".to_string())
+                        });
+                    }
+                    // The rounds of a loop inside, which are the same each time round this one.
+                    (Some(Term::Round(h)), None) if inner.contains(h) => {}
+                    (Some(atom), _) => {
+                        stride = Err(self.unknown(atom, &name));
+                        break;
+                    }
+                }
+            }
+            around.push((head, stride));
+        }
+        let rounds = |atom: &Term<A>| matches!(atom, Term::Round(h) if loops.contains(h));
+        let mut base = Poly::default();
+        for (atoms, factor) in address.terms().filter(|(atoms, _)| !atoms.iter().any(rounds)) {
+            base = base.add(&Poly::term(atoms.to_vec(), factor)).ok_or(TOO_BIG)?;
+        }
+        // What is counted with is small enough that counting does not overflow.
+        let small = |x: i128| i64::try_from(x).is_ok();
+        let steps = around.iter().filter_map(|(_, s)| s.as_ref().ok().and_then(Poly::constant));
+        if !steps.chain([base.split().1]).all(small) {
+            return Err(TOO_BIG.into());
+        }
+        Ok(Place { base, loops: around })
+    }
+}
+
+/// `step`, how far an address moves each time round a loop, in words, where `name` is what the source calls an atom of
+/// it: `32 on`, `4 back`, or `` `4 * n` bytes on``; `` `n` bytes back`` where each of its terms goes back.
+pub fn moved<A: Clone + Ord>(step: &Poly<A>, name: impl Fn(&A) -> String) -> String {
+    match step.constant() {
+        Some(s) if s < 0 => format!("{} back", -s),
+        Some(s) => format!("{s} on"),
+        None => {
+            let back = step.terms().all(|(_, factor)| factor < 0);
+            format!("{} bytes {}", number(step, back, name), if back { "back" } else { "on" })
+        }
+    }
+}
+
+/// `sum` as the source would write it, in backticks, each term the other way round where `negated`, where `name` is
+/// what the source calls an atom of it.
+pub fn number<A: Clone + Ord>(sum: &Poly<A>, negated: bool, name: impl Fn(&A) -> String) -> String {
+    let terms: Vec<String> = sum
+        .terms()
+        .map(|(atoms, factor)| {
+            let atoms: Vec<String> = atoms.iter().map(&name).collect();
+            let factor = if negated { -factor } else { factor };
+            match factor {
+                _ if atoms.is_empty() => factor.to_string(),
+                1 => atoms.join(" * "),
+                _ => format!("{factor} * {}", atoms.join(" * ")),
+            }
+        })
+        .collect();
+    format!("`{}`", terms.join(" + "))
+}
+
+/// What a line says of an access that moves `what` at once, and of how far it moves round the loops it is in, as
+/// `strides` say, the outermost first, where `name` is what the source calls an atom of them: `every` where each round
+/// of the innermost runs it. The parts of the line, to which more may be added; or, where kernite does not follow the
+/// innermost loop's stride, the whole line.
+pub fn rounds<A: Clone + Ord>(
+    what: String,
+    strides: &[(usize, Result<Poly<A>, String>)],
+    every: bool,
+    name: impl Fn(&A) -> String,
+) -> Result<Vec<String>, String> {
+    let mut said = vec![];
+    let mut outer = strides.iter().rev().map(|(_, stride)| stride);
+    let round = if every { "each time round" } else { "some times round" };
+    match outer.next() {
+        None => said.push(what),
+        Some(Ok(s)) if s.constant() == Some(0) && every => said.push(format!("{what}, the same {round}")),
+        Some(Ok(s)) if s.constant() == Some(0) => said.push(format!("{what} {round}, the same each time")),
+        Some(Ok(s)) => said.push(format!("{what} {round}, {}", moved(s, &name))),
+        Some(Err(why)) => return Err(format!("{what} {round}, at an address not followed, as {why}")),
+    }
+    let outer: Vec<&Result<Poly<A>, String>> = outer.collect();
+    for (level, stride) in outer.iter().enumerate() {
+        let around = if level == 0 { "round the loop around it" } else { "round the next" };
+        match stride {
+            Ok(s) if s.constant() == Some(0) => said.push(format!("the same {around}")),
+            Ok(s) => said.push(format!("{} {around}", moved(s, &name))),
+            // What moves it unfollowed round a loop does round those further out too.
+            Err(why) => {
+                let around = match (level, outer.len()) {
+                    (0, 1) => "round the loop around it",
+                    (0, _) => "round the loops around it",
+                    _ => "round those further out",
+                };
+                said.push(format!("not followed {around}, as {why}"));
+                break;
+            }
+        }
+    }
+    Ok(said)
+}
+
 /// The greatest number that divides `a` and `b`.
 pub fn gcd(a: i128, b: i128) -> i128 {
     if b == 0 { a.abs() } else { gcd(b, a % b) }
@@ -218,7 +380,7 @@ pub struct Followed<A> {
     /// loop's head passes: `false` for an item in no loop.
     pub every_round: Vec<bool>,
     /// Why kernite does not work out each [`Term::Opaque`], by its item and its variable.
-    pub why: BTreeMap<(usize, u32), String>,
+    why: BTreeMap<(usize, u32), String>,
 }
 
 /// What a join of ways makes of a variable they give different numbers.
@@ -229,18 +391,21 @@ const ROUND: &str = "a number that does not change by one step each time round a
 const LEFT: &str = "a number that a loop left, which has run again";
 
 /// Follows what each variable of `p` holds, from `start` at the top of the body: `value` says what the instruction at
-/// an item gives a variable it writes, from what the variables held before it, or why kernite does not work it out.
+/// an item gives a variable it writes, from what the variables held before it and what is followed so far, its loops
+/// and whys say, or why kernite does not work it out.
 ///
 /// A loop is a label that a jump after it goes back to, with the items from it to the last such jump. At its head, a
 /// variable that holds what it held at the loop's entry, plus the same step each time round, holds the entry's number
 /// and the step times the loop's [`Term::Round`]. A step is the same each time round if no atom of it changes inside
-/// the loop. Any other variable that changes holds a number of its own, [`Term::Opaque`]. A way out of a loop names its
-/// rounds [`Term::Rounds`]. A loop that a jump enters in its middle is none that is followed: it gives `Err` of that
-/// jump's item. It fails, as [`check`](crate::check) does, if control leaves the body or a jump has no label.
+/// the loop. Any other variable that changes holds a number of its own, [`Term::Opaque`], for the reason it had one at
+/// the loop's entry where each time round makes one of it for that reason, and else for what the loop does to it. A way
+/// out of a loop names its rounds [`Term::Rounds`]. A loop that a jump enters in its middle is none that is followed:
+/// it gives `Err` of that jump's item. It fails, as [`check`](crate::check) does, if control leaves the body or a jump
+/// has no label.
 pub fn follow<Op, A: Clone + Ord>(
     p: &Program<Op>,
     start: Vars<A>,
-    value: impl Fn(usize, &Inst<Op, VReg>, &Vars<A>, VReg) -> Result<Poly<Term<A>>, String>,
+    value: impl Fn(usize, &Inst<Op, VReg>, &Vars<A>, &Followed<A>, VReg) -> Result<Poly<Term<A>>, String>,
 ) -> Result<Result<Followed<A>, usize>, Error> {
     let blocks = blocks(&p.body)?;
     let ends = loops(&blocks);
@@ -329,7 +494,7 @@ struct Walk<'p, Op, A, F> {
 impl<Op, A, F> Walk<'_, Op, A, F>
 where
     A: Clone + Ord,
-    F: Fn(usize, &Inst<Op, VReg>, &Vars<A>, VReg) -> Result<Poly<Term<A>>, String>,
+    F: Fn(usize, &Inst<Op, VReg>, &Vars<A>, &Followed<A>, VReg) -> Result<Poly<Term<A>>, String>,
 {
     /// Runs the blocks from `from` to before `to`, in order, each loop that starts at one of them whole.
     fn region(&mut self, from: usize, to: usize) {
@@ -384,7 +549,7 @@ where
         };
         let held: Vec<(u32, u32)> = vars.iter().filter_map(|(&var, value)| Some((var, old(value)?))).collect();
         for (var, was) in held {
-            let why = self.followed.why.get(&(at, was)).cloned().unwrap_or_default();
+            let why = self.followed.why(at, was).to_string();
             self.opaque(vars, at, var, &why);
         }
     }
@@ -402,7 +567,8 @@ where
             if written.is_empty() {
                 continue;
             }
-            let values: Vec<_> = written.iter().map(|&v| (v.id, (self.value)(i, inst, &vars, v))).collect();
+            let value = |&v: &VReg| (v.id, (self.value)(i, inst, &vars, &self.followed, v));
+            let values: Vec<_> = written.iter().map(value).collect();
             if values.iter().any(|(_, value)| value.is_err()) {
                 self.relabel(&mut vars, i);
             }
@@ -459,6 +625,10 @@ where
         }
         // The step of each variable each time round: none of 0 until one is seen, and `None` once it has none.
         let mut steps: BTreeMap<u32, Option<Poly<Term<A>>>> = BTreeMap::new();
+        // Why each variable that has none is not followed, where the first round, from what came into the loop, made it
+        // a number of its own. A later round runs from steps that may not hold.
+        let mut lost: BTreeMap<u32, String> = BTreeMap::new();
+        let mut entering = true;
         loop {
             let mut top = entry.clone();
             for (&var, step) in &steps {
@@ -467,7 +637,7 @@ where
                     Some(value) => {
                         top.insert(var, value);
                     }
-                    None => self.opaque(&mut top, at, var, ROUND),
+                    None => self.opaque(&mut top, at, var, lost.get(&var).map_or(ROUND, String::as_str)),
                 }
             }
             self.outs.retain(|&(p, to), _| !(to == head && p >= head));
@@ -487,11 +657,25 @@ where
                     let first = now.constant() == Some(0) && top.get(&var) == Some(entered);
                     *step = moved.filter(|moved| first && self.same_all_round(moved, at));
                     changed = true;
+                    // Where the first round lost it, it is lost for that round's reason, as outside a loop.
+                    if let (true, None, Some(why)) = (entering, step, after.get(&var).and_then(|a| self.own_why(a))) {
+                        lost.insert(var, why.to_string());
+                    }
                 }
             }
             if !changed {
                 break;
             }
+            entering = false;
+        }
+    }
+
+    /// Why `value` is not followed, if it is a number of its own and no more.
+    fn own_why(&self, value: &Poly<Term<A>>) -> Option<&str> {
+        let mut terms = value.terms();
+        match (terms.next(), terms.next()) {
+            (Some(([Term::Opaque { at, var }], 1)), None) => Some(self.followed.why(*at, *var)),
+            _ => None,
         }
     }
 

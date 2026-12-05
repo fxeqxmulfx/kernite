@@ -1,9 +1,10 @@
 //! What the listing of a GPU kernel says a warp moves, held to what the GPU counts. Each kernel of `shapes` reaches
-//! memory in a shape of its own: `x` and `y` at its threads' indexes in the grid, or shared memory. NVIDIA's profiler,
-//! `ncu`, runs them and counts the sectors of 32 bytes that their loads, stores, atomics and reductions of global
-//! memory take, the requests that ask for them, and the times their loads and stores of shared memory pass through the
-//! banks, with the conflicts. Each count is what the listing says of a warp, times the warps of the grid: exactly, but
-//! for the loads of `overlap`, whose warps share a sector that the GPU may count once.
+//! memory in a shape of its own: `x` and `y` at its threads' indexes in the grid, round a loop, or shared memory.
+//! NVIDIA's profiler, `ncu`, runs them and counts the sectors of 32 bytes that their loads, stores, atomics and
+//! reductions of global memory take, the requests that ask for them, and the times their loads and stores of shared
+//! memory pass through the banks, with the conflicts. Each count is what the listing says of a warp, times the warps of
+//! the grid, and in a loop, times the rounds: exactly, but for the loads of `overlap`, whose warps share a sector that
+//! the GPU may count once.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -398,6 +399,54 @@ mod shapes {
         st.global.f32([to], v);
     }
 
+    /// A row of 8 floats of `x` for each thread, a float each time round: 32 sectors a warp each round, an eighth used.
+    pub unsafe extern "ptx-kernel" fn along(x: *const u8, y: *mut u8) {
+        let i: u32;
+        global_index(i);
+        let (from, to): (u64, u64);
+        mad.wide.u32(from, i, 32, x);
+        mad.wide.u32(to, i, 4, y);
+        let (v, sum): (f32, f32);
+        mov.f32(sum, 0);
+        let (j, more): (u32, pred);
+        mov.u32(j, 0);
+        label(next);
+        ld.global.f32(v, [from]);
+        add.rn.f32(sum, sum, v);
+        add.u64(from, from, 4);
+        add.u32(j, j, 1);
+        setp.lt.u32(more, j, 8);
+        if more {
+            bra(next);
+        }
+        st.global.f32([to], sum);
+    }
+
+    /// A column of 8 rows of `n` floats of `x` for each thread, a row each time round: 4 sectors a warp each round, all
+    /// used.
+    pub unsafe extern "ptx-kernel" fn down(x: *const u8, y: *mut u8, n: u32) {
+        let i: u32;
+        global_index(i);
+        let (from, to, row): (u64, u64, u64);
+        mad.wide.u32(from, i, 4, x);
+        mad.wide.u32(to, i, 4, y);
+        mul.wide.u32(row, n, 4);
+        let (v, sum): (f32, f32);
+        mov.f32(sum, 0);
+        let (j, more): (u32, pred);
+        mov.u32(j, 0);
+        label(next);
+        ld.global.f32(v, [from]);
+        add.rn.f32(sum, sum, v);
+        add.u64(from, from, row);
+        add.u32(j, j, 1);
+        setp.lt.u32(more, j, 8);
+        if more {
+            bra(next);
+        }
+        st.global.f32([to], sum);
+    }
+
     /// The index of this thread among all the grid's.
     fn global_index(i: u32) {
         let (block, size, thread): (u32, u32, u32);
@@ -419,18 +468,21 @@ struct Shape {
     /// Whether the last sector of a warp is the first of the next: ncu may count a load of it once, and fewer sectors
     /// than the listing says, but never more.
     shares: bool,
+    /// How many times each thread goes round the kernel's loop, if it has one.
+    rounds: u64,
     launch: Launch,
 }
 
 /// Each kernel of `shapes`. A grid is `BLOCKS` blocks of its threads. A block of `back` and of `past` is one warp, as
 /// their kernels say.
-fn launches() -> [Shape; 24] {
+fn launches() -> [Shape; 26] {
     macro_rules! shape {
         ($kernel:ident, $threads:expr, $shares:expr) => {
             Shape {
                 name: stringify!($kernel),
                 threads: $threads,
                 shares: $shares,
+                rounds: 1,
                 launch: |kernels, grid, x, y| {
                     // SAFETY: `x` and `y` are the buffers of `run`, which hold 32 bytes for each thread of the grid
                     // and 4 more, as much as the widest kernel reaches, and last until `run` has waited for the kernel.
@@ -467,11 +519,29 @@ fn launches() -> [Shape; 24] {
             name: "slotted",
             threads: 128,
             shares: false,
+            rounds: 1,
             launch: |kernels, grid, x, y| {
                 // SAFETY: as `shape!` says; `run` has zeroed `x`, so `slotted` loads slot 0 of it, and reads the first
                 // 4 bytes of `x` for each thread of the grid.
                 unsafe { kernels.slotted(grid, x, x, y) }
             },
+        },
+        Shape {
+            name: "along",
+            threads: 128,
+            shares: false,
+            rounds: 8,
+            // SAFETY: as `shape!` says; `along` reads 32 bytes of `x` for each thread of the grid.
+            launch: |kernels, grid, x, y| unsafe { kernels.along(grid, x, y) },
+        },
+        Shape {
+            name: "down",
+            threads: 128,
+            shares: false,
+            rounds: 8,
+            // SAFETY: as `shape!` says; `down` reads 8 rows of as many floats as the grid has threads, 32 bytes for
+            // each.
+            launch: |kernels, grid, x, y| unsafe { kernels.down(grid, x, y, BLOCKS * 128) },
         },
     ]
 }
@@ -501,14 +571,16 @@ const KINDS: [(&str, &[&str]); 4] =
     [("ld", &["ld", "ldu", "cp"]), ("st", &["st"]), ("atom", &["atom"]), ("red", &["red"])];
 
 /// What the listing says of a kernel's accesses of global memory of each kind: how many it has, and how many sectors a
-/// warp moves in all of them.
+/// warp moves in all of them, once each, or each time round its loop.
 type Moved = BTreeMap<&'static str, (u64, u64)>;
 
-/// What the listing says of a kernel: of its accesses of global memory, and of its loads, `ld`, and stores, `st`, of
-/// shared memory, the times a warp passes through the banks and the conflicts.
+/// What the listing says of a kernel: of its accesses of global memory outside its loop, and of those in it, each time
+/// round, and of its loads, `ld`, and stores, `st`, of shared memory, the times a warp passes through the banks and the
+/// conflicts.
 #[derive(Debug, Default)]
 struct Said {
     moved: Moved,
+    looped: Moved,
     banked: BTreeMap<&'static str, (u64, u64)>,
 }
 
@@ -557,7 +629,8 @@ fn said() -> Result<BTreeMap<String, Said>> {
                     .next()
                     .and_then(|n| n.parse().ok())
                     .ok_or_else(|| format!("{name}: `{access}` is not counted"))?;
-                let (accesses, all) = kernel.moved.entry(kind).or_default();
+                let moved = if count.contains("each time round") { &mut kernel.looped } else { &mut kernel.moved };
+                let (accesses, all) = moved.entry(kind).or_default();
                 *accesses += 1;
                 *all += sectors;
             }
@@ -736,25 +809,26 @@ mod tests {
             st.global.f32([to], v);
         }
 
-        /// Each thread its own float of `q`, doubled 4 times in a loop.
+        /// Each thread its own float of `q`, which it loads anew each of 4 rounds of a loop.
         pub unsafe extern "ptx-kernel" fn looped(q: *const u8, out: *mut u8) {
             let i: u32;
             global_index(i);
             let (from, to): (u64, u64);
             mad.wide.u32(from, i, 4, q);
             mad.wide.u32(to, i, 4, out);
-            let v: f32;
-            ld.global.f32(v, [from]);
+            let (v, sum): (f32, f32);
+            mov.f32(sum, 0);
             let (left, more): (u32, pred);
             mov.u32(left, 4);
-            label(double);
-            add.rn.f32(v, v, v);
+            label(again);
+            ld.global.f32(v, [from]);
+            add.rn.f32(sum, sum, v);
             sub.u32(left, left, 1);
             setp.ne.u32(more, left, 0);
             if more {
-                bra(double);
+                bra(again);
             }
-            st.global.f32([to], v);
+            st.global.f32([to], sum);
         }
 
         /// Each thread its own float of `q` and of `s`, which it reads twice.
@@ -808,7 +882,9 @@ mod tests {
         let indexed =
             "ld.global.f32 %v, [%from]: not counted, as its address comes from what each thread loads from memory";
         assert_eq!(once("indexed", "q"), refused(indexed));
-        assert_eq!(once("looped", "q"), refused("the report says nothing of `q`"));
+        let looped = "not told how many times a byte is read, as a load of it is in a loop, and kernite does not know \
+                      how many times a thread goes round it";
+        assert_eq!(once("looped", "q"), refused(looped));
         assert_eq!(once("beside", "q"), Ok(()));
         assert_eq!(once("beside", "s"), refused("each byte is read at most twice"));
     }
@@ -863,7 +939,7 @@ mod tests {
         assert!(status.success(), "{said_by_ncu}");
         std::fs::remove_file(&log)?;
         let (said, counted) = (said()?, counted(&csv)?);
-        for Shape { name, threads, shares, .. } in launches() {
+        for Shape { name, threads, shares, rounds, .. } in launches() {
             let (entry, kernel) = said
                 .iter()
                 .find(|(k, _)| k.ends_with(&format!("{}{name}E", name.len())))
@@ -871,6 +947,7 @@ mod tests {
             let ncu = counted.get(entry).ok_or_else(|| format!("ncu did not count {name}"))?;
             assert_eq!(ncu.warps, u64::from(BLOCKS) * u64::from(threads / 32), "{name}: the grid's warps");
             assert!(!kernel.moved.is_empty(), "{name}: the listing says nothing of its accesses");
+            assert_eq!(kernel.looped.is_empty(), rounds == 1, "{name}: what the listing says of its loop");
             for op in ["ld", "st"] {
                 let got = |what| {
                     let metric = banked_metric(what, op);
@@ -885,7 +962,9 @@ mod tests {
                     let metric = metric(what, kind);
                     ncu.metrics.get(&metric).copied().ok_or_else(|| format!("ncu has no {metric} of {name}"))
                 };
-                let (accesses, sectors) = kernel.moved.get(kind).copied().unwrap_or_default();
+                let (once, moved) = kernel.moved.get(kind).copied().unwrap_or_default();
+                let (each, round) = kernel.looped.get(kind).copied().unwrap_or_default();
+                let (accesses, sectors) = (once + rounds * each, moved + rounds * round);
                 let (loaded, most) = (got("sectors")?, sectors * ncu.warps);
                 if shares && kind == "ld" {
                     // A warp has one sector that is the first of the warp after it, which the GPU may serve once

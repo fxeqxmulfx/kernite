@@ -24,10 +24,13 @@ mod proof;
 mod spill;
 
 pub use allocated::{Allocated, Frame};
-pub use cfg::{forward, on_every_path};
+pub use cfg::{Sources, derived, forward, on_every_path};
 pub use error::Error;
 use kernite_core::{Arg, Inst, Item, PReg, Program};
-pub use numbers::{Followed, Poly, Term, Vars, follow, fraction, gcd, most_read, sources, times};
+pub use numbers::{
+    ENTERED, Followed, Place, Poly, Strides, TOO_BIG, Term, Vars, follow, fraction, gcd, most_read, moved, number,
+    rounds, sources, times,
+};
 pub use port::{Machine, Spill};
 pub use proof::{
     Atom, Cmp, Conditions, ENTERS_MIDDLE, Proof, Quantity, Reach, Requirement, Split, Why, cannot, facts, launch,

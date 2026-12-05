@@ -2875,6 +2875,7 @@ fn toy_value(
     _: usize,
     inst: &Inst<&'static str, VReg>,
     vars: &Vars<&'static str>,
+    _: &Followed<&'static str>,
     _: VReg,
 ) -> Result<Poly<Term<&'static str>>, String> {
     let of = |a: &Arg<VReg>| match a.operand {
@@ -2935,7 +2936,7 @@ fn seen(b: &Builder, f: &Followed<&'static str>, v: VReg, nth: usize) -> Result<
                 opaque.push((at, var));
                 opaque.len() - 1
             });
-            format!("({})#{k}", f.why.get(&(at, var)).map_or("", String::as_str))
+            format!("({})#{k}", f.why(at, var))
         }
     };
     let terms: Vec<String> = value
@@ -3050,7 +3051,8 @@ fn a_step_that_changes_or_is_loaded_each_round_is_none() -> Result {
     let none = "(a number that does not change by one step each time round a loop)#0";
     assert_eq!(seen(&b, &f, i, 0)?, none);
     assert_eq!(seen(&b, &f, k, 0)?, "1 + round@4");
-    assert_eq!(seen(&b, &f, j, 0)?, none);
+    // `j` is lost in the first round, for what that adds, and says so.
+    assert_eq!(seen(&b, &f, j, 0)?, "(a value loaded from memory)#0");
     assert_eq!(seen(&b, &f, i, 1)?, "n + (a value loaded from memory)#0*round@14");
     Ok(())
 }
