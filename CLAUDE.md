@@ -133,10 +133,10 @@ list of crates in the repository's `README.md`, and a `LICENSE` that links to th
   `/usr/local/*/bin`, and the driver's leave to read the GPU's counters), Nsight Systems' `nsys` (`$NSYS`, the same),
   Compute Sanitizer (`$COMPUTE_SANITIZER`, the path, or `/usr/local/*/compute-sanitizer/compute-sanitizer`),
   `llvm-mc` (`$LLVM_MC`), GNU `as` (`$GNU_AS`), a clang with AddressSanitizer's, LeakSanitizer's or ThreadSanitizer's
-  runtime (`$CLANG`, or the newest `/usr/lib/llvm-*/bin/clang` that has it), `strace` (`$STRACE`), rust-analyzer
-  (`$RUST_ANALYZER`, or the stable toolchain's, which the hover tests of kernite-macros ask what an editor shows) or a
-  GPU skip where it is missing, and say so. This machine has them all: CUDA 13.5 and an RTX 3050, `sm_86`, with 4 GB,
-  whose counters a user may read.
+  runtime (`$CLANG`, or the newest `/usr/lib/llvm-*/bin/clang` that has it), `strace` (`$STRACE`), Valgrind
+  (`$VALGRIND`, or `valgrind` on the path), rust-analyzer (`$RUST_ANALYZER`, or the stable toolchain's, which the hover
+  tests of kernite-macros ask what an editor shows) or a GPU skip where it is missing, and say so. This machine has them
+  all: CUDA 13.5 and an RTX 3050, `sm_86`, with 4 GB, whose counters a user may read.
 
 ## How to work here
 

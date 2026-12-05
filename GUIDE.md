@@ -1311,6 +1311,34 @@ KERNITE_SANITIZE=thread CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER=clang \
 Without `ignore_interceptors_accesses=1`, the runtime reports what std copies between threads, whose order it does not
 see. The kernels, kernite-cpu and kernite-graph are built again when `KERNITE_SANITIZE` changes.
 
+## Valgrind
+
+Valgrind runs a program of kernels built on a stable toolchain as any other, and sees every instruction its kernels
+run, those of the kernels kernite proves too. Its memcheck reports a kernel's access past a heap block's end or after
+the block is freed, and a branch of a kernel's on memory never written, which on nightly is MemorySanitizer's work, with
+the kernel by its Rust name; its helgrind and DRD, two threads of a grid that store at one address. Cargo runs each test
+under memcheck with a runner, and under `--tool=helgrind` or `--tool=drd` with it in the runner:
+
+```sh
+CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER='valgrind --error-exitcode=99 --vex-guest-chase=no' cargo test
+```
+
+`--vex-guest-chase=no` has each report name the instruction it is about: without it, Valgrind's translator follows a
+call into a kernel, and may say that the kernel's load is at the call. A GPU kernel runs as it does outside Valgrind,
+which sees nothing of what runs on the GPU: NVIDIA's Compute Sanitizer does.
+
+helgrind and DRD see the order that pthread's calls make, not an atomic's: not that of kernite-cpu's launches, of
+`grid.sync()`, or of a kernel's own atomics. So on a grid each reports accesses of `launch` itself, whether or not its
+kernels race, and may report two accesses of a kernel's that one of these orders. What they report of two accesses that
+none orders is a race.
+
+Valgrind 3.26.0 runs every instruction kernite writes but these, at which a kernel stops with SIGILL, after "unhandled
+instruction bytes": `lea` into a register of 16 bits, and `vpcmpestri`, `vpcmpestrm`, `vpcmpistri` and `vpcmpistrm` at
+an immediate other than 0x00 to 0x03, 0x08 to 0x0e, 0x10, 0x12 to 0x14, 0x18 to 0x1b, 0x30, 0x34, 0x38 to 0x3b, 0x40 to
+0x42, 0x44 to 0x46, 0x4a, 0x4b, 0x62, 0x70 and 0x72. At an `rcl` or `rcr` by a count in `cl` that cuts to 0 but is not
+0, it changes OF, which a CPU keeps. So my-app's tests pass under memcheck with no report, the GPU's among them, but
+that of the shifts and rotations by `cl`, which fails; the ncu test is left out, as it is Nsight Compute's.
+
 ## What an x86 kernel's memory moves
 
 Memory moves into the caches in lines of 64 bytes, each whole. A loop that reads 4 bytes of each line moves 16 times

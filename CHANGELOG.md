@@ -14,6 +14,9 @@ release gives it its version.
 - A build with `KERNITE_SANITIZE=thread`, linked by clang with `-fsanitize=thread`, has ThreadSanitizer report two
   threads of x86 kernels that nothing orders, on a stable toolchain: kernite-cpu's launches, `grid.sync()`, locked
   instructions and kernite-graph's calls order them.
+- x86 kernels run under Valgrind on a stable toolchain: memcheck reports a kernel's access past a heap block or after a
+  free, and a branch on memory never written, with the kernel's name; helgrind and DRD report two threads of a grid that
+  store at one word. GUIDE.md names the instructions Valgrind 3.26.0 does not run, and how it gets `rcl` wrong.
 - GUIDE.md gives what a launch on CPUs costs on a Ryzen 5 5600H, where it gave a Xeon's: 32 ns on one thread and 0.16 to
   0.37 microseconds on 2 to 12, back to back.
 - kernite-cuda's `write` and `upload` say that they return once the driver has read the host's slice, when the words may
