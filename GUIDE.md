@@ -2167,6 +2167,21 @@ the version of PTX and the GPU: `shfl.up.b32`, `shfl.down.b32`, `shfl.bfly.b32`,
 `vote.any.pred`, `vote.uni.pred` and `vote.ballot.b32` are errors at their names, which say why, and name the form with
 `.sync`, as `shfl.sync.idx.b32(i, n, 0, 31, 0xffff_ffff)`, whose last operand is a mask of lanes.
 
+`ptxas` 13.5 crashes, a segfault, on a module that has a kernel or a function with a certain name, and kernite refuses
+the module. For some instructions `ptxas` makes a function of its own, and names its parameters: `mask` for `shfl.sync`,
+`vote.sync`, `match.any.sync`, `match.all.sync` and `bar.warp.sync`, with `arg0`, `arg1`, `arg2` or `parg` beside it;
+`arg0` and `cnt` for a `barrier` that has no `.aligned`, where its id is a variable, or it has a count of threads, or it
+is a `.red`; and `a0`, `c0`, `dst0` and the like for some `mma` and `wmma`. The crash comes where a kernel or a function
+has such a name, where the first kernel that runs the instruction, itself or in a function it calls, is not the last,
+and the name is that kernel's, or one after it, or a function's that one of them calls. So a kernel `mask` that has
+`bar.warp.sync(0xffff_ffff)`, before a kernel `b`, is refused, and `b` before it is not, nor is `mask` before the kernel
+that has the instruction. The error is at the name, and says which instruction makes the function and which kernel runs
+it: "`mask` is `mask` in PTX, the name of a parameter of the function that ptxas 13.5 makes of `bar.warp.sync`, which
+`mask` runs, and ptxas crashes, a segfault, on this module for it: rename `mask`". A module that takes the address of a
+function or a kernel, or calls through one, is compiled in an order that kernite does not know, so it is refused if it
+has the name, an instruction that has it and a second kernel, though `ptxas` may take it. A kernel of the macros is
+named as C++ names it, `_ZN7project3gpu4maskE`, and is never refused for it.
+
 An `extern "ptx-func"` function is a `.func` that the module's kernels and functions call, itself among them. It
 takes and returns PTX's types, and `call(g, gcd, (a, b))` calls it by its name, or `call(g, fp, (a, b))` at the
 address `mov.u64(fp, gcd)` put in `fp`. Each call is checked against what the function takes and returns, and a call

@@ -60,7 +60,11 @@ use crate::{GPUS, Kind, Needs, Ty};
 /// the first two operands it may negate, as negating one of them does, or the third, not
 /// both, as `vmad`; `+tex` has a texture return four, `.v4`, but two of `.f16x2`, `.v2`; and
 /// `+addr32` lets an address in a state space of 64-bit addresses be in a 32-bit variable,
-/// which the GPU extends with zeros, as PTX's ISA says of addresses, where ptxas takes it.
+/// which the GPU extends with zeros, as PTX's ISA says of addresses, where ptxas takes it;
+/// and `+params=mask,cnt:has1` names the parameters of the function that ptxas 13.5 makes of the
+/// instruction, which a kernel or a function of the module may not be named: `cnt` only where
+/// operand 1 is there, `arg0:var0` where operand 0 is a variable, `x:no-aligned` where the
+/// name has no `.aligned`, and `x:with-row.col` where it has `.row.col`.
 pub const TABLE: &str = r#"
 $int = (.u16|.u32|.u64|.s16|.s32|.s64)
 $bits = (.b16|.b32|.b64)
@@ -375,7 +379,13 @@ mov.b128 : =_b32*4, %T @8.3 @sm70
 # `vote.sync`'s below, `shfl.sync`'s mask of lanes is its last operand, `lanes`. PTX deprecated
 # `shfl` and `vote` without `.sync` in 6.0, and ptxas 13.5 refuses them for `sm_70` and newer from
 # 6.4: kernite has no form of them, and `~sync` says why.
-shfl.sync~sync$shfl.b32 : =T[|=_pred], T, u32[0,31], u32&0x1f1f, lanes @6.0 @sm30
+# ptxas 13.5, and the driver's own compiler, that of CUDA 13.5, make a function of their own of `shfl.sync`,
+# `vote.sync`, `match.any.sync`, `match.all.sync` and `bar.warp.sync`, of some `barrier` and of some `mma`, and call it.
+# Its parameters have names, which `+params=` lists, and they crash, a segfault, on a module that has a kernel or a
+# function of one of them, where the order of the kernels is such, as `clashes` in `entry.rs` says:
+# `.visible .entry mask() { bar.warp.sync 0xffffffff; ret; } .visible .entry b() { ret; }` for `sm_86`. kernite refuses
+# the module there.
+shfl.sync~sync$shfl.b32 : =T[|=_pred], T, u32[0,31], u32&0x1f1f, lanes @6.0 @sm30 +params=arg0,arg1,arg2,mask
 prmt.b32 : =T, T, T, T[0,65535] @2.0
 prmt.b32(.f4e|.b4e|.rc8|.ecl|.ecr|.rc16) : =T, T, T, T[0,3] @2.0
 ld{.weak@6.0@sm70}{.global}$cop$hint$size$vec$ty : =_T*v, [R], {L2::cache_hint}b64 @1.0 +wide +vec
@@ -562,12 +572,14 @@ exit @1.0
 # Barriers, fences and atomics. A barrier's count of threads is a multiple of 32, as the ISA
 # has it, to 1024, the most threads a CTA has, past which it would wait for ever: ptxas 13.5
 # takes any, and keeps its low 12 bits, so that 4096 is 0, which it reads as every thread.
-barrier$cta.sync{.aligned} : ~u32[0,15], ~u32[0,1024]/32? @6.0 @sm30
-barrier$cta.arrive{.aligned} : ~u32[0,15], ~u32[32,1024]/32 @6.0 @sm30
-barrier$cta.red.popc{.aligned}.u32 : =T, ~u32[0,15], !pred @6.0 @sm30
-barrier$cta.red.popc{.aligned}.u32 : =T, ~u32[0,15], ~u32[0,1024]/32, !pred @6.0 @sm30
-barrier$cta.red(.and|.or){.aligned}.pred : =T, ~u32[0,15], !pred @6.0 @sm30
-barrier$cta.red(.and|.or){.aligned}.pred : =T, ~u32[0,15], ~u32[0,1024]/32, !pred @6.0 @sm30
+# ptxas 13.5 makes a function of a `barrier` that has no `.aligned`, where its id is a variable, or it has a count of
+# threads, or is a `.red`: of `barrier.sync 0;` it makes none. It makes none of `bar`.
+barrier$cta.sync{.aligned} : ~u32[0,15], ~u32[0,1024]/32? @6.0 @sm30 +params=arg0:var0:no-aligned,cnt:has1:no-aligned
+barrier$cta.arrive{.aligned} : ~u32[0,15], ~u32[32,1024]/32 @6.0 @sm30 +params=arg0:var0:no-aligned,cnt:no-aligned
+barrier$cta.red.popc{.aligned}.u32 : =T, ~u32[0,15], !pred @6.0 @sm30 +params=arg0:no-aligned
+barrier$cta.red.popc{.aligned}.u32 : =T, ~u32[0,15], ~u32[0,1024]/32, !pred @6.0 @sm30 +params=arg0:no-aligned,cnt:no-aligned
+barrier$cta.red(.and|.or){.aligned}.pred : =T, ~u32[0,15], !pred @6.0 @sm30 +params=arg0:no-aligned
+barrier$cta.red(.and|.or){.aligned}.pred : =T, ~u32[0,15], ~u32[0,1024]/32, !pred @6.0 @sm30 +params=arg0:no-aligned,cnt:no-aligned
 bar$cta.sync : ~u32[0,15], ~u32[0,1024]/32? @1.0
 bar$cta.arrive : ~u32[0,15], ~u32[32,1024]/32 @2.0
 bar$cta.red.popc.u32 : =T, ~u32[0,15], !pred @2.0
@@ -653,14 +665,14 @@ mbarrier.pending_count.b64 : =~u32, u64 @7.0 @sm80
 # or the ISA leaves it undefined, so it is never 0: ptxas 13.5 takes 0, and writes the same
 # code for it as for any other mask known now. Nor does a mask leave out lane 0 where every
 # thread runs the instruction: thread 0 is in lane 0.
-bar.warp.sync : lanes @6.0 @sm30
-vote.sync~sync(.all|.any|.uni).pred : =T, !pred, lanes @6.0 @sm30
+bar.warp.sync : lanes @6.0 @sm30 +params=mask
+vote.sync~sync(.all|.any|.uni).pred : =T, !pred, lanes @6.0 @sm30 +params=mask,parg
 # ptxas 13.5 takes `vote.ballot.b32 %r1, %p1;` in a module of PTX 6.0 or 6.1 without a word, though it warns of it
 # in every other module it takes, and of every other `shfl` and `vote` without `.sync` in those two. It looks like a
 # bug of ptxas.
-vote.sync~sync.ballot.b32 : =T, !pred, lanes @6.0 @sm30
-match.any.sync(.b32|.b64) : =b32, T, lanes @6.0 @sm70
-match.all.sync(.b32|.b64) : =_b32[|=_pred], T, lanes @6.0 @sm70
+vote.sync~sync.ballot.b32 : =T, !pred, lanes @6.0 @sm30 +params=mask,parg
+match.any.sync(.b32|.b64) : =b32, T, lanes @6.0 @sm70 +params=arg1,mask
+match.all.sync(.b32|.b64) : =_b32[|=_pred], T, lanes @6.0 @sm70 +params=arg1,mask
 activemask.b32 : =T @6.2 @sm30
 # ptxas 13.5 takes no `f16x2` for the `u32` or the `s32` of `redux.sync` with `.add`, `.min` or `.max`, where it
 # takes one for most: `redux.sync.add.u32 %r1, %h1, %r2;` is "Arguments mismatch for instruction 'redux'".
@@ -680,9 +692,9 @@ ldmatrix.sync.aligned.m8n8.x1{.trans}{.shared|.shared::cta@7.8}.b16 : =b32*1, [R
 ldmatrix.sync.aligned.m8n8.x2{.trans}{.shared|.shared::cta@7.8}.b16 : =_b32*2, [R] @6.5 @sm75 +addr32
 ldmatrix.sync.aligned.m8n8.x4{.trans}{.shared|.shared::cta@7.8}.b16 : =_b32*4, [R] @6.5 @sm75 +addr32
 movmatrix.sync.aligned.m8n8.trans.b16 : =b32, %b32 @7.8 @sm75
-mma.sync.aligned.m8n8k4(.row|.col)(.row|.col).f16.f16.f16.f16 : =_f16x2*4, %f16x2*2, %f16x2*2, %f16x2*4 @6.4 @sm70
-mma.sync.aligned.m8n8k4(.row|.col)(.row|.col).f32.f16.f16.f16 : =_f32*8, %f16x2*2, %f16x2*2, %f16x2*4 @6.4 @sm70
-mma.sync.aligned.m8n8k4(.row|.col)(.row|.col).f32.f16.f16.f32 : =_f32*8, %f16x2*2, %f16x2*2, f32*8 @6.4 @sm70
+mma.sync.aligned.m8n8k4(.row|.col)(.row|.col).f16.f16.f16.f16 : =_f16x2*4, %f16x2*2, %f16x2*2, %f16x2*4 @6.4 @sm70 +params=a1:no-row.col,c1,c2,c3,dst0,dst1,dst2,mma_dst
+mma.sync.aligned.m8n8k4(.row|.col)(.row|.col).f32.f16.f16.f16 : =_f32*8, %f16x2*2, %f16x2*2, %f16x2*4 @6.4 @sm70 +params=a1:no-row.col,c0,c1,c2,c3,mma_dst
+mma.sync.aligned.m8n8k4(.row|.col)(.row|.col).f32.f16.f16.f32 : =_f32*8, %f16x2*2, %f16x2*2, f32*8 @6.4 @sm70 +params=a1:no-row.col,c0,c1,c2,c3,c4,c5,c6,c7,mma_dst
 mma.sync.aligned.m16n8k8.row.col.f16.f16.f16.f16 : =_f16x2*2, %f16x2*2, %f16x2*1, %f16x2*2 @6.5 @sm75
 mma.sync.aligned.m16n8k8.row.col.f32.f16.f16.f32 : =_f32*4, %f16x2*2, %f16x2*1, f32*4 @6.5 @sm75
 mma.sync.aligned.m16n8k16.row.col.f16.f16.f16.f16 : =_f16x2*2, %f16x2*4, %f16x2*2, %f16x2*2 @7.0 @sm80
@@ -693,26 +705,26 @@ mma.sync.aligned.m16n8k8.row.col.f32.bf16.bf16.f32 : =_f32*4, %bf16x2*2, %bf16x2
 mma.sync.aligned.m16n8k16.row.col.f32.bf16.bf16.f32 : =_f32*4, %bf16x2*4, %bf16x2*2, f32*4 @7.0 @sm80
 mma.sync.aligned.m8n8k4.row.col{.rn|.rz|.rm|.rp}.f64.f64.f64.f64 : =_f64*2, f64*1, f64*1, f64*2 @7.0 @sm80
 mma.sync.aligned.m8n8k16.row.col{.satfinite}.s32(.u8|.s8)(.u8|.s8).s32 : =_~s32*2, %$~u32*1, %$~u32*1, $~s32*2 @6.5 @sm75
-mma.sync.aligned.m8n8k32.row.col{.satfinite}.s32(.u4|.s4)(.u4|.s4).s32 : =_~s32*2, %$u32*1, %$u32*1, $~s32*2 @6.5 @sm75
+mma.sync.aligned.m8n8k32.row.col{.satfinite}.s32(.u4|.s4)(.u4|.s4).s32 : =_~s32*2, %$u32*1, %$u32*1, $~s32*2 @6.5 @sm75 +params=c0,c1,mma_dst
 mma.sync.aligned.m16n8k16.row.col{.satfinite}.s32(.u8|.s8)(.u8|.s8).s32 : =_~s32*4, ^$u32*2, %$u32*1, $~s32*4 @7.0 @sm80
 mma.sync.aligned.m16n8k32.row.col{.satfinite}.s32(.u8|.s8)(.u8|.s8).s32 : =_~s32*4, ^$u32*4, ^$u32*2, $~s32*4 @7.0 @sm80
-mma.sync.aligned.m16n8k32.row.col{.satfinite}.s32(.u4|.s4)(.u4|.s4).s32 : =_~s32*4, ^$u32*2, %$u32*1, $~s32*4 @7.0 @sm80
-mma.sync.aligned.m16n8k64.row.col{.satfinite}.s32(.u4|.s4)(.u4|.s4).s32 : =_~s32*4, ^$u32*4, ^$u32*2, $~s32*4 @7.0 @sm80
-mma.sync.aligned.m8n8k128.row.col.s32.b1.b1.s32(.xor|.and@7.1@sm80).popc : =_~s32*2, %$b32*1, %$b32*1, $~s32*2 @7.0 @sm75
-mma.sync.aligned.m16n8k128.row.col.s32.b1.b1.s32(.xor|.and@7.1).popc : =_~s32*4, ^$b32*2, %$b32*1, $~s32*4 @7.0 @sm80
-mma.sync.aligned.m16n8k256.row.col.s32.b1.b1.s32(.xor|.and@7.1).popc : =_~s32*4, ^$b32*4, ^$b32*2, $~s32*4 @7.0 @sm80
-mma(.sp|.sp::ordered_metadata@8.5).sync.aligned.m16n8k16.row.col.f16.f16.f16.f16 : =_f16x2*2, %f16x2*2, %f16x2*2, %f16x2*2, %b32, #=0|1|2|3 @7.1 @sm80
-mma(.sp|.sp::ordered_metadata@8.5).sync.aligned.m16n8k16.row.col.f32.f16.f16.f32 : =_f32*4, %f16x2*2, %f16x2*2, f32*4, %b32, #=0|1|2|3 @7.1 @sm80
-mma(.sp|.sp::ordered_metadata@8.5).sync.aligned.m16n8k32.row.col.f16.f16.f16.f16 : =_f16x2*2, %f16x2*4, %f16x2*4, %f16x2*2, %b32, #=0|1 @7.1 @sm80
-mma(.sp|.sp::ordered_metadata@8.5).sync.aligned.m16n8k32.row.col.f32.f16.f16.f32 : =_f32*4, %f16x2*4, %f16x2*4, f32*4, %b32, #=0|1 @7.1 @sm80
+mma.sync.aligned.m16n8k32.row.col{.satfinite}.s32(.u4|.s4)(.u4|.s4).s32 : =_~s32*4, ^$u32*2, %$u32*1, $~s32*4 @7.0 @sm80 +params=mma_dst
+mma.sync.aligned.m16n8k64.row.col{.satfinite}.s32(.u4|.s4)(.u4|.s4).s32 : =_~s32*4, ^$u32*4, ^$u32*2, $~s32*4 @7.0 @sm80 +params=mma_dst
+mma.sync.aligned.m8n8k128.row.col.s32.b1.b1.s32(.xor|.and@7.1@sm80).popc : =_~s32*2, %$b32*1, %$b32*1, $~s32*2 @7.0 @sm75 +params=a0,b0,c0:no-and,c1:no-and,dst0,dst1,dst2,dst3,mma_dst
+mma.sync.aligned.m16n8k128.row.col.s32.b1.b1.s32(.xor|.and@7.1).popc : =_~s32*4, ^$b32*2, %$b32*1, $~s32*4 @7.0 @sm80 +params=a0,a1,b0,c0:no-and,c1:no-and,c2:no-and,c3:no-and,dst0,dst1,dst2,dst3,mma_dst
+mma.sync.aligned.m16n8k256.row.col.s32.b1.b1.s32(.xor|.and@7.1).popc : =_~s32*4, ^$b32*4, ^$b32*2, $~s32*4 @7.0 @sm80 +params=a0,a1,a2,a3,b0,b1,c0:no-and,c1:no-and,c2:no-and,c3:no-and,dst0,dst1,dst2,dst3,mma_dst
+mma(.sp|.sp::ordered_metadata@8.5).sync.aligned.m16n8k16.row.col.f16.f16.f16.f16 : =_f16x2*2, %f16x2*2, %f16x2*2, %f16x2*2, %b32, #=0|1|2|3 @7.1 @sm80 +params=a0:with-sp,a1:with-sp,ret_dst:with-sp
+mma(.sp|.sp::ordered_metadata@8.5).sync.aligned.m16n8k16.row.col.f32.f16.f16.f32 : =_f32*4, %f16x2*2, %f16x2*2, f32*4, %b32, #=0|1|2|3 @7.1 @sm80 +params=a0:with-sp,a1:with-sp,ret_dst:with-sp
+mma(.sp|.sp::ordered_metadata@8.5).sync.aligned.m16n8k32.row.col.f16.f16.f16.f16 : =_f16x2*2, %f16x2*4, %f16x2*4, %f16x2*2, %b32, #=0|1 @7.1 @sm80 +params=a0:with-sp,a1:with-sp,a2:with-sp,a3:with-sp,ret_dst:with-sp
+mma(.sp|.sp::ordered_metadata@8.5).sync.aligned.m16n8k32.row.col.f32.f16.f16.f32 : =_f32*4, %f16x2*4, %f16x2*4, f32*4, %b32, #=0|1 @7.1 @sm80 +params=a0:with-sp,a1:with-sp,a2:with-sp,a3:with-sp,ret_dst:with-sp
 mma(.sp|.sp::ordered_metadata@8.5).sync.aligned.m16n8k16.row.col.f32.bf16.bf16.f32 : =_f32*4, %bf16x2*2, %bf16x2*2, f32*4, %b32, #=0|1|2|3 @7.1 @sm80
 mma(.sp|.sp::ordered_metadata@8.5).sync.aligned.m16n8k32.row.col.f32.bf16.bf16.f32 : =_f32*4, %bf16x2*4, %bf16x2*4, f32*4, %b32, #=0|1 @7.1 @sm80
 mma(.sp|.sp::ordered_metadata@8.5).sync.aligned.m16n8k8.row.col.f32.tf32.tf32.f32 : =_f32*4, %tf32*2, %tf32*2, f32*4, %b32, #=0|1|2|3 @7.1 @sm80
 mma(.sp|.sp::ordered_metadata@8.5).sync.aligned.m16n8k16.row.col.f32.tf32.tf32.f32 : =_f32*4, %tf32*4, %tf32*4, f32*4, %b32, #=0|1 @7.1 @sm80
-mma(.sp|.sp::ordered_metadata@8.5).sync.aligned.m16n8k32.row.col{.satfinite}.s32(.u8|.s8)(.u8|.s8).s32 : =_~s32*4, ^$u32*2, ^$u32*2, $~s32*4, %b32, #=0|1 @7.1 @sm80
-mma(.sp|.sp::ordered_metadata@8.5).sync.aligned.m16n8k64.row.col{.satfinite}.s32(.u8|.s8)(.u8|.s8).s32 : =_~s32*4, ^$u32*4, ^$u32*4, $~s32*4, %b32, #=0 @7.1 @sm80
-mma(.sp|.sp::ordered_metadata@8.5).sync.aligned.m16n8k64.row.col{.satfinite}.s32(.u4|.s4)(.u4|.s4).s32 : =_~s32*4, ^$u32*2, ^$u32*2, $~s32*4, %b32, #=0|1 @7.1 @sm80
-mma(.sp|.sp::ordered_metadata@8.5).sync.aligned.m16n8k128.row.col{.satfinite}.s32(.u4|.s4)(.u4|.s4).s32 : =_~s32*4, ^$u32*4, ^$u32*4, $~s32*4, %b32, #=0 @7.1 @sm80
+mma(.sp|.sp::ordered_metadata@8.5).sync.aligned.m16n8k32.row.col{.satfinite}.s32(.u8|.s8)(.u8|.s8).s32 : =_~s32*4, ^$u32*2, ^$u32*2, $~s32*4, %b32, #=0|1 @7.1 @sm80 +params=a0:with-sp,a1:with-sp,ret_dst:with-sp
+mma(.sp|.sp::ordered_metadata@8.5).sync.aligned.m16n8k64.row.col{.satfinite}.s32(.u8|.s8)(.u8|.s8).s32 : =_~s32*4, ^$u32*4, ^$u32*4, $~s32*4, %b32, #=0 @7.1 @sm80 +params=a0:with-sp,a1:with-sp,a2:with-sp,a3:with-sp,ret_dst:with-sp
+mma(.sp|.sp::ordered_metadata@8.5).sync.aligned.m16n8k64.row.col{.satfinite}.s32(.u4|.s4)(.u4|.s4).s32 : =_~s32*4, ^$u32*2, ^$u32*2, $~s32*4, %b32, #=0|1 @7.1 @sm80 +params=a0,a1,c0,c1,c2,c3,e,mma_dst,ret_dst
+mma(.sp|.sp::ordered_metadata@8.5).sync.aligned.m16n8k128.row.col{.satfinite}.s32(.u4|.s4)(.u4|.s4).s32 : =_~s32*4, ^$u32*4, ^$u32*4, $~s32*4, %b32, #=0 @7.1 @sm80 +params=a0,a1,a2,a3,c0,c1,c2,c3,e,mma_dst,ret_dst
 
 # The same, each fragment loaded and stored by the warp together, its stride in elements.
 # ptxas requires `.aligned` from PTX 6.3 and refuses it before, so kernite, which writes it,
@@ -757,8 +769,8 @@ wmma.mma.sync.aligned$lay$lay$fshape.f32.f32 : =f32*8, %f16x2*8, %f16x2*8, f32*8
 wmma.mma.sync.aligned$lay$lay.m16n16k16.s32(.u8.u8|.s8.s8).s32{.satfinite} : =_~s32*8, %~u32*2, %~u32*2, $~s32*8 @6.3 @sm72
 wmma.mma.sync.aligned$lay$lay.m8n32k16.s32(.u8.u8|.s8.s8).s32{.satfinite} : =_~s32*8, %~u32*1, %~u32*4, $~s32*8 @6.3 @sm72
 wmma.mma.sync.aligned$lay$lay.m32n8k16.s32(.u8.u8|.s8.s8).s32{.satfinite} : =_~s32*8, %~u32*4, %~u32*1, $~s32*8 @6.3 @sm72
-wmma.mma.sync.aligned.row.col.m8n8k32.s32(.u4.u4|.s4.s4).s32{.satfinite} : =_~s32*2, %~u32*1, %~u32*1, $~s32*2 @6.3 @sm75
-wmma.mma(.xor|.and@7.1@sm80).popc.sync.aligned.row.col.m8n8k128.s32.b1.b1.s32 : =_~s32*2, %~u32*1, %~u32*1, $~s32*2 @6.3 @sm75
+wmma.mma.sync.aligned.row.col.m8n8k32.s32(.u4.u4|.s4.s4).s32{.satfinite} : =_~s32*2, %~u32*1, %~u32*1, $~s32*2 @6.3 @sm75 +params=c0,c1,mma_dst
+wmma.mma(.xor|.and@7.1@sm80).popc.sync.aligned.row.col.m8n8k128.s32.b1.b1.s32 : =_~s32*2, %~u32*1, %~u32*1, $~s32*2 @6.3 @sm75 +params=a0,b0,c0:no-and,c1:no-and,dst0,dst1,dst2,dst3,mma_dst
 wmma.mma.sync.aligned$lay$lay.m16n16k16.f32.bf16.bf16.f32 : =_f32*8, %bf16x2*4, %bf16x2*4, f32*8 @7.0 @sm80
 wmma.mma.sync.aligned$lay$lay.m8n32k16.f32.bf16.bf16.f32 : =_f32*8, %bf16x2*2, %bf16x2*8, f32*8 @7.0 @sm80
 wmma.mma.sync.aligned$lay$lay.m32n8k16.f32.bf16.bf16.f32 : =_f32*8, %bf16x2*8, %bf16x2*2, f32*8 @7.0 @sm80
@@ -794,8 +806,24 @@ pub struct Form {
     pub wide: bool,
     /// What the words must be together, beyond what each is alone.
     pub checks: Vec<Check>,
+    /// The names of the parameters of the function that ptxas 13.5 makes of it, which a kernel or a function of the
+    /// module may not be named, and what the instruction must be for ptxas to name one so.
+    pub params: Vec<(&'static str, Vec<Only>)>,
     /// The line of [`TABLE`] it is.
     pub line: &'static str,
+}
+
+/// What an instruction must be, for ptxas 13.5 to make a function of it with a parameter of a name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Only {
+    /// The operand, by its place among those given, is a variable.
+    Var(usize),
+    /// There is an operand at the place.
+    Has(usize),
+    /// The name has the words, one after another, as `has` says.
+    With(&'static str),
+    /// The name has not the words.
+    No(&'static str),
 }
 
 impl Form {
@@ -1139,9 +1167,22 @@ impl Bound {
             .copied()
     }
 
-    /// Whether the name has `word`.
-    pub fn has(&self, word: &str) -> bool {
-        self.words().any(|w| w == word)
+    /// The names that ptxas 13.5 gives the parameters of the function it makes of the instruction, for operands that
+    /// `given` says of by their places: none if there is no operand there, else whether it is a variable.
+    pub fn params<'a>(&'a self, given: impl Fn(usize) -> Option<bool> + 'a) -> impl Iterator<Item = &'static str> + 'a {
+        let holds = move |only: &Only| match *only {
+            Only::Var(i) => given(i) == Some(true),
+            Only::Has(i) => given(i).is_some(),
+            Only::With(words) => self.has(words),
+            Only::No(words) => !self.has(words),
+        };
+        self.form.params.iter().filter(move |(_, only)| only.iter().all(&holds)).map(|&(name, _)| name)
+    }
+
+    /// Whether the name has `words`, a word or several with a `.` between, one after another: `row.col`.
+    pub fn has(&self, words: &str) -> bool {
+        let (name, run): (Vec<_>, Vec<_>) = (self.words().collect(), words.split('.').collect());
+        name.windows(run.len()).any(|at| at == run)
     }
 
     /// The type `t` is; none, for a slot the name gives no type.
@@ -1782,9 +1823,16 @@ fn form(
         }
     }
     let (mut operands, mut needs, mut wide, mut checks) = (vec![], Needs::default(), false, vec![]);
+    let mut params = vec![];
     for token in tokens {
         if let Some(r) = token.strip_prefix('@') {
             needs = needs.and(req(r, line)?);
+        } else if let Some(names) = token.strip_prefix("+params=") {
+            for name in names.split(',') {
+                let mut parts = name.split(':');
+                let (name, only) = (parts.next().unwrap_or_default(), parts.map(|only| only_of(only, line)));
+                params.push((name, only.collect::<Result<Vec<_>, _>>()?));
+            }
         } else if let Some(c) = token.strip_prefix('+') {
             match c {
                 "wide" => wide = true,
@@ -1810,7 +1858,19 @@ fn form(
     if needs.ptx == 0 {
         return Err(format!("`{line}` says the version of PTX it needs, `@1.0` for any"));
     }
-    Ok(Form { op, elems, operands, needs, wide, checks, line })
+    Ok(Form { op, elems, operands, needs, wide, checks, params, line })
+}
+
+/// What `only` says of an instruction in the line `line`: `var0`, `has1`, `with-sp` or `no-aligned`.
+fn only_of(only: &'static str, line: &str) -> Result<Only, String> {
+    let place = |digits: &str| digits.parse().map_err(|_| format!("`{line}`: no place `{digits}`"));
+    match (only.strip_prefix("var"), only.strip_prefix("has"), only.strip_prefix("with-"), only.strip_prefix("no-")) {
+        (Some(place_), ..) => place(place_).map(Only::Var),
+        (_, Some(place_), ..) => place(place_).map(Only::Has),
+        (.., Some(words), _) => Ok(Only::With(words)),
+        (.., Some(words)) => Ok(Only::No(words)),
+        _ => Err(format!("`{line}`: no condition `{only}`")),
+    }
 }
 
 /// `s` split before the first of its characters that `stop` says ends it: all of `s` and nothing more, if none does.

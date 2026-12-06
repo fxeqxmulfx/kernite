@@ -119,6 +119,11 @@ pub struct Kernel {
     callees: Vec<Named>,
     /// Those it named, each once, by their symbols.
     calls: Vec<String>,
+    /// Whether it took the address of one, or called through one.
+    indirect: bool,
+    /// The names ptxas gives the parameters of the functions it makes of the instructions, each once, with the first
+    /// instruction that has it.
+    helpers: Vec<(&'static str, String)>,
     /// The module's memory it may name.
     statics: Vec<Static>,
     /// The module's memory it names that is outside the module: the variable that holds the address of each, by
@@ -259,6 +264,8 @@ impl Kernel {
             func: None,
             callees: vec![],
             calls: vec![],
+            indirect: false,
+            helpers: vec![],
             statics: vec![],
             outside: vec![],
             cooperative: false,
@@ -336,6 +343,8 @@ impl Kernel {
             needs: self.needs,
             func: self.func,
             calls: self.calls,
+            indirect: self.indirect,
+            helpers: self.helpers,
             directives: self.directives,
             requires,
             report,
@@ -1223,6 +1232,7 @@ impl Kernel {
                         for symbol in &symbols {
                             self.named_fn(symbol);
                         }
+                        self.indirect = true;
                         line += &format!("$C{}: .calltargets {};\n\t", self.tables, symbols.join(", "));
                         let flow = if never && guard.is_none() { Flow::Return } else { Flow::Next };
                         let (_, texts) = texts.ok_or_else(|| Fault::new(shape))?;
@@ -2085,6 +2095,12 @@ impl Target for Kernel {
         self.needs = self.needs.and(b.needs).and(w.needs);
         for f in &w.funcs {
             self.named_fn(f);
+            self.indirect = true;
+        }
+        for helper in b.params(|i| args.get(i).map(|a| matches!(a, Given::Var(_)))) {
+            if !self.helpers.iter().any(|(h, _)| *h == helper) {
+                self.helpers.push((helper, name.to_string()));
+            }
         }
         let label = args.iter().find_map(|a| match a {
             Given::Label(l) => Some(Label(*l)),

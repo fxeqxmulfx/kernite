@@ -9,9 +9,9 @@ use kernite_lang::{Error, Fault, Fn, Guard, IntTy, Memory, Mention, Operand, Spa
 
 use crate::{
     Abi, Absent, Assembly, Backend, Call, Called, ConstItem, Device, DeviceOut, DeviceStatic, Done, Given, HostStatic,
-    ItemOut, Kept, Launch, Launcher, ModuleOut, Naked, Native, NativeOut, Owner, Quantity, Requirement, StaticError,
-    Unfinished, When, Why, abi, all, compile, consts, cooperative, function, instance, module, one, owner, prepare,
-    statics, taken, texts,
+    ItemOut, Kept, Launch, Launcher, ModuleOut, Naked, Native, NativeOut, Owner, Quantity, Refusal, Requirement,
+    StaticError, Unfinished, When, Why, abi, all, compile, consts, cooperative, function, instance, module, one, owner,
+    prepare, statics, taken, texts,
 };
 
 type Result<T = (), E = Box<dyn std::error::Error + Send + Sync>> = std::result::Result<T, E>;
@@ -282,7 +282,14 @@ impl Device for Echo {
             parts.extend(c.lines.iter().map(|l| line(Kept::Code(i), l)));
         }
         let kept = Vec::from_fn(code.len(), |i| When::Kept(Kept::Code(i)));
-        Assembly { parts, refusals: vec![(When::Not(Box::new(When::Any(kept))), "nothing to load".into())] }
+        Assembly {
+            parts,
+            refusals: vec![Refusal {
+                when: When::Not(Box::new(When::Any(kept))),
+                at: None,
+                why: "nothing to load".into(),
+            }],
+        }
     }
 
     fn symbol(&self, code: &Told) -> String {

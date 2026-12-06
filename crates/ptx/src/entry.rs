@@ -1,6 +1,8 @@
 //! A kernel or a function written out, and the module of them the driver loads.
 
-use kernite_build::{Assembly, Kept, Requirement, When};
+use std::collections::BTreeSet;
+
+use kernite_build::{Assembly, Kept, Refusal, Requirement, When};
 use kernite_core::{Item, Program};
 use kernite_lang::Span;
 
@@ -62,6 +64,11 @@ pub struct Entry {
     /// The functions it names, each once, by their symbols: those it calls, and those whose
     /// addresses it takes, which a module declares before it if they come after.
     pub calls: Vec<String>,
+    /// Whether it takes the address of a function or a kernel, or calls through one.
+    pub indirect: bool,
+    /// The names ptxas 13.5 gives the parameters of the functions it makes of its instructions, each with the first
+    /// instruction that has it: a kernel or a function may not have such a name beside it.
+    pub helpers: Vec<(&'static str, String)>,
     /// For a kernel, its tuning directives as PTX writes them, `.maxntid 16, 16`, between its
     /// parameters and its body.
     pub directives: Vec<String>,
@@ -256,10 +263,11 @@ pub(crate) fn lined(entries: &[Entry], statics: &[Static], places: &[(String, u3
     for (j, s) in statics.iter().enumerate() {
         for (_, what, whose) in names.iter().filter(|(n, ..)| *n == s.memory.name) {
             let message = format!("`{}` is `{}` in PTX, as {what} is", s.name, s.memory.name);
-            refusals.push((When::All(vec![kept(j), whose.clone()]), message));
+            refusals.push(Refusal { when: When::All(vec![kept(j), whose.clone()]), at: None, why: message });
         }
         names.push((s.memory.name.clone(), format!("`{}`", s.name), kept(j)));
     }
+    refusals.extend(clashes(entries));
     if !statics.is_empty() {
         parts.push((When::Any(Vec::from_fn(statics.len(), kept)), "\n".into()));
     }
@@ -289,4 +297,97 @@ pub(crate) fn lined(entries: &[Entry], statics: &[Static], places: &[(String, u3
         parts.push((code(i), "\n".to_string() + &text));
     }
     Assembly { parts, refusals }
+}
+
+/// Why the module of `entries` is none where ptxas 13.5 crashes on it, a segfault, for the name of a kernel or a
+/// function, each at the name.
+///
+/// ptxas makes a function of its own of some instructions, those that `+params=` in [`crate::forms::TABLE`] marks, and
+/// names its parameters: `mask`, say. It compiles the kernels last to first, each with the functions it calls that none
+/// before it did, and crashes where a kernel or a function of the module has such a name:
+///
+/// - on the first kernel that reaches an instruction that has the name, unless it is the last kernel, if the kernel
+///   with the name, or one that calls the function with it, is that kernel or comes after it.
+///
+/// A module that takes the address of a function or a kernel, or calls through one, is compiled in an order that
+/// follows no rule that was found. It is refused if it has the name, an instruction that has it, and a second kernel:
+/// ptxas crashes on no module that is not refused so, in every one tried.
+fn clashes(entries: &[Entry]) -> Vec<Refusal> {
+    let kept = |i: usize| When::Kept(Kept::Code(i));
+    let any = |of: &[usize]| When::Any(of.iter().map(|&i| kept(i)).collect());
+    let position = |symbol: &str| entries.iter().position(|e| e.program.name == symbol);
+    // What each entry reaches by calls, itself too.
+    let reach: Vec<BTreeSet<usize>> = (0..entries.len())
+        .map(|i| {
+            let (mut seen, mut todo) = (BTreeSet::new(), vec![i]);
+            while let Some(k) = todo.pop() {
+                if seen.insert(k) {
+                    todo.extend(entries.get(k).into_iter().flat_map(|e| &e.calls).filter_map(|c| position(c)));
+                }
+            }
+            seen
+        })
+        .collect();
+    let reaches = |from: usize, to: usize| reach.get(from).is_some_and(|r| r.contains(&to));
+    let kernels: Vec<usize> =
+        (0..entries.len()).filter(|&i| entries.get(i).is_some_and(|e| e.func.is_none())).collect();
+    let takers: Vec<usize> = (0..entries.len()).filter(|&i| entries.get(i).is_some_and(|e| e.indirect)).collect();
+    let names: BTreeSet<&str> = entries.iter().flat_map(|e| e.helpers.iter().map(|(name, _)| *name)).collect();
+    let mut refusals = vec![];
+    for name in names {
+        let op_of = |user: usize| {
+            let helpers = entries.get(user).map(|e| e.helpers.as_slice()).unwrap_or_default();
+            helpers.iter().find(|(n, _)| *n == name).map(|(_, op)| op.as_str())
+        };
+        let users: Vec<usize> = (0..entries.len()).filter(|&i| op_of(i).is_some()).collect();
+        // The first instruction that has the name, that the kernel `k` runs, itself or by a call.
+        let running = |k: usize| users.iter().copied().find(|&u| reaches(k, u));
+        let said = |holder: &Entry, user: usize| {
+            let op = op_of(user).unwrap_or_default();
+            format!(
+                "`{}` is `{name}` in PTX, the name of a parameter of the function that ptxas 13.5 makes of `{op}`",
+                holder.name
+            )
+        };
+        for (h, holder) in entries.iter().enumerate().filter(|(_, e)| e.program.name == name) {
+            let at = Some(holder.at);
+            for &s in &kernels {
+                let (Some(user), Some(kernel)) = (running(s), entries.get(s)) else { continue };
+                let earlier: Vec<usize> = kernels.iter().copied().filter(|&k| k < s && running(k).is_some()).collect();
+                let later: Vec<usize> = kernels.iter().copied().filter(|&k| k > s).collect();
+                let reaching: Vec<When> = (kernels.iter().copied())
+                    .filter(|&e| e >= s && reaches(e, h))
+                    .map(|e| When::All(vec![kept(e), kept(h)]))
+                    .collect();
+                let when = When::All(vec![
+                    When::Not(Box::new(any(&takers))),
+                    kept(s),
+                    When::Not(Box::new(any(&earlier))),
+                    any(&later),
+                    When::Any(reaching),
+                ]);
+                let why = format!(
+                    "{}, which `{}` runs, and ptxas crashes, a segfault, on this module for it: rename `{}`",
+                    said(holder, user),
+                    kernel.name,
+                    holder.name
+                );
+                refusals.push(Refusal { when, at, why });
+            }
+            // A second kernel is after one that is kept.
+            let two = kernels.iter().map(|&k| {
+                let after: Vec<usize> = kernels.iter().copied().filter(|&l| l > k).collect();
+                When::All(vec![kept(k), any(&after)])
+            });
+            let when = When::All(vec![any(&takers), any(&users), kept(h), When::Any(two.collect())]);
+            let why = format!(
+                "{}, and ptxas compiles a module that takes the address of a function or a kernel in an order that \
+                 kernite does not know, so it may crash, a segfault: rename `{}`",
+                said(holder, users.first().copied().unwrap_or(h)),
+                holder.name
+            );
+            refusals.push(Refusal { when, at, why });
+        }
+    }
+    refusals
 }

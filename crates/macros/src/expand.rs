@@ -137,8 +137,8 @@ pub(crate) fn expand(
     // Why the GPU's module is none, each reason where `cfg` keeps what it is of.
     let mut unloaded = vec![];
     for device in made.device.iter() {
-        for (when, message) in &device.assembly.refusals {
-            unloaded.push((Cond::when(when, &|it| kept(device, it)), message.as_str()));
+        for refusal in &device.assembly.refusals {
+            unloaded.push((Cond::when(&refusal.when, &|it| kept(device, it)), refusal.at, refusal.why.as_str()));
         }
     }
     // Where Rust finds a name of the kernel's, as it would find it in the kernel's own body: at the
@@ -306,7 +306,7 @@ pub(crate) fn expand(
             .iter()
             .map(|(when, text)| (Cond::when(when, &|it| kept(device, it)), text.as_str()))
             .collect();
-        tail.extend(unloadable(&unloaded, at(device.at)));
+        tail.extend(unloadable(&unloaded, at(device.at), &at));
         let symbols: Vec<(Cond, &str)> =
             device.symbols.iter().map(|(code, symbol)| (kept(device, Kept::Code(*code)), symbol.as_str())).collect();
         tail.extend(gpu(&launchers, &symbols, &memory, &parts, &top, &at, &on_gpu));
@@ -409,13 +409,19 @@ fn docs(made: &ModuleOut, conds: &[Cond], at: &dyn Fn(lang::Span) -> Span) -> To
     out
 }
 
-/// Why the GPU's module is none, at the module's first item that is the GPU's, `at`: each of `unloaded`
-/// where its condition holds. It is said once: where an earlier reason holds, a later is not.
-fn unloadable(unloaded: &[(Cond, &str)], at: Span) -> TokenStream {
+/// Why the GPU's module is none, at the place the reason says, or else at the module's first item that is the GPU's,
+/// `first`: each of `unloaded` where its condition holds. It is said once: where an earlier reason holds, a later is
+/// not.
+fn unloadable(
+    unloaded: &[(Cond, Option<lang::Span>, &str)],
+    first: Span,
+    at: &dyn Fn(lang::Span) -> Span,
+) -> TokenStream {
     let (mut out, mut before) = (TokenStream::new(), vec![]);
-    for (cond, message) in unloaded {
+    for (cond, place, message) in unloaded {
         let now = Cond::all([cond.clone(), Cond::any(before.iter().cloned()).not()]);
-        out.extend(now.guard().map(|guard| error_under(&guard, at, message)));
+        let place = place.map_or(first, at);
+        out.extend(now.guard().map(|guard| error_under(&guard, place, message)));
         before.push(cond.clone());
     }
     out
