@@ -315,7 +315,7 @@ impl Kernel {
     /// so from Pascal's on, `sm_60`, which the kernel needs.
     pub fn cooperative(&mut self) {
         self.cooperative = true;
-        self.needs = self.needs.and(Needs { ptx: 50, sm: 60 });
+        self.needs = self.needs.and(Needs { ptx: 50, sm: 60, ..Needs::default() });
     }
 
     /// Makes the kernel one with no `unsafe`, which kernite proves safe: an instruction that it cannot follow is an
@@ -821,8 +821,10 @@ impl Kernel {
                 }
                 let fits = |ty: Ty| if wider(b, w) { ty.fits_wide(t) } else { ty.fits(t) };
                 // ptxas 13.5 takes an `f16x2` for an integer, and reads its 32 bits as a `u32`'s, unless the operand
-                // is `exact`.
-                if !fits(*ty) && !(*ty == Ty::F16x2 && !spec.exact && fits(Ty::U32)) {
+                // is `exact`; and an `exact` one of bits takes a variable of bits alone, as a packed float of 8 bits
+                // or fewer is kept in.
+                let alone = spec.exact && t.kind() == Kind::Bit && ty.decl().kind() != Kind::Bit;
+                if alone || (!fits(*ty) && !(*ty == Ty::F16x2 && !spec.exact && fits(Ty::U32))) {
                     return Err(format!(
                         "`{name}` wants {} variable; this is {}",
                         with_article(t.name()),
@@ -1105,7 +1107,7 @@ impl Kernel {
             // A kernel's address is for the GPU to launch it, as CUDA's dynamic parallelism
             // does from Kepler's sm_35 on.
             Callee::Kernel => {
-                w.needs = w.needs.and(Needs { ptx: 31, sm: 35 });
+                w.needs = w.needs.and(Needs { ptx: 31, sm: 35, ..Needs::default() });
             }
             Callee::Broken => return Err(format!("`{f}` does not compile, so no kernel names it")),
         }
@@ -1212,7 +1214,7 @@ impl Kernel {
                     }
                 };
                 // As `ptxas` has a call through a variable.
-                self.needs = self.needs.and(Needs { ptx: 21, sm: 20 });
+                self.needs = self.needs.and(Needs { ptx: 21, sm: 20, ..Needs::default() });
                 match targets {
                     Some(targets) => {
                         let mut texts: Option<(&str, (String, String))> = None;
@@ -1928,7 +1930,7 @@ impl Target for Kernel {
         match returns {
             Returns::Value(t) => self.needs = self.needs.and(t.needs()),
             // As `ptxas` has `.noreturn`.
-            Returns::Never => self.needs = self.needs.and(Needs { ptx: 64, sm: 30 }),
+            Returns::Never => self.needs = self.needs.and(Needs { ptx: 64, sm: 30, ..Needs::default() }),
             _ => {}
         }
         self.func = Some(returns);
@@ -2104,7 +2106,15 @@ impl Target for Kernel {
             reach: w.reach,
         };
         self.refuse(&step)?;
-        self.needs = self.needs.and(b.needs).and(w.needs);
+        let needs = self.needs.and(b.needs).and(w.needs);
+        if needs.targets().is_empty() {
+            let targets: Vec<String> = b.needs.targets().into_iter().map(|(_, t)| format!("`{t}`")).collect();
+            return Err(Fault::new(format!(
+                "`{name}` needs {}, and no GPU has it and each instruction before it that some GPUs alone have",
+                targets.join(" or ")
+            )));
+        }
+        self.needs = needs;
         for f in &w.funcs {
             self.named_fn(f);
             self.indirect = true;

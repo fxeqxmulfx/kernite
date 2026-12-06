@@ -10,6 +10,7 @@ use std::io::{self, Write};
 use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::{Mutex, PoisonError};
 use std::{env, fs};
 
 use kernite_cuda::{Buffer, Cuda, Error, Grid, Module, Ptr, arg};
@@ -22,6 +23,11 @@ type Result<T = (), E = Box<dyn std::error::Error + Send + Sync>> = std::result:
 
 /// The variable that names the program a process run under a tool runs, one of `launches`'s.
 const PROGRAM: &str = "KERNITE_CUDA_PROFILED";
+
+/// What the tests hold while a tool runs, one at a time: on an RTX 5070 Ti with CUDA 13.5, Nsight Systems told to
+/// repeat now and then leaves the launch of the second region out of its second report while Nsight Compute profiles
+/// beside it.
+static TOOL: Mutex<()> = Mutex::new(());
 
 /// The program of the process this is, if a tool runs it.
 fn program() -> Option<String> {
@@ -165,6 +171,7 @@ fn profiled(name: &str, program: &str, from_start: bool) -> Result<Option<Vec<St
     // Two ncu take turns at a GPU's counters, by a lock each keeps under `TMPDIR`, `/tmp` where none is set: with two
     // directories, as of two checks that each set their own, one of them fails instead. A turn leaves out ncu's start,
     // so one may fail with the locks in one place too, and `again` runs it again.
+    let _turn = TOOL.lock().unwrap_or_else(PoisonError::into_inner);
     let Some(said) = again(Command::new(ncu).env_remove("TMPDIR"), &flags, name, program)? else { return Ok(None) };
     let kernels =
         said.split("==PROF== Profiling \"").skip(1).filter_map(|rest| Some(rest.split('"').next()?.to_string()));
@@ -194,9 +201,11 @@ fn launched(name: &str, program: &str, end: Option<&str>) -> Result<Option<Vec<R
     if let Some(end) = &end {
         flags.extend(["--capture-range=cudaProfilerApi", end]);
     }
+    let turn = TOOL.lock().unwrap_or_else(PoisonError::into_inner);
     if again(&mut Command::new(&nsys), &flags, name, program)?.is_none() {
         return Ok(None);
     }
+    drop(turn);
     let mut names = Vec::new();
     for entry in fs::read_dir(&dir)? {
         names.push(entry?.file_name().to_string_lossy().into_owned());

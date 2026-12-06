@@ -7,6 +7,15 @@ release gives it its version.
 
 ## Unreleased
 
+- kernite writes the instructions of `sm_89` to `sm_121` that it has forms of, and of those that only some GPUs have,
+  what `sm_120` and `sm_121` have: `cvt` to and from floats of 8 bits on `sm_89` and newer, and of 6 and 4 bits and
+  `ue8m0x2` on the families of `sm_100`, `sm_110` and `sm_120`; `mma` of floats of 8 bits on `sm_89` and newer, of
+  `.kind::f8f6f4` on those families, of 6 and 4 bits and of `.block_scale` on `sm_120` and `sm_121`; `ld` and `st` of
+  256 bits in global memory on `sm_100` and newer; and Hopper's special registers of clusters. A module with an
+  instruction of some GPUs alone names the target of each, `.target sm_120f` and `// or .version 8.8 .target
+  sm_121f` after it, and `Module::load` hands the driver the one of the GPU it loads on, or says the module is not
+  for it. `Needs` says which of these GPUs a kernel runs on, and `Needs::targets` its targets, for the `version` and
+  `target` it had.
 - What kernite writes assembles for each GPU that ptxas 13.5 knows, `sm_87` to `sm_121` too, where the driver
   compiles a module of an older target. So kernite refuses a special register among the coordinates of `tex.grad`
   that compares depth or takes four gradients, and in an `mma` or `wmma` of integers of 4 bits, of bits, and in some

@@ -4662,6 +4662,19 @@ fn a_gpu_kernel_takes_the_halves_as_kernite_cuda_has_them() -> Result {
     Ok(())
 }
 
+/// A GPU kernel with instructions of the families of `sm_100`, `sm_110` and `sm_120` alone: Rust builds the crate
+/// without a word, and the fixture's test runs the kernel on a GPU of one of them, through its target, or sees the load
+/// refuse the module on any other GPU. It skips where there is no GPU.
+#[test]
+fn a_gpu_kernel_of_a_familys_instructions_runs_on_the_family_alone() -> Result {
+    let printed = runs_quietly(&["test"], "own_gpu")?;
+    assert!(
+        printed.contains("test result: ok. 1 passed"),
+        "fixtures/own_gpu.rs ran its tests, and printed:\n{printed}"
+    );
+    Ok(())
+}
+
 /// A type an x86 kernel takes or gives back that kernite refuses is kernite's error alone, at the type, once for each
 /// instance: `f128`, an `f16` in an array, a tuple or behind a reference, `!` as a parameter, and a type with no size,
 /// `[u64]`, `str` or `dyn Fn()`. Rust does not say that the type is unstable or has no size, as it says wherever the

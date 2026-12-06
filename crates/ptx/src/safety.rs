@@ -372,7 +372,7 @@ fn plain(word: &str) -> bool {
     Ty::parse(word).is_some()
         || word.starts_with("L1::")
         || word.starts_with("L2::")
-        || ["weak", "global", "shared", "shared::cta", "v2", "v4", "ca", "cg", "cs", "lu", "cv", "wb", "wt"]
+        || ["weak", "global", "shared", "shared::cta", "v2", "v4", "v8", "ca", "cg", "cs", "lu", "cv", "wb", "wt"]
             .contains(&word)
 }
 

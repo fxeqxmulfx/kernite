@@ -195,7 +195,8 @@ cvta : Converts the address in the second operand between the state space the wo
     writes it to the first: from the state space to a generic address, or, with `.to`, from a generic address to it.
 cvt : Converts the second operand to the type of the first, and writes it to the first: the two types end the name, the
     first operand's, then the second's. A form with two sources, for `.f16x2` and `.bf16x2`, converts both, and packs
-    the results into the two halves of the first, the second operand's in the upper half.
+    the results into the two halves of the first, the second operand's in the upper half. A form of two packed types,
+    as `.f16x2.e4m3x2`, converts each value of one to the same half of the other, the upper to the upper.
 cvt.pack : Converts the second operand and the third to the first type in the name, clamping each, and packs the two
     into the low bits of the first, the second operand's above the third's. A last operand, a `b32`, is shifted up past
     them, and stays in the first above them.
@@ -275,7 +276,9 @@ mma : Multiplies the matrix a by the matrix b, adds the matrix c, and writes the
     warp together: each thread holds a part of each matrix in its registers. The shape in the name gives their sizes,
     the layouts in it are those of a and b, and the four types are those of d, a, b and c. With `.sp`, a is sparse: it
     holds half its elements, the operand after c, a `b32`, is the metadata that says which, and the last, a number
-    known now, picks the threads that hold it.
+    known now, picks the threads that hold it. With `.block_scale`, each block of a's rows and of b's columns along k
+    is multiplied by a scale, of the type that ends the name: after c come a's scales, a `b32`, then two `u16`, the
+    byte of it and the thread of the quad that hold the one each thread needs, then b's, likewise.
 wmma.load : Loads a matrix, a, b or c as the name says, from memory for the warp together: each thread gets a part of it
     in its registers. The address is of its first element, and the last operand, if there is one, is the distance
     between its rows, or its columns, in elements.
@@ -394,6 +397,8 @@ ld.v2 ldu.v2 suld.v2 : reads two values at once, into registers taken together
 ld.v4 ldu.v4 suld.v4 : reads four values at once, into registers taken together
 st.v2 sust.v2 : writes two values at once, from registers taken together
 st.v4 sust.v4 : writes four values at once, from registers taken together
+ld.v8 : reads eight values at once, into registers taken together
+st.v8 : writes eight values at once, from registers taken together
 tex.v2 : two values: for the `f16x2` types, the four components of a texel, two in each
 tex.v4 tld4.v4 : four values: the four components of a texel, or one component of each of four texels
 rn : rounds to the nearest, to the even one if two are as near
@@ -548,6 +553,28 @@ wmma.s8.s8 : a and b are signed integers of 8 bits
 wmma.u4.u4 : a and b are unsigned integers of 4 bits
 wmma.s4.s4 : a and b are signed integers of 4 bits
 b1 : one bit
+e4m3 : a float of 8 bits, with 4 bits of exponent and 3 of mantissa, FP8's E4M3
+e5m2 : a float of 8 bits, with 5 bits of exponent and 2 of mantissa, FP8's E5M2
+e3m2 : a float of 6 bits, with 3 bits of exponent and 2 of mantissa, each in a byte of its own
+e2m3 : a float of 6 bits, with 2 bits of exponent and 3 of mantissa, each in a byte of its own
+e2m1 : a float of 4 bits, with 2 bits of exponent and 1 of mantissa, FP4, two to a byte
+ue4m3 : a scale of 8 bits, a float with no sign, with 4 bits of exponent and 3 of mantissa
+ue8m0 : a scale of 8 bits, a power of two: an exponent with no sign or mantissa
+e4m3x2 : two `e4m3` in a `b16`
+e5m2x2 : two `e5m2` in a `b16`
+e3m2x2 : two `e3m2` in a `b16`, each in the low 6 bits of its byte
+e2m3x2 : two `e2m3` in a `b16`, each in the low 6 bits of its byte
+e2m1x2 : two `e2m1` in a `b8`
+ue8m0x2 : two `ue8m0` in a `b16`
+kind::f8f6f4 : a and b are floats of 8, 6 or 4 bits, as their types say, each in a byte
+kind::mxf4 : a and b are `e2m1`, two to a byte, scaled by blocks of 32 along k
+kind::mxf4nvf4 : a and b are `e2m1`, two to a byte, scaled by blocks of 32 or 16 along k, as the size of the scale's
+    vector says
+kind::mxf8f6f4 : a and b are floats of 8, 6 or 4 bits, each in a byte, scaled by blocks of 32 along k
+block_scale : scales a and b by blocks along k, each block by a scale of its own
+scale_vec::1X : one scale for each row of a and each column of b in the 32 of k
+scale_vec::2X : two scales for each row of a and each column of b in the 64 of k, one for each block of 32
+scale_vec::4X : four scales for each row of a and each column of b in the 64 of k, one for each block of 16
 u4 : an unsigned integer of 4 bits
 s4 : a signed integer of 4 bits
 u2 : an unsigned integer of 2 bits
@@ -900,9 +927,18 @@ fn operands(b: &Bound, notes: &mut Notes) -> String {
     shown.join(", ")
 }
 
-/// The PTX and the GPU `needs` is, as the doc says them: `7.0 sm_80`, which a module's `.version` and `.target` write.
+/// The PTX and the GPU `needs` is, as the doc says them: `7.0 sm_80`, which a module's `.version` and `.target` write;
+/// for an instruction that some GPUs alone have, each of their targets, `8.8 sm_120f or 8.8 sm_121f`.
 fn at(needs: Needs) -> String {
-    format!("{} {}", needs.version(), needs.target())
+    let targets: Vec<String> = needs.targets().into_iter().map(|(v, t)| format!("{v} {t}")).collect();
+    targets.join(" or ")
+}
+
+/// What a doc says `needs` is: `PTX 7.0 and `sm_80``, or for an instruction that some GPUs alone have, each of their
+/// targets, `PTX 8.8 and `sm_120f`, or PTX 8.8 and `sm_121f``.
+fn needed(needs: Needs) -> String {
+    let targets: Vec<String> = needs.targets().into_iter().map(|(v, t)| format!("PTX {v} and `{t}`")).collect();
+    targets.join(", or ")
 }
 
 /// The chapter of PTX's ISA that has the instruction `b` is of.
@@ -972,11 +1008,10 @@ pub fn of(name: &str) -> Option<String> {
     }
     let more = lines.iter().any(|(_, n)| *n != base);
     match (base != at(Needs::FLOOR), more) {
-        (true, false) => text.push(format!("Needs PTX {} and `{}`.", first.needs.version(), first.needs.target())),
+        (true, false) => text.push(format!("Needs {}.", needed(first.needs))),
         (true, true) => text.push(format!(
-            "Needs PTX {} and `{}`, but a form with `@` after it needs the PTX and the GPU that follow.",
-            first.needs.version(),
-            first.needs.target()
+            "Needs {}, but a form with `@` after it needs the PTX and the GPU that follow.",
+            needed(first.needs)
         )),
         (false, true) => text.push("A form with `@` after it needs the PTX and the GPU that follow.".into()),
         (false, false) => {}
@@ -1128,25 +1163,32 @@ mod tests {
             seen += usize::from(check(&name, &mut covered, &mut said)?);
         }
         assert!(seen > 4000, "{seen} names");
-        // A word that no name with it and the first words of the rest is of a form takes needs one other word beside.
+        // A word that no name with it and the first words of the rest is of a form takes needs one other word beside,
+        // or two, as `L2::evict_normal` of `ld` wants 256 bits, `.v8` and `.b32`.
         for form in forms::forms() {
             for (at, elem) in form.elems.iter().enumerate() {
                 for alt in &elem.alts {
                     let word = alt.words.join(".");
+                    let found = |covered: &BTreeSet<_>| covered.contains(&(form.op, word.clone()));
+                    let others = || {
+                        let places = form.elems.iter().enumerate().filter(move |&(other, _)| other != at);
+                        places.flat_map(|(other, e)| e.alts.iter().map(move |a| (other, a)))
+                    };
                     'search: for all in [false, true] {
-                        for (other, others) in form.elems.iter().enumerate() {
-                            for second in &others.alts {
-                                if covered.contains(&(form.op, word.clone())) {
+                        for (other, second) in others() {
+                            for third in [None].into_iter().chain(others().filter(|&(o, _)| o > other).map(Some)) {
+                                if found(&covered) {
                                     break 'search;
                                 }
-                                if other != at {
-                                    let picked = with(&with(&base(form, all), at, alt), other, second);
-                                    check(&written(form, &picked), &mut covered, &mut said)?;
+                                let mut picked = with(&with(&base(form, all), at, alt), other, second);
+                                if let Some((place, third)) = third {
+                                    picked = with(&picked, place, third);
                                 }
+                                check(&written(form, &picked), &mut covered, &mut said)?;
                             }
                         }
                     }
-                    assert!(covered.contains(&(form.op, word.clone())), "`{}.{word}` is in no name of a form", form.op);
+                    assert!(found(&covered), "`{}.{word}` is in no name of a form", form.op);
                 }
             }
         }

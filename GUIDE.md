@@ -2226,7 +2226,15 @@ grid past more than one limit is told of the first of these: the blocks along x,
 the threads in all, the shared memory, and last the kernel's `.maxntid` or `.reqntid`, below.
 
 The PTX target knows every instruction of PTX's for the GPUs from Fermi, `sm_20`, to Ampere, `sm_86`, in each form
-`ptxas` takes, [`forms`](crates/ptx/src/forms.rs), but the forms PTX deprecated, below, and one.
+`ptxas` takes, [`forms`](crates/ptx/src/forms.rs), but the forms PTX deprecated, below, and one; and those of the GPUs
+after it to Blackwell's `sm_121` that it has forms of so far: `NEWER` in the same file lists what it has none of yet,
+and an error names the GPU each is for. Some instructions only some GPUs have: a family's, the GPUs of one major of
+compute capability, from the one the target names on, as `sm_120f` names `sm_120` and `sm_121`, or one GPU's, as
+`sm_120a`. Of these kernite writes those that `sm_120` and `sm_121` have, as `cvt.rn.f16x2.e2m1x2` and the `mma` of
+`.block_scale`. A module with one runs only on the GPUs that have each, through the target of each, which no other GPU
+runs: kernite writes the first as the module's `.target`, and the others after it in comments, `// or .version 8.8
+.target sm_121f`, and [`Module::load`](crates/cuda/src/lib.rs) hands the driver the one of the GPU it loads on. A GPU of
+none of them is an error that names them, and so is a kernel with instructions that no one GPU has all of.
 `txq.force_unnormalized_coords` asks of a sampler apart
 from its texture, in the independent mode, which kernite does not write: kernite writes no `.samplerref`, so the ISA
 leaves the answer undefined. kernite checks each operand against the forms, and a `call`'s against what the function it
@@ -2300,11 +2308,13 @@ than the ISA says: `ptxas` takes `ld.mmio.acquire` for `sm_70`, which the ISA ha
 and `.target` are the oldest that have every instruction of its kernels and functions, those that `cfg` keeps, and never
 older than PTX 3.0 and `sm_30`: the driver starts at most 65535 blocks along x of a module written for `sm_20` or
 `sm_21`, Fermi's, whatever the GPU it runs on, and 2^31 - 1 of one written for `sm_30`. Where `ptxas` is installed, a
-test hands it every form at what kernite says it needs, at the newest version for each GPU from its own to `sm_86`, and
-for each newer GPU to `sm_86`, which the driver compiles a module for when it runs there, and `ptxas` must take it each
-time, and say nothing of it: a warning of `ptxas` fails the test as an error does, but the warning that it cannot size
+test hands it every form at what kernite says it needs, at the newest version for each GPU from its own to `sm_121`,
+and for each newer GPU that `ptxas` 13.5 assembles for, `sm_75` to `sm_121`, which the driver compiles a module for when
+it runs there, and `ptxas` must take it each time, and say nothing of it: a warning of `ptxas` fails the test as an error does, but the warning that it cannot size
 the stack of a kernel with `alloca` or `stackrestore`, which size it as they run. At the version before and on the GPU
-before, `ptxas` must refuse it. PTX has no 5.1: 6.0 came after 5.0. `ptxas` 13.5 reads a module of 5.1 as one of 6.0,
+before, `ptxas` must refuse it. A form that only some GPUs have goes through the target of each, and `ptxas` must refuse
+it through the target that every GPU from the first of them runs, `sm_120`, and through the targets of the other GPUs
+with instructions of their own. PTX has no 5.1: 6.0 came after 5.0. `ptxas` 13.5 reads a module of 5.1 as one of 6.0,
 but the ISA says nothing of what a module of 5.1 is, so kernite writes none: a module that needs 6.0 says 6.0. A test
 hands `ptxas` a module of each version from 1.0 to the end of the major version after the newest, 10.9 now, and fails
 where it reads a version that the tests of each form do not try, or does not read one that they do; 5.1 is the one it

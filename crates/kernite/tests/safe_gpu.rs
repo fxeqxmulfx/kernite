@@ -850,7 +850,7 @@ fn a_load_or_store_of_more_than_one_number_asks_the_launch_for_the_memory_at_a_m
         holds.sort();
         Ok(holds)
     };
-    let cases: [(&str, u32, &[&str], &[&str]); 7] = [
+    let cases: [(&str, u32, &[&str], &[&str]); 9] = [
         // Two floats, four floats, two bytes, four bytes and two doubles, each at its own bytes.
         (
             "f32",
@@ -889,6 +889,24 @@ fn a_load_or_store_of_more_than_one_number_asks_the_launch_for_the_memory_at_a_m
             &["let (a, b): (f64, f64);", "ld.global.v2.f64((a, b), [at]);"],
             &["-2*Param(1) + 1*Len(0) >= 0 (Inside(0))", "Aligned(0, 16)"],
         ),
+        // 256 bits at once, which `ld` and `st` move in global memory from sm_100 on.
+        (
+            "f64",
+            32,
+            &["let (a, b, c, d): (f64, f64, f64, f64);", "ld.global.v4.f64((a, b, c, d), [at]);"],
+            &["-4*Param(1) + 1*Len(0) >= 0 (Inside(0))", "Aligned(0, 32)"],
+        ),
+        (
+            "f32",
+            32,
+            &[
+                "let (a, b): (f32, f32);",
+                "mov.f32(a, 1.0);",
+                "mov.f32(b, 2.0);",
+                "st.global.v8.f32([at], (a, b, a, b, a, b, a, b));",
+            ],
+            &["-8*Param(1) + 1*Len(0) >= 0 (Inside(0))", "Aligned(0, 32)"],
+        ),
         // Two accesses of one pointer, of two and of four floats: the memory is as long as the most needs, and at a
         // multiple of the most.
         (
@@ -907,22 +925,6 @@ fn a_load_or_store_of_more_than_one_number_asks_the_launch_for_the_memory_at_a_m
     for (ptr, scale, access, want) in cases {
         assert_eq!(holds(ptr, scale, access)?, want, "{ptr} {access:?}");
     }
-    Ok(())
-}
-
-/// Four doubles are 256 bits, which the GPUs kernite writes for have no load or store of: PTX's own error, as for a
-/// kernel that is an `unsafe fn`, and not one of the proof's.
-#[test]
-fn four_doubles_at_once_are_refused_as_the_gpus_kernite_writes_for_move_128_bits_at_most() -> Result {
-    let access = ["let (a, b, c, d): (f64, f64, f64, f64);", "ld.global.v4.f64((a, b, c, d), [at]);"];
-    let src = vector("f64", 32, &access);
-    let want = format!(
-        "{}: `ld.global.v4.f64` moves 256 bits at once, which PTX's `ld` does on sm_100 and newer, and kernite writes \
-         PTX for sm_30 to sm_86: a vector of 128 bits at most, as `.v4.b32` or `.v2.b64`",
-        place(&src, "f64((a")?
-    );
-    assert_eq!(requires(&src, "k").err().ok_or("requires gave Ok")?, want);
-    assert_eq!(requires(&trusted(&src), "k").err().ok_or("requires gave Ok")?, want);
     Ok(())
 }
 
