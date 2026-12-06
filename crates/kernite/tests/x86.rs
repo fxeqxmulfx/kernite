@@ -3619,31 +3619,285 @@ fn a_safe_kernel_of_a_grid_keeps_each_thread_to_its_part() -> Result {
              `bar.sync(0)`, so a kernel whose threads all wait says no attribute, and runs on a grid of one block, \
              `Grid::new(1, threads)`",
         ),
-        // kernite proves none that waits or shares safe.
-        (
-            "extern \"sysv64\" fn k() { bar.sync(0); }",
-            "1:30: kernite does not prove a kernel whose threads wait at `bar.sync(0)` safe, so one that does is an \
-             `unsafe fn`",
-        ),
-        (
-            "extern \"sysv64\" fn k() { let s: shared<[u32; 4]>; }",
-            "1:33: kernite does not prove a kernel whose threads share memory safe, so one that has shared memory is \
-             an `unsafe fn`",
-        ),
-        (
-            "extern \"sysv64\" fn k(y: &mut [u32]) { let (s, t): (shared<u32>, gpr); mov(t, tid.x); }",
-            "1:52: kernite does not prove a kernel whose threads share memory safe, so one that has shared memory is \
-             an `unsafe fn`",
-        ),
-        (
-            "fn wait() { bar.sync(0); }\nextern \"sysv64\" fn k() { wait(); }",
-            "1:17: kernite does not prove a kernel whose threads wait at `bar.sync(0)` safe, so one that does is an \
-             `unsafe fn`",
-        ),
     ] {
         assert_eq!(kernite::x86_str(src, "k").err().ok_or("x86_str gave Ok")?, want, "{src}");
     }
     Ok(())
+}
+
+/// A kernel of a block that is no `unsafe fn` shares its memory and waits at `bar.sync(0)`, by the proof a safe GPU
+/// kernel has: each thread writes its own number, waits, and reads the number of the thread opposite it, in memory the
+/// kernel declares and in what the launch gives, and its code is that of the same kernel written with `unsafe` and
+/// pointers. What the proof cannot keep apart, or keep inside, or make every thread reach, is refused at the operand
+/// or the barrier, as on the GPU.
+#[test]
+fn a_safe_kernel_of_a_block_shares_its_memory_and_waits_at_its_barrier() -> Result {
+    let reverse = |signature: &str, memory: &str, (nx, ny): (&str, &str)| {
+        format!(
+            "{signature} {{\n{memory}\nlet (i, t, j, v): (gpr, gpr, gpr, gpr);\nmov(i, ctaid.x);\nimul(i, ntid.x);\n\
+             add(i, tid.x);\nmov(t, tid.x);\nzero(v);\ncmp(i, {nx});\njae(own);\nmov(v, [x + i * 8]);\nlabel(own);\n\
+             mov([tile + t * 8], v);\nbar.sync(0);\nmov(j, ntid.x);\nsub(j, t);\ndec(j);\nmov(v, [tile + j * 8]);\n\
+             cmp(i, {ny});\njae(done);\nmov([y + i * 8], v);\nlabel(done);\n}}\n"
+        )
+    };
+    let safe = "extern \"sysv64\" fn k(x: &[u64], y: &mut [u64])";
+    let pointers = "unsafe extern \"sysv64\" fn k(x: *const u64, nx: usize, y: *mut u64, ny: usize)";
+    for memory in ["let tile: shared<[u64; 256], 8>;", "let tile: shared<[u64]>;"] {
+        let by_pointers = kernite::x86_str(&reverse(pointers, memory, ("nx", "ny")), "k")?.to_string();
+        // The two listings differ in the names of the lengths alone.
+        let renamed = by_pointers.replace("nx=", "x.len=").replace("ny=", "y.len=");
+        let listing = kernite::x86_str(&reverse(safe, memory, ("x.len", "y.len")), "k")?.to_string();
+        assert_eq!(listing, renamed, "{memory}");
+    }
+
+    // A kernel of `body`, whose threads each have `t`, their index in their block, and share `tile`, 32 numbers.
+    let kernel = |body: &str| {
+        format!(
+            "extern \"sysv64\" fn k(x: &[u64], y: &mut [u64], n: usize) {{\nlet tile: shared<[u64; 32], 16>;\n\
+             let (t, j, h, v, w): (gpr, gpr, gpr, gpr, gpr); let (a, b): (xmm, xmm);\nmov(t, tid.x);\nmov(v, 1);\n\
+             {body}\nlabel(done);\n}}\n"
+        )
+    };
+    // The levels of a tree that adds the upper half of a block to the lower, each after a barrier.
+    let tree: String = [4, 2, 1]
+        .iter()
+        .map(|half| {
+            format!(
+                "bar.sync(0); cmp(t, {half}); jae(skip{half}); lea(j, [t + {half}]); mov(w, [tile + j * 8]); \
+                 add(v, w); mov([tile + t * 8], v); label(skip{half});\n"
+            )
+        })
+        .collect();
+    let tree = format!("mov([tile + t * 8], v);\n{tree}");
+    // Each is safe: a barrier alone, a tree of barriers, a barrier in a loop whose count is the launch's, one after a
+    // guard that ends whole blocks, a number at a multiple of 16 bytes by a move that needs it, and one by name.
+    for body in [
+        "bar.sync(0);",
+        &tree,
+        "xor(j, j); label(top); cmp(j, n); jae(done); mov([tile + t * 8], v); bar.sync(0); mov(w, [tile + t * 8]);\n\
+         bar.sync(0); inc(j); jmp(top);",
+        "mov(h, ctaid.x); cmp(h, n); jb(stay); ret(); label(stay); bar.sync(0);",
+        "mov(j, t); shl(j, 1); vmovaps(a, [tile + j * 8]); bar.sync(0); vmovaps([tile + j * 8], a);",
+        "mov([tile + t * 8], v); bar.sync(0); mov(w, [tile + 8]);",
+    ] {
+        assert_eq!(kernite::x86_str(&kernel(body), "k").map(|_| ()), Ok(()), "{body}");
+    }
+    let helper = "fn wait() { bar.sync(0); }\nextern \"sysv64\" fn k() { wait(); }";
+    assert_eq!(kernite::x86_str(helper, "k").map(|_| ()), Ok(()));
+    let unused = "extern \"sysv64\" fn k(y: &mut [u32]) { let (s, t): (shared<u32>, gpr); mov(t, tid.x); }";
+    assert_eq!(kernite::x86_str(unused, "k").map(|_| ()), Ok(()));
+
+    // What it cannot prove is refused, at the operand or at `bar.sync(0)`: two threads of a block that may reach one
+    // word between the same barriers, one writing; a barrier that some thread may not reach, after a jump that threads
+    // take differently, or an end of some; and an address no compare keeps inside the memory, or kernite cannot follow.
+    let cannot = |what: &str| {
+        format!("{what}, and kernite cannot prove that this is safe, so a kernel that does is an `unsafe fn`")
+    };
+    let reads = "`mov` reads a word of shared memory that another thread of its block may write between the same \
+                 barriers";
+    let writes = "`mov` writes a word of shared memory that another thread of its block may reach between the same \
+                  barriers";
+    let parted = "`bar.sync` is on the way of a jump that not every thread of its block takes alike, so that they may \
+                  not all reach it as often";
+    let ends = "`bar.sync` comes after a guard that ends some threads of a block and not others, which would not reach \
+                it";
+    let past_end = "`mov` reaches an element at an index that no compare keeps below the memory's length";
+    let lost = "`mov` reaches `tile` at an index in `j` that kernite does not follow";
+    let multiple = "`vmovaps` reaches shared memory at an address that may be no multiple of 16 bytes";
+    let cases = [
+        ("mov([tile + t * 8], v); mov(w, [tile + t * 8 + 8]);", "[tile + t * 8 + 8]", reads),
+        ("mov([tile], v);", "[tile]", writes),
+        ("cmp(t, 4); jae(past); bar.sync(0); label(past); mov(w, v);", "sync(0)", parted),
+        ("cmp(t, n); jb(stay); ret(); label(stay); bar.sync(0);", "sync(0)", ends),
+        ("cmp(t, n); jae(end); bar.sync(0); label(end); ret();", "sync(0)", ends),
+        ("cmp(t, 4); jae(past); label(top); bar.sync(0); inc(t); jmp(top); label(past); mov(w, v);", "sync(0)", parted),
+        ("mov(h, ctaid.x); imul(h, ntid.x); add(h, t); mov([tile + h * 8], v);", "[tile + h * 8]", past_end),
+        ("mov(j, [x]); mov([tile + j * 8], v);", "[tile + j * 8]", lost),
+        ("vmovaps(a, [tile + t * 8]);", "[tile + t * 8]", multiple),
+    ];
+    for (body, needle, error) in cases {
+        let src = kernel(body);
+        let (line, text) = src.lines().enumerate().find(|(_, l)| l.contains(needle)).ok_or("no such text")?;
+        let at = format!("{}:{}", line + 1, text.find(needle).ok_or("no such text")? + 1);
+        assert_eq!(kernite::x86_str(&src, "k").err().ok_or("x86_str gave Ok")?, format!("{at}: {}", cannot(error)));
+    }
+    // A vector of indices reaches many addresses, and the address of the memory is one in a register: neither is kept
+    // inside it.
+    let gather = "extern \"sysv64\" fn k() {\nlet tile: shared<[u32; 32]>;\nlet (v, m, i): (ymm, ymm, ymm);\nzero(v);\n\
+                  zero(i);\nvpcmpeqd(m, v, v);\nvpgatherdd(v, [tile + i * 4], m);\n}\n";
+    let lea = "extern \"sysv64\" fn k() {\nlet tile: shared<[u32; 32]>;\nlet p: gpr;\nlea(p, [tile]);\n}\n";
+    for (src, needle, error) in [
+        (
+            gather,
+            "[tile + i * 4]",
+            "`vpgatherdd` reaches `tile` at a vector of indices, which kernite cannot keep inside it, so a kernel that \
+             does is an `unsafe fn`",
+        ),
+        (
+            lea,
+            "[tile]",
+            "`lea` puts the address of `tile` in a register, where kernite cannot check what it reaches, so a kernel \
+             that does is an `unsafe fn`",
+        ),
+    ] {
+        let (line, text) = src.lines().enumerate().find(|(_, l)| l.contains(needle)).ok_or("no such text")?;
+        let at = format!("{}:{}", line + 1, text.find(needle).ok_or("no such text")? + 1);
+        assert_eq!(kernite::x86_str(src, "k").err().ok_or("x86_str gave Ok")?, format!("{at}: {error}"));
+    }
+    Ok(())
+}
+
+/// A kernel of `lines` for each thread of a block of 64 at most, which has `t`, its index in its block, `s`, the
+/// block's size, and `j`, the index of the thread opposite it, `k` and `b` at 0, and `v` at 1.
+fn exchanging(lines: &[&str], keyword: &str) -> String {
+    format!(
+        "{keyword} extern \"sysv64\" fn k(n: usize) {{\nlet tile: shared<[u64; 64], 8>;\nlet four: shared<[u64; 64], 8>;\n\
+         let (t, s, j, k, b, v, w): (gpr, gpr, gpr, gpr, gpr, gpr, gpr);\nmov(t, tid.x);\nmov(s, ntid.x);\nmov(j, s);\n\
+         sub(j, t);\ndec(j);\nzero(k);\nzero(b);\nmov(v, 1);\n{}\n}}\n",
+        lines.join("\n")
+    )
+}
+
+/// The rounds of a loop that goes round while `k` is below `bound`, each of `body`.
+fn rounds<'a>(bound: &'a str, body: &[&'a str]) -> Vec<String> {
+    let head = format!("cmp(k, {bound}); jae(done);");
+    let tail = ["inc(k); jmp(top); label(done);"];
+    let top = ["label(top);", &head];
+    top.iter().map(|s| s.to_string()).chain(body.iter().map(|s| s.to_string())).chain(tail.map(String::from)).collect()
+}
+
+/// A loop where each thread writes its own word, waits, reads all of the block's in a loop, and waits again.
+fn tiled() -> Vec<String> {
+    rounds(
+        "n",
+        &[
+            "mov([tile + t * 8], v); bar.sync(0); zero(v); zero(b); label(each); cmp(b, s); jae(next);",
+            "mov(w, [tile + b * 8]); add(v, w); inc(b); jmp(each); label(next); bar.sync(0);",
+        ],
+    )
+}
+
+/// A safe x86 kernel of `lines` is proved, and its code is that of the `unsafe` one.
+fn proved_x86(lines: &[String]) -> Result {
+    let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
+    let safe = kernite::x86_str(&exchanging(&lines, ""), "k").map_err(|e| format!("{e}\n{lines:?}"))?;
+    assert_eq!(safe.to_string(), kernite::x86_str(&exchanging(&lines, "unsafe"), "k")?.to_string(), "{lines:?}");
+    Ok(())
+}
+
+/// A safe x86 kernel of `lines` is refused at `needle` with `error`, and the `unsafe` one is not.
+fn refused_x86(lines: &[String], needle: &str, error: &str) -> Result {
+    let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
+    let src = exchanging(&lines, "");
+    let (line, text) = src.lines().enumerate().find(|(_, l)| l.contains(needle)).ok_or("no such text")?;
+    let at = format!("{}:{}", line + 1, text.find(needle).ok_or("no such text")? + 1);
+    let cannot = "and kernite cannot prove that this is safe, so a kernel that does is an `unsafe fn`";
+    let want = format!("{at}: {error}, {cannot}");
+    assert_eq!(kernite::x86_str(&src, "k").err().ok_or_else(|| format!("proved: {src}"))?, want, "{src}");
+    kernite::x86_str(&exchanging(&lines, "unsafe"), "k")?;
+    Ok(())
+}
+
+/// A safe x86 kernel may loop and branch between barriers as a GPU kernel may: a barrier in a loop that each thread of
+/// a block goes round as often, one that a block skips together, and a loop that counts a thread's index with none in
+/// it. One that some thread would reach more often than another, or not at all, is refused, and so is a phase that
+/// runs on across rounds and ways to where two threads reach one word, one writing; each in the words of the GPU's.
+#[test]
+fn a_safe_x86_kernel_may_loop_between_barriers_as_a_gpu_kernel_does() -> Result {
+    let own = |lines: &[&str]| lines.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    let exchanged = ["mov([tile + t * 8], v); bar.sync(0); mov(v, [tile + j * 8]); bar.sync(0);"];
+    // The block's threads skip it together, or end together before it, or go round a loop of their own count before it.
+    let together = own(&["cmp(b, n); jb(on); bar.sync(0); label(on);"]);
+    let alone = [rounds("t", &["inc(v);"]), own(&["bar.sync(0);"])].concat();
+    let ended = [own(&["cmp(b, n); jb(go); ret(); label(go);"]), rounds("n", &["bar.sync(0);"])].concat();
+    // Each way of a jump in a loop goes round it once, so that the threads count the rounds as one.
+    let stays = own(&[
+        "label(top); cmp(k, n); jae(done); bar.sync(0); cmp(t, 1); jb(first); inc(k); jmp(top); label(first); inc(v);",
+        "inc(k); jmp(top); label(done);",
+    ]);
+    // The writes of each thread, and then its own again, between barriers.
+    let writes = own(&["mov([tile + t * 8], v); bar.sync(0);"]);
+    for lines in [rounds("n", &exchanged), together, alone, ended, tiled(), stays, [writes, tiled()].concat()] {
+        proved_x86(&lines)?;
+    }
+    let often = "`bar.sync` is on the way of a jump that not every thread of its block takes alike, so that they may \
+                 not all reach it as often";
+    let ends =
+        "`bar.sync` comes after a guard that ends some threads of a block and not others, which would not reach it";
+    // A loop that each thread goes round as often as its own index has it; a barrier that some jump past.
+    let uneven = rounds("t", &["bar.sync(0);"]);
+    let past = own(&["cmp(t, 32); jb(on); bar.sync(0); label(on);"]);
+    // Some of the threads jump past an end that the others take, so that they do not all come to the barrier.
+    let half = own(&["cmp(t, 32); jb(on); cmp(b, n); jb(on); ret(); label(on); bar.sync(0);"]);
+    // One thread of a block ends in a round, and not the others.
+    let leaves = rounds("n", &["cmp(t, k); jne(stay); ret(); label(stay); bar.sync(0);"]);
+    // A grid-stride loop, whose threads go round it as often as their index has it.
+    let stride = own(&[
+        "mov(k, ctaid.x); imul(k, s); add(k, t); mov(w, nctaid.x); imul(w, s); label(top); cmp(k, n); jae(done);",
+        "bar.sync(0); add(k, w); jmp(top); label(done);",
+    ]);
+    // How often a loop that a thread goes round as its index says has gone round differs between threads, though the
+    // number counted holds no index: a thread that ends by it does not reach a barrier after the loop.
+    let counted = own(&[
+        "mov(k, t); label(top); cmp(k, n); jae(done); inc(k); inc(b); jmp(top); label(done); cmp(b, n); jne(go);",
+        "ret(); label(go); bar.sync(0);",
+    ]);
+    // Thread 0 writes word 0 in its rounds. The first time round the outer loop it then leaves the inner one and starts
+    // it again, so that it waits at the barrier once more than the others.
+    let again = own(&[
+        "mov(v, 0); label(outer); zero(k); label(top); cmp(k, n); jae(done); bar.sync(0); cmp(t, 1); jae(skip);",
+        "mov([four], k); label(skip); inc(k); mov(w, t); or(w, v); test(w, w); jz(again); jmp(top); label(again);",
+        "mov(v, 1); jmp(outer); label(done);",
+    ]);
+    for (lines, error) in [
+        (uneven, often),
+        (past, often),
+        (half, often),
+        (leaves, ends),
+        (stride, often),
+        (counted, ends),
+        (again, often),
+    ] {
+        refused_x86(&lines, "sync(0)", error)?;
+    }
+
+    let writes = "`mov` writes a word of shared memory that another thread of its block may reach between the same \
+                  barriers";
+    let reads = "`mov` reads a word of shared memory that another thread of its block may write between the same \
+                 barriers";
+    // Between the read at the end of a round and the write at the start of the next, no barrier is.
+    let round = rounds("n", &["mov([tile + t * 8], v); bar.sync(0); mov(v, [tile + j * 8]);"]);
+    // The word that a thread writes is one that the loop moves.
+    let moved = rounds("n", &["mov(w, k); mov([tile + w * 8], k); bar.sync(0);"]);
+    // A loop with one barrier, whose round writes `tile[t]` after it and reads `tile[t + 1]` before it.
+    let one = rounds("n", &["mov(v, [tile + t * 8 + 8]); bar.sync(0); mov([tile + t * 8], v);"]);
+    // A loop with no barrier, whose rounds write `tile[t]` and read `tile[t + 1]`.
+    let none = rounds("n", &["mov([tile + t * 8], v); mov(v, [tile + t * 8 + 8]);"]);
+    // The read at the start of a round may meet the write at the end of the round before it: the error is at the later
+    // of the two.
+    let late = rounds("n", &["mov(v, [tile + j * 8]); bar.sync(0); mov([tile + t * 8], v);"]);
+    // Two threads of a block that take different ways between the same barriers meet, though no way goes from one
+    // access to the other: those below 32 write the word of the thread 32 past them.
+    let ways = own(&[
+        "cmp(t, 32); jb(low); mov([tile + t * 8], v); jmp(on); label(low); lea(w, [t + 32]); mov([tile + w * 8], v);",
+        "label(on); bar.sync(0);",
+    ]);
+    for (lines, needle, error) in [
+        (round, "[tile + j * 8]);", reads),
+        (moved, "[tile + w * 8], k", writes),
+        (one, "[tile + t * 8], v", writes),
+        (none, "[tile + t * 8 + 8]", reads),
+        (late, "[tile + t * 8], v", writes),
+        (ways, "[tile + w * 8], v", writes),
+    ] {
+        refused_x86(&lines, needle, error)?;
+    }
+    // Each variable of shared memory has a start of its own: a write of one and a read of another between the same
+    // barriers never meet, however their addresses move.
+    let apart = own(&["mov([tile + t * 8], v); mov(w, [four + t * 8 + 8]); mov([four + t * 8], w);"]);
+    refused_x86(&apart, "[four + t * 8], w", writes)?;
+    let apart = own(&["mov([tile + t * 8], v); mov(w, [four + t * 8]); mov([four + t * 8], w);"]);
+    proved_x86(&apart)
 }
 
 /// `bar.sync(0)` is the one barrier a block of x86 threads has, and every thread of it comes: it takes no guard.

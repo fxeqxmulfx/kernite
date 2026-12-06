@@ -46,6 +46,34 @@ pub extern "ptx-kernel" fn k(x: *const f32, y: *mut f32, n: u32) {
 }
 "#;
 
+/// A grid's kernel for x86 whose threads each write their own number of shared memory, wait at `bar.sync(0)`, and read
+/// what another wrote.
+const REVERSE_X86: &str = r#"
+pub extern "sysv64" fn k(x: &[u64], y: &mut [u64]) {
+    let tile: shared<[u64; 256], 8>;
+    let (i, t, j, v): (gpr, gpr, gpr, gpr);
+    mov(i, ctaid.x);
+    imul(i, ntid.x);
+    add(i, tid.x);
+    mov(t, tid.x);
+    zero(v);
+    cmp(i, x.len);
+    jae(own);
+    mov(v, [x + i * 8]);
+    label(own);
+    mov([tile + t * 8], v);
+    bar.sync(0);
+    mov(j, ntid.x);
+    sub(j, t);
+    dec(j);
+    mov(v, [tile + j * 8]);
+    cmp(i, y.len);
+    jae(done);
+    mov([y + i * 8], v);
+    label(done);
+}
+"#;
+
 /// A kernel off the grid that adds the floats of `xs`.
 const SUM: &str = r#"
 pub extern "sysv64" fn k(xs: &[f32]) -> f32 {
@@ -258,6 +286,19 @@ fn lean_checks_the_certificate_of_a_grids_kernel_and_refuses_a_write_at_the_next
     let (passes, printed) = lean("reverse_apart", &wrong)?.ok_or("no lake")?;
     assert!(!passes, "{printed}");
     assert!(printed.contains("`st.global.f32` of `y` at item 17 is in its thread's part"), "{printed}");
+    Ok(())
+}
+
+#[test]
+fn lean_checks_the_certificate_of_an_x86_grids_kernel_that_shares_and_waits() -> Result {
+    let said = x86(REVERSE_X86)?;
+    let Some((passes, printed)) = lean("reverse_x86", &said)? else { return Ok(()) };
+    assert!(passes, "{printed}");
+    // The write of `tile` claimed at one word for every thread, as `[tile]`, which is not where its address is.
+    let wrong = edited(&said, "⟨0, [], 8, 8, true, 0, none⟩", "⟨0, [], 0, 8, true, 0, none⟩")?;
+    let (passes, printed) = lean("reverse_x86_word", &wrong)?.ok_or("no lake")?;
+    assert!(!passes, "{printed}");
+    assert!(printed.contains("`mov` of `tile` at place 18 is at the address it says"), "{printed}");
     Ok(())
 }
 

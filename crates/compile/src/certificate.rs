@@ -65,6 +65,8 @@ struct Shared {
     /// The bytes of the variable, and what it starts at a multiple of.
     size: Number,
     align: i128,
+    /// Whether the access is at a multiple of its own bytes, as every access of a GPU's is, and not any address.
+    aligned: bool,
 }
 
 /// The barriers of the kernel, and how its threads of a block may part: what [`unequal`](crate::unequal) and
@@ -136,10 +138,18 @@ impl Certificate {
     }
 
     /// A load or a store `name` of the shared memory of a block at item `at`, under `guard`, which reaches `reach` of a
-    /// variable of `size` bytes at a multiple of `align`.
-    pub fn shared(&mut self, name: String, at: usize, guard: Option<&Number>, reach: Reach, size: Number, align: i128) {
+    /// variable of `size` bytes at a multiple of `align`, and, if `aligned`, at a multiple of its bytes.
+    pub fn shared(
+        &mut self,
+        name: String,
+        at: usize,
+        guard: Option<&Number>,
+        reach: Reach,
+        (size, align): (Number, i128),
+        aligned: bool,
+    ) {
         let place = self.place(at, guard);
-        self.shared.push(Shared { name, place, reach, size, align });
+        self.shared.push(Shared { name, place, reach, size, align, aligned });
     }
 
     /// The place where an access of item `at` runs, under `guard`: with a guard, a place of its own after what the
@@ -362,8 +372,9 @@ impl Certificate {
         let (shift, step) =
             affine(at).and_then(|(shift, step)| Some((shift, step.constant()?))).unwrap_or_else(|| (at.clone(), 0));
         let to = to.map_or_else(|| "none".to_string(), |to| format!("some {}", integer(to)));
+        let need = if a.aligned { bytes } else { 1 };
         format!(
-            "⟨\"{} at place {}\", {}, ⟨{array}, {}, {}, {bytes}, {write}, {}, {to}⟩, {}, {}, {}, {bytes}⟩",
+            "⟨\"{} at place {}\", {}, ⟨{array}, {}, {}, {bytes}, {write}, {}, {to}⟩, {}, {}, {}, {need}⟩",
             a.name,
             a.place,
             a.place,

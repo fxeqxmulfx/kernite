@@ -321,7 +321,7 @@ pub fn holds(
     requires: &[Requirement],
 ) -> Result<(), Error> {
     let (blocks, threads) = (grid.blocks.map(|n| n as u64), grid.threads.map(|n| n as u64));
-    kernite_launch::check(blocks, threads, 0, kernel, params, values, addresses, requires)
+    kernite_launch::check(blocks, threads, grid.shared as u64, kernel, params, values, addresses, requires)
         .map_err(|message| Error { message })
 }
 

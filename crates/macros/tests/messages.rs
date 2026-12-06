@@ -7604,6 +7604,20 @@ fn a_gpu_kernel_that_is_no_unsafe_fn_shares_its_blocks_memory_and_waits_at_barri
     Ok(())
 }
 
+/// x86 kernels that are no `unsafe fn` share their blocks' memory, declared and what the launch gives, and wait at
+/// `bar.sync(0)`, as a GPU's do: each leaves what a scalar reference says, bit for bit, and a launch whose shared
+/// memory has no number for each thread of a block is an error, with no kernel run. Rust builds the crate without a
+/// word, under `#![deny(warnings)]` and `#![forbid(unsafe_code)]`.
+#[test]
+fn an_x86_kernel_that_is_no_unsafe_fn_shares_its_blocks_memory_and_waits_at_barriers() -> Result {
+    let printed = runs_quietly(&["test"], "safe_shared_cpu")?;
+    assert!(
+        printed.contains("test result: ok. 1 passed"),
+        "fixtures/safe_shared_cpu.rs ran its test, and printed:\n{printed}"
+    );
+    Ok(())
+}
+
 /// The calls of a graph, in each form that `calls!` takes, leave what they leave written by hand: functions, x86
 /// kernels and GPU launchers, on memory whole, in parts and by address, with results that go to elements of memory.
 /// Rust builds the crate without a word, under `#![deny(warnings)]`, and so does Clippy.

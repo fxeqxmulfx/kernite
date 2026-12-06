@@ -758,8 +758,8 @@ unsafe { kernels::scale(kernite_cpu::Grid::new(blocks, 1), x.as_mut_ptr(), x.len
 A block's threads run at once, and no block waits for another. A kernel that calls a helper that names the grid names
 it, as a GPU's does, for a helper is compiled where it is called; no kernel calls a kernel that does. Its place takes
 the last integer register, so it takes five integers at most, a slice being two of them, and it returns nothing. One
-that is no `unsafe fn` is proved safe, as [A safe kernel on a grid](#a-safe-kernel-on-a-grid) says; one whose threads
-wait or share is an `unsafe fn`. A thread that waits spins, so it needs a core: a block of more threads than the process
+that is no `unsafe fn` is proved safe, as [A safe kernel on a grid](#a-safe-kernel-on-a-grid) says, and so is one whose
+threads wait or share. A thread that waits spins, so it needs a core: a block of more threads than the process
 runs at once, `kernite_cpu::most()`, is an error, as a GPU's grid of more blocks than it runs at once is.
 
 `bar.sync(0)` waits until every thread of the block has come to it, so that what each wrote before, every one of the
@@ -1372,9 +1372,69 @@ above.
 What kernite cannot prove it refuses, at the instruction or the operand, and the error says that the kernel is then an
 `unsafe fn`, as the GPU's does: `` `vmovss` writes at an address that is not only its thread's, and kernite cannot prove
 that this is safe, so a kernel that does is an `unsafe fn` ``. `kernite_cpu::launch_parts`, above, is for what the proof
-does not follow, as parts of rows and tiles of a slice, or items the threads take as they come. Nor does it prove safe
-what the threads of a block do between them: a kernel that waits at `bar.sync(0)` or has shared memory is an
-`unsafe fn`, and one that is not is refused at the barrier or the variable.
+does not follow, as parts of rows and tiles of a slice, or items the threads take as they come.
+
+### A safe kernel's shared memory on a grid
+
+A safe kernel may use the shared memory of its blocks, as [a GPU kernel](#a-safe-kernels-shared-memory) may: the
+variables it declares there, `let tile: shared<[u64; 256], 8>`, and what the launch gives, `shared<[u64]>`, and it may
+wait at `bar.sync(0)`. It reaches a variable by its name and an index, `[tile + t * 8]`, `t` a gpr that kernite follows
+as a number of the thread's, as it follows an index into a slice. No other address of shared memory is one kernite
+follows: `lea(p, [tile])` is an error, and so is an index that is a vector, `vpgatherdd(v, [tile + i * 4], m)`. A move
+that faults at an address that is no multiple of its bytes, `vmovaps` say, is at one from where the variable starts, and
+the variable is aligned to them.
+
+The rules are those of a GPU kernel, each proved by the same proof. Each access is inside its variable, by a compare, or
+by the least and the most the index is over a block where it is the thread's or the block's alone, counted up or down,
+as in `tile[ntid.x - 1 - tid.x]`. What kernite cannot know is a condition on the launch that the launcher checks, with
+no thread run where it does not hold: that the variable has a number for each thread of a block, `256 >=
+grid.threads[0]`, or that the launch gives the bytes for them, `grid.shared >= 8 * grid.threads[0]`, with
+`Grid::with_shared(bytes)`; and that the block's threads run along x alone, as a GPU's do. In one phase between two
+barriers no two threads of a block reach one byte of shared memory, one writing. Every thread of a block reaches each
+barrier, and as often: a jump over `bar.sync(0)` that compares numbers that differ between the threads, `cmp(t, 4)` for
+`t` the thread's `tid.x`, parts them until their ways come together again, and no barrier may be on the way, nor after a
+`ret` that only some of them take; a jump that compares the block's index or numbers of the launch's, `cmp(h, n)` for
+`h` the block's `ctaid.x`, takes a block's threads together, and may go round a barrier, or end them before it. The
+error is at the access or the barrier, in the words of the GPU's: `` `mov` writes a word of shared memory that another
+thread of its block may reach between the same barriers ``, and `` `bar.sync` is on the way of a jump that not every
+thread of its block takes alike, so that they may not all reach it as often ``, or, where a way from the jump is a
+`ret`, `` `bar.sync` comes after a guard that ends some threads of a block and not others, which would not reach it ``.
+The barrier of an x86 block is code of the kernel's own, loops of waiting; the proof, and the certificate that
+`KERNITE_CERTIFY` asks for, take it as one place that every thread passes, as a GPU's `bar.sync` is.
+
+This one reverses each block's numbers of `x` into `y`, as many as the launch gives threads, with no `unsafe`; a thread
+past the end of `x` stores 0, so that none ends before the barrier:
+
+```rust
+pub extern "sysv64" fn reverse(x: &[u64], y: &mut [u64]) {
+    let tile: shared<[u64; 256], 8>;
+    let (i, t, j, v): (gpr, gpr, gpr, gpr);
+    mov(i, ctaid.x);
+    imul(i, ntid.x);
+    add(i, tid.x);
+    mov(t, tid.x);
+    zero(v);
+    cmp(i, x.len);
+    jae(own);
+    mov(v, [x + i * 8]);
+    label(own);
+    mov([tile + t * 8], v);
+    bar.sync(0);
+    mov(j, ntid.x);
+    sub(j, t);
+    dec(j);
+    mov(v, [tile + j * 8]);
+    cmp(i, y.len);
+    jae(done);
+    mov([y + i * 8], v);
+    label(done);
+}
+```
+
+The code is that of the same kernel written with `unsafe` and pointers.
+`a_safe_kernel_of_a_block_shares_its_memory_and_waits_at_its_barrier` in `tests/x86.rs` of `crates/kernite` holds each
+rule here, and `fixtures/safe_shared_cpu.rs` of `crates/macros` runs this kernel and its like on the CPU's threads, bit
+for bit against a scalar reference.
 
 ## AddressSanitizer
 

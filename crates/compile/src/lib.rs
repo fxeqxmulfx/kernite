@@ -36,7 +36,7 @@ pub use numbers::{
 pub use port::{Machine, Spill};
 pub use proof::{
     Atom, Cmp, Conditions, ENTERS_MIDDLE, Proof, Quantity, Reach, Requirement, Split, Why, cannot, facts, grid_atom,
-    launch, may_fit, parts, races, unequal, wraps,
+    launch, may_fit, not_reached, parts, races, unequal, wraps,
 };
 
 /// What [`compile`] checks before it allocates, for a machine that allocates its own
