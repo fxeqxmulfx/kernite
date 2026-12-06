@@ -298,7 +298,7 @@ mod tests {
     }
 
     /// Memory that is page-locked, made or registered, or a slice lent is not moved or placed: each call says so, in
-    /// GUIDE.md's words, before the driver is asked.
+    /// kernite's words, before the driver is asked.
     #[test]
     fn only_managed_memory_is_moved_and_placed() -> Result {
         let cuda = gpu(&[])?;
@@ -316,7 +316,7 @@ mod tests {
 
     /// A GPU that cannot reach managed memory while the host does is refused the advice that names it, a preferred
     /// location or an accessor, for a slice lent alone, as `managed` makes no managed memory for such a GPU: the error
-    /// is in GUIDE.md's words and the driver is not asked. Where the GPU can, and for any advice that does not name
+    /// is in kernite's words and the driver is not asked. Where the GPU can, and for any advice that does not name
     /// the GPU, whichever GPU it is, the driver is asked.
     #[test]
     fn a_gpu_that_cannot_reach_managed_memory_with_the_host_is_refused_advice_naming_it_for_a_slice_lent() -> Result {
@@ -357,7 +357,7 @@ mod tests {
     }
 
     /// A slice lent is advised as managed memory is: the driver is told the advice, for the
-    /// elements' addresses. Page-locked memory, made or registered, is refused it, in GUIDE.md's
+    /// elements' addresses. Page-locked memory, made or registered, is refused it, in kernite's
     /// words, and the driver is not asked.
     #[test]
     fn a_slice_lent_is_advised_as_managed_memory_is_and_page_locked_memory_is_not() -> Result {
@@ -377,7 +377,7 @@ mod tests {
         Ok(())
     }
 
-    /// A NUMA node does not touch memory, so it is refused as an accessor, in GUIDE.md's words,
+    /// A NUMA node does not touch memory, so it is refused as an accessor, in kernite's words,
     /// before the driver is asked.
     #[test]
     fn a_numa_node_is_no_accessor() -> Result {

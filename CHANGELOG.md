@@ -7,6 +7,8 @@ release gives it its version.
 
 ## Unreleased
 
+- GUIDE.md is written for agents: each rule once, in the fewest words, a third as long as it was. What Lean's comments
+  quote of it, it says word for word, and so the two functions `once` that the examples test against it.
 - The crates export less. kernite-x86 has no `Asm`, the builder of programs in Rust, nor `Stream`, `Addr`, `Gpr`,
   `Xmm`, `Ymm`, `Slot`, `Src`, `Hint` and `Vector`, which it took: a kernel is written in the language. `SysV`, `Op`'s
   constants, `intel::taken`, `forms::{TABLE, Shape, Miss, choose, wanted, width_of, form, feature}`, `Kind::size`,

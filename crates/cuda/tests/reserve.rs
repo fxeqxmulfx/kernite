@@ -61,7 +61,7 @@ const FAR: usize = 10_000_000;
 /// What the reservations are for: 1 << 28 words, which is 1 GiB of addresses and none of the GPU's memory.
 const CAPACITY: usize = 1 << 28;
 
-/// GUIDE.md's words for a GPU that cannot map the host's memory at addresses it reserves.
+/// kernite's words for a GPU that cannot map the host's memory at addresses it reserves.
 const NO_HOST: &str = "cuMemCreate: the GPU cannot map the host's memory at addresses it reserves: its \
                        CU_DEVICE_ATTRIBUTE_HOST_NUMA_VIRTUAL_MEMORY_MANAGEMENT_SUPPORTED is 0";
 

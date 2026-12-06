@@ -1,34 +1,34 @@
-//! What the tests have in common: the words of GUIDE.md's refusals, a page, and the skips: for no GPU, for a GPU
+//! What the tests have in common: the words of kernite's refusals, a page, and the skips: for no GPU, for a GPU
 //! that cannot make a kind of memory, for a machine that makes no managed memory, and for a GPU that cannot page-lock
 //! a slice. A skip takes the errors it names, and any other fails the test.
 #![allow(dead_code, reason = "a test file takes what it needs of this module, and rustc calls the rest dead")]
 
 use kernite_cuda::{Cuda, Error, Unified};
 
-/// GUIDE.md's words for a GPU that cannot be told that memory is preferred at the GPU, or accessed by it.
+/// kernite's words for a GPU that cannot be told that memory is preferred at the GPU, or accessed by it.
 pub const NO_ADVICE: &str = "cuMemAdvise: the GPU cannot reach managed memory while the host does: \
                              its CU_DEVICE_ATTRIBUTE_CONCURRENT_MANAGED_ACCESS is 0";
 
-/// GUIDE.md's words for a GPU that cannot allocate managed memory.
+/// kernite's words for a GPU that cannot allocate managed memory.
 const NO_MANAGED: &str = "cuMemAllocManaged: the GPU cannot allocate managed memory: \
                           its CU_DEVICE_ATTRIBUTE_MANAGED_MEMORY is 0";
 
-/// GUIDE.md's words for a machine with a GPU that cannot reach managed memory while the host does, before the number of
+/// kernite's words for a machine with a GPU that cannot reach managed memory while the host does, before the number of
 /// that GPU and after it.
 const NO_CONCURRENT: (&str, &str) = (
     "cuMemAllocManaged: GPU ",
     " cannot reach managed memory while the host does: its CU_DEVICE_ATTRIBUTE_CONCURRENT_MANAGED_ACCESS is 0",
 );
 
-/// GUIDE.md's words for a GPU that cannot be lent a slice.
+/// kernite's words for a GPU that cannot be lent a slice.
 pub const NO_PAGEABLE: &str = "cuDeviceGetAttribute: the GPU cannot reach pageable memory, a slice of the host's: \
                                its CU_DEVICE_ATTRIBUTE_PAGEABLE_MEMORY_ACCESS is 0";
 
-/// GUIDE.md's words for a GPU that cannot map memory at addresses it reserves.
+/// kernite's words for a GPU that cannot map memory at addresses it reserves.
 pub const NO_VMM: &str = "cuMemAddressReserve: the GPU cannot map memory at addresses it reserves: its \
                           CU_DEVICE_ATTRIBUTE_VIRTUAL_MEMORY_MANAGEMENT_SUPPORTED is 0";
 
-/// GUIDE.md's words for a GPU that cannot page-lock memory the host has, and for one that cannot reach it at the host's
+/// kernite's words for a GPU that cannot page-lock memory the host has, and for one that cannot reach it at the host's
 /// addresses.
 const NO_REGISTER: [&str; 2] = [
     "cuMemHostRegister: the GPU cannot page-lock memory the host has: \
@@ -69,7 +69,7 @@ pub fn first_page(m: &Unified<u32>) -> usize {
 }
 
 /// `made`, or `None` if the GPU cannot make that kind of memory: the error is then `refusal`, in
-/// GUIDE.md's words, and the test is skipped, as for a machine with no GPU.
+/// kernite's words, and the test is skipped, as for a machine with no GPU.
 pub fn or_skip<T>(made: Result<T, Error>, refusal: &str) -> Option<T> {
     made.map_err(|e| {
         assert_eq!(e.to_string(), refusal);
@@ -78,7 +78,7 @@ pub fn or_skip<T>(made: Result<T, Error>, refusal: &str) -> Option<T> {
     .ok()
 }
 
-/// `cuda.register(slice)`; or `None` where the GPU cannot, after it says so in one of GUIDE.md's words, and the test is
+/// `cuda.register(slice)`; or `None` where the GPU cannot, after it says so in one of kernite's words, and the test is
 /// skipped, as for a machine with no GPU.
 pub fn register_or_skip<'a>(cuda: &Cuda, slice: &'a mut [u32]) -> Result<Option<Unified<'a, u32>>, Error> {
     match cuda.register(slice) {
@@ -91,7 +91,7 @@ pub fn register_or_skip<'a>(cuda: &Cuda, slice: &'a mut [u32]) -> Result<Option<
 }
 
 /// `made`, the result of `managed` or `managed_uninit`, or `None` if the machine makes no managed memory: the error is
-/// then one of GUIDE.md's two, that the GPU cannot allocate managed memory, or that a GPU, which the error numbers,
+/// then one of kernite's two, that the GPU cannot allocate managed memory, or that a GPU, which the error numbers,
 /// cannot reach it while the host does, and the test is skipped, as for a machine with no GPU.
 pub fn managed_or_skip<T>(made: Result<T, Error>) -> Option<T> {
     made.map_err(|e| {

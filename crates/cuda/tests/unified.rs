@@ -3,7 +3,7 @@
 //! registered, is held to the same three rules, below.
 //!
 //! `managed` makes none on a machine where a GPU cannot reach managed memory while the host
-//! does, and the tests of managed memory skip there, with the words of GUIDE.md.
+//! does, and the tests of managed memory skip there, with kernite's words.
 //!
 //! A kernel that the host is to wait for is held back by a flag, which the host writes as it makes
 //! the call that is to wait, for the kernel to go on late: a call that does not wait returns first.
@@ -117,7 +117,7 @@ fn later(module: &Module, x: Ptr<u32>, flag: &Unified<u32>) -> Result {
     Ok(())
 }
 
-/// GUIDE.md's words for a GPU that cannot make page-locked memory.
+/// kernite's words for a GPU that cannot make page-locked memory.
 const NO_PAGE_LOCKED: &str = "cuMemHostAlloc: the GPU cannot reach page-locked memory at the host's addresses: \
                               its CU_DEVICE_ATTRIBUTE_UNIFIED_ADDRESSING is 0";
 

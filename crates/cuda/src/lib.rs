@@ -1663,7 +1663,7 @@ mod tests {
     }
 
     /// Memory is lent to a kernel loaded on the GPU the memory is on, a buffer, or a part of one, and to no other:
-    /// the error says so, in GUIDE.md's words, before the kernel runs.
+    /// the error says so, in kernite's words, before the kernel runs.
     #[test]
     fn memory_is_lent_only_to_a_kernel_loaded_on_its_own_gpu() -> Result {
         let (cuda, other) = (gpu_in(1)?, gpu_in(2)?);
@@ -3219,7 +3219,7 @@ mod tests {
     }
 
     /// Memory of another number of elements is not copied, nor is memory of another GPU, and the error says which, in
-    /// GUIDE.md's words, before the driver is asked for anything.
+    /// kernite's words, before the driver is asked for anything.
     #[test]
     fn memory_of_another_length_or_gpu_is_not_copied_and_the_driver_is_asked_for_nothing() -> Result {
         let (cuda, other) = (gpu_in(1)?, gpu_in(2)?);
