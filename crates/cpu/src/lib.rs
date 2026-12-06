@@ -320,7 +320,7 @@ pub fn holds(
     params: &[&str],
     values: &[i128],
     addresses: &[u64],
-    requires: &[Requirement],
+    requires: &'static [Requirement],
 ) -> Result<(), Error> {
     if features.iter().any(|&(_, found)| !found) {
         let list = |names: Vec<String>| match names.split_last() {
@@ -1141,11 +1141,12 @@ mod tests {
 
     #[test]
     fn a_launch_that_does_not_hold_what_the_kernel_needs_says_what_does_not_hold() {
-        let n = Requirement { sums: &[&[(1, &[Quantity::Len(0)]), (-1, &[Quantity::Param(1)])]], why: Why::Inside(0) };
+        const N: Requirement =
+            Requirement { sums: &[&[(1, &[Quantity::Len(0)]), (-1, &[Quantity::Param(1)])]], why: Why::Inside(0) };
         let grid = Grid::new(4, 2);
         let avx = [("avx", true)];
-        assert_eq!(holds(&grid, "saxpy", &avx, &["x", "n"], &[8, 8], &[0; 2], &[n]), Ok(()));
-        let e = holds(&grid, "saxpy", &avx, &["x", "n"], &[7, 8], &[0; 2], &[n]).err();
+        assert_eq!(holds(&grid, "saxpy", &avx, &["x", "n"], &[8, 8], &[0; 2], &[N]), Ok(()));
+        let e = holds(&grid, "saxpy", &avx, &["x", "n"], &[7, 8], &[0; 2], &[N]).err();
         assert_eq!(
             e.map(|e| e.to_string()).as_deref(),
             Some(
@@ -1155,7 +1156,7 @@ mod tests {
         );
         // A CPU that lacks a feature the code needs runs no kernel, whatever else holds.
         let lacks = [("avx", true), ("fma", false), ("f16c", false)];
-        let e = holds(&grid, "saxpy", &lacks, &["x", "n"], &[8, 8], &[0; 2], &[n]).err();
+        let e = holds(&grid, "saxpy", &lacks, &["x", "n"], &[8, 8], &[0; 2], &[N]).err();
         assert_eq!(
             e.map(|e| e.to_string()).as_deref(),
             Some(

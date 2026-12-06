@@ -13,8 +13,9 @@ use kernite_launch::{Quantity, Requirement, Why, check};
 
 fn main() {
     // `x.len() >= n`, parameter 1 of `x` and 2 of `n`: what keeps each element a kernel reaches of `x` inside it.
-    let inside = Requirement { sums: &[&[(1, &[Quantity::Len(1)]), (-1, &[Quantity::Param(2)])]], why: Why::Inside(1) };
-    let launch = |n| check([4, 1, 1], [256, 1, 1], 0, "saxpy", &["a", "x", "n"], &[0, 1000, n], &[0; 3], &[inside]);
+    const INSIDE: &[Requirement] =
+        &[Requirement { sums: &[&[(1, &[Quantity::Len(1)]), (-1, &[Quantity::Param(2)])]], why: Why::Inside(1) }];
+    let launch = |n| check([4, 1, 1], [256, 1, 1], 0, "saxpy", &["a", "x", "n"], &[0, 1000, n], &[0; 3], INSIDE);
     assert_eq!(launch(1000), Ok(()));
     assert_eq!(
         launch(1001).unwrap_err(),

@@ -171,6 +171,78 @@ impl Launch<'_> {
     }
 }
 
+/// A launch that held its conditions: its grid's blocks, threads and shared memory, its numbers and memory, and where
+/// its conditions are, and how many. Conditions that are `'static` are at one place for as long as the program runs,
+/// and never change, so that those where these were are these.
+struct Held {
+    grid: [u64; 7],
+    values: Vec<i128>,
+    addresses: Vec<u64>,
+    requires: (usize, usize),
+}
+
+/// How many sets of 2 launches that held each thread keeps: a launch is kept in the set of its hash, in the place of
+/// the one of the 2 that held longer ago, so that a launch that comes once does not put out one that comes again.
+const SETS: usize = 4096;
+
+thread_local! {
+    /// The launches that held that the thread keeps, which a launch the same as one holds without its conditions
+    /// worked out again: each set's last first.
+    static HELD: std::cell::RefCell<Vec<[Option<Held>; 2]>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+impl Held {
+    /// Whether it is the launch over `grid`, with `values` and `addresses`, of conditions `requires`.
+    fn is(&self, grid: &[u64; 7], values: &[i128], addresses: &[u64], requires: (usize, usize)) -> bool {
+        self.requires == requires && self.grid == *grid && self.values == values && self.addresses == addresses
+    }
+}
+
+/// The set of the launch over `grid`, with `values` and `addresses`, of conditions `requires`.
+fn set(grid: &[u64; 7], values: &[i128], addresses: &[u64], requires: (usize, usize)) -> usize {
+    let mix = |h: u64, x: u64| (h.rotate_left(5) ^ x).wrapping_mul(0x517c_c1b7_2722_0a95);
+    let mut h = mix(mix(0, requires.0 as u64), requires.1 as u64);
+    for &x in grid.iter().chain(addresses) {
+        h = mix(h, x);
+    }
+    for &v in values {
+        h = mix(mix(h, v as u64), (v >> 64) as u64);
+    }
+    (h >> 32) as usize % SETS
+}
+
+/// Whether the thread keeps the launch over `grid`, with `values` and `addresses`, of conditions `requires`, in set
+/// `at`, which then has it first.
+fn kept(at: usize, grid: &[u64; 7], values: &[i128], addresses: &[u64], requires: (usize, usize)) -> bool {
+    HELD.with_borrow_mut(|sets| {
+        let Some(set) = sets.get_mut(at) else { return false };
+        let is = |held: &Option<Held>| held.as_ref().is_some_and(|h| h.is(grid, values, addresses, requires));
+        if set.first().is_some_and(is) {
+            return true;
+        }
+        let second = set.get(1).is_some_and(is);
+        if second {
+            set.swap(0, 1);
+        }
+        second
+    })
+}
+
+/// Keeps a launch that held first in set `at`, in the place of the one that held longer ago.
+fn keep(at: usize, held: Held) {
+    HELD.with_borrow_mut(|sets| {
+        if sets.is_empty() {
+            sets.resize_with(SETS, || [None, None]);
+        }
+        if let Some(set) = sets.get_mut(at) {
+            set.swap(0, 1);
+            if let Some(first) = set.first_mut() {
+                *first = Some(held);
+            }
+        }
+    });
+}
+
 /// Checks a launch of `kernel`, which is no `unsafe fn`, over a grid of `blocks` and of `threads` in each along x, y
 /// and z, which gives each block `shared` bytes of shared memory, before the kernel runs: what kernite proved of it
 /// holds only for a launch that does. `params` are the names of its parameters, `values` the number each is, or how
@@ -178,7 +250,8 @@ impl Launch<'_> {
 /// The grid must run its threads along x and the axes that `requires` says alone, fewer than 2^32 of them along each,
 /// so that `ctaid.x * ntid.x + tid.x` numbers each apart in 32 bits; and each of `requires`, which the kernel's proof
 /// leaves for the launch, must hold. An error says which does not, as the Rust of the launcher writes it, with the
-/// value of each number it is over, or where the memory is.
+/// value of each number it is over, or where the memory is. A thread keeps launches that held, 8192 at most, and a
+/// launch the same as one of them, of the same grid, numbers, memory and conditions, holds at once.
 #[expect(clippy::too_many_arguments, reason = "each is a part of the launch, which a runtime has as it is")]
 pub fn check(
     blocks: [u64; 3],
@@ -188,16 +261,24 @@ pub fn check(
     params: &[&str],
     values: &[i128],
     addresses: &[u64],
-    requires: &[Requirement],
+    requires: &'static [Requirement],
 ) -> Result<(), String> {
+    let grid = [blocks[0], blocks[1], blocks[2], threads[0], threads[1], threads[2], shared];
+    let place = (requires.as_ptr().addr(), requires.len());
+    let at = set(&grid, values, addresses, place);
+    if kept(at, &grid, values, addresses, place) {
+        return Ok(());
+    }
     let axes = requires.iter().find_map(|r| if let Why::Along(axes) = r.why { Some(axes) } else { None });
     let axes = axes.unwrap_or(1);
     let has = |d: u8| axes & 1 << d != 0;
-    let names: Vec<&str> = (0..3).zip(["x", "y", "z"]).filter(|&(d, _)| has(d)).map(|(_, name)| name).collect();
-    let names = match names.split_last() {
-        Some((last, [])) => (*last).to_string(),
-        Some((last, before)) => format!("{} and {last}", before.join(", ")),
-        None => String::new(),
+    let names = || {
+        let names: Vec<&str> = (0..3).zip(["x", "y", "z"]).filter(|&(d, _)| has(d)).map(|(_, name)| name).collect();
+        match names.split_last() {
+            Some((last, [])) => (*last).to_string(),
+            Some((last, before)) => format!("{} and {last}", before.join(", ")),
+            None => String::new(),
+        }
     };
     for (size, d, along, what) in [
         (blocks[1], 1, "y", "blocks"),
@@ -206,6 +287,7 @@ pub fn check(
         (threads[2], 2, "z", "threads in each block"),
     ] {
         if size != 1 && !has(d) {
+            let names = names();
             return Err(format!(
                 "`{kernel}` is safe on a grid that runs along {names} alone, for kernite proves that its threads \
                  reach memory apart by their index along {names}: the grid has {size} {what} along {along}"
@@ -246,7 +328,7 @@ pub fn check(
             Why::SharedApart => "no two threads of a block reach one byte of its shared memory between the same \
                                  barriers, one writing it"
                 .to_string(),
-            Why::Along(_) => format!("its grid runs along {names} alone"),
+            Why::Along(_) => format!("its grid runs along {} alone", names()),
             Why::Warps => "its blocks have whole warps".to_string(),
         };
         return Err(format!(
@@ -255,6 +337,7 @@ pub fn check(
             launch.values(r)
         ));
     }
+    keep(at, Held { grid, values: values.to_vec(), addresses: addresses.to_vec(), requires: place });
     Ok(())
 }
 
@@ -280,7 +363,7 @@ mod tests {
     }
 
     /// A launch of `scale4` that is lent `x` at `at`, with the memory as long as `INSIDE` needs.
-    fn scale4(at: u64, requires: &[Requirement]) -> Result<(), String> {
+    fn scale4(at: u64, requires: &'static [Requirement]) -> Result<(), String> {
         let (values, addresses) = (&[0, 1000, 1000, 1000], &[0, at, 0, 0]);
         check([4, 1, 1], [256, 1, 1], 0, "scale4", &NAMES, values, addresses, requires)
     }
@@ -289,6 +372,15 @@ mod tests {
     fn a_launch_that_holds_what_the_kernel_needs_runs() {
         assert_eq!(over_x(1000, 1000), Ok(()));
         assert_eq!(over_x(1001, 1000), Ok(()));
+    }
+
+    #[test]
+    fn a_launch_the_same_as_one_that_held_holds_and_one_of_other_numbers_is_checked_again() {
+        assert_eq!(over_x(2000, 1500), Ok(()));
+        assert_eq!(over_x(2000, 1500), Ok(()));
+        assert!(over_x(2000, 2500).is_err());
+        assert!(saxpy([4, 1, 1], [256, 1, 1], 1400, 1500).is_err());
+        assert_eq!(saxpy([4, 1, 1], [256, 1, 1], 2000, 1500), Ok(()));
     }
 
     #[test]
@@ -304,12 +396,16 @@ mod tests {
 
     #[test]
     fn memory_at_a_multiple_of_what_a_kernel_moves_at_once_runs_and_other_memory_is_refused_with_its_address() {
+        const fn aligned(bytes: u64) -> Requirement {
+            Requirement { sums: &[], why: Why::Aligned(1, bytes) }
+        }
+        const EACH: [&[Requirement]; 4] =
+            [&[INSIDE, aligned(2)], &[INSIDE, aligned(4)], &[INSIDE, aligned(8)], &[INSIDE, aligned(16)]];
         let base = 0x7f00_0000_0000;
-        for bytes in [2, 4, 8, 16] {
+        for (bytes, requires) in [2, 4, 8, 16].into_iter().zip(EACH) {
             for past in 0..16 {
                 let at = base + past;
-                let aligned = Requirement { sums: &[], why: Why::Aligned(1, bytes) };
-                let got = scale4(at, &[INSIDE, aligned]).err();
+                let got = scale4(at, requires).err();
                 let want = (past % bytes != 0).then(|| {
                     format!(
                         "`scale4` is safe on this launch only if `x` is at a multiple of {bytes} bytes, so that each \
@@ -347,8 +443,8 @@ mod tests {
     /// it numbers its threads along each in 32 bits.
     #[test]
     fn a_grid_runs_along_the_axes_the_kernel_has_indices_along() {
-        let xy = Requirement { sums: &[], why: Why::Along(0b11) };
-        let of = |blocks, threads| check(blocks, threads, 0, "add", &NAMES, &[0, 4, 4, 4], &[0; 4], &[xy]);
+        const XY: Requirement = Requirement { sums: &[], why: Why::Along(0b11) };
+        let of = |blocks, threads| check(blocks, threads, 0, "add", &NAMES, &[0, 4, 4, 4], &[0; 4], &[XY]);
         assert_eq!(of([4, 3, 1], [64, 2, 1]), Ok(()));
         let along = "`add` is safe on a grid that runs along x and y alone, for kernite proves that its threads reach \
                      memory apart by their index along x and y: the grid has";
@@ -364,12 +460,13 @@ mod tests {
                  the grid has 16777216 blocks of 256 threads along y, 4294967296 in all"
             )
         );
-        let xyz = Requirement { sums: &[], why: Why::Along(0b111) };
-        assert_eq!(check([2, 3, 4], [5, 6, 7], 0, "k", &NAMES, &[0; 4], &[0; 4], &[xyz]), Ok(()));
+        const XYZ: Requirement = Requirement { sums: &[], why: Why::Along(0b111) };
+        assert_eq!(check([2, 3, 4], [5, 6, 7], 0, "k", &NAMES, &[0; 4], &[0; 4], &[XYZ]), Ok(()));
         // The sizes along each axis are what a condition names.
-        let rows = Requirement { sums: &[&[(1, &[Quantity::Threads(1)]), (-1, &[])]], why: Why::SharedApart };
+        const ROWS: Requirement =
+            Requirement { sums: &[&[(1, &[Quantity::Threads(1)]), (-1, &[])]], why: Why::SharedApart };
         assert_eq!(
-            check([1; 3], [1, 0, 1], 0, "k", &NAMES, &[0; 4], &[0; 4], &[xy, rows]).err().as_deref(),
+            check([1; 3], [1, 0, 1], 0, "k", &NAMES, &[0; 4], &[0; 4], &[XY, ROWS]).err().as_deref(),
             Some(
                 "`k` is safe on this launch only if `grid.threads[1] >= 1`, so that no two threads of a block reach \
                  one byte of its shared memory between the same barriers, one writing it, and that does not hold: \
@@ -380,9 +477,9 @@ mod tests {
 
     #[test]
     fn a_kernel_whose_warps_work_together_runs_on_blocks_of_whole_warps() {
-        let (warps, xy) =
-            (Requirement { sums: &[], why: Why::Warps }, Requirement { sums: &[], why: Why::Along(0b11) });
-        let of = |threads| check([2, 3, 1], threads, 0, "sum", &NAMES, &[0; 4], &[0; 4], &[xy, warps]);
+        const WARPS: [Requirement; 2] =
+            [Requirement { sums: &[], why: Why::Along(0b11) }, Requirement { sums: &[], why: Why::Warps }];
+        let of = |threads| check([2, 3, 1], threads, 0, "sum", &NAMES, &[0; 4], &[0; 4], &WARPS);
         assert_eq!(of([64, 1, 1]), Ok(()));
         assert_eq!(of([16, 2, 1]), Ok(()));
         assert_eq!(of([8, 8, 1]), Ok(()));
@@ -434,8 +531,8 @@ mod tests {
 
     #[test]
     fn a_factor_of_the_least_number_128_bits_hold_is_written_as_the_size_it_has() {
-        let r = Requirement { sums: &[&[(1, &[]), (i128::MIN, &[X])]], why: Why::Fits };
-        let e = check([1; 3], [1; 3], 0, "k", &NAMES, &[0, 4, 0, 0], &[], &[r]).err();
+        const R: Requirement = Requirement { sums: &[&[(1, &[]), (i128::MIN, &[X])]], why: Why::Fits };
+        let e = check([1; 3], [1; 3], 0, "k", &NAMES, &[0, 4, 0, 0], &[], &[R]).err();
         assert_eq!(
             e.as_deref(),
             Some(
@@ -447,7 +544,7 @@ mod tests {
 
     #[test]
     fn a_sum_past_128_bits_does_not_hold() {
-        let big = Requirement { sums: &[&[(i128::MAX, &[X, X])]], why: Why::Fits };
+        const BIG: Requirement = Requirement { sums: &[&[(i128::MAX, &[X, X])]], why: Why::Fits };
         let launch = Launch {
             threads: [1; 3],
             blocks: [1; 3],
@@ -456,7 +553,7 @@ mod tests {
             values: &[0, 4, 0, 0],
             addresses: &[],
         };
-        assert_eq!(big.sums.first().and_then(|terms| launch.sum(terms)), None);
-        assert!(check([1; 3], [1; 3], 0, "k", &NAMES, &[0, 4, 0, 0], &[], &[big]).is_err());
+        assert_eq!(BIG.sums.first().and_then(|terms| launch.sum(terms)), None);
+        assert!(check([1; 3], [1; 3], 0, "k", &NAMES, &[0, 4, 0, 0], &[], &[BIG]).is_err());
     }
 }
