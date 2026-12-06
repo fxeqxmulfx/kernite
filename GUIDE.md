@@ -28,8 +28,7 @@ mod kernels {
     }
 }
 
-/// `sum8` needs AVX, so a function that has it calls it with no `unsafe`.
-#[target_feature(enable = "avx")]
+/// `sum8` needs AVX, which it checks for when it is called, so any function calls it.
 fn sum(xs: &[f32; 8]) -> f32 {
     kernels::sum8(xs)
 }
@@ -430,8 +429,8 @@ plain Rust: at the item's `pub`, and not at the module's attribute. That holds o
 of GPU kernels, which Rust has as a method of `Kernels`, and of an x86 kernel. Clippy tells there too of a public x86
 kernel that is an `unsafe fn` and whose docs have no `# Safety`, as it does of any public `unsafe fn`. Neither tells of
 a GPU kernel or an x86 kernel that runs on a grid, whose launcher the macros write with a doc, a `# Safety` where it is
-an `unsafe fn`, nor of an x86 kernel that names a static of its module, or whose code needs a CPU feature past x86-64's
-own, an `unsafe fn` or not, plain or of instances: the macros write its `# Safety` where its docs have none, and add to
+an `unsafe fn`, nor of an x86 kernel that names a static of its module, or that is an `unsafe fn` whose code needs a CPU
+feature past x86-64's own, plain or of instances: the macros write its `# Safety` where its docs have none, and add to
 the one they have.
 
 The macros take a heading of the word Safety alone for the docs' `# Safety`: `Safety` or `SAFETY`, in emphasis or not,
@@ -1289,16 +1288,17 @@ an `unsafe fn` when it:
   out round a loop a number that may wrap, as [A safe kernel on a grid](#a-safe-kernel-on-a-grid) says.
 
 The code of a kernel may need CPU features past x86-64's own, as `sum8`'s `vmovups` of a `ymm` needs `avx`, and so does
-a kernel that calls one that does. Rust checks them where the kernel is called: the function it calls is
-`#[target_feature(enable = "avx")]`, so only a function that has `avx` the same way calls it with no `unsafe`, and any
-other calls it in an `unsafe` block, which says why the CPU has `avx`. The features the build is configured with,
-`-C target-cpu=x86-64-v3`, do not count: Rust asks for the attribute. Nothing is checked when the kernel is called: Rust
-has seen that the caller has the features, or the caller says in an `unsafe` block that the CPU does. A kernel that is
-an `unsafe fn` is the same as it was: what it needs is for its caller to know. The kernel's `# Safety` names the
-features: the macros write one where its docs have none, and add to the one they have. Where they write it, a safe
-kernel's says nothing else, and an `unsafe fn`'s says first that the kernel trusts the pointers it is given. Clippy asks
-any public function that is `#[target_feature]` for a `# Safety`, as it asks an `unsafe fn`, and tells of no such
-kernel, as each has one.
+a kernel that calls one that does. A safe kernel checks for them each time it is called, as `is_x86_feature_detected!`
+finds them, and panics on a CPU that has them not, before any of its code runs: `` `sum8` needs the CPU feature `avx`,
+past x86-64's own, which this CPU has not got ``. `std` finds the features once and keeps what it found, so the check is
+a few loads and a jump that goes the same way each time. So any function calls the kernel with no `unsafe`, a crate that
+forbids `unsafe_code` among them, whatever features it and the build have. The function it calls is not
+`#[target_feature]`, which Rust would let only a function that has the features call with no `unsafe`, and the features
+the build is configured with, `-C target-cpu=x86-64-v3`, would not count. The kernel's docs name the features, in a
+paragraph the macros add at the end of the text before the first heading. A kernel on a grid checks them with the rest
+of its launch, and the error says which it lacks. A kernel that is an `unsafe fn` checks nothing: what it needs is for
+its caller to know. Its `# Safety` names the features: the macros write one where its docs have none, and add to the one
+they have, and where they write it, it says first that the kernel trusts the pointers it is given.
 
 A crate may `forbid(unsafe_code)` and have safe kernels, and call them: the Rust the macro writes for one is no
 `unsafe` of the crate's.
@@ -1367,8 +1367,8 @@ along x, and along y and z where an address has an index along them, fewer than 
 condition holds, and no thread runs where one does not: the error is a `kernite_cpu::Error` that says which, as the
 GPU's does: `` `saxpy` is safe on this launch only if `x.len() >= y.len()`, so that each element it reaches of `x` is
 inside it, and that does not hold: `x.len()` is 3, `y.len()` is 4 ``. The code is that of the same kernel written as an
-`unsafe fn` with a pointer and a length for each slice. `saxpy` needs `avx`, so a function that has it calls it, as
-above.
+`unsafe fn` with a pointer and a length for each slice. `saxpy` needs `avx`, and the launcher checks that the CPU has it
+first, with the rest.
 
 What kernite cannot prove it refuses, at the instruction or the operand, and the error says that the kernel is then an
 `unsafe fn`, as the GPU's does: `` `vmovss` writes at an address that is not only its thread's, and kernite cannot prove

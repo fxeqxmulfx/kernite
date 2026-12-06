@@ -12,7 +12,8 @@
 /// pointers point at, or names the module's memory, or waits or shares with the rest of its block where kernite cannot
 /// prove that safe, so it is `unsafe`; all but `histogram`, which takes integers, need AVX, `dot` FMA as well, and
 /// `count_bytes`, `normalize`, `scale`, `scale_counted` and `scale_blocks` AVX2. `add_pairs` needs ADX, which x86-64-v3
-/// has not, and `product_by_mulx` BMI2: a function that has the feature calls them, and any other in an `unsafe` block.
+/// has not, and `product_by_mulx` BMI2. Each safe one checks that the CPU has what it needs when it is called, and
+/// panics where it has not, so any function calls it.
 #[kernite_macros::kernels]
 mod kernels {
     /// The sum of the eight floats at `xs`.
@@ -1110,9 +1111,8 @@ fn count(len: usize, what: &str) -> Run<u32> {
     u32::try_from(len).map_err(|_| format!("2^32 {what} or more").into())
 }
 
-/// Prints what `saxpy` and `stride_saxpy` give: safe functions that need AVX, run on a grid, whose launch each checks
-/// before it runs.
-#[target_feature(enable = "avx")]
+/// Prints what `saxpy` and `stride_saxpy` give: safe functions that need AVX, run on a grid, whose launch each checks,
+/// AVX among it, before it runs.
 fn saxpys() -> Run {
     let (x, mut y) = ([1.0, 2.0, 3.0, 4.0], [0.5; 4]);
     kernels::saxpy(kernite_cpu::Grid::new(y.len(), 1), &x, &mut y, 2.0)?;
@@ -1130,7 +1130,6 @@ fn volume(blocks: [usize; 3], threads: [usize; 3]) -> kernite_cpu::Grid<'static>
 }
 
 /// Prints what `add_matrix` and `scale_volume` give: safe functions on a grid that runs along x and y, and z.
-#[target_feature(enable = "avx")]
 fn matrices() -> Run {
     // Two rows of three columns, by a block of 4 columns for each row.
     let (x, mut y) = ([1.0, 2.0, 3.0, 4.0, 5.0, 6.0], [10.0; 6]);
@@ -1142,9 +1141,8 @@ fn matrices() -> Run {
     Ok(())
 }
 
-/// Prints what `sum8` and `sum16` give. They are safe functions that need AVX, so a function that has it calls them,
-/// as it calls any function.
-#[target_feature(enable = "avx")]
+/// Prints what `sum8` and `sum16` give. They are safe functions that need AVX, and check for it when they are called,
+/// so a function calls them as it calls any function.
 fn sums() {
     println!("sum8(1, ..., 8) = {}", kernels::sum8(&[1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0]));
     let ones: [f32; 16] = std::array::from_fn(|i| (i + 1) as f32);
@@ -1152,9 +1150,8 @@ fn sums() {
 }
 
 /// Prints what `scale` gives, for two `F8`s of ones and of twos, and what `scale_counted` gives of those. `scale` is a
-/// safe function that needs AVX2, so a function that has it calls it, as it calls any function; `scale_counted` takes a
-/// pointer and a count, which is `unsafe`.
-#[target_feature(enable = "avx2")]
+/// safe function that needs AVX2, and checks for it when it is called, so a function calls it as it calls any
+/// function; `scale_counted` takes a pointer and a count, which is `unsafe`.
 fn scales() {
     let mut xs = [kernels::F8([1.0; 8]), kernels::F8([2.0; 8])];
     kernels::scale(&mut xs, 3.0);
@@ -1173,8 +1170,7 @@ fn product(a: &[u64; 4], b: &[u64; 4]) -> [u64; 8] {
     }
     let mut out = [0; 8];
     if is_x86_feature_detected!("bmi2") {
-        // SAFETY: the cpu has BMI2.
-        unsafe { kernels::product_by_mulx(&x, &mut out) };
+        kernels::product_by_mulx(&x, &mut out);
     } else {
         kernels::product_by_mul(&x, &mut out);
     }
@@ -1188,8 +1184,7 @@ fn add_pairs(a: &[u64; 4], b: &[u64; 4], c: &[u64; 4], d: &[u64; 4]) -> Run<[[u6
         return Err("this cpu lacks ADX, which `add_pairs` is written in".into());
     }
     let mut words = [0; 10];
-    // SAFETY: the cpu has ADX.
-    unsafe { kernels::add_pairs(a, b, c, d, &mut words) };
+    kernels::add_pairs(a, b, c, d, &mut words);
     let [s0, s1, s2, s3, s4, t0, t1, t2, t3, t4] = words;
     Ok([[s0, s1, s2, s3, s4], [t0, t1, t2, t3, t4]])
 }
@@ -1737,14 +1732,10 @@ fn diffuse(cuda: &Cuda, kernels: &pascal::Kernels, x: &mut [f32], steps: u32) ->
 
 fn main() -> Run {
     supported()?;
-    // SAFETY: `supported` found AVX2, which is AVX and more, and `sums` needs AVX alone.
-    unsafe { sums() };
-    // SAFETY: `supported` found AVX2, which `scales` needs.
-    unsafe { scales() };
-    // SAFETY: `supported` found AVX2, which is AVX and more, and `saxpys` needs AVX alone.
-    unsafe { saxpys() }?;
-    // SAFETY: `supported` found AVX2, which is AVX and more, and `matrices` needs AVX alone.
-    unsafe { matrices() }?;
+    sums();
+    scales();
+    saxpys()?;
+    matrices()?;
     for n in [1024, 1000] {
         let x: Vec<f32> = Vec::from_fn(n, |i| (i % 7) as f32 - 3.0);
         let y: Vec<f32> = Vec::from_fn(n, |i| (i % 5) as f32 / 2.0);
@@ -2073,13 +2064,6 @@ mod tests {
     #[test]
     fn sum8_is_its_reference_bit_for_bit() -> Result {
         super::supported()?;
-        // SAFETY: `supported` found AVX2, which is AVX and more, and `sum8_against_its_reference` needs AVX alone.
-        unsafe { sum8_against_its_reference() }
-    }
-
-    /// `sum8_is_its_reference_bit_for_bit`, in a function that has AVX, which `sum8` needs: a call of a safe function.
-    #[target_feature(enable = "avx")]
-    fn sum8_against_its_reference() -> Result {
         for seed in 1..=1000 {
             let xs: [f32; 8] = floats(8, seed).try_into().map_err(|_| "floats gave the wrong length")?;
             assert_eq!(kernels::sum8(&xs).to_bits(), sum_lanes(xs).to_bits(), "{xs:?}");
@@ -2094,13 +2078,6 @@ mod tests {
     #[test]
     fn sum16_is_sum8_of_each_half_bit_for_bit() -> Result {
         super::supported()?;
-        // SAFETY: `supported` found AVX2, which is AVX and more, and `sum16_against_its_reference` needs AVX alone.
-        unsafe { sum16_against_its_reference() }
-    }
-
-    /// `sum16_is_sum8_of_each_half_bit_for_bit`, in a function that has AVX, which `sum16` needs.
-    #[target_feature(enable = "avx")]
-    fn sum16_against_its_reference() -> Result {
         for seed in 1..=1000 {
             let xs: [f32; 16] = floats(16, seed).try_into().map_err(|_| "floats gave the wrong length")?;
             let want = sum_lanes(xs[..8].try_into()?) + sum_lanes(xs[8..].try_into()?);
@@ -2114,14 +2091,6 @@ mod tests {
     #[test]
     fn scale_is_its_reference_bit_for_bit() -> Result {
         super::supported()?;
-        // SAFETY: `supported` found AVX2, which `scale_against_its_reference` needs.
-        unsafe { scale_against_its_reference() }
-    }
-
-    /// `scale_is_its_reference_bit_for_bit`, in a function that has AVX2, which `scale` needs: a call of a safe
-    /// function.
-    #[target_feature(enable = "avx2")]
-    fn scale_against_its_reference() -> Result {
         for n in [0, 1, 1000] {
             let words = floats(8 * n + 1, n as u32 + 1);
             let (s, floats) = (words[8 * n], &words[..8 * n]);
@@ -3267,20 +3236,13 @@ mod tests {
         Ok(())
     }
 
-    #[test]
-    fn saxpy_on_a_grid_is_its_reference_bit_for_bit() -> Result {
-        super::supported()?;
-        // SAFETY: `supported` found AVX2, which is AVX and more, and `saxpy_against_its_reference` needs AVX alone.
-        unsafe { saxpy_against_its_reference() }
-    }
-
     /// The cpu's `saxpy` and `stride_saxpy`, safe functions that run on a grid, against a scalar loop, bit for bit: of
     /// no float, of one, of three and of thousands, on blocks of one thread and of as many as the test has;
     /// `stride_saxpy` by more threads than floats too, some of which take none, and by fewer. A launch whose `x` is
-    /// shorter than `y`, and one of blocks along y, are each an error that says so, and no thread runs. In a function
-    /// that has AVX, which `saxpy` needs: each is a call of a safe function.
-    #[target_feature(enable = "avx")]
-    fn saxpy_against_its_reference() -> Result {
+    /// shorter than `y`, and one of blocks along y, are each an error that says so, and no thread runs.
+    #[test]
+    fn saxpy_on_a_grid_is_its_reference_bit_for_bit() -> Result {
+        super::supported()?;
         let a = 1.7;
         for n in [0, 1, 3, 1000, 4097] {
             let (x, y) = (floats(n, n as u32 + 5), floats(n, n as u32 + 6));
@@ -3312,20 +3274,13 @@ mod tests {
         Ok(())
     }
 
-    #[test]
-    fn matrices_on_a_grid_are_their_references_bit_for_bit() -> Result {
-        super::supported()?;
-        // SAFETY: `supported` found AVX2, which is AVX and more, and `matrices_against_their_references` needs AVX
-        // alone.
-        unsafe { matrices_against_their_references() }
-    }
-
     /// The cpu's `add_matrix` and `scale_volume`, safe functions on a grid that runs along x, y and z, against scalar
     /// loops, bit for bit: of no element, of one and of several, by grids that cover them, with threads past the last
     /// column and row, and by blocks of one thread and of more. A matrix shorter than its other, and a grid along z
     /// for the kernel that has none, are each an error that says so, and no thread runs.
-    #[target_feature(enable = "avx")]
-    fn matrices_against_their_references() -> Result {
+    #[test]
+    fn matrices_on_a_grid_are_their_references_bit_for_bit() -> Result {
+        super::supported()?;
         let a = 1.7;
         let block = threads()?.min(2);
         for (planes, rows, cols) in [(1, 0, 0), (1, 1, 1), (1, 5, 7), (3, 4, 9), (2, 11, 1)] {
@@ -4221,8 +4176,7 @@ mod tests {
         let address = memory.ptr().addr();
         let filled = memory.host_mut()?;
         assert_eq!(filled.as_ptr() as u64, address, "the cpu's address is the GPU's");
-        // SAFETY: a cpu that runs the kernel: it has AVX, which `fill` needs.
-        unsafe { host::fill(filled) };
+        host::fill(filled);
         let want: Vec<f32> = Vec::from_fn(n, |i| 1.0 + i as f32 * 0.000001);
         assert_eq!(bits(filled), bits(&want), "the cpu kernel's floats");
 
@@ -4235,10 +4189,8 @@ mod tests {
         assert_eq!(bits(squared), bits(&want), "the GPU kernel's floats");
 
         let mut lanes = [0f32; 8];
-        // SAFETY: a cpu that runs the kernel: it has AVX, which `lanes` needs.
-        unsafe { host::lanes(squared, &mut lanes) };
-        // SAFETY: a cpu that runs the kernels has AVX, which `sum8` needs.
-        let sum = unsafe { kernels::sum8(&lanes) };
+        host::lanes(squared, &mut lanes);
+        let sum = kernels::sum8(&lanes);
         let mut want_lanes = [0f32; 8];
         for eight in want.chunks(8) {
             for (lane, x) in want_lanes.iter_mut().zip(eight) {
@@ -4421,8 +4373,7 @@ mod tests {
             assert_eq!(got, want, "by mul, of {x:?}");
             if bmi2 {
                 let mut got = [9; 8];
-                // SAFETY: the cpu has BMI2.
-                unsafe { kernels::product_by_mulx(x, &mut got) };
+                kernels::product_by_mulx(x, &mut got);
                 assert_eq!(got, want, "by mulx, of {x:?}");
             }
         }
@@ -4525,7 +4476,7 @@ mod tests {
             let overflow = (s as i8).overflowing_add(t as i8).1;
             let flags = [carry, overflow, low == 0, low >= 128, low.count_ones().is_multiple_of(2)].map(u8::from);
             for (&a, &b) in values.iter().zip(values.iter().rev()).chain(values.iter().zip(&values)) {
-                type By = unsafe extern "sysv64" fn(u64, u64, u64, u64, &mut [u64; 1], &mut [u8; 5]);
+                type By = extern "sysv64" fn(u64, u64, u64, u64, &mut [u64; 1], &mut [u8; 5]);
                 for (kernel, flag, name) in [(carries::by_adcx as By, 0, "adcx"), (carries::by_adox as By, 1, "adox")] {
                     let mut want = flags;
                     let (sum, out) = a.carrying_add(b, flags.get(flag) == Some(&1));
@@ -4533,24 +4484,20 @@ mod tests {
                         *f = u8::from(out);
                     }
                     let (mut got, mut after) = ([0], [9; 5]);
-                    // SAFETY: the cpu has ADX.
-                    unsafe { kernel(s.into(), t.into(), a, b, &mut got, &mut after) };
+                    kernel(s.into(), t.into(), a, b, &mut got, &mut after);
                     assert_eq!((got, after), ([sum], want), "{name} of {a} and {b} after add of {s} and {t}");
                 }
             }
         }
         // `stc` and `adcx` of -1 and -1 leave -1 and the carry; `adox` of them with no flag, -2 and the overflow.
         let (mut got, mut after) = ([0], [9; 5]);
-        // SAFETY: as above.
-        unsafe { carries::by_adcx(255, 1, u64::MAX, u64::MAX, &mut got, &mut after) };
+        carries::by_adcx(255, 1, u64::MAX, u64::MAX, &mut got, &mut after);
         assert_eq!((got, after.first(), after.get(1)), ([u64::MAX], Some(&1), Some(&0)));
-        // SAFETY: as above.
-        unsafe { carries::by_adox(0, 0, u64::MAX, u64::MAX, &mut got, &mut after) };
+        carries::by_adox(0, 0, u64::MAX, u64::MAX, &mut got, &mut after);
         assert_eq!((got, after.first(), after.get(1)), ([u64::MAX - 1], Some(&0), Some(&1)));
         for a in [0, u64::MAX] {
             for c in [0, u64::MAX] {
-                // SAFETY: the cpu has ADX.
-                let carried = unsafe { carries::both(a, 1, c, 1) };
+                let carried = carries::both(a, 1, c, 1);
                 assert_eq!(carried, u64::from(a == u64::MAX) + 2 * u64::from(c == u64::MAX), "{a} and {c}");
             }
         }
@@ -4580,8 +4527,7 @@ mod tests {
         for case in carried(16 * 10_000, 23).as_chunks::<16>().0 {
             let mut x = *case;
             let mut got = [9; 10];
-            // SAFETY: the cpu has ADX.
-            unsafe { carries::held(&x, &mut got) };
+            carries::held(&x, &mut got);
             if let Some(first) = x.first_mut() {
                 *first = first.wrapping_add(1);
             }
@@ -5106,8 +5052,7 @@ mod tests {
                 let x = [b, m];
                 let (p, q) = (words[(i + 5) % words.len()], m);
                 let mut got = [0; 24];
-                // SAFETY: the cpu has BMI2.
-                unsafe { widening::extended(&x, p, q, &mut got) };
+                widening::extended(&x, p, q, &mut got);
                 for (case, got) in got.as_chunks::<4>().0.iter().enumerate() {
                     let bits = if case < 3 { 32 } else { 64 };
                     let product = u128::from(low(b, bits)) * u128::from(low(m, bits));
@@ -5503,8 +5448,7 @@ mod tests {
             return Ok(());
         }
         if std::env::var_os(READS).is_some() {
-            // SAFETY: the cpu has XSAVE.
-            let got = unsafe { registers::control(100) };
+            let got = registers::control(100);
             return Err(format!("XCR100 is {got}").into());
         }
         // SAFETY: the cpu has XSAVE.
@@ -5556,8 +5500,7 @@ mod tests {
         for case in bytes.as_chunks::<32>().0 {
             let [v, m] = <[[u8; 16]; 2]>::try_from(case.as_chunks::<16>().0)?;
             let (mut got, mut want) = ([0x5a; 16], [0x5a; 16]);
-            // SAFETY: the cpu has AVX.
-            unsafe { registers::store_under(&v, &m, &mut got) };
+            registers::store_under(&v, &m, &mut got);
             under(&v, &m, &mut want);
             assert_eq!(got, want, "{v:x?} under {m:x?}");
         }
@@ -5608,7 +5551,7 @@ mod tests {
             eprintln!("this cpu lacks SSE4.2 or AVX: skipped");
             return Ok(());
         }
-        type Compare = unsafe extern "sysv64" fn(f32, &[u8; 16], &[u8; 16], u64, u64, &mut [u8; 56]) -> f32;
+        type Compare = extern "sysv64" fn(f32, &[u8; 16], &[u8; 16], u64, u64, &mut [u8; 56]) -> f32;
         type Reference = unsafe fn(&[u8; 16], &[u8; 16], i32, i32) -> [u8; 56];
         let all: [(Compare, Reference); 6] = [
             (registers::compare::<0x00>, by_intrinsics::<0x00>),
@@ -5628,13 +5571,9 @@ mod tests {
             let (la, lb) = (length(la), length(lb));
             for (kernel, reference) in all {
                 let mut got = [9; 56];
-                // SAFETY: the cpu has AVX and SSE4.2.
-                let (kept, want) = unsafe {
-                    (
-                        kernel(2.5, &a, &b, u64::from(la as u32), u64::from(lb as u32), &mut got),
-                        reference(&a, &b, la, lb),
-                    )
-                };
+                let kept = kernel(2.5, &a, &b, u64::from(la as u32), u64::from(lb as u32), &mut got);
+                // SAFETY: the cpu has SSE4.2, which `by_intrinsics` needs.
+                let want = unsafe { reference(&a, &b, la, lb) };
                 assert_eq!((kept, got), (2.5, want), "{a:?} and {b:?}, of {la} and {lb}");
             }
         }
@@ -5644,8 +5583,7 @@ mod tests {
             a.iter_mut().zip(needle).for_each(|(to, &from)| *to = from);
             let want = haystack.windows(needle.len()).position(|w| w == needle).unwrap_or(16) as u32;
             let mut got = [9; 56];
-            // SAFETY: the cpu has AVX and SSE4.2.
-            unsafe { registers::compare::<0x0c>(0.0, &a, &haystack, needle.len() as u64, 16, &mut got) };
+            registers::compare::<0x0c>(0.0, &a, &haystack, needle.len() as u64, 16, &mut got);
             let index = |at: usize| got.get(at..at + 4).and_then(|b| b.try_into().ok()).map(u32::from_le_bytes);
             assert_eq!([index(0), index(8), index(48)], [Some(want); 3], "{needle:?}");
             let first = |at: usize| u128::from_le_bytes(std::array::from_fn(|i| got[at + i])).trailing_zeros().min(16);

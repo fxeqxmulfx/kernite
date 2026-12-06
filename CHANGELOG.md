@@ -7,6 +7,11 @@ release gives it its version.
 
 ## Unreleased
 
+- A safe x86 kernel whose code needs CPU features past x86-64's own checks that the CPU has them each time it is
+  called, and panics where it has not, and its launcher on a grid checks them with the rest of the launch, in
+  `kernite_cpu::holds`, which takes them: it was `#[target_feature]`, which Rust lets only a function that has the
+  features call with no `unsafe`, so a crate that forbids `unsafe_code` could not call it. The kernel's docs say what
+  it checks, and it has no `# Safety`.
 - A jump of some threads of a block that comes after a guarded `ret` of the block's threads together, with no label
   between them, parts the threads only until its ways meet again, as one after a label does: kernite took the threads
   that end before the jump for ones that take its ways, and so refused a barrier after the place where they meet.

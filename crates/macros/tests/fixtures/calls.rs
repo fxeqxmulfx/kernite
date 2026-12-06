@@ -8,7 +8,7 @@ mod tests {
     use std::cell::Cell;
     use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
 
-    use kernite_graph::{Cpu, CpuPlace, Error, Gpu, Graph, Mem};
+    use kernite_graph::{Cpu, CpuPlace, Gpu, Graph, Mem};
     use kernite_macros::calls;
 
     type Result<T = (), E = Box<dyn std::error::Error + Send + Sync>> = std::result::Result<T, E>;
@@ -202,23 +202,18 @@ mod tests {
         Ok(())
     }
 
-    /// The kernels that kernite compiles: one that is no `unsafe fn` is called with no `unsafe`, in a function that has
-    /// the CPU's features, and one that is an `unsafe fn` is given addresses.
+    /// The kernels that kernite compiles: one that is no `unsafe fn` is called with no `unsafe`, and checks that the CPU
+    /// has the features it needs, and one that is an `unsafe fn` is given addresses.
     #[test]
     fn kernels_are_called_as_functions_are() -> Result {
-        #[target_feature(enable = "avx2")]
-        fn safe(cpu0: &mut Cpu, x: &mut [f32]) -> Result<(), Error> {
-            graph(|g| {
-                let (cpu0, mut x) = (g.cpu(cpu0), g.memory(x)?);
-                calls! { g => cpu0: kernels::fill(&mut x[8..], 2.5); }
-                g.run()
-            })
-        }
         let [mut cpu0, mut cpu1] = places()?;
         let mut x = [0.0; 24];
         if is_x86_feature_detected!("avx2") {
-            // SAFETY: the CPU has AVX2, and so AVX.
-            unsafe { safe(&mut cpu0, &mut x) }?;
+            graph(|g| {
+                let (cpu0, mut x) = (g.cpu(&mut cpu0), g.memory(&mut x[..])?);
+                calls! { g => cpu0: kernels::fill(&mut x[8..], 2.5); }
+                g.run()
+            })?;
             assert_eq!((x[7], &x[8..]), (0.0, &[2.5; 16][..]));
         }
         let (mut y, mut sums) = ([1u32; 100], [0; 2]);
