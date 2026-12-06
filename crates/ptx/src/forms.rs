@@ -1,7 +1,8 @@
 //! The instructions of PTX that kernite knows: those the GPUs from Fermi, `sm_20`, to Ampere,
-//! `sm_86`, run, written as the PTX ISA writes them, one [`Form`] each, and the special
-//! registers they read; all but `call`, whose operands are what the function it calls takes,
-//! which [`crate::lang`] checks against its prototype.
+//! `sm_86`, run, and those of the GPUs after it to Blackwell's `sm_121` but what [`NEWER`]
+//! lists, written as the PTX ISA writes them, one [`Form`] each, and the special registers
+//! they read; all but `call`, whose operands are what the function it calls takes, which
+//! [`crate::lang`] checks against its prototype.
 //!
 //! A form is a line of [`TABLE`]: the words of an instruction's name, some to choose from
 //! and some to leave out, its operands, and the version of PTX and the GPU it and each of
@@ -13,7 +14,7 @@ use std::sync::OnceLock;
 use kernite_core::Access;
 use kernite_lang::with_article;
 
-use crate::{GPUS, Kind, Needs, Ty};
+use crate::{GPUS, Kind, Needs, OWN, Ty};
 
 /// The forms, a line each.
 ///
@@ -33,9 +34,12 @@ use crate::{GPUS, Kind, Needs, Ty};
 /// among which values known now may be only beside a variable, `_` for one `_` may stand
 /// for, `!` for one it may read inverted where it is a predicate, `-` for one it may negate,
 /// `$` for one a special register may be, `~` for one that takes no `f16x2` for an integer,
-/// which ptxas 13.5 takes for most, and `&` for memory the kernel declares, which stands
-/// for its address; and after it `*2` for so many taken together, `u32+T*3` for four
-/// of which the first is a `u32` that takes no `f16x2`, and `~` is of the other three,
+/// which ptxas 13.5 takes for most, and of bits, a variable of bits alone, as a `b16` and not a
+/// `u16`, and `&` for memory the kernel declares, which stands
+/// for its address; `=_` alone is a result it gives back to `_` alone, which `mbarrier.arrive` does of another
+/// CTA's mbarrier; and after it `*2` for so many taken together, `u32+T*3` for four
+/// of which the first is a `u32` that takes no `f16x2`, and `~` is of the other three, `u32$+T*3` four of which
+/// the first alone may be a special register,
 /// `*v` for as many as `.v2` or `.v4` say, of which `_`
 /// stands, and a special register is, only a register of a vector, and `{.bh}` for one that
 /// may be a part of a variable, as a video instruction selects it: `.bh` a byte or a half,
@@ -45,8 +49,8 @@ use crate::{GPUS, Kind, Needs, Ty};
 /// `u32[0,15]` is one from 0 to 15, if it is one known now, `u32/32` a multiple of 32, and
 /// `u32[0,1024]/32` both; `u32&0x1f1f` is one with no bits but those of 0x1f1f. `f32(0,1]`
 /// is a fraction, more than 0 and at most 1, and `f32(0,1]/16` one of sixteenths. `[R]`, `[W]`
-/// and `[X]` are memory read, written, or both, and `[%u64,T*2]` a texture or a surface by
-/// its handle, in brackets with the coordinates in it; `lab` is a label, `labs` labels
+/// and `[X]` are memory read, written, or both, `[X:shared]` in shared memory whatever the name says, and `[%u64,T*2]` a texture or a surface by
+/// its handle, or a tensor by the address of its tensor-map, in brackets with the coordinates in it; `lab` is a label, `labs` labels
 /// taken together, `fn` a function of the module or a kernel, whose address it takes, and
 /// `lanes` a mask of lanes, a `u32` from 1, whose bits are the lanes of a warp that take part;
 /// `#` is an integer known now, `#8` one of 8 bits, `#=4|8|16` one of those, and `#^23` a
@@ -54,8 +58,9 @@ use crate::{GPUS, Kind, Needs, Ty};
 /// it is what it needs where it is there, and `?` lets it be left out; `$m`, of no type, is
 /// the operands a line `$m : ..` stands for.
 /// Last, `+wide` lets a register outside brackets be wider than the instruction's type, as
-/// `ld`, `st` and `cvt` do; `+vec` holds a vector to 128 bits; `+cvt` holds a conversion to
-/// PTX's rules for rounding and saturating, and gives `.ftz` the version it needs there;
+/// `ld`, `st` and `cvt` do; `+vec` holds a vector to 128 bits, or to 256 of `ld` and `st` in
+/// global memory on sm_100 and newer; `+cvt` holds a conversion to PTX's rules for rounding
+/// and saturating, and gives `.ftz` the version it needs there;
 /// `+b128sys` gives `.sys` with `.b128` the version it needs; `+neg` negates the product of
 /// the first two operands it may negate, as negating one of them does, or the third, not
 /// both, as `vmad`; `+tex` has a texture return four, `.v4`, but two of `.f16x2`, `.v2`; and
@@ -76,21 +81,27 @@ $cmpu = (.lt|.eq|.ne|.le|.gt|.ge|.lo|.ls|.hi|.hs)~cmp
 $cmpf = (.lt|.eq|.ne|.le|.gt|.ge|.equ|.neu|.ltu|.leu|.gtu|.geu|.num|.nan)~cmp
 $bool = (.and|.or|.xor)
 $cc = (.u32|.s32|.u64@4.3|.s64@4.3)
-$space = (.const@3.1|.global|.local|.shared|.shared::cta@7.8|.param@7.7@sm70|.param::entry@8.3@sm70)
-$ldss = (.const|.local|.param|.param::entry@8.3|.shared|.shared::cta@7.8)
-$shared = (.shared|.shared::cta@7.8)
+$space = (.const@3.1|.global|.local|.shared|.shared::cta@7.8|.shared::cluster@7.8@sm90|.param@7.7@sm70|.param::entry@8.3@sm70)
+$ldss = (.const|.local|.param|.param::entry@8.3|.shared|.shared::cta@7.8|.shared::cluster@7.8@sm90)
+$shared = (.shared|.shared::cta@7.8|.shared::cluster@7.8@sm90)
 $cop = {.ca@2.0|.cg@2.0|.cs@2.0|.lu@2.0|.cv@2.0}
 $scop = {.wb@2.0|.cg@2.0|.cs@2.0|.wt@2.0}
 $l1 = {.L1::evict_normal@7.4@sm70|.L1::evict_unchanged@7.4@sm70|.L1::evict_first@7.4@sm70|.L1::evict_last@7.4@sm70|.L1::no_allocate@7.4@sm70}
 $hint = {.L2::cache_hint@7.4@sm80}
 $size = {.L2::64B@7.4@sm75|.L2::128B@7.4@sm75|.L2::256B@7.4@sm80}
 $vec = {.v2|.v4}
+# The ISA has `.v8` of 32 bits alone, 256 at once, which `ptxas` takes from sm_100 on, in global memory: the vector
+# check says so. `ptxas` 13.5 takes `.v8` of 8 and 16 bits too, of any version and on any GPU, which the ISA has none
+# of, and crashes on some loads of them, as a kernel that loads eight halves into registers it reads no more: kernite
+# takes none.
+$vec8 = {.v2|.v4|.v8}
+$l2 = {.L2::evict_normal@8.8@sm100|.L2::evict_first@8.8@sm100|.L2::evict_last@8.8@sm100}
 $ty = (.b8|.b16|.b32|.b64|.b128@8.3@sm70|.u8|.u16|.u32|.u64|.s8|.s16|.s32|.s64|.f32|.f64)
 $ty64 = (.b8|.b16|.b32|.b64|.u8|.u16|.u32|.u64|.s8|.s16|.s32|.s64|.f32|.f64)
-$scope = (.cta|.gpu|.sys)
+$scope = (.cta|.cluster@7.8@sm90|.gpu|.sys)
 $sem = {.relaxed@6.0@sm70|.acquire@6.0@sm70|.release@6.0@sm70|.acq_rel@6.0@sm70}
 $rsem = {.relaxed@6.0@sm70|.release@6.0@sm70}
-$ascope = {.cta@5.0@sm60|.gpu@5.0@sm60|.sys@5.0@sm60}
+$ascope = {.cta@5.0@sm60|.cluster@7.8@sm90|.gpu@5.0@sm60|.sys@5.0@sm60}
 $cvty = (.u8|.u16|.u32|.u64|.s8|.s16|.s32|.s64|.f16|.f32|.f64)
 $cvti = (.u8|.u16|.u32|.u64|.s8|.s16|.s32|.s64)
 $cvtf = (.f16|.f32|.f64)
@@ -106,10 +117,21 @@ $vty = (.u32|.s32)(.u32|.s32)(.u32|.s32)
 $vop = (.add|.min|.max)
 $bty = (.b8|.b16|.b32|.b64)
 $sucop = {.ca|.cg|.cs|.cv}
+$arel = {.release.cta@8.0|.release.cluster@8.0@sm90|.relaxed.cta@8.6@sm90|.relaxed.cluster@8.6@sm90}
+$await = {.acquire.cta@8.0|.acquire.cluster@8.0@sm90|.relaxed.cta@8.6@sm90|.relaxed.cluster@8.6@sm90}
+$rbulk = {.relaxed.cta@9.3|.relaxed.cluster@9.3|.relaxed.gpu@9.3|.relaxed.sys@9.3}
+$f8 = (.e4m3|.e5m2)
+$f8x2 = (.e4m3x2|.e5m2x2)
+$f6x2 = (.e2m3x2|.e3m2x2)
+$f864 = (.e4m3|.e5m2|.e3m2|.e2m3|.e2m1)
+$f64 = (.e3m2|.e2m3|.e2m1)
 $clamp = (.trap|.clamp|.zero)
 $tdt = (.u32|.s32|.f16@4.2@sm53|.f32|.f16x2@4.2@sm53)
 $texd : {v4}=_T*4[|=pred@7.1@sm60], {v2}=T*2[|=pred@7.1@sm60]
 $bytes : =T{.bmask}, %U{.bxyzw}, %V{.bxyzw}
+$mmld = {.weak|.relaxed.cta|.relaxed.cluster|.relaxed.gpu|.relaxed.sys|.acquire.cta|.acquire.cluster|.acquire.gpu|.acquire.sys}
+$mmst = {.weak|.relaxed.cta|.relaxed.cluster|.relaxed.gpu|.relaxed.sys|.release.cta|.release.cluster|.release.gpu|.release.sys}
+$mmred = {.relaxed.cta|.relaxed.cluster|.relaxed.gpu|.relaxed.sys|.release.cta|.release.cluster|.release.gpu|.release.sys}
 
 # Integers.
 add$int : =T, T, T @1.0
@@ -143,6 +165,21 @@ abs(.s16|.s32|.s64) : =T, T @1.0
 neg(.s16|.s32|.s64) : =T, T @1.0
 min$int : =T, T, T @1.0
 max$int : =T, T, T @1.0
+min.relu.s32 : =T, T, T @8.0 @sm90
+max.relu.s32 : =T, T, T @8.0 @sm90
+# Integers packed in a `b32`, two of 16 bits, or four of 8: ptxas takes their operands as variables of bits alone.
+add(.u16x2|.s16x2) : =~b32, %~b32, %~b32 @8.0 @sm90
+min.u16x2 : =~b32, %~b32, %~b32 @8.0 @sm90
+min{.relu}.s16x2 : =~b32, %~b32, %~b32 @8.0 @sm90
+max.u16x2 : =~b32, %~b32, %~b32 @8.0 @sm90
+max{.relu}.s16x2 : =~b32, %~b32, %~b32 @8.0 @sm90
+add.sat(.u16x2|.s16x2) : =~b32, %~b32, %~b32 @9.2 @sm107f+120f
+add.sat.u32 : =T, T, T @9.2 @sm107f+120f
+add{.sat}(.u8x4|.s8x4) : =~b32, %~b32, %~b32 @9.2 @sm107f+120f
+min.u8x4 : =~b32, %~b32, %~b32 @9.2 @sm107f+120f
+min{.relu}.s8x4 : =~b32, %~b32, %~b32 @9.2 @sm107f+120f
+max.u8x4 : =~b32, %~b32, %~b32 @9.2 @sm107f+120f
+max{.relu}.s8x4 : =~b32, %~b32, %~b32 @9.2 @sm107f+120f
 popc(.b32|.b64) : =~u32, T @2.0
 clz(.b32|.b64) : =~u32, T @2.0
 bfind{.shiftamt}(.u32|.u64|.s32|.s64) : =~u32, T @2.0
@@ -184,6 +221,11 @@ mul(.rn|.rz|.rm@2.0|.rp@2.0)~round{.ftz@1.4}{.sat}.f32 : =T, T, T @1.0
 mul(.rn|.rz|.rm@1.2|.rp@1.2)~round.f64 : =T, T, T @1.0
 fma$rnd{.ftz}{.sat}.f32 : =T, T, T, T @2.0
 fma$rnd.f64 : =T, T, T, T @1.4
+# Two `f32` at once, in the halves of 64 bits, the first in the low half.
+add$rnd{.ftz}.f32x2 : =~b64, %~b64, %~b64 @8.6 @sm100
+sub$rnd{.ftz}.f32x2 : =~b64, %~b64, %~b64 @8.6 @sm100
+mul$rnd{.ftz}.f32x2 : =~b64, %~b64, %~b64 @8.6 @sm100
+fma$rnd{.ftz}.f32x2 : =~b64, %~b64, %~b64, %~b64 @8.6 @sm100
 mad$rnd{.ftz}{.sat}.f32 : =T, T, T, T @2.0
 mad(.rn|.rz|.rm@1.2|.rp@1.2)~round.f64 : =T, T, T, T @1.0
 div.approx{.ftz}.f32 : =T, T, T @1.4
@@ -231,6 +273,12 @@ max{.ftz}{.NaN}{.xorsign.abs@7.2@sm86}(.f16|.f16x2) : =T, T, T @7.0 @sm80
 max{.NaN}{.xorsign.abs@7.2@sm86}(.bf16|.bf16x2) : =T, T, T @7.0 @sm80
 tanh.approx(.f16|.f16x2) : =T, T @7.0 @sm75
 ex2.approx(.f16|.f16x2) : =T, T @7.0 @sm75
+add.rn~round(.bf16|.bf16x2) : =T, T, T @7.8 @sm90
+sub.rn~round(.bf16|.bf16x2) : =T, T, T @7.8 @sm90
+mul.rn~round(.bf16|.bf16x2) : =T, T, T @7.8 @sm90
+fma.rn~round.oob{.relu}(.f16|.f16x2|.bf16|.bf16x2) : =T, T, T, T @8.1 @sm90
+tanh.approx(.bf16|.bf16x2) : =T, T @7.8 @sm90
+ex2.approx.ftz(.bf16|.bf16x2) : =T, T @7.8 @sm90
 
 # Comparisons and selection.
 setp$cmpb$bits : =_pred[|=_pred], T, T @1.0
@@ -247,6 +295,10 @@ setp$cmpf{.ftz}.f16 : =_pred, T, T @4.2 @sm53
 setp$cmpf$bool{.ftz}.f16 : =_pred, T, T, !pred @4.2 @sm53
 setp$cmpf{.ftz}.f16x2 : =_pred|=_pred, T, T @4.2 @sm53
 setp$cmpf$bool{.ftz}.f16x2 : =_pred|=_pred, T, T, !pred @4.2 @sm53
+setp$cmpf.bf16 : =_pred, %T, %T @7.8 @sm90
+setp$cmpf$bool.bf16 : =_pred, %T, %T, %!pred @7.8 @sm90
+setp$cmpf.bf16x2 : =_pred|=_pred, %T, %T @7.8 @sm90
+setp$cmpf$bool.bf16x2 : =_pred|=_pred, %T, %T, %!pred @7.8 @sm90
 set$cmpb(.u32|.s32|.f32)$bits : =T, U, U @1.0
 set$cmpb$bool(.u32|.s32|.f32)$bits : =T, U, U, !pred @1.0
 set$cmpu(.u32|.s32|.f32)(.u16|.u32|.u64) : =T, U, U @1.0
@@ -271,6 +323,18 @@ set$cmpf{.ftz}(.u16|.s16|.u32|.s32).f16 : =T, U, U @6.5 @sm53
 set$cmpf$bool{.ftz}(.u16|.s16|.u32|.s32).f16 : =T, U, U, !pred @6.5 @sm53
 set$cmpf{.ftz}(.f16x2|.u32@6.5|.s32@6.5).f16x2 : =T, U, U @4.2 @sm53
 set$cmpf$bool{.ftz}(.f16x2|.u32@6.5|.s32@6.5).f16x2 : =T, U, U, !pred @4.2 @sm53
+set$cmpb.bf16$bits : =T, U, U @7.8 @sm90
+set$cmpb$bool.bf16$bits : =T, U, U, %!pred @7.8 @sm90
+set$cmpu.bf16(.u16|.u32|.u64) : =T, U, U @7.8 @sm90
+set$cmpu$bool.bf16(.u16|.u32|.u64) : =T, U, U, %!pred @7.8 @sm90
+set$cmps.bf16(.s16|.s32|.s64) : =T, U, U @7.8 @sm90
+set$cmps$bool.bf16(.s16|.s32|.s64) : =T, U, U, %!pred @7.8 @sm90
+set$cmpf.bf16(.f16|.bf16|.f32|.f64) : =T, %U, %U @7.8 @sm90
+set$cmpf$bool.bf16(.f16|.bf16|.f32|.f64) : =T, %U, %U, %!pred @7.8 @sm90
+set$cmpf(.u16|.s16|.u32|.s32).bf16 : =T, %U, %U @7.8 @sm90
+set$cmpf$bool(.u16|.s16|.u32|.s32).bf16 : =T, %U, %U, %!pred @7.8 @sm90
+set$cmpf(.bf16x2|.u32|.s32).bf16x2 : =T, %U, %U @7.8 @sm90
+set$cmpf$bool(.bf16x2|.u32|.s32).bf16x2 : =T, %U, %U, %!pred @7.8 @sm90
 selp$num : =T, T, T, !pred @1.0
 slct$num.s32 : =T, T, T, U @1.0
 slct{.ftz@1.4}$num.f32 : =T, T, T, U @1.0
@@ -388,18 +452,20 @@ mov.b128 : =_b32*4, %T @8.3 @sm70
 shfl.sync~sync$shfl.b32 : =T[|=_pred], T, u32[0,31], u32&0x1f1f, lanes @6.0 @sm30 +params=arg0,arg1,arg2,mask
 prmt.b32 : =T, T, T, T[0,65535] @2.0
 prmt.b32(.f4e|.b4e|.rc8|.ecl|.ecr|.rc16) : =T, T, T, T[0,3] @2.0
-ld{.weak@6.0@sm70}{.global}$cop$hint$size$vec$ty : =_T*v, [R], {L2::cache_hint}b64 @1.0 +wide +vec
-ld{.weak@6.0@sm70}{.global}$l1$hint$size$vec$ty : =_T*v, [R], {L2::cache_hint}b64 @1.0 +wide +vec
+ld{.weak@6.0@sm70}{.global}$cop$hint$size$vec8$ty : =_T*v, [R], {L2::cache_hint}b64 @1.0 +wide +vec
+ld{.weak@6.0@sm70}{.global}$l1$l2$hint$size$vec8$ty : =_T*v, [R], {L2::cache_hint}b64 @1.0 +wide +vec
 ld{.weak@6.0@sm70}$ldss$cop$vec$ty : =_T*v, [R] @1.0 +wide +vec
-ld.volatile{.global}$size$vec$ty : =_T*v, [R] @1.1 +wide +vec
-ld.volatile(.local@9.1|.shared|.shared::cta@7.8)$vec$ty : =_T*v, [R] @1.1 +wide +vec
-ld(.relaxed|.acquire)$scope{.global}$l1$hint$size$vec$ty : =_T*v, [R], {L2::cache_hint}b64 @6.0 @sm70 +wide +vec +b128sys
+ld.volatile{.global}$size$vec8$ty : =_T*v, [R] @1.1 +wide +vec
+ld.volatile(.local@9.1|.shared|.shared::cta@7.8|.shared::cluster@7.8@sm90)$vec$ty : =_T*v, [R] @1.1 +wide +vec
+ld(.relaxed|.acquire)$scope{.global}$l1$l2$hint$size$vec8$ty : =_T*v, [R], {L2::cache_hint}b64 @6.0 @sm70 +wide +vec +b128sys
 ld(.relaxed|.acquire)$scope$shared$vec$ty : =_T*v, [R] @6.0 @sm70 +wide +vec +b128sys
 ld.mmio.relaxed.sys{.global}$ty64 : =T, [R] @8.2 @sm70 +wide
 ld.mmio.acquire.sys{.global}$ty64 : =T, [R] @9.3 @sm70 +wide
-ld.global{.ca|.cg|.cs}.nc$hint$size$vec$ty : =_T*v, [R], {L2::cache_hint}b64 @3.1 @sm32 +wide +vec
-ld.global.nc$l1$hint$size$vec$ty : =_T*v, [R], {L2::cache_hint}b64 @3.1 @sm32 +wide +vec
+ld.global{.ca|.cg|.cs}.nc$hint$size$vec8$ty : =_T*v, [R], {L2::cache_hint}b64 @3.1 @sm32 +wide +vec
+ld.global.nc$l1$l2$hint$size$vec8$ty : =_T*v, [R], {L2::cache_hint}b64 @3.1 @sm32 +wide +vec
 ldu{.global}$vec$ty : =_T*v, [R] @2.0 +wide +vec
+# A load by the read-only proxy, of memory no write reaches while the kernel runs.
+ld{.global}$ty64.proxy::readonly : =T, [R] @9.4 @sm90 +wide
 # ptxas 13.5 and the driver's own compiler, that of CUDA 13.5, crash, a segfault, rather than refusing a variable of an
 # integer type, or of bits, before an integer known now in a vector of floats: `st.global.v2.f32 [%x], {%i, 1};` with
 # `%i` a `u32`, in a module of PTX 9.5 for `sm_86`. They crash on `{%j, 1}` of an `s32`, `{%b, 1}` of a `b32`,
@@ -407,16 +473,29 @@ ldu{.global}$vec$ty : =_T*v, [R] @2.0 +wide +vec
 # no state space too. Both take `{1, %i}` and `{%i, %i}`; ptxas refuses `{%f, 1}`, `{1, 1}` and `{%i, 0f3F800000}`.
 # kernite never writes it: it refuses an integer variable in a vector of floats, and writes a value known now there as a
 # float, `0f3F800000`, which both take beside a `b32`.
-st{.weak@6.0@sm70}{.global}$scop$hint$vec$ty : [W], $T*v, {L2::cache_hint}b64 @1.0 +wide +vec
-st{.weak@6.0@sm70}{.global}$l1$hint$vec$ty : [W], $T*v, {L2::cache_hint}b64 @1.0 +wide +vec
-st{.weak@6.0@sm70}(.local|.shared|.shared::cta@7.8)$scop$vec$ty : [W], $T*v @1.0 +wide +vec
-st.volatile{.global|.local@9.1|.shared|.shared::cta@7.8}$vec$ty : [W], $T*v @1.1 +wide +vec
-st(.relaxed|.release)$scope{.global}$l1$hint$vec$ty : [W], $T*v, {L2::cache_hint}b64 @6.0 @sm70 +wide +vec +b128sys
+st{.weak@6.0@sm70}{.global}$scop$hint$vec8$ty : [W], $T*v, {L2::cache_hint}b64 @1.0 +wide +vec
+st{.weak@6.0@sm70}{.global}$l1$l2$hint$vec8$ty : [W], $T*v, {L2::cache_hint}b64 @1.0 +wide +vec
+st{.weak@6.0@sm70}(.local|.shared|.shared::cta@7.8|.shared::cluster@7.8@sm90)$scop$vec$ty : [W], $T*v @1.0 +wide +vec
+st.volatile{.global|.local@9.1|.shared|.shared::cta@7.8|.shared::cluster@7.8@sm90}$vec8$ty : [W], $T*v @1.1 +wide +vec
+st(.relaxed|.release)$scope{.global}$l1$l2$hint$vec8$ty : [W], $T*v, {L2::cache_hint}b64 @6.0 @sm70 +wide +vec +b128sys
 st(.relaxed|.release)$scope$shared$vec$ty : [W], $T*v @6.0 @sm70 +wide +vec +b128sys
 st.mmio.relaxed.sys{.global}$ty64 : [W], T @8.2 @sm70 +wide
 st.mmio.release.sys{.global}$ty64 : [W], T @9.3 @sm70 +wide
+# Stores that go on while the thread does: into the shared memory of a CTA of the cluster, counting their bytes at
+# its mbarrier at the last address; and into global memory, as a release.
+st.async{.weak}{.shared::cluster}.mbarrier::complete_tx::bytes{.v2|.v4}(.b32|.u32|.s32|.f32) : [W], T*v, [X] @8.1 @sm90
+st.async{.weak}{.shared::cluster}.mbarrier::complete_tx::bytes{.v2}(.b64|.u64|.s64|.f64) : [W], T*v, [X] @8.1 @sm90
+st.async{.weak}{.shared::cluster}.mbarrier::complete_tx::bytes.b128 : [W], T, [X] @9.2 @sm90
+st.async.release(.gpu|.sys){.global}(.b16|.b32|.b64|.u16|.u32|.u64|.s16|.s32|.s64|.f32|.f64) : [W], T @8.7 @sm100
+st.async.mmio.release.sys{.global}(.b16|.b32|.b64|.u16|.u32|.u64|.s16|.s32|.s64|.f32|.f64) : [W], T @8.7 @sm100
+# Zeros to `size` bytes of shared memory, a multiple of 8, from a generic address that is a multiple of 8. ptxas 13.5
+# takes `.shared::cta` too, but not of a variable's address: `st.bulk.shared::cta [s+8], 64, 0` is "Argument 1 of
+# instruction 'add': must be register".
+st.bulk{.weak} : [W], u64[0,16777216]/8, #=0 @8.6 @sm100
 prefetch{.global|.local}(.L1|.L2) : [R] @2.0
 prefetch.global(.L2::evict_last|.L2::evict_normal) : [R] @7.4 @sm80
+prefetch{.global}.L1::32B.valid_addr : [R] @9.4 @sm90
+prefetch{.const|.param}.tensormap : [R] @8.0 @sm90
 prefetchu.L1 : [R] @2.0
 applypriority{.global}.L2::evict_normal : [R], #=128 @7.4 @sm80
 discard{.global}.L2 : [W], #=128 @7.4 @sm80
@@ -428,8 +507,12 @@ createpolicy.cvt.L2.b64 : =T, b64 @7.4 @sm80
 isspacep$space : =pred, u64 @2.0
 isspacep$space : =pred, %~u32 @2.0
 cvta$space.u64 : =T, T @2.0
-cvta(.const@3.1|.global|.local|.shared|.shared::cta@7.8).u64 : =T, &T @2.0
+cvta(.const@3.1|.global|.local|.shared|.shared::cta@7.8|.shared::cluster@7.8@sm90).u64 : =T, &T @2.0
 cvta.to$space.u64 : =T, T @2.0
+mapa{.shared::cluster}(.u32|.u64) : =T, T, ~u32 @7.8 @sm90
+mapa.shared::cluster(.u32|.u64) : =T, &T, ~u32 @7.8 @sm90
+getctarank{.shared::cluster}(.u32|.u64) : =~u32, T @7.8 @sm90
+getctarank.shared::cluster(.u32|.u64) : =~u32, &T @7.8 @sm90
 # ptxas 13.5 takes a special register in a `cvt` of an integer to an integer, and in none to a float or from one,
 # whatever its bits, `envreg0`, a `b32`, from an `f32` say: "Special register argument not allowed for instruction
 # 'cvt'".
@@ -439,8 +522,25 @@ cvt$cvtr$cvtf$cvti : =T, U @1.0 +wide +cvt
 cvt(.rn|.rz)~round{.relu@7.0@sm80}{.satfinite@8.1@sm70}(.f16|.bf16@7.0@sm80).f32 : =T, U @1.0 +wide
 cvt(.rn|.rz)~round{.relu}{.satfinite@8.1}(.f16x2|.bf16x2).f32 : =T, U, U @7.0 @sm80 +wide
 cvt.rna{.satfinite@8.1}.tf32.f32 : =T, U @7.0 @sm80
-cvt.f32.bf16 : =T, U @7.1 @sm80
+cvt{.ftz@7.8@sm90}.f32.bf16 : =T, U @7.1 @sm80
 cvt.pack.sat(.u16|.s16).s32 : =u32, s32, s32 @6.5 @sm72 +wide
+# A float of 8 bits or fewer is packed two to a `b16`, or for `e2m1` to a `b8`, the second operand's in the high bits,
+# and ptxas 13.5 takes a variable of bits alone for one, not a `u16`.
+cvt.rn.satfinite{.relu}$f8x2.f32 : =~b16, f32, f32 @8.1 @sm89
+cvt.rn.satfinite{.relu}$f8x2.f16x2 : =~b16, %f16x2 @8.1 @sm89
+cvt.rn{.relu}.f16x2$f8x2 : =f16x2, %~b16 @8.1 @sm89
+cvt.rn.satfinite{.relu}(.e4m3x2|.e5m2x2|.e2m3x2|.e3m2x2).bf16x2 : =~b16, %bf16x2 @9.1 @sm100f+110f+120f
+cvt.rn.satfinite{.relu}$f6x2.f16x2 : =~b16, %f16x2 @9.1 @sm100f+110f+120f
+cvt.rn.satfinite{.relu}.e2m1x2(.f16x2|.bf16x2) : =~b8, %T @9.1 @sm100f+110f+120f
+cvt.rn.satfinite{.relu}.e2m1x2.f32 : =~b8, f32, f32 @8.8 @sm100f+110f+120f
+cvt.rn.satfinite{.relu}$f6x2.f32 : =~b16, f32, f32 @8.8 @sm100f+110f+120f
+cvt.rn{.relu}.f16x2.e2m1x2 : =f16x2, %~b8 @8.8 @sm100f+110f+120f
+cvt.rn{.relu}.f16x2$f6x2 : =f16x2, %~b16 @8.8 @sm100f+110f+120f
+cvt.rn{.relu}{.satfinite}.bf16x2(.e4m3x2|.e5m2x2|.e2m3x2|.e3m2x2) : =bf16x2, %~b16 @9.2 @sm100f+110f+120f
+cvt.rn{.relu}{.satfinite}.bf16x2.e2m1x2 : =bf16x2, %~b8 @9.2 @sm100f+110f+120f
+cvt(.rz|.rp){.satfinite}.ue8m0x2.f32 : =~b16, f32, f32 @8.8 @sm100f+110f+120f
+cvt(.rz|.rp){.satfinite}.ue8m0x2.bf16x2 : =~b16, %bf16x2 @8.8 @sm100f+110f+120f
+cvt.rn.bf16x2.ue8m0x2 : =bf16x2, %~b16 @8.8 @sm100f+110f+120f
 # `cvt.pack` fills the bits above the two it packs with the low bits of `c`, as the ISA has
 # it: ptxas 13.5 takes more known now, and keeps no more.
 cvt.pack.sat(.u8|.s8).s32.b32 : =u32, s32, s32, b32[0,65535] @6.5 @sm72 +wide
@@ -495,20 +595,25 @@ tex.level.3d(.v4|.v2)$tdt(.s32|.f32) : $texd, [%u64,$U*4], U, $~s32*4[-8,7]@4.3@
 tex.level.cube(.v4|.v2)$tdt.f32 : $texd, [%u64,$U*4], U, f32@4.3@sm30? @3.1 +tex
 tex.level.acube(.v4|.v2)$tdt.f32 : $texd, [%u64,$u32+U*3], U, f32@4.3@sm30? @3.1 +tex
 tex.grad.1d(.v4|.v2)$tdt.s32 : $texd, [%u64,$U*1], f32*1, f32*1, $~s32*1[-8,7]@4.3@sm30? @3.1 +tex
-tex.grad.1d(.v4|.v2)$tdt.f32 : $texd, [%u64,$U*1], f32*1, f32*1, $~s32*1[-8,7]@4.3@sm30?, f32@4.3@sm30? @3.1 +tex
-tex.grad.1d(.v4|.v2)$tdt.f32 : $texd, [%u64,$U*1], f32*1, f32*1, f32@4.3@sm30 @3.1 +tex
+# ptxas 13.5 refuses a special register among the coordinates of `tex.grad` for `sm_90` and newer, "Special register
+# argument not allowed for instruction 'mov'", where it compares depth or takes gradients of four, though it takes it
+# for older GPUs and in the other forms: `tex.grad.2d.v4.f32.f32 {%a, %b, %c, %d}, [%t, {%tid.x, %f}], {%g, %h}, {%i,
+# %j}, {%s, %s}, %k;` say. The driver compiles a module for the GPU it runs on, so kernite refuses it there for every
+# GPU.
+tex.grad.1d(.v4|.v2)$tdt.f32 : $texd, [%u64,U*1], f32*1, f32*1, $~s32*1[-8,7]@4.3@sm30?, f32@4.3@sm30? @3.1 +tex
+tex.grad.1d(.v4|.v2)$tdt.f32 : $texd, [%u64,U*1], f32*1, f32*1, f32@4.3@sm30 @3.1 +tex
 tex.grad.2d(.v4|.v2)$tdt.s32 : $texd, [%u64,$U*2], f32*2, f32*2, $~s32*2[-8,7]@4.3@sm30? @3.1 +tex
-tex.grad.2d(.v4|.v2)$tdt.f32 : $texd, [%u64,$U*2], f32*2, f32*2, $~s32*2[-8,7]@4.3@sm30?, f32@4.3@sm30? @3.1 +tex
-tex.grad.2d(.v4|.v2)$tdt.f32 : $texd, [%u64,$U*2], f32*2, f32*2, f32@4.3@sm30 @3.1 +tex
+tex.grad.2d(.v4|.v2)$tdt.f32 : $texd, [%u64,U*2], f32*2, f32*2, $~s32*2[-8,7]@4.3@sm30?, f32@4.3@sm30? @3.1 +tex
+tex.grad.2d(.v4|.v2)$tdt.f32 : $texd, [%u64,U*2], f32*2, f32*2, f32@4.3@sm30 @3.1 +tex
 tex.grad.a1d(.v4|.v2)$tdt.s32 : $texd, [%u64,$u32+U*1], f32*1, f32*1, $~s32*1[-8,7]@4.3@sm30? @3.1 +tex
-tex.grad.a1d(.v4|.v2)$tdt.f32 : $texd, [%u64,$u32+U*1], f32*1, f32*1, $~s32*1[-8,7]@4.3@sm30?, f32@4.3@sm30? @3.1 +tex
-tex.grad.a1d(.v4|.v2)$tdt.f32 : $texd, [%u64,$u32+U*1], f32*1, f32*1, f32@4.3@sm30 @3.1 +tex
+tex.grad.a1d(.v4|.v2)$tdt.f32 : $texd, [%u64,u32$+U*1], f32*1, f32*1, $~s32*1[-8,7]@4.3@sm30?, f32@4.3@sm30? @3.1 +tex
+tex.grad.a1d(.v4|.v2)$tdt.f32 : $texd, [%u64,u32$+U*1], f32*1, f32*1, f32@4.3@sm30 @3.1 +tex
 tex.grad.a2d(.v4|.v2)$tdt.s32 : $texd, [%u64,$u32+U*3], f32*2, f32*2, $~s32*2[-8,7]@4.3@sm30? @3.1 +tex
-tex.grad.a2d(.v4|.v2)$tdt.f32 : $texd, [%u64,$u32+U*3], f32*2, f32*2, $~s32*2[-8,7]@4.3@sm30?, f32@4.3@sm30? @3.1 +tex
-tex.grad.a2d(.v4|.v2)$tdt.f32 : $texd, [%u64,$u32+U*3], f32*2, f32*2, f32@4.3@sm30 @3.1 +tex
-tex.grad.3d(.v4|.v2)$tdt(.s32|.f32) : $texd, [%u64,$U*4], f32*4, f32*4, $~s32*4[-8,7]@4.3@sm30? @3.1 +tex
-tex.grad.cube(.v4|.v2)$tdt.f32 : $texd, [%u64,$U*4], f32*4, f32*4, f32@4.3@sm30? @4.3 +tex
-tex.grad.acube(.v4|.v2)$tdt.f32 : $texd, [%u64,$u32+U*3], f32*4, f32*4, f32@4.3@sm30? @4.3 +tex
+tex.grad.a2d(.v4|.v2)$tdt.f32 : $texd, [%u64,u32$+U*3], f32*2, f32*2, $~s32*2[-8,7]@4.3@sm30?, f32@4.3@sm30? @3.1 +tex
+tex.grad.a2d(.v4|.v2)$tdt.f32 : $texd, [%u64,u32$+U*3], f32*2, f32*2, f32@4.3@sm30 @3.1 +tex
+tex.grad.3d(.v4|.v2)$tdt(.s32|.f32) : $texd, [%u64,U*4], f32*4, f32*4, $~s32*4[-8,7]@4.3@sm30? @3.1 +tex
+tex.grad.cube(.v4|.v2)$tdt.f32 : $texd, [%u64,U*4], f32*4, f32*4, f32@4.3@sm30? @4.3 +tex
+tex.grad.acube(.v4|.v2)$tdt.f32 : $texd, [%u64,u32$+U*3], f32*4, f32*4, f32@4.3@sm30? @4.3 +tex
 tld4(.r|.g|.b|.a).2d.v4(.u32|.s32|.f32).f32 : =_T*4[|=pred@7.1@sm60], [%u64,$U*2], $~s32*2[-8,7]@4.3@sm30?, f32@4.3@sm30? @3.1
 tld4(.r|.g|.b|.a).2d.v4(.u32|.s32|.f32).f32 : =_T*4[|=pred@7.1@sm60], [%u64,$U*2], f32@4.3@sm30 @3.1
 tld4(.r|.g|.b|.a).a2d.v4(.u32|.s32|.f32).f32 : =_T*4[|=pred@7.1@sm60], [%u64,$u32+U*3], $~s32*2[-8,7]@4.3@sm30?, f32@4.3@sm30? @4.3 @sm30
@@ -589,7 +694,32 @@ bar$cta.red(.and|.or).pred : =T, ~u32[0,15], ~u32[0,1024]/32, !pred @2.0
 membar(.cta|.gl|.sys@2.0) @1.4
 membar.proxy.alias @7.5 @sm60
 fence{.sc|.acq_rel}$scope @6.0 @sm70
+fence(.acquire|.release)$scope @8.6 @sm90
+fence.acquire.sync_restrict::shared::cluster.cluster @8.6 @sm90
+fence.release.sync_restrict::shared::cta.cluster @8.6 @sm90
+fence.mbarrier_init.release.cluster @8.0 @sm90
 fence.proxy.alias @7.5 @sm70
+fence.proxy.alias(.acquire|.release).sys @9.4 @sm90
+fence.proxy(.generic::fabric|.fabric::generic|.fabric::fabric).alias(.acquire|.release).sys @9.3 @sm100
+fence.alias.sync_restrict::read.release.sys @9.5 @sm90
+fence.proxy.async{.global|.shared::cta|.shared::cluster} @8.0 @sm90
+membar.proxy.async @8.0 @sm90
+fence.proxy.async::generic.acquire.sync_restrict::shared::cluster.cluster @8.6 @sm90
+fence.proxy.async::generic.release.sync_restrict::shared::cta.cluster @8.6 @sm90
+fence.proxy.async::generic.release.sync_restrict::shared::cluster::read.cluster @9.4 @sm90
+fence.proxy.tensormap::generic.release$scope @8.3 @sm90
+fence.proxy.tensormap::generic.acquire$scope : [R], #=128 @8.3 @sm90 +addr32
+# The fields of a tensor-map of 128 bytes, in global or shared memory: a field of each dimension at the ordinal
+# before the value, and a field of a kind at the number of the kind, known now.
+tensormap.replace.tile.rank{.global|.shared::cta}.b1024.b32 : [X], u32 @8.8 @sm100f+110f+120f
+tensormap.replace.tile(.box_dim|.global_dim|.element_stride){.global|.shared::cta}.b1024.b32 : [X], #=0|1|2|3|4, u32 @8.8 @sm100f+110f+120f
+tensormap.replace.tile.global_stride{.global|.shared::cta}.b1024.b64 : [X], #=0|1|2|3|4, ~u64 @8.8 @sm100f+110f+120f
+tensormap.replace.tile.elemtype{.global|.shared::cta}.b1024.b32 : [X], #=0|1|2|3|4|5|6|7|8|9|10|11|12|13|14|15 @8.8 @sm100f+110f+120f
+tensormap.replace.tile.interleave_layout{.global|.shared::cta}.b1024.b32 : [X], #=0|1|2 @8.8 @sm100f+110f+120f
+tensormap.replace.tile(.swizzle_mode|.swizzle_atomicity){.global|.shared::cta}.b1024.b32 : [X], #=0|1|2|3 @8.8 @sm100f+110f+120f
+tensormap.replace.tile.fill_mode{.global|.shared::cta}.b1024.b32 : [X], #=0|1 @8.8 @sm100f+110f+120f
+tensormap.replace.tile.global_address{.alloc_small@9.5|.alloc_large@9.5|.alloc_same@9.5}{.global|.shared::cta}.b1024.b64 : [X], ~u64 @8.8 @sm100f+110f+120f
+tensormap.replace.tile(.alloc_small|.alloc_large){.global|.shared::cta}.b1024 : [X] @9.5 @sm100f+110f+120f
 atom$sem$ascope{.global}(.and|.or|.xor)$hint(.b32|.b64@3.1@sm32) : =_T, [X], T, {L2::cache_hint}b64 @1.0
 atom$sem$ascope$shared(.and|.or|.xor)(.b32|.b64@3.1@sm32) : =_T, [X], T @1.2
 atom$sem$ascope{.global}(.add|.inc|.dec|.min|.max)$hint.u32 : =_T, [X], T, {L2::cache_hint}b64 @1.0
@@ -612,6 +742,16 @@ atom$sem$ascope{.global}.add.noftz$hint.f16 : =_T, [X], T, {L2::cache_hint}b64 @
 atom$sem$ascope$shared.add.noftz.f16 : =_T, [X], T @6.3 @sm70
 atom$sem$ascope{.global}.add.noftz$hint.f16x2 : =_T, [X], T, {L2::cache_hint}b64 @6.2 @sm60
 atom$sem$ascope$shared.add.noftz.f16x2 : =_T, [X], T @6.2 @sm60
+atom$sem$ascope{.global}.add.noftz$hint(.bf16|.bf16x2|.f32@9.4) : =_T, [X], T, {L2::cache_hint}b64 @7.8 @sm90
+atom$sem$ascope$shared.add.noftz(.bf16|.bf16x2|.f32@9.4) : =_T, [X], T @7.8 @sm90
+atom$sem$ascope{.global}.exch$hint.b128 : =_T, [X], T, {L2::cache_hint}b64 @8.3 @sm90 +b128sys
+atom$sem$ascope$shared.exch.b128 : =_T, [X], T @8.3 @sm90 +b128sys
+atom$sem$ascope{.global}.cas.b128 : =_T, [X], T, T @8.3 @sm90 +b128sys
+atom$sem$ascope$shared.cas.b128 : =_T, [X], T, T @8.3 @sm90 +b128sys
+# Vectors, in global memory alone: each value changes as one step of its own.
+atom$sem$ascope{.global}.add{.noftz@9.4}$hint(.v2|.v4).f32 : =_T*v, [X], T*v, {L2::cache_hint}b64 @8.1 @sm90
+atom$sem$ascope{.global}(.add|.min|.max).noftz$hint(.v2|.v4|.v8)(.f16|.bf16) : =_T*v, [X], T*v, {L2::cache_hint}b64 @8.1 @sm90
+atom$sem$ascope{.global}(.add|.min|.max).noftz$hint(.v2|.v4)(.f16x2|.bf16x2) : =_T*v, [X], T*v, {L2::cache_hint}b64 @8.1 @sm90
 red$rsem$ascope{.global}(.and|.or|.xor)$hint(.b32|.b64@3.1@sm32) : [X], T, {L2::cache_hint}b64 @1.2
 red$rsem$ascope$shared(.and|.or|.xor)(.b32|.b64@3.1@sm32) : [X], T @1.2
 red$rsem$ascope{.global}(.add|.inc|.dec|.min|.max)$hint.u32 : [X], T, {L2::cache_hint}b64 @1.2
@@ -628,6 +768,40 @@ red$rsem$ascope{.global}.add.noftz$hint.f16 : [X], T, {L2::cache_hint}b64 @6.3 @
 red$rsem$ascope$shared.add.noftz.f16 : [X], T @6.3 @sm70
 red$rsem$ascope{.global}.add.noftz$hint.f16x2 : [X], T, {L2::cache_hint}b64 @6.2 @sm60
 red$rsem$ascope$shared.add.noftz.f16x2 : [X], T @6.2 @sm60
+red$rsem$ascope{.global}.add.noftz$hint(.bf16|.bf16x2|.f32@9.4) : [X], T, {L2::cache_hint}b64 @7.8 @sm90
+red$rsem$ascope$shared.add.noftz(.bf16|.bf16x2|.f32@9.4) : [X], T @7.8 @sm90
+# Reductions that go on while the thread does, as `st.async` stores.
+red.async.relaxed.cluster{.shared::cluster}.mbarrier::complete_tx::bytes(.inc|.dec).u32 : [X], T, [X] @8.1 @sm90
+red.async.relaxed.cluster{.shared::cluster}.mbarrier::complete_tx::bytes(.min|.max)(.u32|.s32) : [X], T, [X] @8.1 @sm90
+red.async.relaxed.cluster{.shared::cluster}.mbarrier::complete_tx::bytes(.and|.or|.xor).b32 : [X], T, [X] @8.1 @sm90
+red.async.relaxed.cluster{.shared::cluster}.mbarrier::complete_tx::bytes.add(.u32|.s32|.u64) : [X], T, [X] @8.1 @sm90
+red.async.release(.gpu|.sys){.global}.add(.u32|.s32|.u64|.s64) : [X], T @8.7 @sm100
+red.async.mmio.release.sys{.global}.add(.u32|.s32|.u64|.s64) : [X], T @8.7 @sm100
+# The memory a multimem address stands for, a copy on each GPU bound to it: loaded from each and combined, stored to
+# each, and changed in each. A vector of floats is of 32 bits, 64 or 128.
+multimem.ld_reduce$mmld{.global}.add(.u32|.s32|.u64) : =T, [R] @8.1 @sm90
+multimem.ld_reduce$mmld{.global}(.min|.max)(.u32|.s32|.u64|.s64) : =T, [R] @8.1 @sm90
+multimem.ld_reduce$mmld{.global}(.and|.or|.xor)(.b32|.b64) : =T, [R] @8.1 @sm90
+multimem.ld_reduce$mmld{.global}.add(.f32|.f64) : =T, [R] @8.1 @sm90
+multimem.ld_reduce$mmld{.global}(.min|.max)(.f16x2|.bf16x2) : =T, [R] @8.1 @sm90
+multimem.ld_reduce$mmld{.global}(.min|.max)(.v2|.v4)(.f16|.f16x2|.bf16|.bf16x2) : =T*v, [R] @8.1 @sm90
+multimem.ld_reduce$mmld{.global}(.min|.max).v8(.f16|.bf16) : =T*v, [R] @8.1 @sm90
+multimem.ld_reduce$mmld{.global}.add{.acc::f32@8.2}(.f16x2|.bf16x2) : =T, [R] @8.1 @sm90
+multimem.ld_reduce$mmld{.global}.add{.acc::f32@8.2}(.v2|.v4)(.f16|.f16x2|.bf16|.bf16x2) : =T*v, [R] @8.1 @sm90
+multimem.ld_reduce$mmld{.global}.add{.acc::f32@8.2}.v8(.f16|.bf16) : =T*v, [R] @8.1 @sm90
+multimem.ld_reduce$mmld{.global}.add(.v2|.v4).f32 : =T*v, [R] @8.1 @sm90
+multimem.st$mmst{.global}(.b32|.u32|.s32|.b64|.u64|.s64|.f16x2|.bf16x2|.f32|.f64) : [W], T @8.1 @sm90
+multimem.st$mmst{.global}(.v2|.v4)(.f16|.f16x2|.bf16|.bf16x2|.f32) : [W], T*v @8.1 @sm90
+multimem.st$mmst{.global}.v8(.f16|.bf16) : [W], T*v @8.1 @sm90
+multimem.red$mmred{.global}.add(.u32|.s32|.u64) : [X], T @8.1 @sm90
+multimem.red$mmred{.global}(.min|.max)(.u32|.s32|.u64|.s64) : [X], T @8.1 @sm90
+multimem.red$mmred{.global}(.and|.or|.xor)(.b32|.b64) : [X], T @8.1 @sm90
+multimem.red$mmred{.global}.add(.f16x2|.bf16x2|.f32|.f64) : [X], T @8.1 @sm90
+multimem.red$mmred{.global}.add(.v2|.v4)(.f16|.f16x2|.bf16|.bf16x2|.f32) : [X], T*v @8.1 @sm90
+multimem.red$mmred{.global}.add.v8(.f16|.bf16) : [X], T*v @8.1 @sm90
+red$rsem$ascope{.global}.add{.noftz@9.4}$hint(.v2|.v4).f32 : [X], T*v, {L2::cache_hint}b64 @8.1 @sm90
+red$rsem$ascope{.global}(.add|.min|.max).noftz$hint(.v2|.v4|.v8)(.f16|.bf16) : [X], T*v, {L2::cache_hint}b64 @8.1 @sm90
+red$rsem$ascope{.global}(.add|.min|.max).noftz$hint(.v2|.v4)(.f16x2|.bf16x2) : [X], T*v, {L2::cache_hint}b64 @8.1 @sm90
 
 # Copies that go on while the thread does, and the barriers in shared memory that count
 # what arrives. ptxas takes `cp.async.ca.shared::cta` from 7.0, though the ISA says 7.8.
@@ -637,35 +811,161 @@ red$rsem$ascope$shared.add.noftz.f16x2 : [X], T @6.2 @sm60
 # ptxas 13.5 takes more, and waits till 63 are, as its SASS holds no more. An `mbarrier`'s
 # count is 1 to 2^20 - 1, as the ISA has it: ptxas checks it for `init` alone, and adds a
 # bigger one for `arrive` past the 20 bits it is counted in.
-cp.async.ca(.shared|.shared::cta).global$hint$size : [W], [R], #=4|8|16, {L2::cache_hint}b64 @7.0 @sm80 +addr32
-cp.async.ca(.shared|.shared::cta).global$hint$size : [W], [R], #=4, ~u32[0,4], {L2::cache_hint}b64 @7.0 @sm80 +addr32
-cp.async.ca(.shared|.shared::cta).global$hint$size : [W], [R], #=8, ~u32[0,8], {L2::cache_hint}b64 @7.0 @sm80 +addr32
-cp.async.ca(.shared|.shared::cta).global$hint$size : [W], [R], #=16, ~u32[0,16], {L2::cache_hint}b64 @7.0 @sm80 +addr32
-cp.async.ca(.shared|.shared::cta).global$hint$size : [W], [R], #=4|8|16, %!pred, {L2::cache_hint}b64 @7.5 @sm80 +addr32
-cp.async.cg(.shared|.shared::cta).global$hint$size : [W], [R], #=16, {L2::cache_hint}b64 @7.0 @sm80 +addr32
-cp.async.cg(.shared|.shared::cta).global$hint$size : [W], [R], #=16, ~u32[0,16], {L2::cache_hint}b64 @7.0 @sm80 +addr32
-cp.async.cg(.shared|.shared::cta).global$hint$size : [W], [R], #=16, %!pred, {L2::cache_hint}b64 @7.5 @sm80 +addr32
+# ptxas 13.5 crashes, "Internal compiler error", on `cp.async` with `.L2::cache_hint` whose global address is in a
+# 32-bit variable, for `sm_90` and newer: `cp.async.ca.shared.global.L2::cache_hint [%a], [%n], 4, %h;` with `%n` a
+# `u32`. It takes it for older GPUs, and the address in 64 bits, or the 32 bits without the hint, for every GPU. The
+# driver compiles a module for the GPU it runs on, so kernite takes no global address of 32 bits beside the hint.
+cp.async.ca(.shared|.shared::cta).global$size : [W], [R], #=4|8|16 @7.0 @sm80 +addr32
+cp.async.ca(.shared|.shared::cta).global.L2::cache_hint@7.4@sm80$size : [W], [R], #=4|8|16, b64 @7.0 @sm80
+cp.async.ca(.shared|.shared::cta).global$size : [W], [R], #=4, ~u32[0,4] @7.0 @sm80 +addr32
+cp.async.ca(.shared|.shared::cta).global.L2::cache_hint@7.4@sm80$size : [W], [R], #=4, ~u32[0,4], b64 @7.0 @sm80
+cp.async.ca(.shared|.shared::cta).global$size : [W], [R], #=8, ~u32[0,8] @7.0 @sm80 +addr32
+cp.async.ca(.shared|.shared::cta).global.L2::cache_hint@7.4@sm80$size : [W], [R], #=8, ~u32[0,8], b64 @7.0 @sm80
+cp.async.ca(.shared|.shared::cta).global$size : [W], [R], #=16, ~u32[0,16] @7.0 @sm80 +addr32
+cp.async.ca(.shared|.shared::cta).global.L2::cache_hint@7.4@sm80$size : [W], [R], #=16, ~u32[0,16], b64 @7.0 @sm80
+cp.async.ca(.shared|.shared::cta).global$size : [W], [R], #=4|8|16, %!pred @7.5 @sm80 +addr32
+cp.async.ca(.shared|.shared::cta).global.L2::cache_hint@7.4@sm80$size : [W], [R], #=4|8|16, %!pred, b64 @7.5 @sm80
+cp.async.cg(.shared|.shared::cta).global$size : [W], [R], #=16 @7.0 @sm80 +addr32
+cp.async.cg(.shared|.shared::cta).global.L2::cache_hint@7.4@sm80$size : [W], [R], #=16, b64 @7.0 @sm80
+cp.async.cg(.shared|.shared::cta).global$size : [W], [R], #=16, ~u32[0,16] @7.0 @sm80 +addr32
+cp.async.cg(.shared|.shared::cta).global.L2::cache_hint@7.4@sm80$size : [W], [R], #=16, ~u32[0,16], b64 @7.0 @sm80
+cp.async.cg(.shared|.shared::cta).global$size : [W], [R], #=16, %!pred @7.5 @sm80 +addr32
+cp.async.cg(.shared|.shared::cta).global.L2::cache_hint@7.4@sm80$size : [W], [R], #=16, %!pred, b64 @7.5 @sm80
 cp.async.commit_group @7.0 @sm80
+# Bulk copies, by the async proxy: `size` bytes, a multiple of 16, between addresses that are multiples of 16. A copy
+# into shared memory completes on the mbarrier of the last address, in shared memory, by its bytes, and a copy out of
+# it by its bulk async-group. ptxas takes `.weak`, and `.relaxed` with a scope and `.b128`, on any GPU from sm_90,
+# though the ISA has them on sm_90a and the families of sm_100 and sm_110 alone.
+cp.async.bulk{.weak@9.3}.shared::cluster.global.mbarrier::complete_tx::bytes{.L2::cache_hint} : [W], [R], ~u32[0,1048560]/16, [X:shared], {L2::cache_hint}b64 @8.0 @sm90
+cp.async.bulk{.weak@9.3}.shared::cta.global.mbarrier::complete_tx::bytes{.L2::cache_hint} : [W], [R], ~u32[0,1048560]/16, [X:shared], {L2::cache_hint}b64 @8.6 @sm90
+cp.async.bulk.relaxed$scope.shared::cta.global.mbarrier::complete_tx::bytes{.L2::cache_hint}.b128 : [W], [R], ~u32[0,1048560]/16, [X:shared], {L2::cache_hint}b64 @9.3 @sm90
+cp.async.bulk{.weak@9.3}.shared::cta.global.mbarrier::complete_tx::bytes{.L2::cache_hint}.ignore_oob : [W], [R], ~u32[0,1048560]/16, ~u32[0,15], ~u32[0,15], [X:shared], {L2::cache_hint}b64 @9.2 @sm90
+cp.async.bulk{.weak@9.3}.shared::cluster.shared::cta.mbarrier::complete_tx::bytes : [W], [R], ~u32[0,1048560]/16, [X:shared] @8.0 @sm90
+cp.async.bulk.relaxed(.cta|.cluster).shared::cluster.shared::cta.mbarrier::complete_tx::bytes.b128 : [W], [R], ~u32[0,1048560]/16, [X:shared] @9.3 @sm90
+cp.async.bulk{.weak@9.3}.global.shared::cta.bulk_group{.L2::cache_hint} : [W], [R], ~u32[0,1048560]/16, {L2::cache_hint}b64 @8.0 @sm90
+cp.async.bulk.relaxed$scope.global.shared::cta.bulk_group{.L2::cache_hint}.b128 : [W], [R], ~u32[0,1048560]/16, {L2::cache_hint}b64 @9.3 @sm90
+cp.async.bulk{.weak@9.3}.global.shared::cta.bulk_group{.L2::cache_hint}.cp_mask : [W], [R], ~u32[0,1048560]/16, {L2::cache_hint}b64, u16 @8.6 @sm100
+cp.async.bulk.commit_group @8.0 @sm90
+cp.async.bulk.wait_group{.read} : #6 @8.0 @sm90
+cp.async.bulk.prefetch.L2.global{.L2::cache_hint} : [R], ~u32[0,1048560]/16, {L2::cache_hint}b64 @8.0 @sm90
+# Bulk reductions of the elements at the second address into those at the first, as `red` does each.
+cp.reduce.async.bulk{.relaxed.cta@9.3|.relaxed.cluster@9.3}.shared::cluster.shared::cta.mbarrier::complete_tx::bytes.add(.u32|.s32|.u64) : [X], [R], ~u32[0,1048560]/16, [X:shared] @8.0 @sm90
+cp.reduce.async.bulk{.relaxed.cta@9.3|.relaxed.cluster@9.3}.shared::cluster.shared::cta.mbarrier::complete_tx::bytes(.min|.max)(.u32|.s32) : [X], [R], ~u32[0,1048560]/16, [X:shared] @8.0 @sm90
+cp.reduce.async.bulk{.relaxed.cta@9.3|.relaxed.cluster@9.3}.shared::cluster.shared::cta.mbarrier::complete_tx::bytes(.inc|.dec).u32 : [X], [R], ~u32[0,1048560]/16, [X:shared] @8.0 @sm90
+cp.reduce.async.bulk{.relaxed.cta@9.3|.relaxed.cluster@9.3}.shared::cluster.shared::cta.mbarrier::complete_tx::bytes(.and|.or|.xor).b32 : [X], [R], ~u32[0,1048560]/16, [X:shared] @8.0 @sm90
+cp.reduce.async.bulk$rbulk.global.shared::cta.bulk_group{.L2::cache_hint}.add(.u32|.s32|.u64|.f32|.f64) : [X], [R], ~u32[0,1048560]/16, {L2::cache_hint}b64 @8.0 @sm90
+cp.reduce.async.bulk$rbulk.global.shared::cta.bulk_group{.L2::cache_hint}.add.noftz(.f16|.bf16|.f32@9.4) : [X], [R], ~u32[0,1048560]/16, {L2::cache_hint}b64 @8.0 @sm90
+cp.reduce.async.bulk$rbulk.global.shared::cta.bulk_group{.L2::cache_hint}(.min|.max)(.u32|.s32|.u64|.s64|.f16|.bf16) : [X], [R], ~u32[0,1048560]/16, {L2::cache_hint}b64 @8.0 @sm90
+cp.reduce.async.bulk$rbulk.global.shared::cta.bulk_group{.L2::cache_hint}(.inc|.dec).u32 : [X], [R], ~u32[0,1048560]/16, {L2::cache_hint}b64 @8.0 @sm90
+cp.reduce.async.bulk$rbulk.global.shared::cta.bulk_group{.L2::cache_hint}(.and|.or|.xor)(.b32|.b64) : [X], [R], ~u32[0,1048560]/16, {L2::cache_hint}b64 @8.0 @sm90
+# Tensor copies, by the async proxy, of a box of a tensor that a tensor-map of 128 bytes describes, at the generic
+# address that is the first operand in the brackets, at the coordinates after it, one for each dimension the name
+# says: into shared memory, completing on the mbarrier as a bulk copy does; out of it, in the bulk async-group; and
+# into the L2 cache alone. `.im2col` takes the offsets of its window after the mbarrier, a `u16` for each dimension
+# after the second, and `.im2col::w` two, the window's halo and its offset.
+cp.async.bulk.tensor.1d.shared::cluster.global{.tile}.mbarrier::complete_tx::bytes{.L2::cache_hint} : [W], [%u64,~s32*1], [X:shared], {L2::cache_hint}b64 @8.0 @sm90
+cp.async.bulk.tensor.1d.shared::cta.global{.tile}.mbarrier::complete_tx::bytes{.L2::cache_hint} : [W], [%u64,~s32*1], [X:shared], {L2::cache_hint}b64 @8.6 @sm90
+cp.async.bulk.tensor.2d.shared::cluster.global{.tile}.mbarrier::complete_tx::bytes{.L2::cache_hint} : [W], [%u64,~s32*2], [X:shared], {L2::cache_hint}b64 @8.0 @sm90
+cp.async.bulk.tensor.2d.shared::cta.global{.tile}.mbarrier::complete_tx::bytes{.L2::cache_hint} : [W], [%u64,~s32*2], [X:shared], {L2::cache_hint}b64 @8.6 @sm90
+cp.async.bulk.tensor.3d.shared::cluster.global{.tile}.mbarrier::complete_tx::bytes{.L2::cache_hint} : [W], [%u64,~s32*3], [X:shared], {L2::cache_hint}b64 @8.0 @sm90
+cp.async.bulk.tensor.3d.shared::cta.global{.tile}.mbarrier::complete_tx::bytes{.L2::cache_hint} : [W], [%u64,~s32*3], [X:shared], {L2::cache_hint}b64 @8.6 @sm90
+cp.async.bulk.tensor.4d.shared::cluster.global{.tile}.mbarrier::complete_tx::bytes{.L2::cache_hint} : [W], [%u64,~s32*4], [X:shared], {L2::cache_hint}b64 @8.0 @sm90
+cp.async.bulk.tensor.4d.shared::cta.global{.tile}.mbarrier::complete_tx::bytes{.L2::cache_hint} : [W], [%u64,~s32*4], [X:shared], {L2::cache_hint}b64 @8.6 @sm90
+cp.async.bulk.tensor.5d.shared::cluster.global{.tile}.mbarrier::complete_tx::bytes{.L2::cache_hint} : [W], [%u64,~s32*5], [X:shared], {L2::cache_hint}b64 @8.0 @sm90
+cp.async.bulk.tensor.5d.shared::cta.global{.tile}.mbarrier::complete_tx::bytes{.L2::cache_hint} : [W], [%u64,~s32*5], [X:shared], {L2::cache_hint}b64 @8.6 @sm90
+cp.async.bulk.tensor.3d.shared::cluster.global.im2col.mbarrier::complete_tx::bytes{.L2::cache_hint} : [W], [%u64,~s32*3], [X:shared], ~u16*1, {L2::cache_hint}b64 @8.0 @sm90
+cp.async.bulk.tensor.3d.shared::cta.global.im2col.mbarrier::complete_tx::bytes{.L2::cache_hint} : [W], [%u64,~s32*3], [X:shared], ~u16*1, {L2::cache_hint}b64 @8.6 @sm90
+cp.async.bulk.tensor.3d.shared::cta.global.im2col::w.mbarrier::complete_tx::bytes{.L2::cache_hint} : [W], [%u64,~s32*3], [X:shared], ~u16*2, {L2::cache_hint}b64 @8.6 @sm100
+cp.async.bulk.tensor.4d.shared::cluster.global.im2col.mbarrier::complete_tx::bytes{.L2::cache_hint} : [W], [%u64,~s32*4], [X:shared], ~u16*2, {L2::cache_hint}b64 @8.0 @sm90
+cp.async.bulk.tensor.4d.shared::cta.global.im2col.mbarrier::complete_tx::bytes{.L2::cache_hint} : [W], [%u64,~s32*4], [X:shared], ~u16*2, {L2::cache_hint}b64 @8.6 @sm90
+cp.async.bulk.tensor.4d.shared::cta.global.im2col::w.mbarrier::complete_tx::bytes{.L2::cache_hint} : [W], [%u64,~s32*4], [X:shared], ~u16*2, {L2::cache_hint}b64 @8.6 @sm100
+cp.async.bulk.tensor.5d.shared::cluster.global.im2col.mbarrier::complete_tx::bytes{.L2::cache_hint} : [W], [%u64,~s32*5], [X:shared], ~u16*3, {L2::cache_hint}b64 @8.0 @sm90
+cp.async.bulk.tensor.5d.shared::cta.global.im2col.mbarrier::complete_tx::bytes{.L2::cache_hint} : [W], [%u64,~s32*5], [X:shared], ~u16*3, {L2::cache_hint}b64 @8.6 @sm90
+cp.async.bulk.tensor.5d.shared::cta.global.im2col::w.mbarrier::complete_tx::bytes{.L2::cache_hint} : [W], [%u64,~s32*5], [X:shared], ~u16*2, {L2::cache_hint}b64 @8.6 @sm100
+# `.tile::gather4` copies four rows of a tensor of two dimensions: the column, then the four rows.
+cp.async.bulk.tensor.2d.shared::cta.global.tile::gather4.mbarrier::complete_tx::bytes{.L2::cache_hint} : [W], [%u64,~s32*5], [X:shared], {L2::cache_hint}b64 @8.6 @sm100
+cp.async.bulk.tensor.1d.global.shared::cta{.tile}.bulk_group{.L2::cache_hint} : [%u64,~s32*1], [R:shared], {L2::cache_hint}b64 @8.0 @sm90
+cp.async.bulk.tensor.2d.global.shared::cta{.tile}.bulk_group{.L2::cache_hint} : [%u64,~s32*2], [R:shared], {L2::cache_hint}b64 @8.0 @sm90
+cp.async.bulk.tensor.3d.global.shared::cta{.tile}.bulk_group{.L2::cache_hint} : [%u64,~s32*3], [R:shared], {L2::cache_hint}b64 @8.0 @sm90
+cp.async.bulk.tensor.4d.global.shared::cta{.tile}.bulk_group{.L2::cache_hint} : [%u64,~s32*4], [R:shared], {L2::cache_hint}b64 @8.0 @sm90
+cp.async.bulk.tensor.5d.global.shared::cta{.tile}.bulk_group{.L2::cache_hint} : [%u64,~s32*5], [R:shared], {L2::cache_hint}b64 @8.0 @sm90
+cp.async.bulk.tensor.3d.global.shared::cta.im2col_no_offs.bulk_group{.L2::cache_hint} : [%u64,~s32*3], [R:shared], {L2::cache_hint}b64 @8.0 @sm90
+cp.async.bulk.tensor.4d.global.shared::cta.im2col_no_offs.bulk_group{.L2::cache_hint} : [%u64,~s32*4], [R:shared], {L2::cache_hint}b64 @8.0 @sm90
+cp.async.bulk.tensor.5d.global.shared::cta.im2col_no_offs.bulk_group{.L2::cache_hint} : [%u64,~s32*5], [R:shared], {L2::cache_hint}b64 @8.0 @sm90
+cp.reduce.async.bulk.tensor.1d.global.shared::cta(.add|.min|.max|.inc|.dec|.and|.or|.xor){.tile}.bulk_group{.L2::cache_hint} : [%u64,~s32*1], [R:shared], {L2::cache_hint}b64 @8.0 @sm90
+cp.reduce.async.bulk.tensor.2d.global.shared::cta(.add|.min|.max|.inc|.dec|.and|.or|.xor){.tile}.bulk_group{.L2::cache_hint} : [%u64,~s32*2], [R:shared], {L2::cache_hint}b64 @8.0 @sm90
+cp.reduce.async.bulk.tensor.3d.global.shared::cta(.add|.min|.max|.inc|.dec|.and|.or|.xor){.tile}.bulk_group{.L2::cache_hint} : [%u64,~s32*3], [R:shared], {L2::cache_hint}b64 @8.0 @sm90
+cp.reduce.async.bulk.tensor.4d.global.shared::cta(.add|.min|.max|.inc|.dec|.and|.or|.xor){.tile}.bulk_group{.L2::cache_hint} : [%u64,~s32*4], [R:shared], {L2::cache_hint}b64 @8.0 @sm90
+cp.reduce.async.bulk.tensor.5d.global.shared::cta(.add|.min|.max|.inc|.dec|.and|.or|.xor){.tile}.bulk_group{.L2::cache_hint} : [%u64,~s32*5], [R:shared], {L2::cache_hint}b64 @8.0 @sm90
+cp.reduce.async.bulk.tensor.3d.global.shared::cta(.add|.min|.max|.inc|.dec|.and|.or|.xor).im2col_no_offs.bulk_group{.L2::cache_hint} : [%u64,~s32*3], [R:shared], {L2::cache_hint}b64 @8.0 @sm90
+cp.reduce.async.bulk.tensor.4d.global.shared::cta(.add|.min|.max|.inc|.dec|.and|.or|.xor).im2col_no_offs.bulk_group{.L2::cache_hint} : [%u64,~s32*4], [R:shared], {L2::cache_hint}b64 @8.0 @sm90
+cp.reduce.async.bulk.tensor.5d.global.shared::cta(.add|.min|.max|.inc|.dec|.and|.or|.xor).im2col_no_offs.bulk_group{.L2::cache_hint} : [%u64,~s32*5], [R:shared], {L2::cache_hint}b64 @8.0 @sm90
+cp.async.bulk.prefetch.tensor.1d.L2.global{.tile}{.L2::cache_hint} : [%u64,~s32*1], {L2::cache_hint}b64 @8.0 @sm90
+cp.async.bulk.prefetch.tensor.2d.L2.global{.tile}{.L2::cache_hint} : [%u64,~s32*2], {L2::cache_hint}b64 @8.0 @sm90
+cp.async.bulk.prefetch.tensor.3d.L2.global{.tile}{.L2::cache_hint} : [%u64,~s32*3], {L2::cache_hint}b64 @8.0 @sm90
+cp.async.bulk.prefetch.tensor.4d.L2.global{.tile}{.L2::cache_hint} : [%u64,~s32*4], {L2::cache_hint}b64 @8.0 @sm90
+cp.async.bulk.prefetch.tensor.5d.L2.global{.tile}{.L2::cache_hint} : [%u64,~s32*5], {L2::cache_hint}b64 @8.0 @sm90
+cp.async.bulk.prefetch.tensor.3d.L2.global.im2col{.L2::cache_hint} : [%u64,~s32*3], ~u16*1, {L2::cache_hint}b64 @8.0 @sm90
+cp.async.bulk.prefetch.tensor.4d.L2.global.im2col{.L2::cache_hint} : [%u64,~s32*4], ~u16*2, {L2::cache_hint}b64 @8.0 @sm90
+cp.async.bulk.prefetch.tensor.5d.L2.global.im2col{.L2::cache_hint} : [%u64,~s32*5], ~u16*3, {L2::cache_hint}b64 @8.0 @sm90
 cp.async.wait_group : #6 @7.0 @sm80
 cp.async.wait_all @7.0 @sm80
 cp.async.mbarrier.arrive{.noinc}{.shared|.shared::cta@7.8}.b64 : [X] @7.0 @sm80 +addr32
 mbarrier.init{.shared|.shared::cta@7.8}.b64 : [W], ~u32[1,1048575] @7.0 @sm80
+mbarrier.init.layout::v0{.shared|.shared::cta}.b64 : [W], ~u32[1,1048575] @9.3 @sm90
+mbarrier.init.layout::v1{.shared|.shared::cta}.b64 : [W], ~u32[1,511] @9.3 @sm90
 mbarrier.inval{.shared|.shared::cta@7.8}.b64 : [W] @7.0 @sm80
-mbarrier.arrive{.release.cta@8.0}{.shared|.shared::cta@7.8}.b64 : =u64, [X] @7.0 @sm80
-mbarrier.arrive{.release.cta@8.0}{.shared|.shared::cta@7.8}.b64 : =_u64, [X] @7.1 @sm80
+mbarrier.arrive$arel{.shared|.shared::cta@7.8}.b64 : =u64, [X] @7.0 @sm80
+mbarrier.arrive$arel{.shared|.shared::cta@7.8}.b64 : =_u64, [X] @7.1 @sm80
+mbarrier.arrive$arel{.shared|.shared::cta}.b64 : =_u64, [X], ~u32[1,1048575] @7.8 @sm90
 mbarrier.arrive.noComplete{.release.cta@8.0}{.shared|.shared::cta@7.8}.b64 : =u64, [X], ~u32[1,1048575] @7.0 @sm80
 mbarrier.arrive.noComplete{.release.cta@8.0}{.shared|.shared::cta@7.8}.b64 : =_u64, [X], ~u32[1,1048575] @7.1 @sm80
-mbarrier.arrive_drop{.release.cta@8.0}{.shared|.shared::cta@7.8}.b64 : =_u64, [X] @7.0 @sm80
+mbarrier.arrive.expect_tx$arel{.shared|.shared::cta}.b64 : =_u64, [X], ~u32[0,1048575] @8.0 @sm90
+mbarrier.arrive_drop$arel{.shared|.shared::cta@7.8}.b64 : =_u64, [X] @7.0 @sm80
+mbarrier.arrive_drop$arel{.shared|.shared::cta}.b64 : =_u64, [X], ~u32[1,1048575] @7.8 @sm90
 mbarrier.arrive_drop.noComplete{.release.cta@8.0}{.shared|.shared::cta@7.8}.b64 : =_u64, [X], ~u32[1,1048575] @7.0 @sm80
-mbarrier.test_wait{.acquire.cta@8.0}{.shared|.shared::cta@7.8}.b64 : =pred, [R], u64 @7.0 @sm80
-mbarrier.test_wait.parity{.acquire.cta@8.0}{.shared|.shared::cta@7.8}.b64 : =pred, [R], ~u32[0,1] @7.1 @sm80
+mbarrier.arrive_drop.expect_tx$arel{.shared|.shared::cta}.b64 : =_u64, [X], ~u32[0,1048575] @8.0 @sm90
+# An arrive at the mbarrier of a CTA of the cluster, by its address in `.shared::cluster`, gives back no state.
+mbarrier.arrive$arel.shared::cluster.b64 : =_, [X], ~u32[1,1048575]? @8.0 @sm90
+mbarrier.arrive.expect_tx$arel.shared::cluster.b64 : =_, [X], ~u32[0,1048575] @8.0 @sm90
+mbarrier.arrive_drop$arel.shared::cluster.b64 : =_, [X], ~u32[1,1048575]? @8.0 @sm90
+mbarrier.arrive_drop.expect_tx$arel.shared::cluster.b64 : =_, [X], ~u32[0,1048575] @8.0 @sm90
+mbarrier.expect_tx{.relaxed.cta|.relaxed.cluster}{.shared|.shared::cta|.shared::cluster}.b64 : [X], ~u32[0,1048575] @8.0 @sm90
+mbarrier.complete_tx{.relaxed.cta|.relaxed.cluster}{.shared|.shared::cta|.shared::cluster}.b64 : [X], ~u32[0,1048575] @8.0 @sm90
+mbarrier.test_wait$await{.shared|.shared::cta@7.8}.b64 : =pred, [R], u64 @7.0 @sm80
+mbarrier.test_wait.parity$await{.shared|.shared::cta@7.8}.b64 : =pred, [R], ~u32[0,1] @7.1 @sm80
+mbarrier.try_wait$await{.shared|.shared::cta}.b64 : =pred, [R], u64, ~u32? @7.8 @sm90
+mbarrier.try_wait.parity$await{.shared|.shared::cta}.b64 : =pred, [R], ~u32[0,1], ~u32? @7.8 @sm90
 mbarrier.pending_count.b64 : =~u32, u64 @7.0 @sm80
+# `.phase_type::primary` waits for the primary phase, and with a second predicate also writes to it, and to the byte
+# after it, what an mbarrier of layout v1 reports; `.phase_type::conditional` waits for the conditional phase.
+mbarrier.test_wait.phase_type::primary$await{.shared|.shared::cta}.b64 : =pred[|=pred], [R], u64 @9.3 @sm90
+mbarrier.test_wait.phase_type::primary$await{.shared|.shared::cta}.b64 : =pred|=pred, =~b8, [R], u64 @9.3 @sm90
+mbarrier.test_wait.parity.phase_type::primary$await{.shared|.shared::cta}.b64 : =pred[|=pred], [R], ~u32[0,1] @9.3 @sm90
+mbarrier.test_wait.parity.phase_type::primary$await{.shared|.shared::cta}.b64 : =pred|=pred, =~b8, [R], ~u32[0,1] @9.3 @sm90
+mbarrier.test_wait.parity.phase_type::conditional$await{.shared|.shared::cta}.b64 : =pred, [R], ~u32[0,1] @9.3 @sm90
+mbarrier.try_wait.phase_type::primary$await{.shared|.shared::cta}.b64 : =pred[|=pred], [R], u64, ~u32? @9.3 @sm90
+mbarrier.try_wait.phase_type::primary$await{.shared|.shared::cta}.b64 : =pred|=pred, =~b8, [R], u64, ~u32? @9.3 @sm90
+mbarrier.try_wait.parity.phase_type::primary$await{.shared|.shared::cta}.b64 : =pred[|=pred], [R], ~u32[0,1], ~u32? @9.3 @sm90
+mbarrier.try_wait.parity.phase_type::primary$await{.shared|.shared::cta}.b64 : =pred|=pred, =~b8, [R], ~u32[0,1], ~u32? @9.3 @sm90
+mbarrier.try_wait.parity.phase_type::conditional$await{.shared|.shared::cta}.b64 : =pred, [R], ~u32[0,1], ~u32? @9.3 @sm90
+mbarrier.check_layout(.layout::v0|.layout::v1){.shared|.shared::cta}.b64 : =pred, [R] @9.3 @sm90
+# A request to cancel a cluster of the grid that has not started, whose answer, 16 bytes, goes to shared memory while
+# the thread goes on, and what the answer says.
+clusterlaunchcontrol.try_cancel.async{.shared::cta}.mbarrier::complete_tx::bytes.b128 : [W], [X] @8.6 @sm100
+clusterlaunchcontrol.try_cancel.async{.shared::cta}.mbarrier::complete_tx::bytes.multicast::cluster::all.b128 : [W], [X] @8.8 @sm100f+110f+120f
+clusterlaunchcontrol.query_cancel.is_canceled.pred.b128 : =pred, %b128 @8.6 @sm100
+clusterlaunchcontrol.query_cancel.get_first_ctaid.v4.b32.b128 : =_b32*4, %b128 @8.6 @sm100
+clusterlaunchcontrol.query_cancel(.get_first_ctaid::x|.get_first_ctaid::y|.get_first_ctaid::z).b32.b128 : =b32, %b128 @8.6 @sm100
 
 # The threads of a warp together. A mask of lanes holds the thread that runs the instruction,
 # or the ISA leaves it undefined, so it is never 0: ptxas 13.5 takes 0, and writes the same
 # code for it as for any other mask known now. Nor does a mask leave out lane 0 where every
 # thread runs the instruction: thread 0 is in lane 0.
 bar.warp.sync : lanes @6.0 @sm30 +params=mask
+barrier.cluster.arrive{.release@8.0|.relaxed@8.0}{.aligned} @7.8 @sm90
+barrier.cluster.wait{.acquire@8.0}{.aligned} @7.8 @sm90
+griddepcontrol(.launch_dependents|.wait) @7.8 @sm90
 vote.sync~sync(.all|.any|.uni).pred : =T, !pred, lanes @6.0 @sm30 +params=mask,parg
 # ptxas 13.5 takes `vote.ballot.b32 %r1, %p1;` in a module of PTX 6.0 or 6.1 without a word, though it warns of it
 # in every other module it takes, and of every other `shfl` and `vote` without `.sync` in those two. It looks like a
@@ -674,6 +974,7 @@ vote.sync~sync.ballot.b32 : =T, !pred, lanes @6.0 @sm30 +params=mask,parg
 match.any.sync(.b32|.b64) : =b32, T, lanes @6.0 @sm70 +params=arg1,mask
 match.all.sync(.b32|.b64) : =_b32[|=_pred], T, lanes @6.0 @sm70 +params=arg1,mask
 activemask.b32 : =T @6.2 @sm30
+elect.sync : =_~u32|=pred, lanes @8.0 @sm90
 # ptxas 13.5 takes no `f16x2` for the `u32` or the `s32` of `redux.sync` with `.add`, `.min` or `.max`, where it
 # takes one for most: `redux.sync.add.u32 %r1, %h1, %r2;` is "Arguments mismatch for instruction 'redux'".
 redux.sync(.add|.min|.max)(.u32|.s32) : =~T, ~T, lanes @7.0 @sm80
@@ -691,6 +992,25 @@ redux.sync(.and|.or|.xor).b32 : =T, T, lanes @7.0 @sm80
 ldmatrix.sync.aligned.m8n8.x1{.trans}{.shared|.shared::cta@7.8}.b16 : =b32*1, [R] @6.5 @sm75 +addr32
 ldmatrix.sync.aligned.m8n8.x2{.trans}{.shared|.shared::cta@7.8}.b16 : =_b32*2, [R] @6.5 @sm75 +addr32
 ldmatrix.sync.aligned.m8n8.x4{.trans}{.shared|.shared::cta@7.8}.b16 : =_b32*4, [R] @6.5 @sm75 +addr32
+# Matrices of bytes, sixteen by sixteen, which load transposed alone; and rows of sixteen elements of six or four bits
+# with padding, each loaded to a byte, or of sixteen of four bits with sign, each loaded to a signed byte.
+ldmatrix.sync.aligned.m16n16.x1.trans{.shared|.shared::cta}.b8 : =_b32*2, [R] @8.8 @sm100f+110f+120f +addr32
+ldmatrix.sync.aligned.m16n16.x2.trans{.shared|.shared::cta}.b8 : =_b32*4, [R] @8.8 @sm100f+110f+120f +addr32
+ldmatrix.sync.aligned.m16n16.x1.trans{.shared|.shared::cta}.b8x16(.b6x16_p32|.b4x16_p64) : =_b32*2, [R] @8.8 @sm100f+110f+120f +addr32
+ldmatrix.sync.aligned.m16n16.x2.trans{.shared|.shared::cta}.b8x16(.b6x16_p32|.b4x16_p64) : =_b32*4, [R] @8.8 @sm100f+110f+120f +addr32
+ldmatrix.sync.aligned.m8n16.x1{.shared|.shared::cta}.b8x16(.b6x16_p32|.b4x16_p64) : =b32*1, [R] @8.8 @sm100f+110f+120f +addr32
+ldmatrix.sync.aligned.m8n16.x2{.shared|.shared::cta}.b8x16(.b6x16_p32|.b4x16_p64) : =_b32*2, [R] @8.8 @sm100f+110f+120f +addr32
+ldmatrix.sync.aligned.m8n16.x4{.shared|.shared::cta}.b8x16(.b6x16_p32|.b4x16_p64) : =_b32*4, [R] @8.8 @sm100f+110f+120f +addr32
+ldmatrix.sync.aligned.m8n16.x1{.shared|.shared::cta}.s8.s4 : =b32*1, [R] @9.4 @sm100f+110f+120f +addr32
+ldmatrix.sync.aligned.m8n16.x2{.shared|.shared::cta}.s8.s4 : =_b32*2, [R] @9.4 @sm100f+110f+120f +addr32
+ldmatrix.sync.aligned.m8n16.x4{.shared|.shared::cta}.s8.s4 : =_b32*4, [R] @9.4 @sm100f+110f+120f +addr32
+# Stores of matrices, as `ldmatrix` loads them.
+stmatrix.sync.aligned.m8n8.x1{.trans}{.shared|.shared::cta}.b16 : [W], %b32*1 @7.8 @sm90 +addr32
+stmatrix.sync.aligned.m8n8.x2{.trans}{.shared|.shared::cta}.b16 : [W], %b32*2 @7.8 @sm90 +addr32
+stmatrix.sync.aligned.m8n8.x4{.trans}{.shared|.shared::cta}.b16 : [W], %b32*4 @7.8 @sm90 +addr32
+stmatrix.sync.aligned.m16n8.x1.trans{.shared|.shared::cta}.b8 : [W], %b32*1 @8.8 @sm100f+110f+120f +addr32
+stmatrix.sync.aligned.m16n8.x2.trans{.shared|.shared::cta}.b8 : [W], %b32*2 @8.8 @sm100f+110f+120f +addr32
+stmatrix.sync.aligned.m16n8.x4.trans{.shared|.shared::cta}.b8 : [W], %b32*4 @8.8 @sm100f+110f+120f +addr32
 movmatrix.sync.aligned.m8n8.trans.b16 : =b32, %b32 @7.8 @sm75
 mma.sync.aligned.m8n8k4(.row|.col)(.row|.col).f16.f16.f16.f16 : =_f16x2*4, %f16x2*2, %f16x2*2, %f16x2*4 @6.4 @sm70 +params=a1:no-row.col,c1,c2,c3,dst0,dst1,dst2,mma_dst
 mma.sync.aligned.m8n8k4(.row|.col)(.row|.col).f32.f16.f16.f16 : =_f32*8, %f16x2*2, %f16x2*2, %f16x2*4 @6.4 @sm70 +params=a1:no-row.col,c0,c1,c2,c3,mma_dst
@@ -703,16 +1023,44 @@ mma.sync.aligned.m16n8k4.row.col.f32.tf32.tf32.f32 : =_f32*4, %tf32*2, %tf32*1, 
 mma.sync.aligned.m16n8k8.row.col.f32.tf32.tf32.f32 : =_f32*4, %tf32*4, %tf32*2, f32*4 @7.0 @sm80
 mma.sync.aligned.m16n8k8.row.col.f32.bf16.bf16.f32 : =_f32*4, %bf16x2*2, %bf16x2*1, f32*4 @7.0 @sm80
 mma.sync.aligned.m16n8k16.row.col.f32.bf16.bf16.f32 : =_f32*4, %bf16x2*4, %bf16x2*2, f32*4 @7.0 @sm80
+# ptxas 13.5 makes a function of its own of an `mma` of floats of 8 bits for `sm_90` to `sm_110`, which have no tensor
+# cores for it, and refuses `_` for d there: "Result discard mode is not allowed for instruction 'add'", of
+# `mma.sync.aligned.m16n8k32.row.col.f32.e4m3.e4m3.f32 {_, %d, %e, %f}, ..`. The driver compiles a module for the GPU it
+# runs on, so kernite refuses it for every GPU.
+mma.sync.aligned.m16n8k32.row.col.f32$f8$f8.f32 : =f32*4, %b32*4, %b32*2, f32*4 @8.4 @sm89
+mma.sync.aligned.m16n8k32.row.col.f16$f8$f8.f16 : =f16x2*2, %b32*4, %b32*2, %f16x2*2 @8.7 @sm89
+mma.sync.aligned.m16n8k16.row.col.f32$f8$f8.f32 : =f32*4, %b32*2, %b32*1, f32*4 @8.7 @sm89
+mma.sync.aligned.m16n8k16.row.col.f16$f8$f8.f16 : =f16x2*2, %b32*2, %b32*1, %f16x2*2 @8.7 @sm89
+mma.sync.aligned.m16n8k32.row.col.kind::f8f6f4.f32$f8$f8.f32 : =f32*4, %b32*4, %b32*2, f32*4 @8.8 @sm100f+110f+120f
+mma.sync.aligned.m16n8k32.row.col.kind::f8f6f4.f16$f8$f8.f16 : =f16x2*2, %b32*4, %b32*2, %f16x2*2 @8.8 @sm100f+110f+120f
+mma.sync.aligned.m16n8k32.row.col.kind::f8f6f4.f32$f64$f864.f32 : =f32*4, %b32*4, %b32*2, f32*4 @8.8 @sm120f
+mma.sync.aligned.m16n8k32.row.col.kind::f8f6f4.f16$f64$f864.f16 : =f16x2*2, %b32*4, %b32*2, %f16x2*2 @8.8 @sm120f
+mma.sync.aligned.m16n8k32.row.col.kind::f8f6f4.f32$f8$f64.f32 : =f32*4, %b32*4, %b32*2, f32*4 @8.8 @sm120f
+mma.sync.aligned.m16n8k32.row.col.kind::f8f6f4.f16$f8$f64.f16 : =f16x2*2, %b32*4, %b32*2, %f16x2*2 @8.8 @sm120f
+# A block-scaled `mma` takes the scales of a and of b each in a `b32`, and after each a byte and a thread of the four
+# of a quad that pick them, which must be in the range PTX's ISA gives for the size of the scale's vector.
+mma.sync.aligned.m16n8k64.row.col.kind::mxf4.block_scale{.scale_vec::2X}.f32.e2m1.e2m1.f32.ue8m0 : =_f32*4, %b32*4, %b32*2, f32*4, %b32, %u16*2, %b32, %u16*2 @8.8 @sm120f
+mma.sync.aligned.m16n8k64.row.col.kind::mxf4nvf4.block_scale.scale_vec::2X.f32.e2m1.e2m1.f32.ue8m0 : =_f32*4, %b32*4, %b32*2, f32*4, %b32, %u16*2, %b32, %u16*2 @8.8 @sm120f
+mma.sync.aligned.m16n8k64.row.col.kind::mxf4nvf4.block_scale.scale_vec::4X.f32.e2m1.e2m1.f32(.ue4m3|.ue8m0@9.1) : =_f32*4, %b32*4, %b32*2, f32*4, %b32, %u16*2, %b32, %u16*2 @8.8 @sm120f
+mma.sync.aligned.m16n8k32.row.col.kind::mxf8f6f4.block_scale{.scale_vec::1X}.f32$f864$f864.f32.ue8m0 : =_f32*4, %b32*4, %b32*2, f32*4, %b32, %u16*2, %b32, %u16*2 @8.8 @sm120f
 mma.sync.aligned.m8n8k4.row.col{.rn|.rz|.rm|.rp}.f64.f64.f64.f64 : =_f64*2, f64*1, f64*1, f64*2 @7.0 @sm80
-mma.sync.aligned.m8n8k16.row.col{.satfinite}.s32(.u8|.s8)(.u8|.s8).s32 : =_~s32*2, %$~u32*1, %$~u32*1, $~s32*2 @6.5 @sm75
-mma.sync.aligned.m8n8k32.row.col{.satfinite}.s32(.u4|.s4)(.u4|.s4).s32 : =_~s32*2, %$u32*1, %$u32*1, $~s32*2 @6.5 @sm75 +params=c0,c1,mma_dst
+# ptxas 13.5 makes a function of its own of an `mma` or a `wmma` of 4-bit integers, and of one of bits by `.xor`, for
+# `sm_90` and newer, and of one of bits by `.and` for `sm_100` and newer, which have no tensor cores for them, and fails
+# to read a special register as an operand there: "Parsing error near '.x'" of
+# `mma.sync.aligned.m8n8k32.row.col.s32.s4.s4.s32 {%d, %e}, {%tid.x}, {%b}, {%c, %c};`, and "Call argument '%laneid'
+# has illegal state space". For `sm_100` and newer it refuses one as `a` or `c` of the `mma` of 8-bit integers
+# `m8n8k16`, "Argument 1 of instruction 'mma': must be register or constant", and makes a function of its own of an
+# `mma.sp` of 8-bit integers, which fails to read one as `a`; `mma.sp::ordered_metadata` it takes. It takes them for
+# older GPUs. The driver compiles a module for the GPU it runs on, so kernite refuses them in these for every GPU.
+mma.sync.aligned.m8n8k16.row.col{.satfinite}.s32(.u8|.s8)(.u8|.s8).s32 : =_~s32*2, %~u32*1, %$~u32*1, ~s32*2 @6.5 @sm75
+mma.sync.aligned.m8n8k32.row.col{.satfinite}.s32(.u4|.s4)(.u4|.s4).s32 : =_~s32*2, %u32*1, %u32*1, ~s32*2 @6.5 @sm75 +params=c0,c1,mma_dst
 mma.sync.aligned.m16n8k16.row.col{.satfinite}.s32(.u8|.s8)(.u8|.s8).s32 : =_~s32*4, ^$u32*2, %$u32*1, $~s32*4 @7.0 @sm80
 mma.sync.aligned.m16n8k32.row.col{.satfinite}.s32(.u8|.s8)(.u8|.s8).s32 : =_~s32*4, ^$u32*4, ^$u32*2, $~s32*4 @7.0 @sm80
-mma.sync.aligned.m16n8k32.row.col{.satfinite}.s32(.u4|.s4)(.u4|.s4).s32 : =_~s32*4, ^$u32*2, %$u32*1, $~s32*4 @7.0 @sm80 +params=mma_dst
-mma.sync.aligned.m16n8k64.row.col{.satfinite}.s32(.u4|.s4)(.u4|.s4).s32 : =_~s32*4, ^$u32*4, ^$u32*2, $~s32*4 @7.0 @sm80 +params=mma_dst
-mma.sync.aligned.m8n8k128.row.col.s32.b1.b1.s32(.xor|.and@7.1@sm80).popc : =_~s32*2, %$b32*1, %$b32*1, $~s32*2 @7.0 @sm75 +params=a0,b0,c0:no-and,c1:no-and,dst0,dst1,dst2,dst3,mma_dst
-mma.sync.aligned.m16n8k128.row.col.s32.b1.b1.s32(.xor|.and@7.1).popc : =_~s32*4, ^$b32*2, %$b32*1, $~s32*4 @7.0 @sm80 +params=a0,a1,b0,c0:no-and,c1:no-and,c2:no-and,c3:no-and,dst0,dst1,dst2,dst3,mma_dst
-mma.sync.aligned.m16n8k256.row.col.s32.b1.b1.s32(.xor|.and@7.1).popc : =_~s32*4, ^$b32*4, ^$b32*2, $~s32*4 @7.0 @sm80 +params=a0,a1,a2,a3,b0,b1,c0:no-and,c1:no-and,c2:no-and,c3:no-and,dst0,dst1,dst2,dst3,mma_dst
+mma.sync.aligned.m16n8k32.row.col{.satfinite}.s32(.u4|.s4)(.u4|.s4).s32 : =_~s32*4, ^u32*2, %u32*1, ~s32*4 @7.0 @sm80 +params=mma_dst
+mma.sync.aligned.m16n8k64.row.col{.satfinite}.s32(.u4|.s4)(.u4|.s4).s32 : =_~s32*4, ^u32*4, ^u32*2, ~s32*4 @7.0 @sm80 +params=mma_dst
+mma.sync.aligned.m8n8k128.row.col.s32.b1.b1.s32(.xor|.and@7.1@sm80).popc : =_~s32*2, %b32*1, %b32*1, ~s32*2 @7.0 @sm75 +params=a0,b0,c0:no-and,c1:no-and,dst0,dst1,dst2,dst3,mma_dst
+mma.sync.aligned.m16n8k128.row.col.s32.b1.b1.s32(.xor|.and@7.1).popc : =_~s32*4, ^b32*2, %b32*1, ~s32*4 @7.0 @sm80 +params=a0,a1,b0,c0:no-and,c1:no-and,c2:no-and,c3:no-and,dst0,dst1,dst2,dst3,mma_dst
+mma.sync.aligned.m16n8k256.row.col.s32.b1.b1.s32(.xor|.and@7.1).popc : =_~s32*4, ^b32*4, ^b32*2, ~s32*4 @7.0 @sm80 +params=a0,a1,a2,a3,b0,b1,c0:no-and,c1:no-and,c2:no-and,c3:no-and,dst0,dst1,dst2,dst3,mma_dst
 mma(.sp|.sp::ordered_metadata@8.5).sync.aligned.m16n8k16.row.col.f16.f16.f16.f16 : =_f16x2*2, %f16x2*2, %f16x2*2, %f16x2*2, %b32, #=0|1|2|3 @7.1 @sm80 +params=a0:with-sp,a1:with-sp,ret_dst:with-sp
 mma(.sp|.sp::ordered_metadata@8.5).sync.aligned.m16n8k16.row.col.f32.f16.f16.f32 : =_f32*4, %f16x2*2, %f16x2*2, f32*4, %b32, #=0|1|2|3 @7.1 @sm80 +params=a0:with-sp,a1:with-sp,ret_dst:with-sp
 mma(.sp|.sp::ordered_metadata@8.5).sync.aligned.m16n8k32.row.col.f16.f16.f16.f16 : =_f16x2*2, %f16x2*4, %f16x2*4, %f16x2*2, %b32, #=0|1 @7.1 @sm80 +params=a0:with-sp,a1:with-sp,a2:with-sp,a3:with-sp,ret_dst:with-sp
@@ -721,10 +1069,12 @@ mma(.sp|.sp::ordered_metadata@8.5).sync.aligned.m16n8k16.row.col.f32.bf16.bf16.f
 mma(.sp|.sp::ordered_metadata@8.5).sync.aligned.m16n8k32.row.col.f32.bf16.bf16.f32 : =_f32*4, %bf16x2*4, %bf16x2*4, f32*4, %b32, #=0|1 @7.1 @sm80
 mma(.sp|.sp::ordered_metadata@8.5).sync.aligned.m16n8k8.row.col.f32.tf32.tf32.f32 : =_f32*4, %tf32*2, %tf32*2, f32*4, %b32, #=0|1|2|3 @7.1 @sm80
 mma(.sp|.sp::ordered_metadata@8.5).sync.aligned.m16n8k16.row.col.f32.tf32.tf32.f32 : =_f32*4, %tf32*4, %tf32*4, f32*4, %b32, #=0|1 @7.1 @sm80
-mma(.sp|.sp::ordered_metadata@8.5).sync.aligned.m16n8k32.row.col{.satfinite}.s32(.u8|.s8)(.u8|.s8).s32 : =_~s32*4, ^$u32*2, ^$u32*2, $~s32*4, %b32, #=0|1 @7.1 @sm80 +params=a0:with-sp,a1:with-sp,ret_dst:with-sp
-mma(.sp|.sp::ordered_metadata@8.5).sync.aligned.m16n8k64.row.col{.satfinite}.s32(.u8|.s8)(.u8|.s8).s32 : =_~s32*4, ^$u32*4, ^$u32*4, $~s32*4, %b32, #=0 @7.1 @sm80 +params=a0:with-sp,a1:with-sp,a2:with-sp,a3:with-sp,ret_dst:with-sp
-mma(.sp|.sp::ordered_metadata@8.5).sync.aligned.m16n8k64.row.col{.satfinite}.s32(.u4|.s4)(.u4|.s4).s32 : =_~s32*4, ^$u32*2, ^$u32*2, $~s32*4, %b32, #=0|1 @7.1 @sm80 +params=a0,a1,c0,c1,c2,c3,e,mma_dst,ret_dst
-mma(.sp|.sp::ordered_metadata@8.5).sync.aligned.m16n8k128.row.col{.satfinite}.s32(.u4|.s4)(.u4|.s4).s32 : =_~s32*4, ^$u32*4, ^$u32*4, $~s32*4, %b32, #=0 @7.1 @sm80 +params=a0,a1,a2,a3,c0,c1,c2,c3,e,mma_dst,ret_dst
+mma.sp.sync.aligned.m16n8k32.row.col{.satfinite}.s32(.u8|.s8)(.u8|.s8).s32 : =_~s32*4, ^u32*2, ^$u32*2, $~s32*4, %b32, #=0|1 @7.1 @sm80 +params=a0:with-sp,a1:with-sp,ret_dst:with-sp
+mma.sp::ordered_metadata@8.5.sync.aligned.m16n8k32.row.col{.satfinite}.s32(.u8|.s8)(.u8|.s8).s32 : =_~s32*4, ^$u32*2, ^$u32*2, $~s32*4, %b32, #=0|1 @7.1 @sm80 +params=a0:with-sp,a1:with-sp,ret_dst:with-sp
+mma.sp.sync.aligned.m16n8k64.row.col{.satfinite}.s32(.u8|.s8)(.u8|.s8).s32 : =_~s32*4, ^u32*4, ^$u32*4, $~s32*4, %b32, #=0 @7.1 @sm80 +params=a0:with-sp,a1:with-sp,a2:with-sp,a3:with-sp,ret_dst:with-sp
+mma.sp::ordered_metadata@8.5.sync.aligned.m16n8k64.row.col{.satfinite}.s32(.u8|.s8)(.u8|.s8).s32 : =_~s32*4, ^$u32*4, ^$u32*4, $~s32*4, %b32, #=0 @7.1 @sm80 +params=a0:with-sp,a1:with-sp,a2:with-sp,a3:with-sp,ret_dst:with-sp
+mma(.sp|.sp::ordered_metadata@8.5).sync.aligned.m16n8k64.row.col{.satfinite}.s32(.u4|.s4)(.u4|.s4).s32 : =_~s32*4, ^u32*2, ^u32*2, ~s32*4, %b32, #=0|1 @7.1 @sm80 +params=a0,a1,c0,c1,c2,c3,e,mma_dst,ret_dst
+mma(.sp|.sp::ordered_metadata@8.5).sync.aligned.m16n8k128.row.col{.satfinite}.s32(.u4|.s4)(.u4|.s4).s32 : =_~s32*4, ^u32*4, ^u32*4, ~s32*4, %b32, #=0 @7.1 @sm80 +params=a0,a1,a2,a3,c0,c1,c2,c3,e,mma_dst,ret_dst
 
 # The same, each fragment loaded and stored by the warp together, its stride in elements.
 # ptxas requires `.aligned` from PTX 6.3 and refuses it before, so kernite, which writes it,
@@ -769,8 +1119,8 @@ wmma.mma.sync.aligned$lay$lay$fshape.f32.f32 : =f32*8, %f16x2*8, %f16x2*8, f32*8
 wmma.mma.sync.aligned$lay$lay.m16n16k16.s32(.u8.u8|.s8.s8).s32{.satfinite} : =_~s32*8, %~u32*2, %~u32*2, $~s32*8 @6.3 @sm72
 wmma.mma.sync.aligned$lay$lay.m8n32k16.s32(.u8.u8|.s8.s8).s32{.satfinite} : =_~s32*8, %~u32*1, %~u32*4, $~s32*8 @6.3 @sm72
 wmma.mma.sync.aligned$lay$lay.m32n8k16.s32(.u8.u8|.s8.s8).s32{.satfinite} : =_~s32*8, %~u32*4, %~u32*1, $~s32*8 @6.3 @sm72
-wmma.mma.sync.aligned.row.col.m8n8k32.s32(.u4.u4|.s4.s4).s32{.satfinite} : =_~s32*2, %~u32*1, %~u32*1, $~s32*2 @6.3 @sm75 +params=c0,c1,mma_dst
-wmma.mma(.xor|.and@7.1@sm80).popc.sync.aligned.row.col.m8n8k128.s32.b1.b1.s32 : =_~s32*2, %~u32*1, %~u32*1, $~s32*2 @6.3 @sm75 +params=a0,b0,c0:no-and,c1:no-and,dst0,dst1,dst2,dst3,mma_dst
+wmma.mma.sync.aligned.row.col.m8n8k32.s32(.u4.u4|.s4.s4).s32{.satfinite} : =_~s32*2, %~u32*1, %~u32*1, ~s32*2 @6.3 @sm75 +params=c0,c1,mma_dst
+wmma.mma(.xor|.and@7.1@sm80).popc.sync.aligned.row.col.m8n8k128.s32.b1.b1.s32 : =_~s32*2, %~u32*1, %~u32*1, ~s32*2 @6.3 @sm75 +params=a0,b0,c0:no-and,c1:no-and,dst0,dst1,dst2,dst3,mma_dst
 wmma.mma.sync.aligned$lay$lay.m16n16k16.f32.bf16.bf16.f32 : =_f32*8, %bf16x2*4, %bf16x2*4, f32*8 @7.0 @sm80
 wmma.mma.sync.aligned$lay$lay.m8n32k16.f32.bf16.bf16.f32 : =_f32*8, %bf16x2*2, %bf16x2*8, f32*8 @7.0 @sm80
 wmma.mma.sync.aligned$lay$lay.m32n8k16.f32.bf16.bf16.f32 : =_f32*8, %bf16x2*8, %bf16x2*2, f32*8 @7.0 @sm80
@@ -1037,6 +1387,8 @@ pub struct Spec {
     pub exact: bool,
     /// Whether it may be a special register, `tid.x`.
     pub sreg: bool,
+    /// Whether its lead may be a special register, where the rest may not.
+    pub lead_sreg: bool,
     /// Whether it is memory the kernel declares, which stands for its address there.
     pub memory: bool,
     /// What a value known now is from and to, if anything: 0 to 15 for a barrier.
@@ -1057,6 +1409,9 @@ pub struct Spec {
     pub when: Option<&'static str>,
     /// Whether it may be left out, at the end.
     pub optional: bool,
+    /// The state space of an address, where the name gives none in its place: the mbarrier of `cp.async.bulk`'s, in
+    /// shared memory.
+    pub space: Option<Space>,
     /// The second of two written at once, `a|b`, and whether it may be left out.
     pub second: Option<(Box<Spec>, bool)>,
     /// What it needs where it is there, beyond what the form needs: an offset's PTX 4.3.
@@ -1202,7 +1557,9 @@ impl Bound {
     /// How many registers a vector of [`Count::Vec`] is: 2 for `.v2`, 4 for `.v4`, and 1 for
     /// a name without either.
     pub fn lanes(&self) -> usize {
-        if self.has("v4") {
+        if self.has("v8") {
+            8
+        } else if self.has("v4") {
             4
         } else if self.has("v2") {
             2
@@ -1232,13 +1589,22 @@ impl Bound {
         self.words().find_map(Space::of).unwrap_or(Space::Generic)
     }
 
-    /// Where each of its addresses points, in order: into the state space the name gives in
-    /// the same place, or the last it gives, as `cp.async.ca.shared.global` writes shared
-    /// memory and reads global; anywhere, by a generic address, if it gives none.
+    /// Where each of its addresses points, in order: into the state space the table gives it, or the name gives in
+    /// the same place among those it gives none, or the last the name gives, as `cp.async.ca.shared.global` writes
+    /// shared memory and reads global; anywhere, by a generic address, if it gives none.
     pub fn spaces(&self) -> Vec<Space> {
         let given: Vec<Space> = self.words().filter_map(Space::of).collect();
-        let addrs = self.form.operands.iter().filter(|s| matches!(s.role, Role::Addr(_))).count();
-        Vec::from_fn(addrs, |i| given.get(i).or(given.last()).copied().unwrap_or(Space::Generic))
+        let mut place = 0;
+        let addrs = self.form.operands.iter().filter(|s| matches!(s.role, Role::Addr(_)));
+        addrs
+            .map(|s| match s.space {
+                Some(space) => space,
+                None => {
+                    place += 1;
+                    given.get(place - 1).or(given.last()).copied().unwrap_or(Space::Generic)
+                }
+            })
+            .collect()
     }
 }
 
@@ -1249,36 +1615,24 @@ pub fn forms() -> &'static [Form] {
     FORMS.get_or_init(|| parse(TABLE).unwrap_or_default())
 }
 
-/// What of PTX's is for GPUs newer than kernite writes for, after the oldest GPU the ISA has it
-/// for: an instruction, by its name, or a word of one kernite knows, after the instruction and a
-/// dot, as `ld.v8` is the `.v8` of `ld.global.v8.f32`. A GPU with an `a` is that GPU's own, and
-/// with an `f` its family's.
+/// What of PTX's for the GPUs after Ampere kernite has no form of, after the oldest GPU the ISA
+/// has it for: an instruction, by its name, or a word of one kernite knows, after the instruction
+/// and a dot, as `fence.async` is the `.async` of `fence.proxy.async`. A GPU with an `a` is that
+/// GPU's own, and with an `f` its family's: of those, kernite writes what `sm_120` and `sm_121`
+/// have, and lists the rest. The floats of 8 bits of `multimem` are listed with the family of `sm_100`, which has them:
+/// `sm_120a` and `sm_121a` have them too, but not their family's target, which no list of targets says.
 pub const NEWER: &str = "
-sm_89: cvt.e4m3x2 cvt.e5m2x2 mma.e4m3 mma.e5m2
-sm_90: elect getctarank griddepcontrol mapa multimem stmatrix tensormap
-sm_90: ld.cluster ld.shared::cluster ld.proxy::readonly st.cluster st.shared::cluster st.async
-sm_90: atom.cluster atom.shared::cluster atom.v2 atom.v4 atom.v8 atom.b128 atom.bf16 atom.bf16x2
-sm_90: red.cluster red.shared::cluster red.v2 red.v4 red.v8 red.bf16 red.bf16x2 red.async
-sm_90: cp.bulk cp.reduce barrier.cluster isspacep.shared::cluster cvta.shared::cluster
-sm_90: fence.cluster fence.acquire fence.release fence.mbarrier_init fence.async fence.async::generic
-sm_90: fence.tensormap::generic
-sm_90: mbarrier.try_wait mbarrier.expect_tx mbarrier.complete_tx mbarrier.check_layout
-sm_90: mbarrier.layout::v0 mbarrier.layout::v1 mbarrier.relaxed mbarrier.cluster mbarrier.shared::cluster
-sm_90: prefetch.tensormap prefetch.L1::32B prefetch.valid_addr
-sm_90: add.bf16 add.bf16x2 add.u16x2 add.s16x2 sub.bf16 sub.bf16x2 mul.bf16 mul.bf16x2 fma.oob
-sm_90: min.u16x2 min.s16x2 min.relu max.u16x2 max.s16x2 max.relu
-sm_90: set.bf16 set.bf16x2 setp.bf16 setp.bf16x2 tanh.bf16 tanh.bf16x2 ex2.bf16 ex2.bf16x2
+sm_90a: cp.multicast::cluster
+sm_107f: cp.multicast::cluster::32b cp.mbarrier::report::disabled
 sm_90a: setmaxnreg wgmma
-sm_100: clusterlaunchcontrol fabric createpolicy.fabric
-sm_100: ld.v8 ld.L2::evict_normal ld.L2::evict_first ld.L2::evict_last
-sm_100: st.v8 st.L2::evict_normal st.L2::evict_first st.L2::evict_last st.bulk
-sm_100: add.f32x2 sub.f32x2 mul.f32x2 fma.f32x2 fence.generic::fabric fence.fabric::generic fence.fabric::fabric
-sm_100a: tcgen05 cvt.e2m1x2 cvt.e2m3x2 cvt.e3m2x2 cvt.ue8m0x2 cvt.rs cvt.s2f6x2
-sm_100a: redux.f32 redux.abs redux.NaN ldmatrix.m16n16 ldmatrix.m8n16 ldmatrix.b8
+sm_100: fabric createpolicy.fabric
+sm_100a: tcgen05 cvt.rs cvt.s2f6x2
+sm_100f: cp.tile::scatter4 cp.im2col::w::128 cp.cta_group::1 cp.cta_group::2
+sm_100f: multimem.e4m3x4 multimem.e5m2x4 multimem.e4m3x2 multimem.e5m2x2 multimem.acc::f16
+sm_100f: redux.f32 redux.abs redux.NaN
 sm_107a: spcompress spdecompress
+sm_107f: mbarrier.multicast::cluster::32b
 sm_107f: cvt.pzo cvt.scaled::n1::ue8m0 cvt.ue5m3x2
-sm_120a: mma.kind::f8f6f4 mma.kind::mxf8f6f4 mma.kind::mxf4 mma.kind::mxf4nvf4 mma.block_scale
-sm_120a: mma.e3m2 mma.e2m3 mma.e2m1
 ";
 
 /// The oldest GPU [`NEWER`] has `word` of the instruction `op` for, or the instruction if
@@ -1289,11 +1643,13 @@ fn newer(op: &str, word: &str) -> Option<&'static str> {
     })
 }
 
-/// The GPUs kernite writes PTX for, from the first of [`GPUS`] to the last, as its messages name
-/// them.
-fn gpus() -> String {
-    let [(first, _), .., (last, _)] = GPUS;
-    format!("sm_{first} to sm_{last}")
+/// Why kernite has no form of what [`NEWER`] has for `gpu`, after what it is: of a GPU's own or a family's, that
+/// kernite writes those of `sm_120`'s alone, and of a GPU and those after it, that kernite has none yet.
+fn newer_why(gpu: &str) -> String {
+    match gpu.ends_with(['a', 'f']) {
+        true => format!("{gpu}, and of what some GPUs alone have, kernite writes what sm_120 and sm_121 have"),
+        false => format!("{gpu} and newer, and kernite has no form of it yet"),
+    }
 }
 
 /// What of PTX's kernite leaves out, and why: an instruction, by its name and no word, or a word
@@ -1316,7 +1672,7 @@ pub fn find(name: &str) -> Result<Vec<Bound>, String> {
             return Err(format!("PTX's `{op}` {why}"));
         }
         return Err(match newer(op, "") {
-            Some(gpu) => format!("PTX's `{op}` is for {gpu} and newer, and kernite writes PTX for {}", gpus()),
+            Some(gpu) => format!("PTX's `{op}` is for {}", newer_why(gpu)),
             None => format!("PTX has no instruction `{op}` that kernite knows"),
         });
     }
@@ -1401,7 +1757,7 @@ fn unknown(name: &str, op: &str, words: &[&str], of: &[&'static Form]) -> String
             return format!("PTX's `{op}.{w}` {why}");
         }
         if let Some(gpu) = newer(op, w) {
-            return format!("PTX's `{op}` takes `.{w}` on {gpu} and newer, and kernite writes PTX for {}", gpus());
+            return format!("PTX's `{op}` takes `.{w}` on {}", newer_why(gpu));
         }
         return format!("PTX's `{op}` has no `.{w}` that kernite knows");
     }
@@ -1515,17 +1871,34 @@ fn check(b: &Bound, name: &str) -> Result<Needs, String> {
             (Check::Vec, Some(t)) => {
                 let bits = b.lanes() as u32 * t.bits();
                 let op = b.form.op;
-                if bits == 256 && (op == "ld" || op == "st") {
+                let global = b.spaces().iter().all(|s| matches!(s, Space::Global | Space::Generic));
+                if b.has("v8") && t.bits() != 32 {
                     return Err(format!(
-                        "`{name}` moves 256 bits at once, which PTX's `{op}` does on sm_100 and newer, and kernite writes \
-                         PTX for {}: a vector of 128 bits at most, as `.v4.b32` or `.v2.b64`",
-                        gpus()
+                        "`{name}` moves eight values at once, which the ISA has of 32 bits alone, as `.v8.b32`"
                     ));
                 }
-                if bits > 128 {
+                if matches!((b.lanes(), t.bits()), (8, 32) | (4, 64)) && (op == "ld" || op == "st") {
+                    if !global {
+                        return Err(format!(
+                            "`{name}` moves 256 bits at once, which PTX's `{op}` does in global memory alone: a vector \
+                             of 128 bits at most here, as `.v4.b32` or `.v2.b64`"
+                        ));
+                    }
+                    needs = needs.and(Needs { ptx: 88, sm: 100, ..Needs::default() });
+                } else if bits > 128 {
+                    let wider = match op {
+                        "ld" | "st" => ", but for global memory on sm_100 and newer, `.v8.b32` or `.v4.b64`",
+                        _ => "",
+                    };
                     return Err(format!(
                         "`{name}` moves {bits} bits at once; a vector of PTX's holds 128 at most, as `.v4.b32` or \
-                         `.v2.b64`"
+                         `.v2.b64`{wider}"
+                    ));
+                }
+                if ["L2::evict_normal", "L2::evict_first", "L2::evict_last"].iter().any(|w| b.has(w)) && bits != 256 {
+                    return Err(format!(
+                        "`{name}` gives L2 an eviction priority, which PTX's `{op}` takes of 256 bits at once alone, \
+                         as `.v8.b32` or `.v4.b64`"
                     ));
                 }
             }
@@ -1676,7 +2049,7 @@ pub fn sregs() -> &'static [Sreg] {
     SREGS.get_or_init(|| {
         let mut out = vec![];
         let mut add = |name: String, ty: Ty, ptx: u32, sm: u32, fewest: u32| {
-            out.push(Sreg { name, ty, needs: Needs { ptx, sm }, fewest });
+            out.push(Sreg { name, ty, needs: Needs { ptx, sm, ..Needs::default() }, fewest });
         };
         for v in ["tid", "ntid", "ctaid", "nctaid"] {
             for c in ["x", "y", "z"] {
@@ -1714,6 +2087,16 @@ pub fn sregs() -> &'static [Sreg] {
             add(format!("reserved_smem_offset_{n}"), Ty::B32, 76, 80, 32);
         }
         add("current_graph_exec".into(), Ty::U64, 80, 50, 64);
+        for v in ["clusterid", "nclusterid", "cluster_ctaid", "cluster_nctaid"] {
+            for c in ["x", "y", "z"] {
+                add(format!("{v}.{c}"), Ty::U32, 78, 90, 32);
+            }
+        }
+        for n in ["cluster_ctarank", "cluster_nctarank"] {
+            add(n.into(), Ty::U32, 78, 90, 32);
+        }
+        add("is_explicit_cluster".into(), Ty::Pred, 78, 90, 1);
+        add("aggr_smem_size".into(), Ty::U32, 81, 90, 32);
         out
     })
 }
@@ -1723,37 +2106,16 @@ pub fn sreg(name: &str) -> Option<&'static Sreg> {
     sregs().iter().find(|s| s.name == name)
 }
 
-/// A function that says why kernite reads none of some special registers of PTX's.
-type Why = fn() -> String;
+/// Why kernite reads neither `%perctamemoryoffset` nor `%perctamemorysize`.
+const PER_CTA: &str = "a kernel has it only with the directive `.minperctamemory`, which kernite does not write";
 
 /// The special registers of PTX's that kernite reads none of, and why.
-const BEYOND: &[(&str, Why)] = &[
-    ("is_explicit_cluster", hopper),
-    ("clusterid", hopper),
-    ("nclusterid", hopper),
-    ("cluster_ctaid", hopper),
-    ("cluster_nctaid", hopper),
-    ("cluster_ctarank", hopper),
-    ("cluster_nctarank", hopper),
-    ("aggr_smem_size", hopper),
-    ("perctamemoryoffset", per_cta),
-    ("perctamemorysize", per_cta),
-];
-
-/// Why kernite reads none of the special registers that came with Hopper, `sm_90`.
-fn hopper() -> String {
-    format!("it needs sm_90, and kernite writes PTX for {}", gpus())
-}
-
-/// Why kernite reads neither `%perctamemoryoffset` nor `%perctamemorysize`.
-fn per_cta() -> String {
-    "a kernel has it only with the directive `.minperctamemory`, which kernite does not write".into()
-}
+const BEYOND: &[(&str, &str)] = &[("perctamemoryoffset", PER_CTA), ("perctamemorysize", PER_CTA)];
 
 /// Why kernite reads no special register `name`, `clusterid.x`, if it is one of PTX's.
 pub fn beyond(name: &str) -> Option<String> {
     let first = name.split('.').next().unwrap_or(name);
-    BEYOND.iter().find(|(n, _)| *n == first).map(|&(_, why)| why())
+    BEYOND.iter().find(|(n, _)| *n == first).map(|&(_, why)| why.to_string())
 }
 
 /// Whether a register named `name` would be one of PTX's special registers, or of their
@@ -1944,9 +2306,9 @@ fn alt_of(s: &'static str, one: bool, line: &str) -> Result<(Alt, &'static str),
         split_when(s, |c| !c.is_ascii_digit()).1
     }
     while let Some(r) = rest.strip_prefix('@') {
-        // A GPU, `sm80`, or a version, `7.8` or `7`.
+        // A GPU, `sm80`, the GPUs whose own targets have it, `sm100f+120f`, or a version, `7.8` or `7`.
         let after = match r.strip_prefix("sm") {
-            Some(number) => after_digits(number),
+            Some(number) => split_when(number, |c| !(c.is_ascii_digit() || matches!(c, 'a' | 'f' | '+'))).1,
             None => {
                 let major = after_digits(r);
                 major.strip_prefix('.').map_or(major, after_digits)
@@ -1958,7 +2320,9 @@ fn alt_of(s: &'static str, one: bool, line: &str) -> Result<(Alt, &'static str),
     Ok((Alt { words, needs }, rest))
 }
 
-/// A requirement after `@`: `7.8` or `sm80`.
+/// A requirement after `@`: `7.8`, `sm80`, or the targets of GPUs with instructions of their own that have it, of
+/// one letter, `sm100f+110f+120f`: a family's, `sm120f`, which its GPUs from `sm_120` on have, or a GPU's alone,
+/// `sm120a`.
 fn req(r: &str, line: &str) -> Result<Needs, String> {
     let num = |s: &str| s.parse::<u32>().map_err(|_| format!("`{line}`: `@{r}` is no requirement"));
     let gpu = |s: &str| {
@@ -1973,10 +2337,30 @@ fn req(r: &str, line: &str) -> Result<Needs, String> {
         let (major, minor) = s.split_once('.').ok_or_else(|| format!("`{line}`: `@{r}` is no version"))?;
         Ok(num(major)? * 10 + num(minor)?)
     };
-    Ok(match r.strip_prefix("sm") {
-        Some(sm) => Needs { sm: gpu(sm)?, ..Needs::default() },
-        None => Needs { ptx: version(r)?, ..Needs::default() },
-    })
+    let Some(sm) = r.strip_prefix("sm") else { return Ok(Needs { ptx: version(r)?, ..Needs::default() }) };
+    if !sm.ends_with(['a', 'f']) {
+        return Ok(Needs { sm: gpu(sm)?, ..Needs::default() });
+    }
+    let mut needs = Needs { own: Some(0), ..Needs::default() };
+    for (k, target) in sm.split('+').enumerate() {
+        let (number, letter) = target.split_at_checked(target.len().saturating_sub(1)).unwrap_or_default();
+        let g = num(number)?;
+        if !OWN.iter().any(|&(o, ..)| o == g)
+            || (k > 0 && needs.alone != (letter == "a"))
+            || !matches!(letter, "a" | "f")
+        {
+            return Err(format!(
+                "`{line}`: `@{r}` is no list of targets of GPUs with instructions of their own, of one letter"
+            ));
+        }
+        needs.alone = letter == "a";
+        // A family's target is of the GPU and those after it of its family, a GPU's own of it alone.
+        let has = |&(o, ..): &(u32, u32, u32)| o == g || (letter == "f" && o / 10 == g / 10 && o > g);
+        needs.own = Some(
+            OWN.iter().enumerate().filter(|&(_, o)| has(o)).fold(needs.own.unwrap_or(0), |bits, (i, _)| bits | 1 << i),
+        );
+    }
+    Ok(needs)
 }
 
 /// An operand, as [`TABLE`] writes it.
@@ -2031,6 +2415,7 @@ fn one(s: &'static str, line: &str) -> Result<Spec, String> {
         neg: false,
         exact: false,
         sreg: false,
+        lead_sreg: false,
         memory: false,
         range: None,
         step: None,
@@ -2040,9 +2425,23 @@ fn one(s: &'static str, line: &str) -> Result<Spec, String> {
         part: None,
         when: None,
         optional: false,
+        space: None,
         second: None,
         needs,
         inner: vec![],
+    };
+    // `[X:shared]` is an address of shared memory, whatever the name says.
+    let s = match s.split_once(':').filter(|(a, _)| matches!(*a, "[R" | "[W" | "[X")) {
+        Some((a, r)) => {
+            let space = r.strip_suffix(']').and_then(Space::of);
+            spec.space = Some(space.ok_or_else(|| format!("`{line}`: `{s}` names no state space"))?);
+            match a {
+                "[R" => "[R]",
+                "[W" => "[W]",
+                _ => "[X]",
+            }
+        }
+        None => s,
     };
     let num = |n: &str| n.parse::<i64>().map_err(|_| format!("`{line}`: `{s}` has no number `{n}`"));
     match s {
@@ -2095,6 +2494,13 @@ fn one(s: &'static str, line: &str) -> Result<Spec, String> {
                 t = t.strip_prefix(c).unwrap_or_default();
             }
             if let Some((lead, r)) = t.split_once('+') {
+                let lead = match lead.strip_suffix('$') {
+                    Some(l) => {
+                        spec.lead_sreg = true;
+                        l
+                    }
+                    None => lead,
+                };
                 spec.lead = Some(Ty::parse(lead).ok_or_else(|| format!("`{line}`: `{lead}` is no type"))?);
                 t = r;
             }
@@ -2141,6 +2547,10 @@ fn one(s: &'static str, line: &str) -> Result<Spec, String> {
                 (Count::Fixed(n), Some(_)) => Count::Fixed(n + 1),
                 _ => return Err(format!("`{line}`: `{s}` leads so many taken together, `u32+T*3`")),
             };
+            // `=_` is a result the instruction gives back to `_` alone, of no type.
+            if ty.is_empty() && spec.role == Role::Dst && spec.sink {
+                return Ok(spec);
+            }
             spec.ty = Some(match ty {
                 "T" => TyRef::Slot(0),
                 "U" => TyRef::Slot(1),

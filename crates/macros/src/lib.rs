@@ -24,8 +24,8 @@
 //!   numbers, arrays by reference, `&[f32; 8]` or `&mut [f32; 8]`, and slices, `&[f32]` or `&mut [f32]`, and is a
 //!   function Rust calls with no `unsafe`,
 //!   a call of an `#[unsafe(naked)]` one of its own, its body the kernel's `naked_asm!`; where the code needs CPU
-//!   features past x86-64's own, `avx` say, it is `#[target_feature(enable = "avx")]`, so only a function that has
-//!   them calls it with no `unsafe`. Any other is an `unsafe extern "sysv64" fn`, and becomes an `#[unsafe(naked)]`
+//!   features past x86-64's own, `avx` say, it checks that the CPU has them first, and panics where it has not, so any
+//!   function calls it with no `unsafe`. Any other is an `unsafe extern "sysv64" fn`, and becomes an `#[unsafe(naked)]`
 //!   function of the signature it declares, its body the kernel's `naked_asm!`; constants it
 //!   reads are statics beside it. `LISTINGS` holds each one's listing, by name, for snapshots.
 //!   The module's kernels call each other, themselves among them, as `call(r, gcd, (a, b))`

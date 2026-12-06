@@ -997,7 +997,7 @@ pub(crate) mod tests {
     /// Managed memory is every GPU's, and a GPU that does not reach it while the host does faults the host on it while
     /// any of its work runs, so `managed` makes it only where each GPU the driver shows that allocates it reaches it
     /// while the host does: the GPU that `managed` is called on must allocate it, and the error says so of one that
-    /// does not, or names the first GPU that cannot reach it, by the number `Cuda::on` takes, in GUIDE.md's words,
+    /// does not, or names the first GPU that cannot reach it, by the number `Cuda::on` takes, in kernite's words,
     /// before the driver is asked for any, whichever GPU of the machine the call is made on. Each GPU is asked whether
     /// it allocates managed memory, and one that does not reaches none, so it does not stop `managed`. The driver here
     /// refuses everything, so a refusal that is the attribute's is not the driver's.
@@ -1056,7 +1056,7 @@ pub(crate) mod tests {
     }
 
     /// A GPU that does not use the host's addresses for the host's memory is refused page-locked
-    /// memory, in GUIDE.md's words, before the driver is asked for any.
+    /// memory, in kernite's words, before the driver is asked for any.
     #[test]
     fn page_locked_memory_is_made_only_for_a_gpu_that_uses_the_hosts_addresses() -> Result {
         let e = gpu(&[])?.pinned::<u32>(4).err().ok_or("pinned gave Ok")?;
@@ -1068,7 +1068,7 @@ pub(crate) mod tests {
         Ok(())
     }
 
-    /// A GPU that does not reach pageable memory is refused a slice, in GUIDE.md's words, and
+    /// A GPU that does not reach pageable memory is refused a slice, in kernite's words, and
     /// one that does is lent it: the address of its elements is the slice's.
     #[test]
     fn a_slice_is_lent_only_to_a_gpu_that_reaches_pageable_memory() -> Result {
@@ -1084,7 +1084,7 @@ pub(crate) mod tests {
     }
 
     /// Unified memory of another GPU is neither copied from nor to, nor lent to a kernel, and the error says so, in
-    /// GUIDE.md's words.
+    /// kernite's words.
     #[test]
     fn unified_memory_of_another_gpu_is_neither_copied_from_or_to_nor_lent_to_a_kernel() -> Result {
         let flags = [HOST_REGISTER_SUPPORTED, HOST_POINTER_FOR_REGISTERED_MEM];
@@ -1184,7 +1184,7 @@ pub(crate) mod tests {
         Ok(())
     }
 
-    /// A copy from or to a slice that `lend` lent is refused, in GUIDE.md's words, and the driver is not asked: it
+    /// A copy from or to a slice that `lend` lent is refused, in kernite's words, and the driver is not asked: it
     /// reads such a slice as the call is made and writes it after the call waits for the stream, so the copy is not
     /// queued in order. A slice that `register` page-locked is copied, and a zeroing of a lent slice is queued.
     #[test]
@@ -1219,7 +1219,7 @@ pub(crate) mod tests {
     }
 
     /// A GPU that does not page-lock memory the host has, or does not reach it at the host's addresses, is refused a
-    /// slice, in GUIDE.md's words, and the driver is not asked to page-lock it.
+    /// slice, in kernite's words, and the driver is not asked to page-lock it.
     #[test]
     fn a_slice_is_registered_only_for_a_gpu_that_page_locks_it_and_reaches_it_at_the_hosts_addresses() -> Result {
         let mut host = [1u32, 2, 3];

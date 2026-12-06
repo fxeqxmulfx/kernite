@@ -137,8 +137,8 @@ impl Ty {
     /// and `f16x2` ones from 4.2, for `sm_53`.
     pub fn needs(self) -> Needs {
         match self {
-            Ty::B128 => Needs { ptx: 83, sm: 70 },
-            Ty::F16x2 => Needs { ptx: 42, sm: 53 },
+            Ty::B128 => Needs { ptx: 83, sm: 70, ..Needs::default() },
+            Ty::F16x2 => Needs { ptx: 42, sm: 53, ..Needs::default() },
             _ => Needs::default(),
         }
     }
@@ -216,7 +216,7 @@ impl Ty {
     /// instruction's type, and bits fit any type of no more bits, an integer bits and
     /// integers, a float bits and itself. A register of `bf16`, `bf16x2` or `tf32` is the bits it
     /// is declared as, [`Ty::decl`]. An instruction of one of those types takes [`Ty::fits`].
-    pub fn fits_wide(self, want: Ty) -> bool {
+    pub(crate) fn fits_wide(self, want: Ty) -> bool {
         if matches!(want, Ty::Bf16 | Ty::Bf16x2 | Ty::Tf32) {
             return self.fits(want);
         }

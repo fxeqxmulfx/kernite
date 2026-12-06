@@ -22,13 +22,12 @@ impl Op {
 
 macro_rules! ops {
     ($($name:ident = $text:literal,)*) => {
-        /// The instructions kernite writes of its own: the builder's, and those around a kernel's
-        /// body.
+        /// The instructions kernite writes of its own, around a kernel's body.
         #[allow(non_upper_case_globals)]
         impl Op {
             $(
                 #[doc = concat!("`", $text, "`")]
-                pub const $name: Op = Op($text);
+                pub(crate) const $name: Op = Op($text);
             )*
         }
 
@@ -43,89 +42,29 @@ ops! {
     And = "and",
     Call = "call",
     Cmp = "cmp",
-    Dec = "dec",
     Inc = "inc",
     Jae = "jae",
     Jmp = "jmp",
     Jne = "jne",
-    Jnz = "jnz",
     Jz = "jz",
     Lea = "lea",
-    LockXadd = "lock.xadd",
     Mov = "mov",
-    Movzx = "movzx",
     Or = "or",
     Pause = "pause",
     Pop = "pop",
-    Prefetchnta = "prefetchnta",
-    Prefetcht0 = "prefetcht0",
-    Prefetcht1 = "prefetcht1",
-    Prefetcht2 = "prefetcht2",
     Push = "push",
     Ret = "ret",
     Sub = "sub",
-    Shl = "shl",
-    Shr = "shr",
     Test = "test",
     Ud2 = "ud2",
     Xor = "xor",
     Xchg = "xchg",
-    Vaddps = "vaddps",
-    Vaddss = "vaddss",
-    Vbroadcastf128 = "vbroadcastf128",
-    Vbroadcastsd = "vbroadcastsd",
-    Vbroadcastss = "vbroadcastss",
-    Vcvtdq2ps = "vcvtdq2ps",
-    Vcvtph2ps = "vcvtph2ps",
-    Vextractf128 = "vextractf128",
-    Vfmadd231ps = "vfmadd231ps",
-    Vinserti128 = "vinserti128",
     Vldmxcsr = "vldmxcsr",
-    Vmovd = "vmovd",
-    Vmovdqa = "vmovdqa",
-    Vmovdqu = "vmovdqu",
     Vmovaps = "vmovaps",
-    Vmovhlps = "vmovhlps",
-    Vmovhps = "vmovhps",
     Vmovq = "vmovq",
-    Vmovshdup = "vmovshdup",
-    Vmovsldup = "vmovsldup",
     Vmovss = "vmovss",
     Vmovups = "vmovups",
-    Vmulps = "vmulps",
-    Vpaddb = "vpaddb",
-    Vpaddd = "vpaddd",
-    Vpaddw = "vpaddw",
-    Vpabsb = "vpabsb",
-    Vpand = "vpand",
-    Vpblendd = "vpblendd",
-    Vpbroadcastb = "vpbroadcastb",
-    Vpbroadcastd = "vpbroadcastd",
-    Vpbroadcastq = "vpbroadcastq",
-    Vpbroadcastw = "vpbroadcastw",
-    Vpcmpeqb = "vpcmpeqb",
     Vpcmpeqd = "vpcmpeqd",
-    Vpermps = "vpermps",
-    Vpermq = "vpermq",
-    Vpgatherdd = "vpgatherdd",
-    Vpgatherdq = "vpgatherdq",
-    Vpmaddubsw = "vpmaddubsw",
-    Vpmaddwd = "vpmaddwd",
-    Vpmovsxbd = "vpmovsxbd",
-    Vpmovzxbd = "vpmovzxbd",
-    Vpmovzxwd = "vpmovzxwd",
-    Vpor = "vpor",
-    Vpshufb = "vpshufb",
-    Vpsignb = "vpsignb",
-    Vpslld = "vpslld",
-    Vpsllvd = "vpsllvd",
-    Vpsllw = "vpsllw",
-    Vpsrld = "vpsrld",
-    Vpsrlvd = "vpsrlvd",
-    Vpsrlw = "vpsrlw",
-    Vpunpckldq = "vpunpckldq",
-    Vpxor = "vpxor",
-    Vshufps = "vshufps",
     Vstmxcsr = "vstmxcsr",
     Vxorps = "vxorps",
     Vzeroupper = "vzeroupper",
@@ -145,6 +84,6 @@ mod tests {
         for op in OWN.iter().filter(|op| !left_out.contains(op)) {
             assert!(forms::of(op.name()).is_some(), "`{}`", op.name());
         }
-        assert_eq!(Op::LockXadd.mnemonic(), "lock xadd");
+        assert_eq!(Op("lock.xadd").mnemonic(), "lock xadd");
     }
 }

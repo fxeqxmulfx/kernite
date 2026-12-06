@@ -343,7 +343,8 @@ pub(crate) fn prove(
         let a = reached.iter().find(|a| a.at == at)?;
         Some((at, a.operand, cannot(&a.name, why)))
     });
-    let waits = barriers.iter().map(|b| b.start + 1).collect();
+    // The threads of an x86 grid's kernel are those of no warp.
+    let waits = (barriers.iter().map(|b| b.start + 1).collect(), vec![]);
     if certificate.barriers(p, waits, &splits, &apart, &kernel.followed.loops).is_err() {
         return Ok((vec![], None));
     }

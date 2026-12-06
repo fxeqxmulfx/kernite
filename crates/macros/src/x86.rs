@@ -27,9 +27,9 @@ type Arms = [(Vec<Value>, String)];
 /// the name [`instance_name`] gives it, and `f` is one that calls the instance its arguments pick. So is each instance
 /// of a kernel that [runs on a grid](runs_on_grid), which takes the thread's place in the grid after `f`'s parameters,
 /// and `f` is its [`grid_launcher`]. So is the instance of a kernel that is no `unsafe fn`, and `f` is the function
-/// Rust calls without `unsafe`: `#[inline(always)]`, or where the code needs CPU features
-/// `#[target_feature(enable = "..")]` and `#[inline]`, for Rust lets no naked function be `#[target_feature]`; and only
-/// a function that has the features calls `f` without `unsafe`. An instance is a function of the module of kernels, as
+/// Rust calls without `unsafe`: `#[inline(always)]`, or where the code needs CPU features `#[inline]`, and it checks
+/// that the CPU has them first, as [`checked`] says, and panics where it has not. An instance is a function of the
+/// module of kernels, as
 /// `f` is, and not of a module of its own. It takes what `f` takes, but a pointer or an array by reference is
 /// `*const ()` or `*mut ()` to it, whatever it points to, and `f` casts the ones it passes on and the pointer it gets
 /// back; and a number is the number in both, `::core::primitive::u64`, and not the name the kernel writes. So no type
@@ -149,11 +149,12 @@ pub(crate) fn naked(
             let launched = Some((&k.params[..], &arms[..], &requires[..], blocks));
             out.extend(grid_launcher(f, launched, (&features, &needs), named, cfg, top, places));
         } else {
-            out.extend(contract(attrs(f, top), named, &needs, safe, end));
-            out.extend(match (safe, features.is_empty()) {
-                (true, false) => parse(&format!("#[target_feature(enable = {:?})]\n#[inline]", features.join(","))),
-                _ => parse("#[inline(always)]"),
-            });
+            let mut docs = contract(attrs(f, top), named, &needs, safe, end);
+            if safe && !features.is_empty() {
+                docs = lead(docs, &checks(&features), end);
+            }
+            out.extend(docs);
+            out.extend(parse(if safe && !features.is_empty() { "#[inline]" } else { "#[inline(always)]" }));
             // Rust warns of a slice in the signature of a `sysv64` function, which only Rust calls, as `f` is.
             if slices {
                 out.extend(parse("#[allow(improper_ctypes_definitions)]"));
@@ -161,6 +162,9 @@ pub(crate) fn naked(
             out.extend(signature(f, top));
             let mut body = x86_asks(f, &k.params, top);
             body.extend(unnamed(places));
+            if safe && !features.is_empty() {
+                body.extend(parse(&checked(&f.name, &features)));
+            }
             let call = parse(&format!("({})({})", chosen(f, &arms, top), names.join(", ")));
             body.extend(result(f, top, call));
             out.extend([body_at(body, end)]);
@@ -562,7 +566,7 @@ fn runs_on_grid(f: &Fn) -> bool {
 /// module's memory, while the threads run, and, after it, what the kernels' code needs, as [`needs`] says: the last
 /// paragraphs of the `# Safety` that `f`'s docs have, or in one of its own, at the end of the docs, as [`section_ends`]
 /// says. The launcher of any other kernel is safe: it checks what kernite proved of the kernel, which a launch must
-/// hold, before it runs, and where the code needs `features`, only a function that has them calls it without `unsafe`.
+/// hold, and that the CPU has the `features` the code needs, before it runs.
 ///
 /// Its paragraphs on the threads of the grid and the check come before the docs' first heading, so that no heading of
 /// the user's has them. It binds `__kernite_grid` for itself, which a parameter of `f` may be named as well; a
@@ -622,10 +626,15 @@ fn grid_launcher(
          or fewer where a cgroup limits the process to fewer. More is an error.\"]\n#[doc = \"\"]\n"
     );
     if !f.unsafe_fn {
+        let cpu = match features {
+            [] => String::new(),
+            [one] => format!("the CPU has `{one}`, past x86-64's own, which the kernel's code needs, "),
+            more => format!("the CPU has {}, past x86-64's own, which the kernel's code needs, ", list(more)),
+        };
         written += &format!(
             "#[doc = \"{space}The launch is checked first, and is an error that says what does not hold, with no \
-             kernel run: the grid runs along x and the axes whose index the kernel's addresses have, fewer than 2^32 \
-             threads along each, and the memory it is lent is as long as the kernel's reads and writes need.\"]\n\
+             kernel run: {cpu}the grid runs along x and the axes whose index the kernel's addresses have, fewer than \
+             2^32 threads along each, and the memory it is lent is as long as the kernel's reads and writes need.\"]\n\
              #[doc = \"\"]\n"
         );
     }
@@ -635,9 +644,6 @@ fn grid_launcher(
     // tokens come from, and the launcher takes the grid as well: so it allows that, and a crate of
     // kernels may not forbid `clippy::too_many_arguments`.
     out.extend(parse("#[allow(clippy::too_many_arguments)]"));
-    if !f.unsafe_fn && !features.is_empty() {
-        out.extend(parse(&format!("#[target_feature(enable = {:?})]\n#[inline]", features.join(","))));
-    }
     // Its visibility, then `fn`, `unsafe` before it for an `unsafe fn`, and its name and generics as written.
     out.extend(visibility(f, top).iter().cloned());
     out.extend(parse(if f.unsafe_fn { "unsafe fn" } else { "fn" }));
@@ -666,7 +672,7 @@ fn grid_launcher(
     let text = match kernels {
         Some((_, kernels, requires, blocks)) => {
             let blocks = blocks.map(|blocks| chosen(f, blocks, top));
-            run_on_grid(f, chosen(f, kernels, top), chosen(f, requires, top), blocks, top)
+            run_on_grid(f, chosen(f, kernels, top), chosen(f, requires, top), blocks, features, top)
         }
         None => format!("{}::core::unreachable!()", never(f, top)),
     };
@@ -680,9 +686,16 @@ fn grid_launcher(
 }
 
 /// The statements of the [`grid_launcher`] of `f` that run the instance `kernel` on the threads of `__kernite_grid`:
-/// for a kernel that is no `unsafe fn`, after the check that the launch holds `requires`. `blocks` is what each of its
-/// blocks needs, if its threads wait or share.
-fn run_on_grid(f: &Fn, kernel: String, requires: String, blocks: Option<String>, top: &[TokenTree]) -> String {
+/// for a kernel that is no `unsafe fn`, after the check that the CPU has the `features` its code needs and that the
+/// launch holds `requires`. `blocks` is what each of its blocks needs, if its threads wait or share.
+fn run_on_grid(
+    f: &Fn,
+    kernel: String,
+    requires: String,
+    blocks: Option<String>,
+    features: &[String],
+    top: &[TokenTree],
+) -> String {
     // What each thread is given of the parameters.
     let (mut lets, mut args) = (String::new(), vec![]);
     // Each parameter's name, the number each is, or how many elements its slice has, and where its memory is, as the
@@ -716,13 +729,17 @@ fn run_on_grid(f: &Fn, kernel: String, requires: String, blocks: Option<String>,
     args.push("$__kernite_grid".to_string());
     let check = match f.unsafe_fn {
         true => String::new(),
-        false => format!(
-            "::kernite_cpu::holds(&$__kernite_grid, {:?}, &[{}], &[{}], &[{}], {requires})?;\n",
-            f.name,
-            names.join(", "),
-            values.join(", "),
-            addresses.join(", ")
-        ),
+        false => {
+            let found: Vec<String> = features.iter().map(|n| format!("({n:?}, {})", detected(n))).collect();
+            format!(
+                "::kernite_cpu::holds(&$__kernite_grid, {:?}, &[{}], &[{}], &[{}], &[{}], {requires})?;\n",
+                f.name,
+                found.join(", "),
+                names.join(", "),
+                values.join(", "),
+                addresses.join(", ")
+            )
+        }
     };
     let launch = match blocks {
         Some(blocks) => format!("::kernite_cpu::launch_meeting($__kernite_grid, {blocks}, "),
@@ -751,7 +768,7 @@ fn needs(instances: &[NativeInstance], safe: bool) -> String {
     for (pointer, bytes, name) in instances.iter().flat_map(|k| &k.naked.aligned) {
         by.entry((pointer, *bytes)).or_default().insert(name);
     }
-    let mut needs = if features.is_empty() { String::new() } else { featured(&features, safe) };
+    let mut needs = if features.is_empty() || safe { String::new() } else { featured(&features) };
     for ((pointer, bytes), names) in by {
         let of = pointer.as_ref().map_or(String::new(), |p| format!(" of `{p}` that"));
         let verb = if names.len() == 1 { "reaches" } else { "reach" };
@@ -764,22 +781,50 @@ fn needs(instances: &[NativeInstance], safe: bool) -> String {
     needs
 }
 
-/// The sentence that names the CPU `features`, past x86-64's own, which the code of a kernel needs. For a kernel that
-/// is an `unsafe fn` it says that nothing checks for them when it runs; for one that is not, that Rust checks where it
-/// is called, for only a function that has them calls it without `unsafe`, and any other calls it in an `unsafe` block,
-/// which says why the CPU has them.
-fn featured(features: &[String], safe: bool) -> String {
+/// The sentence of the safety contract of an `unsafe fn` that names the CPU `features`, past x86-64's own, which its
+/// code needs, and which nothing checks for when it runs.
+fn featured(features: &[String]) -> String {
+    let noun = if let [_] = features { "feature" } else { "features" };
+    format!("Needs the CPU {noun} {}, past x86-64's own, which nothing checks for when it runs.", list(features))
+}
+
+/// The paragraph of the docs of a kernel that is no `unsafe fn` that names the CPU `features`, past x86-64's own, which
+/// its code needs: it checks for them each time it is called, and panics where the CPU has them not, as [`checked`]
+/// says.
+fn checks(features: &[String]) -> String {
     let (noun, them) = if let [_] = features { ("feature", "it") } else { ("features", "them") };
-    let checked = match safe {
-        true => format!(
-            "which Rust checks where it is called: only a function that has {them}, \
-             `#[target_feature(enable = \"{}\")]`, calls it without `unsafe`, and any other calls it in an `unsafe` \
-             block, which says why the CPU has {them}",
-            features.join(",")
-        ),
-        false => "which nothing checks for when it runs".to_string(),
-    };
-    format!("Needs the CPU {noun} {}, past x86-64's own, {checked}.", list(features))
+    format!(
+        "Needs the CPU {noun} {}, past x86-64's own, which it checks for each time it is called: on a CPU that has \
+         {them} not, it panics.",
+        list(features)
+    )
+}
+
+/// The statement that checks that the CPU has the `features` past x86-64's own that the code of `kernel` needs, as
+/// `is_x86_feature_detected!` finds them, and panics where it has them not, for a kernel that is no `unsafe fn`: the
+/// code would fault there. `std` finds them once and keeps what it found, so the check is a few loads.
+fn checked(kernel: &str, features: &[String]) -> String {
+    let found: Vec<String> = features.iter().map(|n| detected(n)).collect();
+    let noun = if let [_] = features { "feature" } else { "features" };
+    let message =
+        format!("`{kernel}` needs the CPU {noun} {}, past x86-64's own, which this CPU has not got", list(features));
+    format!("if !({}) {{ ::core::panic!({message:?}) }}", found.join(" && "))
+}
+
+/// Whether the CPU has the feature `name`, as `std` finds it.
+fn detected(name: &str) -> String {
+    format!("::std::arch::is_x86_feature_detected!({name:?})")
+}
+
+/// `docs`, an item's attributes, with `paragraph` at the end of the text before their first heading, as
+/// [`section_ends`] says, so that no heading of the user's has it. The paragraph is located at `at`.
+fn lead(docs: TokenStream, paragraph: &str, at: Span) -> TokenStream {
+    let mut docs = by_line(docs);
+    let lead = section_ends(&docs).0;
+    let space = " ".repeat(shared_indent(&docs));
+    let written = format!("#[doc = \"\"]\n#[doc = {:?}]\n#[doc = \"\"]\n", format!("{space}{paragraph}"));
+    docs.splice(lead..lead, respan(parse(&written), at));
+    docs.into_iter().collect()
 }
 
 /// `f`, an x86 kernel that does not compile, or that gives back a type with a `_` in it, or one

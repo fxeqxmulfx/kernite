@@ -77,6 +77,8 @@ structure Together where
   accesses : List SharedAccess := []
   /-- The places of the barriers. -/
   waits : List Nat := []
+  /-- The places of the instructions at which the threads of a warp work together, `shfl.sync` say. -/
+  warps : List Nat := []
   /-- For a place with two ways, the numbers its guard compares, if kernite follows them. -/
   decides : List (Nat × List Poly) := []
   /-- Each loop, by its head's item, with its places. -/
@@ -87,8 +89,8 @@ structure Together where
   /-- The barriers a thread may have passed last at each place, the top of the kernel where it is none. -/
   since : List (Nat × List (Option Nat)) := []
 
-/-- Whether there is a barrier or shared memory to keep. -/
-def Together.used (t : Together) : Bool := !(t.accesses.isEmpty && t.waits.isEmpty)
+/-- Whether there is a barrier, an instruction of a warp's or shared memory to keep. -/
+def Together.used (t : Together) : Bool := !(t.accesses.isEmpty && t.waits.isEmpty && t.warps.isEmpty)
 
 /-- A certificate of a grid's kernel. Item `i` of its program is place `2 * i`, and what runs under its guard, if it is
 an access with one, place `2 * i + 1`. -/
@@ -104,6 +106,8 @@ structure Grid where
   conditions : Conditions
   /-- And that the memory of these pointers is at a multiple of these bytes. -/
   laid : List (Nat × Int)
+  /-- And that each block has whole warps, a multiple of 32 threads. -/
+  whole : Bool := false
   numbers : List Worked
   together : Together := {}
 
@@ -151,6 +155,7 @@ structure Meets (l : Launch) : Prop where
   blocks : ∀ d, 1 ≤ l.numbers (.blocks d)
   holds : c.conditions.Hold (given l)
   laid : ∀ p b, (p, b) ∈ c.laid → b ∣ l.base p
+  whole : c.whole = true → 32 ∣ l.numbers (.threads 0) * l.numbers (.threads 1) * l.numbers (.threads 2)
 
 end Grid
 
@@ -604,6 +609,8 @@ def isParted (p : Nat) : Bool := c.together.parted.contains p
 
 def wait (p : Nat) : Bool := c.together.waits.contains p
 
+def warp (p : Nat) : Bool := c.together.warps.contains p
+
 /-- Whether the threads of a block have the atom the same: `Atom.Same`. -/
 def sameAtom : Atom → Bool
   | .block _ | .launch _ => true
@@ -640,7 +647,9 @@ def barrierChecks : List (String × Bool) :=
    ("each place has one access of shared memory at most", decide (c.together.accesses.map (·.place)).Nodup),
    ("a block has one thread along y and z", c.together.accesses.isEmpty ||
       (implied c.conditions.sums (sub (const 1) (threads 1)) &&
-        implied c.conditions.sums (sub (const 1) (threads 2))))]
+        implied c.conditions.sums (sub (const 1) (threads 2)))),
+   ("no instruction of a warp's is where a block's threads part", c.together.parted.all fun p => !c.warp p),
+   ("a block has whole warps where they work together", c.together.warps.isEmpty || c.whole)]
 
 /-- Whether `a` and `b` may be made between the same barriers, one writing. -/
 def conflict (a b : SharedAccess) : Bool :=
@@ -776,12 +785,14 @@ structure Grid.BarriersOk (c : Grid) : Prop where
   nodup : (c.together.accesses.map (·.place)).Nodup
   one : (c.together.accesses.isEmpty || (implied c.conditions.sums (sub (const 1) (threads 1)) &&
     implied c.conditions.sums (sub (const 1) (threads 2)))) = true
+  warps_between : (c.together.parted.all fun p => !c.warp p) = true
+  whole : (c.together.warps.isEmpty || c.whole) = true
 
 theorem barriers_ok {c : Grid} (ok : c.barrierChecks.all Prod.snd = true) : c.BarriersOk := by
   simp only [Grid.barrierChecks, List.all_cons, List.all_nil, Bool.and_true, Bool.and_eq_true,
     decide_eq_true_eq] at ok
-  obtain ⟨entered, ways, between, since, nodup, one⟩ := ok
-  exact ⟨entered, ways, between, since, nodup, one⟩
+  obtain ⟨entered, ways, between, since, nodup, one, warps_between, whole⟩ := ok
+  exact ⟨entered, ways, between, since, nodup, one, warps_between, whole⟩
 
 /-- Where a block's threads may part, the ways are as its jump says. -/
 theorem jump_of_differs {c : Grid} (ok : c.BarriersOk) {u : Nat}
@@ -913,6 +924,14 @@ structure SafeTogether (c : Grid) : Prop where
     ∃ proved : SharedProved k, proved.reach = c.reachAt
   /-- A block has one thread along y and z where it reaches shared memory. -/
   one : ∀ l, c.Meets l → c.together.accesses ≠ [] → ∀ d : Fin 3, d ≠ 0 → l.numbers (.threads d) ≤ 1
+  /-- GUIDE.md, "A safe kernel's warps": "every thread of its block reaches it, as it reaches a barrier". The barriers
+  that `Phases.lean` asks for are there with the instructions of a warp's among the places they wait at: so, by
+  `Barriers.same_barriers`, two threads of a block that end pass the same of them, in turn, and by `Barriers.in_turn`
+  neither has passed one that the other is not on its way to. -/
+  warps : c.Decided → ∃ k : Barriers c.flow, ∀ p, k.wait p = (c.wait p || c.warp p)
+  /-- And each block has whole warps, so that every lane of a warp has its thread. -/
+  whole : ∀ l, c.Meets l → c.together.warps ≠ [] →
+    32 ∣ l.numbers (.threads 0) * l.numbers (.threads 1) * l.numbers (.threads 2)
 
 theorem safe_together {c : Grid} (facts : Facts c.flow c.factsAt) (ok : c.barrierChecks.all Prod.snd = true)
     (claims : ∀ a ∈ c.together.accesses, ∀ claim ∈ c.sharedClaims a, claim.2 = true) : SafeTogether c := by
@@ -928,7 +947,8 @@ theorem safe_together {c : Grid} (facts : Facts c.flow c.factsAt) (ok : c.barrie
     have := claims a member
     simp only [Grid.sharedClaims, List.forall_mem_cons] at this
     exact ⟨this.1, this.2.1, this.2.2.1, this.2.2.2.1, this.2.2.2.2.1, this.2.2.2.2.2.1⟩
-  refine ⟨fun l meets a member v run gives => ?_, fun decided => ?_, fun l meets some_ d other => ?_⟩
+  refine ⟨fun l meets a member v run gives => ?_, fun decided => ?_, fun l meets some_ d other => ?_,
+    fun decided => ?_, fun l meets some_ => ?_⟩
   · obtain ⟨says, low, high, aligned, _, _⟩ := each a member
     obtain ⟨r, least, is⟩ := bounded meets low
     obtain ⟨s, least', is'⟩ := bounded meets high
@@ -990,6 +1010,18 @@ theorem safe_together {c : Grid} (facts : Facts c.flow c.factsAt) (ok : c.barrie
     rcases three d other with rfl | rfl
     · exact at_ 1 y
     · exact at_ 2 z
+  · refine ⟨{ c.barriers decided ok with
+      wait := fun p => c.wait p || c.warp p
+      none_between := fun v parted => ?_ }, fun p => rfl⟩
+    have barrier := List.all_eq_true.1 ok.between v (List.contains_iff_mem.1 parted)
+    have warp := List.all_eq_true.1 ok.warps_between v (List.contains_iff_mem.1 parted)
+    simp only [Bool.not_eq_true'] at barrier warp
+    simp [barrier, warp]
+  · have whole := ok.whole
+    simp only [Bool.or_eq_true, List.isEmpty_iff] at whole
+    rcases whole with none | whole
+    · exact absurd none some_
+    · exact meets.whole whole
 
 /-- What a certificate says of a launch that holds what the launcher checks: its accesses are as `Grid.lean` asks, and
 no number it works out wraps. -/

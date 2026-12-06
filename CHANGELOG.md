@@ -7,6 +7,66 @@ release gives it its version.
 
 ## Unreleased
 
+- kernite-cuda's `Buffer::shrink` is safe: where it gives a granule back it first waits for all the work the GPU was
+  given, as `Cuda::sync` does, and returns the error of work that failed, with the buffer as it was. It was `unsafe`,
+  as the driver unmaps at once, under work that may still reach the memory, so a crate that forbids `unsafe_code` could
+  not give a reserved buffer's memory back. A shrink within the granules the buffer keeps waits for nothing.
+- GUIDE.md is written for agents: each rule once, in the fewest words, a third as long as it was. What Lean's comments
+  quote of it, it says word for word, and so the two functions `once` that the examples test against it.
+- The crates export less. kernite-x86 has no `Asm`, the builder of programs in Rust, nor `Stream`, `Addr`, `Gpr`,
+  `Xmm`, `Ymm`, `Slot`, `Src`, `Hint` and `Vector`, which it took: a kernel is written in the language. `SysV`, `Op`'s
+  constants, `intel::taken`, `forms::{TABLE, Shape, Miss, choose, wanted, width_of, form, feature}`, `Kind::size`,
+  `Kind::fits`, and the methods of `lang::Kernel` but `finish` and of `lang::Static` are kernite-x86's own. kernite
+  re-exports no `Abi`, `DeviceFnOut`, `Documented`, `abi`, `cooperative` or `instance`, which kernite-build has; and
+  kernite-ptx's `formal` and `Ty::fits_wide`, and kernite-build's `Abi::native`, are their crates' own.
+- A safe x86 kernel whose code needs CPU features past x86-64's own checks that the CPU has them each time it is
+  called, and panics where it has not, and its launcher on a grid checks them with the rest of the launch, in
+  `kernite_cpu::holds`, which takes them: it was `#[target_feature]`, which Rust lets only a function that has the
+  features call with no `unsafe`, so a crate that forbids `unsafe_code` could not call it. The kernel's docs say what
+  it checks, and it has no `# Safety`.
+- A jump of some threads of a block that comes after a guarded `ret` of the block's threads together, with no label
+  between them, parts the threads only until its ways meet again, as one after a label does: kernite took the threads
+  that end before the jump for ones that take its ways, and so refused a barrier after the place where they meet.
+- A safe GPU kernel may work on the registers of the threads of a warp together, by `shfl.sync`, `vote.sync`,
+  `match.sync`, `redux.sync` and `elect.sync` of all 32 lanes, and by `mma.sync` and `movmatrix`, and move the rows of a
+  matrix of shared memory by `ldmatrix` and `stmatrix` of `.m8n8` of `.b16`: where every thread of its block reaches
+  the instruction, as it reaches a barrier, and the launch gives each block whole warps, a multiple of 32 threads, which
+  the launcher checks, `Why::Warps`. Lean checks such a kernel's certificate, which lists where those instructions are,
+  as its barriers. `activemask` is an instruction of a thread's own.
+- A safe GPU kernel may read the memory of a `*const` pointer through the non-coherent cache, `ld.global.nc`, and read
+  at an index it loaded where a compare bounds it: kernite follows a whole number that a thread loads as any not below
+  0, which the compares on it alone bound and keep from wrapping. A write at such an index is refused, as another
+  thread may have loaded the same. The error of a number that may wrap says that no compare keeps it from wrapping,
+  where it said that a loop may wrap it.
+- kernite writes the atomics that Hopper added, which `sm_120` has too: `atom` and `red` that add `bf16`, two of them
+  at once, and `f32` with `.noftz`; `exch` and `cas` of 128 bits; and of global memory, vectors of two, four or eight
+  values, each changed as one step of its own: `add` of `f32`, and `add`, `min` and `max` of `f16`, `bf16` and their
+  pairs.
+- kernite writes what Hopper added that `sm_120` has too: the scope of a cluster and its shared memory,
+  `.shared::cluster`, with `mapa`, `getctarank`, `barrier.cluster` and the fences of a cluster; `elect.sync` and
+  `griddepcontrol`; `mbarrier` with `expect_tx`, `complete_tx` and `try_wait`; bulk copies and reductions by the async
+  proxy, `cp.async.bulk` and `cp.reduce.async.bulk`, with their groups and the fences of the async proxy; `stmatrix`;
+  and `add`, `min`, `max` and compares of `bf16` and of integers of 16 bits in pairs. Of `sm_100` and newer, `add`,
+  `sub`, `mul` and `fma` of two `f32` at once, `.f32x2`, and `st.bulk`; of the families of `sm_100`, `sm_110` and
+  `sm_120`, `ldmatrix` of bytes and of numbers of 6 and 4 bits, each loaded to a byte, and `stmatrix` of bytes; and of
+  `sm_107f` and `sm_120f`, `add.sat` of a `u32` and of 16 bits in pairs, and of integers of 8 bits in fours. The table
+  writes an address in shared memory whatever the name says, `[X:shared]`, as of a bulk copy's mbarrier, and a result
+  that goes to `_` alone, `=_`, as `mbarrier.arrive` gives of another CTA's mbarrier.
+- kernite writes the instructions of `sm_89` to `sm_121` that it has forms of, and of those that only some GPUs have,
+  what `sm_120` and `sm_121` have: `cvt` to and from floats of 8 bits on `sm_89` and newer, and of 6 and 4 bits and
+  `ue8m0x2` on the families of `sm_100`, `sm_110` and `sm_120`; `mma` of floats of 8 bits on `sm_89` and newer, of
+  `.kind::f8f6f4` on those families, of 6 and 4 bits and of `.block_scale` on `sm_120` and `sm_121`; `ld` and `st` of
+  256 bits in global memory on `sm_100` and newer; and Hopper's special registers of clusters. A module with an
+  instruction of some GPUs alone names the target of each, `.target sm_120f` and `// or .version 8.8 .target
+  sm_121f` after it, and `Module::load` hands the driver the one of the GPU it loads on, or says the module is not
+  for it. `Needs` says which of these GPUs a kernel runs on, and `Needs::targets` its targets, for the `version` and
+  `target` it had.
+- What kernite writes assembles for each GPU that ptxas 13.5 knows, `sm_87` to `sm_121` too, where the driver
+  compiles a module of an older target. So kernite refuses a special register among the coordinates of `tex.grad`
+  that compares depth or takes four gradients, and in an `mma` or `wmma` of integers of 4 bits, of bits, and in some
+  of 8 bits, where ptxas does for `sm_90` and newer; and a global address of 32 bits beside `.L2::cache_hint` in
+  `cp.async`, which ptxas crashes on there.
+
 ## 0.9.0 (2026-12-06)
 
 - my-app's kernels that kernite proves safe are safe kernels: `add_pairs`, `product_by_mulx` and `product_by_mul`

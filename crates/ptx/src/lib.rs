@@ -34,10 +34,10 @@ mod ty;
 mod var;
 
 pub use backend::Ptx;
-pub use call::{Prototype, Returns, formal, passable, passed};
+pub use call::{Prototype, Returns, passable, passed};
 pub use entry::{Entry, Op, Param, module};
 pub use naming::{ident, scope, symbol};
-pub use needs::{GPUS, Needs};
+pub use needs::{GPUS, Needs, OWN};
 pub use statics::{Memory, Static, room};
 pub use ty::{Kind, Ty};
 pub use var::Var;

@@ -173,9 +173,18 @@ prmt : Picks four bytes of the eight that the second operand and the third make,
 ld : Reads memory at the address in the second operand, and writes it to the first.
 ldu : Reads memory at a global address that is the same in every thread of the warp, and writes it to the first.
 st : Writes the second operand to memory at the address in the first.
+st.async : Writes the second operand to memory at the address in the first while the thread goes on: to the shared
+    memory of a CTA of the cluster, counting its bytes at the mbarrier at the last address when it has written them; or
+    to global memory, as a release at the scope the name says.
+st.bulk : Writes zeros to as many bytes of shared memory as the second operand says, a multiple of 8, from the address in
+    the first, a multiple of 8. The third operand is 0.
 prefetch : Hints that the line of memory at the address will be read soon, and brings it to the cache that the word
     names. It writes nothing, and changes no value.
 prefetchu : Hints that the line of memory at the generic address will be read soon, and brings it to the uniform cache.
+tensormap.replace : Writes the last operand to the field that the word names of the tensor-map of 128 bytes at the
+    address, as an access to all its bytes; of a field of each dimension, the field of the dimension that the operand
+    before it says, 0 to 4. A copy through the tensor-map reads the change once `fence.proxy.tensormap::generic` orders
+    it.
 applypriority : Sets the eviction priority of the 128 bytes at the global address, in the L2 cache, to the one that the
     word names.
 discard : Drops the 128 bytes at the global address from the L2 cache, without writing them back to memory. What
@@ -195,7 +204,8 @@ cvta : Converts the address in the second operand between the state space the wo
     writes it to the first: from the state space to a generic address, or, with `.to`, from a generic address to it.
 cvt : Converts the second operand to the type of the first, and writes it to the first: the two types end the name, the
     first operand's, then the second's. A form with two sources, for `.f16x2` and `.bf16x2`, converts both, and packs
-    the results into the two halves of the first, the second operand's in the upper half.
+    the results into the two halves of the first, the second operand's in the upper half. A form of two packed types,
+    as `.f16x2.e4m3x2`, converts each value of one to the same half of the other, the upper to the upper.
 cvt.pack : Converts the second operand and the third to the first type in the name, clamping each, and packs the two
     into the low bits of the first, the second operand's above the third's. A last operand, a `b32`, is shifted up past
     them, and stays in the first above them.
@@ -220,6 +230,9 @@ bra : Jumps to the label.
 brx : Jumps to the label, of those in the second operand, that the index in the first picks.
 ret : Returns from the function to its caller; in a kernel it ends the thread.
 exit : Ends the thread.
+barrier.cluster : Arrives at the barrier that the threads of a cluster share, with `.arrive`, or waits there until
+    every thread of the cluster has arrived, with `.wait`. A thread arrives once, then waits, before it arrives again; and
+    it waits for the threads of its warp besides.
 barrier bar : Arrives at a barrier, numbered 0 to 15, that the threads of a CTA share, and waits there or not, as the
     word says. The operand after the number of the barrier, if there is one, is the count of the threads that take part,
     a multiple of 32 to 1024; without it all the threads of the CTA take part.
@@ -230,10 +243,33 @@ membar : Orders the memory accesses of the thread before it with those after it,
 fence : Orders the memory accesses of the thread before it with those after it, as the threads of the scope see them.
 membar.proxy fence.proxy : Orders the accesses of the thread, before it and after it, to one memory by different
     virtual addresses, which are aliases of each other.
+membar.proxy.async fence.proxy.async : Orders the accesses of the thread by the generic proxy, as `ld` and `st` make
+    them, with those by the async proxy, as bulk copies make them, before it and after it, in the state space the name
+    gives, or in all.
+fence.proxy.async::generic : Orders the accesses of the thread by the generic proxy before it with those by the async
+    proxy after it, to the shared memory of the cluster, as the words say.
+fence.proxy.tensormap::generic : Orders the writes of a tensor map by the generic proxy before a release with its reads
+    by the tensormap proxy after an acquire, which names the tensor map by its global address and its size, 128.
+fence.mbarrier_init : Makes the `mbarrier.init` of the thread before it seen by the threads of the cluster, as a
+    release, before they arrive at those mbarriers.
 atom : Reads the memory at the address in the second operand, changes it as the word says with the operands after the
     address, and writes the value it read to the first operand, all as one step that no other thread's access splits.
 red : Changes the memory at the address in the first operand as the word says with the operands after the address, as
     one step that no other thread's access splits. It writes no register.
+red.async : Changes the memory at the address in the first operand as the word says with the second, as one step that
+    no other thread's access splits, while the thread goes on: in the shared memory of a CTA of the cluster, counting
+    its bytes at the mbarrier at the last address; or in global memory, as a release at the scope the name says.
+multimem.ld_reduce : Reads each copy of the memory that the multimem address in the second operand stands for, one on
+    each GPU bound to it, combines them as the word says, and writes the result to the first.
+multimem.st : Writes the second operand to each copy of the memory that the multimem address in the first stands for.
+multimem.red : Changes each copy of the memory that the multimem address in the first operand stands for as the word
+    says with the second, each as one step that no other thread's access splits.
+clusterlaunchcontrol.try_cancel : Asks to cancel the launch of a cluster of the grid that has not started, and writes
+    the answer, 16 bytes, to shared memory at the first address while the thread goes on, counting its bytes at the
+    mbarrier at the second when it has written them.
+clusterlaunchcontrol.query_cancel : Writes to the first operand what the word asks of the answer of
+    `clusterlaunchcontrol.try_cancel` in the last.
+mbarrier.check_layout : Writes to the first operand whether the mbarrier at the address is laid out as the word says.
 cp.async : Copies 4, 8 or 16 bytes, as the third operand says, from the global address in the second operand to the
     shared address in the first, while the thread goes on. A fourth operand, a count of bytes to read, fills the rest
     with zeros; a predicate there, when true, reads none, and fills all with zeros.
@@ -244,9 +280,39 @@ cp.async.wait_group : Waits until at most as many of the thread's groups of copi
 cp.async.wait_all : Ends the group of the copies that the thread has begun, and waits until all its copies are done.
 cp.async.mbarrier.arrive : Makes the mbarrier at the address count an arrival when the copies that the thread has begun
     are done.
+cp.async.bulk : Copies as many bytes as the third operand says, a multiple of 16, from the address in the second operand
+    to the address in the first, both multiples of 16, by the async proxy, while the thread goes on. A copy into shared
+    memory counts its bytes at the mbarrier at the last address in brackets when it has written them; a copy out of it
+    is in the thread's group of bulk copies, which `cp.async.bulk.wait_group` waits for.
+cp.async.bulk.commit_group : Ends the group of the bulk copies out of shared memory that the thread has begun since its
+    last group, so that `cp.async.bulk.wait_group` can wait for it.
+cp.async.bulk.wait_group : Waits until at most as many of the thread's groups of bulk copies as the operand says, a
+    number known now, are still going on.
+cp.async.bulk.prefetch : Fetches as many bytes as the second operand says, a multiple of 16, from the global address in
+    the first, a multiple of 16, into the cache the name says, while the thread goes on.
+cp.async.bulk.tensor : Copies the box at the coordinates in the brackets of the tensor that the tensor-map at the
+    generic address before them describes, between the tensor in global memory and shared memory at the other address,
+    by the async proxy, while the thread goes on. A copy into shared memory counts its bytes at the mbarrier at the
+    address after the brackets when it has written them; a copy out of it is in the thread's group of bulk copies, which
+    `cp.async.bulk.wait_group` waits for.
+cp.reduce.async.bulk.tensor : Combines the elements at the shared address after the brackets into the box at the
+    coordinates in them of the tensor that the tensor-map at the generic address before them describes, as the word
+    says, each as one step that no other thread's access splits, by the async proxy, while the thread goes on, in the
+    thread's group of bulk copies, which `cp.async.bulk.wait_group` waits for.
+cp.async.bulk.prefetch.tensor : Fetches the box at the coordinates in the brackets of the tensor that the tensor-map at
+    the generic address before them describes into the cache the name says, while the thread goes on.
+cp.reduce.async.bulk : Combines the elements at the address in the second operand into those at the address in the
+    first, as many bytes as the third says, a multiple of 16, at addresses that are multiples of 16, as the word says,
+    each as one step that no other thread's access splits, by the async proxy, while the thread goes on. A reduction
+    into the shared memory of another CTA of the cluster counts its bytes at the mbarrier at the last address in
+    brackets; one into global memory is in the thread's group of bulk copies, which `cp.async.bulk.wait_group` waits for.
 mbarrier.init : Sets up the mbarrier at the address in the first operand, 8 bytes of shared memory, to expect as many
     arrivals as the second says, 1 to 1048575.
 mbarrier.inval : Invalidates the mbarrier at the address, so that its memory may serve for something else.
+mbarrier.expect_tx : Raises the count of bytes that the current phase of the mbarrier at the address in the first
+    operand waits for by the second operand, 0 to 1048575.
+mbarrier.complete_tx : Counts as many bytes as the second operand says, 0 to 1048575, at the mbarrier at the address in
+    the first, as a bulk copy counts those it has written.
 mbarrier.arrive : Counts an arrival at the mbarrier at the address in the second operand, and writes the state of its
     current phase to the first, which `mbarrier.test_wait` takes, or drops it with `_`.
 mbarrier.arrive_drop : Counts an arrival at the mbarrier at the address in the second operand, and takes the arrivals it
@@ -255,6 +321,9 @@ mbarrier.arrive_drop : Counts an arrival at the mbarrier at the address in the s
 mbarrier.test_wait : Tests whether a phase of the mbarrier at the address in the second operand is complete, and writes
     true or false to the first, a predicate; it does not wait. The last operand names the phase: it is the state
     that `mbarrier.arrive` wrote, or, with `.parity`, the parity of the phase.
+mbarrier.try_wait : Waits a while for a phase of the mbarrier at the address in the second operand to complete, and
+    writes true to the first, a predicate, if it did, and false if not: the third operand names the phase, as it does
+    for `mbarrier.test_wait`, and the fourth, if there is one, is how long to wait, in nanoseconds, as a hint.
 mbarrier.pending_count : Writes to the first operand, a `u32`, the count of arrivals that the phase still waited for
     just before the arrival that wrote the state in the second. That arrival must be of `mbarrier.arrive.noComplete` or
     `mbarrier.arrive_drop.noComplete`; PTX leaves it undefined if it is not.
@@ -262,20 +331,34 @@ vote : Votes on the predicate of the threads of the warp that the mask of lanes 
     first operand, as the word says.
 match : Compares the second operand of the threads of the warp that the mask of lanes names, and writes to the first
     operand as the word says.
+elect.sync : Picks one thread, the leader, of the threads of the warp that the mask of lanes names, and writes its lane
+    to the first operand of each of them, and true to the predicate beside it of the leader, and false to the rest.
+griddepcontrol : Lets the grids launched to depend on this one start, or waits for those this one depends on, as the
+    word says.
+mapa : Maps the address in the second operand, of shared memory of this CTA, to the address of the same place in the
+    shared memory of the CTA of the cluster whose rank the third operand gives, and writes it to the first.
+getctarank : Writes to the first operand, a `u32`, the rank in the cluster of the CTA whose shared memory holds the
+    address in the second.
 activemask : Writes to the first operand, a `b32`, the mask of the lanes of the warp whose threads run this instruction
     together.
 redux : Reduces the second operand of the threads of the warp that the mask of lanes names, as the word says, and writes
     the result to the first operand of each of them.
-ldmatrix : Loads matrices of 8 by 8 elements of 16 bits from shared memory, for the warp together: the threads 0 to 7
-    give the addresses of the rows of the first matrix, the threads 8 to 15 of the second, and so on, and each thread
-    gets a register from each matrix, with two of its elements.
+ldmatrix : Loads matrices from shared memory, for the warp together: the threads give the addresses of their rows, the
+    first threads those of the first matrix, and each thread gets its part of each matrix in its registers. Of 8 by 8
+    elements of 16 bits, the threads 0 to 7 give the rows of the first matrix, the threads 8 to 15 of the second, and
+    so on, and each thread gets a register from each matrix, with two of its elements.
+stmatrix : Stores matrices to shared memory, for the warp together, as `ldmatrix` loads them: the threads give the
+    addresses of their rows, the first threads those of the first matrix, and each thread gives its part of each
+    matrix from its registers.
 movmatrix : Writes to the first operand of each thread of the warp the transpose of the matrix of 8 by 8 elements of 16
     bits that the second operands of the warp together hold.
 mma : Multiplies the matrix a by the matrix b, adds the matrix c, and writes the matrix d to the first operands, for the
     warp together: each thread holds a part of each matrix in its registers. The shape in the name gives their sizes,
     the layouts in it are those of a and b, and the four types are those of d, a, b and c. With `.sp`, a is sparse: it
     holds half its elements, the operand after c, a `b32`, is the metadata that says which, and the last, a number
-    known now, picks the threads that hold it.
+    known now, picks the threads that hold it. With `.block_scale`, each block of a's rows and of b's columns along k
+    is multiplied by a scale, of the type that ends the name: after c come a's scales, a `b32`, then two `u16`, the
+    byte of it and the thread of the quad that hold the one each thread needs, then b's, likewise.
 wmma.load : Loads a matrix, a, b or c as the name says, from memory for the warp together: each thread gets a part of it
     in its registers. The address is of its first element, and the last operand, if there is one, is the distance
     between its rows, or its columns, in elements.
@@ -304,6 +387,62 @@ trap : Ends the kernel with an error, which the host sees as one of the launch.
 /// works out.
 const PHRASES: &str = r#"
 1d : of one dimension, with one coordinate
+4d : of four dimensions, with four coordinates
+proxy::readonly : by the read-only proxy, which sees no write to the memory while the kernel runs; PTX leaves it
+    undefined if one is made
+acc::f32 : adds in floats of 32 bits, and rounds the sum to the type
+multimem.add : adds the copies together, or the operand to each
+multimem.min : keeps the least of the copies, or of each and the operand
+multimem.max : keeps the greatest of the copies, or of each and the operand
+multimem.and : ANDs the copies together, or the operand into each
+multimem.or : ORs the copies together, or the operand into each
+multimem.xor : XORs the copies together, or the operand into each
+multimem.v2 : two values at once, in registers taken together
+multimem.v4 : four values at once, in registers taken together
+multimem.v8 : eight values at once, in registers taken together
+clusterlaunchcontrol.v4 : into four registers taken together, of which the fourth is `_` or left as it was
+phase_type::primary : waits for the primary phase; with a second predicate, writes to it whether the mbarrier, of
+    layout v1, reports, and to the byte after it what
+phase_type::conditional : waits for the conditional phase, of the parity the operand says
+generic::fabric : orders the thread's accesses by the generic proxy before those by the fabric proxy after it
+fabric::generic : orders the accesses by the fabric proxy before the thread's by the generic proxy after it
+fabric::fabric : orders the accesses by the fabric proxy before those by it after it
+is_canceled : whether the cluster was canceled
+get_first_ctaid : the ctaid of the first CTA of the cluster canceled, x, y and z, in the first three of four
+get_first_ctaid::x : the x of the ctaid of the first CTA of the cluster canceled
+get_first_ctaid::y : the y of the ctaid of the first CTA of the cluster canceled
+get_first_ctaid::z : the z of the ctaid of the first CTA of the cluster canceled
+multicast::cluster::all : writes the answer to the shared memory of each CTA of the cluster at the same address, and
+    counts its bytes at the mbarrier of each
+clusterlaunchcontrol.async : goes on while the thread does
+5d : of five dimensions, with five coordinates
+tile : copies the box as it lies in the tensor, which a copy does by default
+im2col : copies the columns of a window of the tensor, as a convolution reads them, at the offsets after the mbarrier,
+    one for each dimension after the second
+im2col::w : copies the columns of a window along the width alone, its halo and its offset after the mbarrier
+im2col_no_offs : writes the columns of a window, as `.im2col` reads them, at no offsets
+tile::gather4 : copies four rows of a tensor of two dimensions: from the column of the first coordinate, the rows of the
+    other four
+prefetch.tensormap : fetches the tensor-map of 128 bytes at the address, of a parameter, of constant memory, or generic,
+    for the copies through it
+valid_addr : hints only where the thread may read the address, and PTX leaves it undefined if it may not
+L1::32B : fetches the 32 bytes at the address into L1
+tensormap.tile : of a tensor-map of the tile mode, the one mode of all
+rank : the number of dimensions, less one
+box_dim : the size of the box a copy moves, along the dimension
+global_dim : the size of the tensor along the dimension
+global_stride : the bytes from an element to the next along the dimension
+element_stride : the step between the elements a copy moves along the dimension
+elemtype : the type of the elements, by its number in PTX's ISA, 0 to 15
+interleave_layout : how the elements are interleaved, by its number, 0 to 2: none, 16 bytes or 32
+swizzle_mode : how a copy swizzles the box in shared memory, by its number, 0 to 3: none, 32 bytes, 64 or 128
+swizzle_atomicity : how many bytes a swizzle keeps together, by its number, 0 to 3
+fill_mode : what a copy reads outside the tensor: zeros, 0, or NaNs, 1
+global_address : the address of the tensor in global memory
+alloc_small : marks the tensor as of a small allocation
+alloc_large : marks the tensor as of a large allocation
+alloc_same : leaves the size of the tensor's allocation as it is
+b1024 : of 1024 bits, which a tensor-map is
 2d : of two dimensions, with two coordinates
 3d : of three dimensions, with three coordinates
 2dms : of two dimensions, with several samples to a texel
@@ -376,17 +515,33 @@ release : a release: no earlier access of the thread moves after it
 acq_rel : both an acquire and a release
 sc : sequentially consistent: the `.sc` fences of the threads in scope fall in one order
 cta : the threads of the CTA
+cluster : the threads of the cluster
 gpu : the threads of the GPU
 sys : the threads of the whole system, the host and every GPU
 gl : the threads of the GPU
 alias : accesses to one memory by different virtual addresses
 acquire.cta : an acquire for the threads of the CTA
 release.cta : a release for the threads of the CTA
+acquire.cluster : an acquire for the threads of the cluster
+release.cluster : a release for the threads of the cluster
+acquire.gpu : an acquire for the threads of the GPU
+release.gpu : a release for the threads of the GPU
+acquire.sys : an acquire for the threads of the whole system
+release.sys : a release for the threads of the whole system
+relaxed.cta : relaxed, for the threads of the CTA
+relaxed.cluster : relaxed, for the threads of the cluster
+relaxed.gpu : relaxed, for the threads of the GPU
+relaxed.sys : relaxed, for the threads of the whole system
 const : constant memory, which is read only
 global : global memory, which every thread of the GPU reaches
 local : the thread's own memory
 shared : the memory that the threads of a CTA share
 shared::cta : the same as `.shared`, with the CTA said
+shared::cluster : the shared memory of the CTAs of the cluster, each of which reaches that of the others
+sync_restrict::shared::cta : orders the accesses to the shared memory of this CTA alone
+sync_restrict::shared::cluster : orders the accesses to the shared memory of the cluster alone
+sync_restrict::shared::cluster::read : orders the reads of the shared memory of the cluster alone
+sync_restrict::read : orders the reads alone
 param : the parameters of the kernel
 param::entry : the parameters of a kernel
 to : from a generic address to the state space's
@@ -394,6 +549,11 @@ ld.v2 ldu.v2 suld.v2 : reads two values at once, into registers taken together
 ld.v4 ldu.v4 suld.v4 : reads four values at once, into registers taken together
 st.v2 sust.v2 : writes two values at once, from registers taken together
 st.v4 sust.v4 : writes four values at once, from registers taken together
+ld.v8 : reads eight values at once, into registers taken together
+st.v8 : writes eight values at once, from registers taken together
+atom.v2 red.v2 : two values at once, in registers taken together, each changed as one step of its own
+atom.v4 red.v4 : four values at once, in registers taken together, each changed as one step of its own
+atom.v8 red.v8 : eight values at once, in registers taken together, each changed as one step of its own
 tex.v2 : two values: for the `f16x2` types, the four components of a texel, two in each
 tex.v4 tld4.v4 : four values: the four components of a texel, or one component of each of four texels
 rn : rounds to the nearest, to the even one if two are as near
@@ -484,7 +644,8 @@ ecl : the bytes of the second operand, but those below byte n are byte n
 ecr : the bytes of the second operand, but those above byte n are byte n
 sync : the threads that take part wait for each other, and all run this instruction
 aligned : every thread of the warp runs this instruction, as PTX requires
-barrier.aligned : every thread of the CTA runs this instruction, as PTX requires
+barrier.aligned : every thread of the CTA runs this instruction, as PTX requires; of `barrier.cluster`, every thread of
+    the warp
 barrier.sync bar.sync : waits until all the threads that take part have arrived
 barrier.arrive bar.arrive : says that the thread has arrived, and goes on without waiting
 barrier.red bar.red : waits as `.sync` does, and reduces a predicate over the threads
@@ -526,9 +687,33 @@ sured.min : keeps the lesser of the sample and the operand
 sured.max : keeps the greater of the sample and the operand
 sured.and : ANDs the operand into the sample
 sured.or : ORs the operand into the sample
+mbarrier.expect_tx : raises the count of bytes that the phase waits for by the third operand, then counts the arrival
+layout::v0 : laid out as PTX first had it, for up to 1048575 arrivals, as an mbarrier is by default
+layout::v1 : laid out to keep a report of the operations it tracks, for up to 511 arrivals
 noinc : counts the arrival without raising the pending count of the mbarrier first: it is one the mbarrier expects
 noComplete : counts as many arrivals as the last operand says, which do not complete the phase; PTX leaves it undefined
     if they do
+mbarrier::complete_tx::bytes : counts the bytes it writes at the mbarrier, as `mbarrier.complete_tx` does
+bulk_group : is in the thread's group of bulk copies, which `cp.async.bulk.commit_group` ends
+ignore_oob : up to 15 bytes at either end of what it reads may be outside what was allocated, as the two operands
+    after the size say, and the bytes it writes for them are undefined
+cp_mask : writes the bytes of each 16 whose bits the last operand, a mask of 16 bits, has set, and leaves the rest
+cp.b128 : moves 128 bits at a time, each as one step at the scope it names
+cp.read : waits until the copies have read what they copy, so that it may be written again, and not until they have
+    written it
+cp.add : adds each element of the source to the one in memory
+cp.min : keeps the lesser of each element in memory and the one of the source
+cp.max : keeps the greater of each element in memory and the one of the source
+cp.and : ANDs each element of the source into the one in memory
+cp.or : ORs each element of the source into the one in memory
+cp.xor : XORs each element of the source into the one in memory
+cp.inc : adds 1 to each element in memory, or sets it to 0 if it is at least the one of the source
+cp.dec : subtracts 1 from each element in memory, or sets it to the one of the source if it is 0 or more than that
+griddepcontrol.launch_dependents : lets the grids launched to depend on this one start, when each CTA of it has run this
+    or ended, before it ends
+griddepcontrol.wait : waits until the grids this one depends on have ended and what they wrote is seen
+barrier.wait : waits until all the threads of the cluster have arrived
+oob : a result is 0 if an operand is the NaN that a bulk copy of a tensor writes outside the tensor
 parity : the phase is the one whose parity, 0 or 1, the last operand says
 mask : a mask of 16 bits instead: each event whose bit is set is triggered
 trans : the matrix is transposed
@@ -548,6 +733,38 @@ wmma.s8.s8 : a and b are signed integers of 8 bits
 wmma.u4.u4 : a and b are unsigned integers of 4 bits
 wmma.s4.s4 : a and b are signed integers of 4 bits
 b1 : one bit
+e4m3 : a float of 8 bits, with 4 bits of exponent and 3 of mantissa, FP8's E4M3
+e5m2 : a float of 8 bits, with 5 bits of exponent and 2 of mantissa, FP8's E5M2
+e3m2 : a float of 6 bits, with 3 bits of exponent and 2 of mantissa, each in a byte of its own
+e2m3 : a float of 6 bits, with 2 bits of exponent and 3 of mantissa, each in a byte of its own
+e2m1 : a float of 4 bits, with 2 bits of exponent and 1 of mantissa, FP4, two to a byte
+ue4m3 : a scale of 8 bits, a float with no sign, with 4 bits of exponent and 3 of mantissa
+ue8m0 : a scale of 8 bits, a power of two: an exponent with no sign or mantissa
+e4m3x2 : two `e4m3` in a `b16`
+e5m2x2 : two `e5m2` in a `b16`
+e3m2x2 : two `e3m2` in a `b16`, each in the low 6 bits of its byte
+e2m3x2 : two `e2m3` in a `b16`, each in the low 6 bits of its byte
+e2m1x2 : two `e2m1` in a `b8`
+f32x2 : two `f32` in 64 bits, the first in the low half
+u16x2 : two `u16` in 32 bits, the first in the low half
+s16x2 : two `s16` in 32 bits, the first in the low half
+u8x4 : four `u8` in 32 bits, the first in the low byte
+s8x4 : four `s8` in 32 bits, the first in the low byte
+b8x16 : sixteen elements of a row, each loaded to a byte
+b6x16_p32 : a row in memory of sixteen numbers of 6 bits with no sign, then 32 bits of padding, each loaded to the low
+    bits of a byte
+b4x16_p64 : a row in memory of sixteen numbers of 4 bits with no sign, then 64 bits of padding, each loaded to the low
+    bits of a byte
+ue8m0x2 : two `ue8m0` in a `b16`
+kind::f8f6f4 : a and b are floats of 8, 6 or 4 bits, as their types say, each in a byte
+kind::mxf4 : a and b are `e2m1`, two to a byte, scaled by blocks of 32 along k
+kind::mxf4nvf4 : a and b are `e2m1`, two to a byte, scaled by blocks of 32 or 16 along k, as the size of the scale's
+    vector says
+kind::mxf8f6f4 : a and b are floats of 8, 6 or 4 bits, each in a byte, scaled by blocks of 32 along k
+block_scale : scales a and b by blocks along k, each block by a scale of its own
+scale_vec::1X : one scale for each row of a and each column of b in the 32 of k
+scale_vec::2X : two scales for each row of a and each column of b in the 64 of k, one for each block of 32
+scale_vec::4X : four scales for each row of a and each column of b in the 64 of k, one for each block of 16
 u4 : an unsigned integer of 4 bits
 s4 : a signed integer of 4 bits
 u2 : an unsigned integer of 2 bits
@@ -775,7 +992,7 @@ fn element(spec: &Spec, ty: &str, notes: &mut Notes) -> String {
     if !spec.lanes {
         base += &limits(spec, notes);
     }
-    let mut alts = vec![base.clone()];
+    let mut alts = if base.is_empty() { vec![] } else { vec![base.clone()] };
     if spec.not && ty == Ty::Pred.name() {
         alts.push(format!("!{base}"));
     }
@@ -802,7 +1019,8 @@ fn element(spec: &Spec, ty: &str, notes: &mut Notes) -> String {
 fn registers(b: &Bound, spec: &Spec, notes: &mut Notes) -> String {
     let ty = spec.ty.and_then(|t| b.ty(t)).map_or("", Ty::name);
     let rest = element(spec, ty, notes);
-    let mut parts: Vec<String> = spec.lead.map(|t| element(spec, t.name(), notes)).into_iter().collect();
+    let lead = Spec { sreg: spec.sreg || spec.lead_sreg, ..spec.clone() };
+    let mut parts: Vec<String> = spec.lead.map(|t| element(&lead, t.name(), notes)).into_iter().collect();
     parts.extend(std::iter::repeat_n(rest, b.count(spec)));
     let [first, others @ ..] = parts.as_slice() else { return String::new() };
     if others.is_empty() {
@@ -859,7 +1077,8 @@ fn operand(b: &Bound, spec: &Spec, spaces: &mut std::vec::IntoIter<Space>, notes
         Role::Handle => {
             notes.say(
                 "A texture or a surface is `[u64, ..]` in brackets: its handle, then the coordinates it is read at, \
-                 as `[t, (x, y)]` in a kernel.",
+                 as `[t, (x, y)]` in a kernel; and a tensor is the generic address of its tensor-map, then the \
+                 coordinates of the box, as `[m, (x, y)]`.",
             );
             let inner: Vec<String> = spec.inner.iter().map(|s| operand(b, s, spaces, notes)).collect();
             ("", format!("[{}]", inner.join(", ")))
@@ -899,9 +1118,18 @@ fn operands(b: &Bound, notes: &mut Notes) -> String {
     shown.join(", ")
 }
 
-/// The PTX and the GPU `needs` is, as the doc says them: `7.0 sm_80`, which a module's `.version` and `.target` write.
+/// The PTX and the GPU `needs` is, as the doc says them: `7.0 sm_80`, which a module's `.version` and `.target` write;
+/// for an instruction that some GPUs alone have, each of their targets, `8.8 sm_120f or 8.8 sm_121f`.
 fn at(needs: Needs) -> String {
-    format!("{} {}", needs.version(), needs.target())
+    let targets: Vec<String> = needs.targets().into_iter().map(|(v, t)| format!("{v} {t}")).collect();
+    targets.join(" or ")
+}
+
+/// What a doc says `needs` is: `PTX 7.0 and `sm_80``, or for an instruction that some GPUs alone have, each of their
+/// targets, `PTX 8.8 and `sm_120f`, or PTX 8.8 and `sm_121f``.
+fn needed(needs: Needs) -> String {
+    let targets: Vec<String> = needs.targets().into_iter().map(|(v, t)| format!("PTX {v} and `{t}`")).collect();
+    targets.join(", or ")
 }
 
 /// The chapter of PTX's ISA that has the instruction `b` is of.
@@ -913,7 +1141,9 @@ fn chapter(b: &Bound) -> Option<&'static str> {
         "add" | "sub" | "mul" | "fma" | "abs" | "neg" | "min" | "max" | "tanh" | "ex2" if half => {
             "Half Precision Floating-Point Instructions"
         }
-        "add" | "sub" | "mul" | "mad" | "div" | "abs" | "neg" | "min" | "max" if float => "Floating-Point Instructions",
+        "add" | "sub" | "mul" | "mad" | "div" | "abs" | "neg" | "min" | "max" if float || b.has("f32x2") => {
+            "Floating-Point Instructions"
+        }
         "testp" | "copysign" | "fma" | "rcp" | "sqrt" | "rsqrt" | "sin" | "cos" | "lg2" | "ex2" | "tanh" => {
             "Floating-Point Instructions"
         }
@@ -926,13 +1156,27 @@ fn chapter(b: &Bound) -> Option<&'static str> {
         "setp" | "set" | "selp" | "slct" => "Comparison and Selection Instructions",
         "and" | "or" | "xor" | "not" | "cnot" | "lop3" | "shf" | "shl" | "shr" => "Logic and Shift Instructions",
         "mov" | "shfl" | "prmt" | "ld" | "ldu" | "st" | "prefetch" | "prefetchu" | "applypriority" | "discard"
-        | "createpolicy" | "isspacep" | "cvta" | "cvt" | "cp" => "Data Movement and Conversion Instructions",
+        | "createpolicy" | "isspacep" | "cvta" | "cvt" | "cp" | "mapa" | "getctarank" | "tensormap" | "multimem" => {
+            "Data Movement and Conversion Instructions"
+        }
         "tex" | "tld4" | "txq" | "istypep" => "Texture Instructions",
         "suld" | "sust" | "sured" | "suq" => "Surface Instructions",
         "bra" | "brx" | "ret" | "exit" => "Control Flow Instructions",
-        "barrier" | "bar" | "membar" | "fence" | "atom" | "red" | "redux" | "vote" | "match" | "activemask"
-        | "mbarrier" => "Parallel Synchronization and Communication Instructions",
-        "ldmatrix" | "movmatrix" | "mma" | "wmma" => "Warp Level Matrix Multiply-Accumulate Instructions",
+        "barrier"
+        | "bar"
+        | "membar"
+        | "fence"
+        | "atom"
+        | "red"
+        | "redux"
+        | "vote"
+        | "match"
+        | "activemask"
+        | "mbarrier"
+        | "elect"
+        | "griddepcontrol"
+        | "clusterlaunchcontrol" => "Parallel Synchronization and Communication Instructions",
+        "ldmatrix" | "stmatrix" | "movmatrix" | "mma" | "wmma" => "Warp Level Matrix Multiply-Accumulate Instructions",
         "vadd" | "vsub" | "vabsdiff" | "vmin" | "vmax" | "vshl" | "vshr" | "vmad" | "vset" | "vadd2" | "vsub2"
         | "vavrg2" | "vabsdiff2" | "vmin2" | "vmax2" | "vset2" | "vadd4" | "vsub4" | "vavrg4" | "vabsdiff4"
         | "vmin4" | "vmax4" | "vset4" => "Video Instructions",
@@ -971,11 +1215,10 @@ pub fn of(name: &str) -> Option<String> {
     }
     let more = lines.iter().any(|(_, n)| *n != base);
     match (base != at(Needs::FLOOR), more) {
-        (true, false) => text.push(format!("Needs PTX {} and `{}`.", first.needs.version(), first.needs.target())),
+        (true, false) => text.push(format!("Needs {}.", needed(first.needs))),
         (true, true) => text.push(format!(
-            "Needs PTX {} and `{}`, but a form with `@` after it needs the PTX and the GPU that follow.",
-            first.needs.version(),
-            first.needs.target()
+            "Needs {}, but a form with `@` after it needs the PTX and the GPU that follow.",
+            needed(first.needs)
         )),
         (false, true) => text.push("A form with `@` after it needs the PTX and the GPU that follow.".into()),
         (false, false) => {}
@@ -1127,25 +1370,32 @@ mod tests {
             seen += usize::from(check(&name, &mut covered, &mut said)?);
         }
         assert!(seen > 4000, "{seen} names");
-        // A word that no name with it and the first words of the rest is of a form takes needs one other word beside.
+        // A word that no name with it and the first words of the rest is of a form takes needs one other word beside,
+        // or two, as `L2::evict_normal` of `ld` wants 256 bits, `.v8` and `.b32`.
         for form in forms::forms() {
             for (at, elem) in form.elems.iter().enumerate() {
                 for alt in &elem.alts {
                     let word = alt.words.join(".");
+                    let found = |covered: &BTreeSet<_>| covered.contains(&(form.op, word.clone()));
+                    let others = || {
+                        let places = form.elems.iter().enumerate().filter(move |&(other, _)| other != at);
+                        places.flat_map(|(other, e)| e.alts.iter().map(move |a| (other, a)))
+                    };
                     'search: for all in [false, true] {
-                        for (other, others) in form.elems.iter().enumerate() {
-                            for second in &others.alts {
-                                if covered.contains(&(form.op, word.clone())) {
+                        for (other, second) in others() {
+                            for third in [None].into_iter().chain(others().filter(|&(o, _)| o > other).map(Some)) {
+                                if found(&covered) {
                                     break 'search;
                                 }
-                                if other != at {
-                                    let picked = with(&with(&base(form, all), at, alt), other, second);
-                                    check(&written(form, &picked), &mut covered, &mut said)?;
+                                let mut picked = with(&with(&base(form, all), at, alt), other, second);
+                                if let Some((place, third)) = third {
+                                    picked = with(&picked, place, third);
                                 }
+                                check(&written(form, &picked), &mut covered, &mut said)?;
                             }
                         }
                     }
-                    assert!(covered.contains(&(form.op, word.clone())), "`{}.{word}` is in no name of a form", form.op);
+                    assert!(found(&covered), "`{}.{word}` is in no name of a form", form.op);
                 }
             }
         }
@@ -1262,7 +1512,11 @@ mod tests {
             "- `.xorsign.abs`: compares the magnitudes, and gives the result the sign of the XOR of the signs",
         );
         has("ld.global.v4.f32", "- `.v4`: reads four values at once, into registers taken together");
-        has("barrier.sync.aligned", "- `.aligned`: every thread of the CTA runs this instruction, as PTX requires");
+        has(
+            "barrier.sync.aligned",
+            "- `.aligned`: every thread of the CTA runs this instruction, as PTX requires; of `barrier.cluster`, every \
+             thread of the warp",
+        );
         has(
             "tex.2d.v4.f32.f32",
             "- `.v4`: four values: the four components of a texel, or one component of each of four texels",

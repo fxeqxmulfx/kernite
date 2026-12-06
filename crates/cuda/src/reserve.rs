@@ -298,8 +298,8 @@ impl<T: Plain> Buffer<T> {
     /// [`split`](Buffer::split) on are the host's memory, and the zeros of each are written alone, as the driver
     /// refuses a zeroing over two of them, or over one and the GPU's memory.
     ///
-    /// The call does not wait for the zeros, so a [`shrink`](Buffer::shrink) that gives back elements this growth
-    /// gained comes after them: [`Cuda::sync`] waits for them.
+    /// The call does not wait for the zeros: [`Cuda::sync`] waits for them, and so does a [`shrink`](Buffer::shrink)
+    /// that gives memory back.
     ///
     /// An error says what is refused, and the buffer is as it was. A buffer that `alloc` or `upload` made:
     /// `cuMemMap: a buffer of 4 elements was not made by reserve, so it does not grow`. A `len` past what it was
@@ -340,39 +340,33 @@ impl<T: Plain> Buffer<T> {
     /// The driver takes back whole granules, 2 MiB here: the memory of a granule that has an element left stays. The
     /// elements from `len` on are zero again where the buffer grows into them.
     ///
-    /// It does not wait for the kernels that use the buffer, so a buffer shrinks while the GPU works on the elements
-    /// it keeps.
+    /// Where it gives a granule back, it first waits for all the work the GPU was given, on every stream, as
+    /// [`Cuda::sync`] does, as the driver unmaps a granule at once and does not wait for work that reaches it: the
+    /// zeros of a [`grow`](Buffer::grow), a [`write`](Buffer::write) still on its way, a kernel. The buffer is borrowed
+    /// mutably until the call returns, so no kernel is lent it meanwhile. Where that work failed, its error is the
+    /// call's, and the buffer is as it was.
     ///
     /// ```no_run
     /// # let cuda = kernite_cuda::Cuda::new()?;
-    /// # let mut cache = cuda.reserve::<f32>(1 << 28)?;
-    /// # cache.grow(10_000_000)?;
-    /// cuda.sync()?;
-    /// // SAFETY: the sync waited for the zeros the growth writes as well, so no work is queued or running, and none
-    /// // reaches the elements from 1000 on.
-    /// unsafe { cache.shrink(1000)? };
+    /// let mut cache = cuda.reserve::<f32>(1 << 28)?;
+    /// cache.grow(10_000_000)?;
+    /// cache.shrink(1000)?;
+    /// assert_eq!(cache.len(), 1000);
     /// # Ok::<(), kernite_cuda::Error>(())
     /// ```
-    ///
-    /// # Safety
-    ///
-    /// No work that is queued or running on the GPU, on any stream, reaches an element from `len` on: the driver unmaps
-    /// them at once, and does not wait for work that reaches them, which fails with `CUDA_ERROR_ILLEGAL_ADDRESS (700)`,
-    /// as does each call after it. No pointer to them, from `ptr()` or `at()`, is used again.
-    ///
-    /// The zeros that [`grow`](Buffer::grow) writes to the elements it gains, and the work of [`write`](Buffer::write),
-    /// of the buffer or of a part of it, [`zero`](Buffer::zero), [`Cuda::copy`], [`copy_from`](Buffer::copy_from),
-    /// [`Cuda::copy_at`], [`Cuda::zero_at`] and [`Cuda::write_at`], are such work until the GPU has done it: each may
-    /// return before then, `write` once the driver has read what it copies, and [`Cuda::sync`] waits for them.
-    pub unsafe fn shrink(&mut self, len: usize) -> Result<(), Error> {
+    pub fn shrink(&mut self, len: usize) -> Result<(), Error> {
         let reservation = self.reserved("cuMemUnmap", "shrink")?;
         if len > self.len {
             return Err(Error::new("cuMemUnmap", format!("a buffer of {} elements shrunk to {len}", self.len)));
         }
-        let mut mapped = reservation.granules::<T>(self.len);
-        // SAFETY: the caller's: no work reaches an element from `len` on, which are the granules from `to` on.
-        let shrunk =
-            unsafe { self.driver.unmap(self.ptr, reservation.granule, &mut mapped, reservation.granules::<T>(len)) };
+        let (mut mapped, to) = (reservation.granules::<T>(self.len), reservation.granules::<T>(len));
+        if mapped > to {
+            self.driver.sync()?;
+        }
+        // SAFETY: the sync waited for every work the GPU was given that reaches the granules from `to` on, and no more
+        // is given until this returns: the buffer is borrowed mutably, and an address of it outlives its element only
+        // in `unsafe` code, which may use it no longer than the buffer has the element.
+        let shrunk = unsafe { self.driver.unmap(self.ptr, reservation.granule, &mut mapped, to) };
         // The buffer has what is mapped: `len` elements, or where the driver refused to unmap a granule, the elements
         // of the granules it still has.
         self.len = if shrunk.is_ok() { len } else { self.len.min(mapped * reservation.granule / size_of::<T>()) };
@@ -813,12 +807,6 @@ mod tests {
         Ok(buffer)
     }
 
-    /// What `shrink` says of `len`, where the fake driver runs no work for it to disturb.
-    fn shrink(buffer: &mut Buffer<u32>, len: usize) -> Result<(), Error> {
-        // SAFETY: the fake driver runs no work.
-        unsafe { buffer.shrink(len) }
-    }
-
     #[test]
     fn a_buffer_is_reserved_only_for_a_gpu_that_maps_memory_at_addresses_it_reserves() -> Result {
         let cuda = gpu_with(&[], |_| {})?;
@@ -890,13 +878,14 @@ mod tests {
         let mut second = backing(GRANULE, 2).to_vec();
         second.extend([access(GRANULE, 1), format!("cuMemsetD8Async {GRANULE} 0 4")]);
         assert_eq!((calls(), buffer.len()), (second, WORDS + 1));
-        // The last granule is given back alone, as nothing is left in it; and no granule that has an element is.
-        shrink(&mut buffer, WORDS)?;
-        assert_eq!((calls(), buffer.len()), ([unmap(1)].to_vec(), WORDS));
-        shrink(&mut buffer, 1)?;
+        // The last granule is given back alone, as nothing is left in it, once the GPU's work is done; and no granule
+        // that has an element is, so a shrink within a granule waits for nothing.
+        buffer.shrink(WORDS)?;
+        assert_eq!((calls(), buffer.len()), (["cuCtxSynchronize".to_string(), unmap(1)].to_vec(), WORDS));
+        buffer.shrink(1)?;
         assert_eq!((calls(), buffer.len()), (Vec::new(), 1));
-        shrink(&mut buffer, 0)?;
-        assert_eq!((calls(), buffer.len()), ([unmap(0)].to_vec(), 0));
+        buffer.shrink(0)?;
+        assert_eq!((calls(), buffer.len()), (["cuCtxSynchronize".to_string(), unmap(0)].to_vec(), 0));
         Ok(())
     }
 
@@ -927,8 +916,8 @@ mod tests {
         calls_made.extend([access(GRANULE, 2), format!("cuMemsetD8Async {GRANULE} 0 {}", GRANULE + 12)]);
         assert_eq!(calls(), calls_made);
         // And the buffer gives them back the last first, as those that remain must be the first.
-        shrink(&mut buffer, 1)?;
-        assert_eq!(calls(), [unmap(2), unmap(1)]);
+        buffer.shrink(1)?;
+        assert_eq!(calls(), ["cuCtxSynchronize".to_string(), unmap(2), unmap(1)]);
         Ok(())
     }
 
@@ -984,15 +973,24 @@ mod tests {
         let mut buffer = holding(&cuda, 4 * WORDS, len)?;
         for (nth, held) in [(0, len), (1, 2 * WORDS)] {
             REFUSED.set(Some(("cuMemUnmap", nth)));
-            let e = shrink(&mut buffer, 1).err().ok_or("shrink gave Ok")?;
+            let e = buffer.shrink(1).err().ok_or("shrink gave Ok")?;
             assert_eq!(e.to_string(), "cuMemUnmap: ? (2): ?");
             assert_eq!(buffer.len(), held, "the driver refused call {nth}");
-            assert_eq!(calls().len(), nth + 1);
+            assert_eq!(calls().len(), nth + 2, "the sync, and the unmaps up to the one refused");
             REFUSED.take();
         }
         // What the buffer has, it still gives back.
-        shrink(&mut buffer, 1)?;
-        assert_eq!((calls(), buffer.len()), ([unmap(1)].to_vec(), 1));
+        buffer.shrink(1)?;
+        assert_eq!((calls(), buffer.len()), (["cuCtxSynchronize".to_string(), unmap(1)].to_vec(), 1));
+        // Work of the GPU that failed is the shrink's error, and nothing is unmapped.
+        buffer.grow(len)?;
+        calls();
+        REFUSED.set(Some(("cuCtxSynchronize", 0)));
+        let e = buffer.shrink(1).err().ok_or("shrink gave Ok")?;
+        assert_eq!(
+            (e.to_string().as_str(), calls(), buffer.len()),
+            ("cuCtxSynchronize: ? (2): ?", vec!["cuCtxSynchronize".to_string()], len)
+        );
         Ok(())
     }
 
@@ -1003,10 +1001,10 @@ mod tests {
         let said = |result: Result<(), Error>| result.err().map(|e| e.to_string());
         assert_eq!(said(buffer.grow(1001)), Some("cuMemMap: a buffer reserved for 1000 elements grown to 1001".into()));
         assert_eq!(said(buffer.grow(9)), Some("cuMemMap: a buffer of 10 elements grown to 9".into()));
-        assert_eq!(said(shrink(&mut buffer, 11)), Some("cuMemUnmap: a buffer of 10 elements shrunk to 11".into()));
+        assert_eq!(said(buffer.shrink(11)), Some("cuMemUnmap: a buffer of 10 elements shrunk to 11".into()));
         assert_eq!((calls(), buffer.len()), (Vec::new(), 10));
         // The elements it has, and those it was reserved for, are no more than it takes.
-        assert_eq!((said(shrink(&mut buffer, 10)), said(buffer.grow(10))), (None, None));
+        assert_eq!((said(buffer.shrink(10)), said(buffer.grow(10))), (None, None));
         assert_eq!((said(buffer.grow(1000)), buffer.len()), (None, 1000));
         Ok(())
     }
@@ -1019,7 +1017,7 @@ mod tests {
         let said = |result: Result<(), Error>| result.err().map(|e| e.to_string());
         let words = "a buffer of 4 elements was not made by reserve, so it does not";
         assert_eq!(said(buffer.grow(8)), Some(format!("cuMemMap: {words} grow")));
-        assert_eq!(said(shrink(&mut buffer, 2)), Some(format!("cuMemUnmap: {words} shrink")));
+        assert_eq!(said(buffer.shrink(2)), Some(format!("cuMemUnmap: {words} shrink")));
         // SAFETY: the fake driver runs no work.
         assert_eq!(said(unsafe { buffer.move_split(0) }), Some(format!("cuMemMap: {words} move its split")));
         assert_eq!((calls(), buffer.len(), buffer.split()), (Vec::new(), 4, 4));

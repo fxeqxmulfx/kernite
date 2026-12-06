@@ -41,10 +41,10 @@
 //! [`Cuda::memory`] says how many bytes of a GPU's memory are free, and how many it has.
 //!
 //! [`Cuda::reserve`] makes a buffer that grows and shrinks at the same addresses: it reserves addresses for the
-//! elements it may have, [`Buffer::grow`] backs them with the GPU's memory, and [`Buffer::shrink`], which is `unsafe`,
-//! gives the memory back, a granule of the driver's at a time, 2 MiB on the GPU here. [`Buffer::move_split`], `unsafe`
-//! too, puts its granules from a split on in the host's memory, at the same addresses, where the GPU's kernels reach
-//! them over the bus.
+//! elements it may have, [`Buffer::grow`] backs them with the GPU's memory, and [`Buffer::shrink`] gives the memory
+//! back once the GPU's work is done, a granule of the driver's at a time, 2 MiB on the GPU here.
+//! [`Buffer::move_split`], which is `unsafe`, puts its granules from a split on in the host's memory, at the same
+//! addresses, where the GPU's kernels reach them over the bus.
 //!
 //! A buffer is the GPU's own memory, and the host reaches it by copies. [`Unified`] memory is
 //! reached by the host and by the GPU's kernels at one address, with no copy: [`Cuda::managed`]
@@ -894,8 +894,8 @@ impl<T: Plain> Buffer<T> {
     /// the driver has read `data`, which may change then, and the words may not be on the GPU yet: the driver may still
     /// copy them there from memory of its own. The copy is the null stream's work, whichever stream is current: what
     /// the null stream and a blocking stream are given after it sees the words, and so does a `read`. A stream apart
-    /// does not wait for them, nor does [`shrink`](Buffer::shrink): [`Cuda::sync`] waits for them. It is an error if
-    /// `data` has not as many elements: `cuMemcpyHtoD: a buffer of 4 elements written with 2`.
+    /// does not wait for them: [`Cuda::sync`] waits for them, and so does a [`shrink`](Buffer::shrink) that gives memory
+    /// back. It is an error if `data` has not as many elements: `cuMemcpyHtoD: a buffer of 4 elements written with 2`.
     pub fn write(&mut self, data: &[T]) -> Result<(), Error> {
         same_len("cuMemcpyHtoD", "a buffer", self.len, "written with", data.len())?;
         self.driver.write(self.ptr, data, self.split())
@@ -1167,6 +1167,41 @@ struct Kernel {
     block: Option<Block>,
 }
 
+/// The module `ptx` for the GPU `sm` of its targets, as [`Module::load`] says: of the version and for the target of the
+/// GPU's own, where its `.target` is of a GPU's own, with an `a` or an `f` after the number, and as it is where not.
+fn for_gpu(ptx: &str, sm: u32) -> Result<String, Error> {
+    let lines: Vec<&str> = ptx.split_inclusive('\n').collect();
+    let Some(t) =
+        lines.iter().position(|l| l.trim_end().strip_prefix(".target sm_").is_some_and(|t| t.ends_with(['a', 'f'])))
+    else {
+        return Ok(ptx.to_string());
+    };
+    let v = lines.iter().position(|l| l.starts_with(".version ")).unwrap_or(t);
+    let header = format!("{} {}", lines.get(v).unwrap_or(&"").trim_end(), lines.get(t).unwrap_or(&"").trim_end());
+    let others = lines.iter().skip(t + 1).map_while(|l| l.trim_end().strip_prefix("// or ")).map(String::from);
+    let targets: Vec<String> = [header].into_iter().chain(others).collect();
+    // The number of a target, `120` of `.version 8.8 .target sm_120f`.
+    let number = |header: &str| {
+        let target = header.split_once(".target sm_").map_or("", |(_, t)| t);
+        target.get(..target.len().saturating_sub(1)).and_then(|n| n.parse::<u32>().ok())
+    };
+    let Some(chosen) = targets.iter().find(|h| number(h) == Some(sm)) else {
+        let names: Vec<&str> = targets.iter().filter_map(|h| h.split_once(".target ").map(|(_, t)| t)).collect();
+        let message = format!("the module is for {} alone, and the GPU is sm_{sm}", names.join(", "));
+        return Err(Error::new("cuModuleLoadDataEx", message));
+    };
+    let (version, target) = chosen.split_once(" .target ").unwrap_or_default();
+    let mut out = String::with_capacity(ptx.len());
+    for (i, line) in lines.iter().enumerate() {
+        match i {
+            _ if i == v => out.push_str(&format!("{version}\n")),
+            _ if i == t => out.push_str(&format!(".target {target}\n")),
+            _ => out.push_str(line),
+        }
+    }
+    Ok(out)
+}
+
 /// A PTX module, compiled by the driver for its GPU, and the kernels and the memory of it that
 /// were asked for.
 pub struct Module {
@@ -1192,6 +1227,11 @@ impl Module {
     /// that the PTX names by `.loc`, for Compute Sanitizer and Nsight Compute to show. If the driver will not compile
     /// the PTX, the error's `log` is what its compiler said; and a GPU that has not the memory is an error that names
     /// the variable and its bytes. Panics if an alignment is 0.
+    ///
+    /// A module of instructions that some GPUs alone have is for one GPU's target, `.target sm_120f` say, and names in
+    /// comments after it the other GPUs' that it may be for, each with its version, as kernite writes them: `// or
+    /// .version 8.8 .target sm_121f`. The driver compiles it for the target of `cuda`'s GPU, which no other GPU runs;
+    /// and a GPU of none of these targets is an error that names them.
     pub fn load(
         cuda: &Cuda,
         ptx: &str,
@@ -1199,8 +1239,9 @@ impl Module {
         globals: &[(&str, Option<(usize, usize)>)],
     ) -> Result<Module, Error> {
         let api = cuda.driver.current()?;
-        let image =
-            CString::new(ptx).map_err(|_| Error::new("cuModuleLoadDataEx", "the PTX has a NUL in it".into()))?;
+        let ptx = for_gpu(ptx, cuda.sm)?;
+        let image = CString::new(ptx.as_str())
+            .map_err(|_| Error::new("cuModuleLoadDataEx", "the PTX has a NUL in it".into()))?;
         let mut log = vec![0u8; 1 << 14];
         // CU_JIT_ERROR_LOG_BUFFER, CU_JIT_ERROR_LOG_BUFFER_SIZE_BYTES, and CU_JIT_GENERATE_LINE_INFO, without which the
         // driver's compiler drops the lines of a module of `.version 3.0`.
@@ -1238,7 +1279,7 @@ impl Module {
             })?;
             // CU_FUNC_ATTRIBUTE_SHARED_SIZE_BYTES, and _MAX_DYNAMIC_SHARED_SIZE_BYTES.
             let [own, room] = [1, 8].map(|attribute| m.driver.function_attribute(f, attribute));
-            m.kernels.push(Kernel { function: f, own: own?, room: Cell::new(room?), block: Block::of(ptx, name) });
+            m.kernels.push(Kernel { function: f, own: own?, room: Cell::new(room?), block: Block::of(&ptx, name) });
         }
         for &(name, outside) in globals {
             let c = CString::new(name).map_err(|_| Error::new("cuModuleGetGlobal", format!("{name:?} has a NUL")))?;
@@ -1511,6 +1552,26 @@ mod tests {
         }
     }
 
+    /// A module whose `.target` is of a GPU's own is loaded through the target of the GPU, of those it names, each with
+    /// its version; a GPU of none of them is an error that names them; and a module of a target that every newer GPU
+    /// runs is loaded as it is.
+    #[test]
+    fn a_module_of_a_gpus_own_target_is_loaded_through_the_target_of_the_gpu() -> Result {
+        let ptx = "// Written by kernite.\n\n.version 8.8\n.target sm_100f\n// or .version 9.4 .target sm_107f\n\
+                   // or .version 8.8 .target sm_120f\n.address_size 64\n";
+        assert_eq!(for_gpu(ptx, 100)?, ptx);
+        let at_107 = ptx.replace(".version 8.8\n.target sm_100f", ".version 9.4\n.target sm_107f");
+        assert_eq!(for_gpu(ptx, 107)?, at_107);
+        assert_eq!(for_gpu(ptx, 120)?, ptx.replace(".target sm_100f", ".target sm_120f"));
+        assert_eq!(
+            for_gpu(ptx, 86).map_err(|e| e.to_string()),
+            Err("cuModuleLoadDataEx: the module is for sm_100f, sm_107f, sm_120f alone, and the GPU is sm_86".into())
+        );
+        let portable = ".version 7.1\n.target sm_86\n.address_size 64\n";
+        assert_eq!(for_gpu(portable, 120)?, portable);
+        Ok(())
+    }
+
     /// A driver of a release before CUDA 11.4 is opened all the same: the table has the functions
     /// it has, and has for the four it lacks the error of the lookup, which a call that needs one
     /// returns. A driver that lacks any other function is not opened.
@@ -1602,7 +1663,7 @@ mod tests {
     }
 
     /// Memory is lent to a kernel loaded on the GPU the memory is on, a buffer, or a part of one, and to no other:
-    /// the error says so, in GUIDE.md's words, before the kernel runs.
+    /// the error says so, in kernite's words, before the kernel runs.
     #[test]
     fn memory_is_lent_only_to_a_kernel_loaded_on_its_own_gpu() -> Result {
         let (cuda, other) = (gpu_in(1)?, gpu_in(2)?);
@@ -3158,7 +3219,7 @@ mod tests {
     }
 
     /// Memory of another number of elements is not copied, nor is memory of another GPU, and the error says which, in
-    /// GUIDE.md's words, before the driver is asked for anything.
+    /// kernite's words, before the driver is asked for anything.
     #[test]
     fn memory_of_another_length_or_gpu_is_not_copied_and_the_driver_is_asked_for_nothing() -> Result {
         let (cuda, other) = (gpu_in(1)?, gpu_in(2)?);

@@ -315,7 +315,7 @@ impl Kernel {
     /// so from Pascal's on, `sm_60`, which the kernel needs.
     pub fn cooperative(&mut self) {
         self.cooperative = true;
-        self.needs = self.needs.and(Needs { ptx: 50, sm: 60 });
+        self.needs = self.needs.and(Needs { ptx: 50, sm: 60, ..Needs::default() });
     }
 
     /// Makes the kernel one with no `unsafe`, which kernite proves safe: an instruction that it cannot follow is an
@@ -729,7 +729,12 @@ impl Kernel {
             let slot = spec.lead.filter(|_| k == 0).unwrap_or(lane);
             texts.push(match spec.lead {
                 Some(t) if k == 0 => {
-                    let index = Spec { ty: Some(TyRef::Fixed(t)), exact: true, ..spec.clone() };
+                    let index = Spec {
+                        ty: Some(TyRef::Fixed(t)),
+                        exact: true,
+                        sreg: spec.sreg || spec.lead_sreg,
+                        ..spec.clone()
+                    };
                     self.one(b, &index, part, name, w)?
                 }
                 _ => self.one(b, spec, part, name, w)?,
@@ -792,6 +797,12 @@ impl Kernel {
 
     /// `a` as one register of `spec`: a variable, or what else `spec` lets it be.
     fn one(&self, b: &Bound, spec: &Spec, a: &Given<Var>, name: &str, w: &mut Written) -> Result<String, String> {
+        if spec.role == Role::Dst && spec.ty.is_none() {
+            return match a {
+                Given::Special(s) if s == "_" => Ok("_".into()),
+                _ => Err(format!("`{name}` gives back no result here, which it writes `_`")),
+            };
+        }
         let t = typed(b, spec, name)?;
         let write = spec.role == Role::Dst;
         let var = |reg: VReg, ty: Ty, w: &mut Written| {
@@ -816,8 +827,10 @@ impl Kernel {
                 }
                 let fits = |ty: Ty| if wider(b, w) { ty.fits_wide(t) } else { ty.fits(t) };
                 // ptxas 13.5 takes an `f16x2` for an integer, and reads its 32 bits as a `u32`'s, unless the operand
-                // is `exact`.
-                if !fits(*ty) && !(*ty == Ty::F16x2 && !spec.exact && fits(Ty::U32)) {
+                // is `exact`; and an `exact` one of bits takes a variable of bits alone, as a packed float of 8 bits
+                // or fewer is kept in.
+                let alone = spec.exact && t.kind() == Kind::Bit && ty.decl().kind() != Kind::Bit;
+                if alone || (!fits(*ty) && !(*ty == Ty::F16x2 && !spec.exact && fits(Ty::U32))) {
                     return Err(format!(
                         "`{name}` wants {} variable; this is {}",
                         with_article(t.name()),
@@ -1100,7 +1113,7 @@ impl Kernel {
             // A kernel's address is for the GPU to launch it, as CUDA's dynamic parallelism
             // does from Kepler's sm_35 on.
             Callee::Kernel => {
-                w.needs = w.needs.and(Needs { ptx: 31, sm: 35 });
+                w.needs = w.needs.and(Needs { ptx: 31, sm: 35, ..Needs::default() });
             }
             Callee::Broken => return Err(format!("`{f}` does not compile, so no kernel names it")),
         }
@@ -1207,7 +1220,7 @@ impl Kernel {
                     }
                 };
                 // As `ptxas` has a call through a variable.
-                self.needs = self.needs.and(Needs { ptx: 21, sm: 20 });
+                self.needs = self.needs.and(Needs { ptx: 21, sm: 20, ..Needs::default() });
                 match targets {
                     Some(targets) => {
                         let mut texts: Option<(&str, (String, String))> = None;
@@ -1764,16 +1777,21 @@ fn describe(b: &Bound, spec: &Spec) -> String {
         Role::Labels => return "labels taken together, as `(a, b)`, for an index to pick one".into(),
         Role::Func => return "a function of the module, whose address it takes".into(),
         Role::Handle => {
-            let what = if b.form.op.starts_with("su") { "surface" } else { "texture" };
-            let Some(at) = spec.inner.get(1) else { return format!("a {what}'s handle in brackets, `[t]`") };
+            let what = match b.form.op {
+                "cp" => "tensor-map's address",
+                op if op.starts_with("su") => "surface's handle",
+                _ => "texture's handle",
+            };
+            let Some(at) = spec.inner.get(1) else { return format!("a {what} in brackets, `[t]`") };
             let names = if at.lead.is_some() { ["i", "x", "y", "z"] } else { ["x", "y", "z", "w"] };
             let at = match b.count(at) {
                 1 => names[0].to_string(),
                 n => format!("({})", names.get(..n).unwrap_or_default().join(", ")),
             };
-            return format!("a {what}'s handle and the coordinates in it, in brackets: `[t, {at}]`");
+            return format!("a {what} and the coordinates in it, in brackets: `[t, {at}]`");
         }
         Role::Imm(_) => return "an integer known now".into(),
+        Role::Dst if spec.sink && spec.ty.is_none() => "`_`".into(),
         Role::Dst if spec.sink => format!("{} variable to write, or `_`", with_article(t)),
         Role::Dst => format!("{} variable to write", with_article(t)),
         Role::Src if spec.memory => "memory the kernel declares, whose address it takes".into(),
@@ -1923,7 +1941,7 @@ impl Target for Kernel {
         match returns {
             Returns::Value(t) => self.needs = self.needs.and(t.needs()),
             // As `ptxas` has `.noreturn`.
-            Returns::Never => self.needs = self.needs.and(Needs { ptx: 64, sm: 30 }),
+            Returns::Never => self.needs = self.needs.and(Needs { ptx: 64, sm: 30, ..Needs::default() }),
             _ => {}
         }
         self.func = Some(returns);
@@ -2099,7 +2117,15 @@ impl Target for Kernel {
             reach: w.reach,
         };
         self.refuse(&step)?;
-        self.needs = self.needs.and(b.needs).and(w.needs);
+        let needs = self.needs.and(b.needs).and(w.needs);
+        if needs.targets().is_empty() {
+            let targets: Vec<String> = b.needs.targets().into_iter().map(|(_, t)| format!("`{t}`")).collect();
+            return Err(Fault::new(format!(
+                "`{name}` needs {}, and no GPU has it and each instruction before it that some GPUs alone have",
+                targets.join(" or ")
+            )));
+        }
+        self.needs = needs;
         for f in &w.funcs {
             self.named_fn(f);
             self.indirect = true;

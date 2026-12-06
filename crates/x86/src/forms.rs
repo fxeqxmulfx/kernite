@@ -9,8 +9,8 @@
 //! instruction names, and an address where it reaches memory at `rdi`, and kernite places each
 //! there, [`Kind::Fixed`], [`Kind::Cl`] and [`Kind::AtRdi`].
 //!
-//! A form is a line of [`TABLE`]. [`of`] gives an instruction's forms, by the name the language
-//! calls it, and [`choose`] the one that operands fit, or why none does.
+//! A form is a line of the table. [`of`] gives an instruction's forms, by the name the language
+//! calls it.
 
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
@@ -45,7 +45,7 @@ use crate::op::Op;
 /// gives a variable for; and `[rdi]` is 16 bytes of memory at the address in `rdi`, which a kernel gives an address
 /// for. `a/b` is either; `=` before an operand marks one the instruction writes, `+` one it reads and writes, and `~`
 /// one it reads nothing of; it reads the rest. `()` is no operands.
-pub const TABLE: &str = r#"
+pub(crate) const TABLE: &str = r#"
 $cc = {a,ae,b,be,c,e,g,ge,l,le,na,nae,nb,nbe,nc,ne,ng,nge,nl,nle,no,np,ns,nz,o,p,pe,po,s,z}
 $pred = {eq,lt,le,unord,neq,nlt,nle,ord,eq_uq,nge,ngt,false,neq_oq,ge,gt,true,eq_os,lt_oq,le_oq,unord_s,neq_us,nlt_uq,nle_uq,ord_s,eq_us,nge_uq,ngt_uq,false_os,neq_os,ge_oq,gt_oq,true_us}
 
@@ -457,7 +457,7 @@ pub enum Kind {
 impl Kind {
     /// The bytes of memory it reaches, if it is memory that does: an element's at a vector of
     /// indices.
-    pub fn size(self) -> Option<Width> {
+    pub(crate) fn size(self) -> Option<Width> {
         match self {
             Kind::Mem(w) | Kind::Aligned(w) | Kind::Vsib(w, _) => Some(w),
             Kind::AtRdi => Some(W128),
@@ -490,7 +490,7 @@ impl Kind {
     }
 
     /// Whether the language's operand `shape` fits it.
-    pub fn fits(self, shape: Shape) -> bool {
+    pub(crate) fn fits(self, shape: Shape) -> bool {
         match (self, shape) {
             (Kind::Gpr(w), Shape::Gpr(v)) => w == v,
             (Kind::Fixed(_, w), Shape::Gpr(v) | Shape::Vec(v)) => w == v,
@@ -607,13 +607,13 @@ pub struct Form {
     pub operands: Vec<Spec>,
     /// The CPU feature it needs past x86-64's own, if any.
     pub feature: Option<Feature>,
-    /// The line of [`TABLE`] it is of.
+    /// The line of the table it is of.
     pub line: &'static str,
 }
 
 /// What the language gives an instruction in a place, as its forms tell them apart.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Shape {
+pub(crate) enum Shape {
     /// A general register, at the width the language sees it.
     Gpr(Width),
     /// A vector register, at the width the language sees it.
@@ -648,7 +648,7 @@ impl Shape {
 
 /// Why no form of an instruction fits the operands it is given.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Miss {
+pub(crate) enum Miss {
     /// It takes so many operands, each number once, and none of them as many as it is given.
     Count(Vec<usize>),
     /// The operand at `at` fits none of the forms that fit furthest, which take `wants` there.
@@ -672,7 +672,7 @@ pub enum Miss {
 /// Of `forms`, the one the operands `shapes` fit; else why none does. Where memory of no size
 /// fits forms that reach different sizes of it, the one that reaches as much as the data it
 /// holds, if it holds data, or none.
-pub fn choose(forms: &'static [Form], shapes: &[Shape]) -> Result<&'static Form, Miss> {
+pub(crate) fn choose(forms: &'static [Form], shapes: &[Shape]) -> Result<&'static Form, Miss> {
     let mut fit: Vec<&'static Form> = vec![];
     let mut furthest: Option<(usize, Shape, Vec<Kind>)> = None;
     for form in forms.iter().filter(|f| f.operands.len() == shapes.len()) {
@@ -720,7 +720,7 @@ pub fn choose(forms: &'static [Form], shapes: &[Shape]) -> Result<&'static Form,
 /// What `wants`, kinds of operand forms take in a place, are, for a message about `given`,
 /// which none of them fits: those of them of what `given` is of, if any are, a register, memory
 /// or an integer, else all.
-pub fn wanted(wants: &[Kind], given: Shape) -> String {
+pub(crate) fn wanted(wants: &[Kind], given: Shape) -> String {
     let alike: Vec<Kind> = wants.iter().copied().filter(|k| k.sort() == given.sort()).collect();
     let wants = if alike.is_empty() { wants.to_vec() } else { alike };
     let mut parts: Vec<String> = vec![];
@@ -799,7 +799,7 @@ pub fn word(w: Width) -> &'static str {
 }
 
 /// The width Intel's word `word` names: `dword` 32 bits.
-pub fn width_of(word: &str) -> Option<Width> {
+pub(crate) fn width_of(word: &str) -> Option<Width> {
     [W8, W16, W32, W64, W128, W256].into_iter().find(|&w| self::word(w) == word)
 }
 
@@ -815,7 +815,7 @@ pub fn names() -> impl Iterator<Item = &'static str> {
 
 /// The form of an instruction kernite wrote that its operands fit: `None` for one the table does
 /// not have, as `ret`, and for one it has in no form its operands fit, which [`feature`] says.
-pub fn form<R: Register>(op: Op, args: &[Arg<R>], implicit: &[Arg<R>]) -> Option<&'static Form> {
+pub(crate) fn form<R: Register>(op: Op, args: &[Arg<R>], implicit: &[Arg<R>]) -> Option<&'static Form> {
     of(op.name())?.iter().find(|f| {
         // A register the form names is not written out.
         let written: Vec<&Spec> =
@@ -827,7 +827,7 @@ pub fn form<R: Register>(op: Op, args: &[Arg<R>], implicit: &[Arg<R>]) -> Option
 /// The CPU feature an instruction kernite wrote needs past x86-64's own, if any: none for one the
 /// table does not have, as `ret`. An instruction the table has, in no form its operands fit, is an
 /// error: whoever built it wrote operands that x86 has no form for.
-pub fn feature<R: Register>(op: Op, args: &[Arg<R>], implicit: &[Arg<R>]) -> Result<Option<Feature>, String> {
+pub(crate) fn feature<R: Register>(op: Op, args: &[Arg<R>], implicit: &[Arg<R>]) -> Result<Option<Feature>, String> {
     match (of(op.name()), form(op, args, implicit)) {
         (None, _) => Ok(None),
         (Some(_), Some(form)) => Ok(form.feature),

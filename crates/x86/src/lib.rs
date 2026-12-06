@@ -9,14 +9,9 @@
 //!   against the forms x86 has for it.
 //! - [`X86`] is x86 for `kernite-build`, the machine its use cases compile a module's kernels
 //!   and statics with: kernels Rust calls in the process, and memory Rust lays out there.
-//! - [`Asm`] builds the same programs from Rust: one method per instruction, operands typed
-//!   by what the instruction accepts, variables instead of registers.
-//! - [`SysV`] is the [`kernite_compile::Machine`] the allocator runs against: the registers of the
-//!   System V calling convention and the ones it wants back.
 //! - [`intel::print`] turns an allocated kernel into Intel-syntax lines, as `naked_asm!`
 //!   takes them, and a listing for people.
 
-mod asm;
 mod backend;
 mod bounds;
 mod check;
@@ -36,12 +31,10 @@ mod widths;
 
 use kernite_core::{Arg, Mem, Operand, VReg};
 
-pub use asm::{Asm, Stream};
 pub use backend::X86;
 pub use forms::Feature;
 pub use op::Op;
-pub use operand::{Addr, Gpr, Hint, Slot, Src, Vector, Xmm, Ymm};
-pub use sysv::SysV;
+use sysv::SysV;
 
 /// `n` bytes, in words: `1 byte`, `4 bytes`.
 fn bytes(n: u64) -> String {

@@ -1,13 +1,13 @@
 //! Kernels in the language, compiled for x86: what they come to, and what the errors say; every
-//! form of every instruction kernite knows, which `llvm-mc` assembles and GNU as takes on a machine
-//! of its feature; and what the builder refuses.
+//! form of every instruction kernite knows, which `llvm-mc` assembles and GNU as takes on a machine of
+//! its feature.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 use kernite_core::{Access, Class};
 use kernite_x86::forms::{self, Form, Kind};
-use kernite_x86::{Asm, Feature, SysV, intel};
+use kernite_x86::{Feature, intel};
 
 #[path = "common/listing.rs"]
 mod listing;
@@ -125,7 +125,7 @@ fn the_top_of_a_loop_and_no_other_label_is_at_a_multiple_of_32() -> Result {
     Ok(())
 }
 
-/// `tests/builder` holds the listings `kernite-x86`'s builder made of these kernels, before the
+/// `tests/builder` holds the listings a builder of Rust that kernite-x86 had made of these kernels, before the
 /// language: what the language writes must compile to the same instructions in the same registers.
 #[test]
 fn the_examples_kernels_come_out_as_the_builder_wrote_them() -> Result {
@@ -1197,216 +1197,6 @@ vpblendd xmm0, xmm0, xmm0, 0x0f
 vzeroupper
 ret";
     assert_eq!(code, want);
-    Ok(())
-}
-
-/// A program built in Rust writes an index with no base as the language does: `n.times(4)` is
-/// `[rsi*4]`, and `plus` puts a displacement after it, in the bytes of the language's `[n * 4]` and
-/// `[n * 4 + 8]`. A gather's vector of indices is written so too: `i.times(4)` is `[ymm2*4]`, and
-/// `i.xmm().times(8)` is `[xmm2*8]`, in the bytes of the language's `vpgatherdd(v, [i * 4], m)` and
-/// `vpgatherdq(v, [i.xmm * 8], m)`. Only the builder writes a scale of 1 of a gpr, `[rsi*1]`, where
-/// the language writes a base, `[n]`.
-#[test]
-fn the_builder_writes_an_index_with_no_base() -> Result {
-    let mut a = Asm::new("k");
-    let (x, n) = (a.param("x"), a.param("n"));
-    let (v, m, i) = (a.ymm("v"), a.ymm("m"), a.ymm("i"));
-    a.zero(v);
-    a.ones(m);
-    a.zero(i);
-    a.lea(x, n.times(1)?);
-    a.lea(x, n.times(2)?);
-    a.lea(x, n.times(4)?);
-    a.lea(x, n.times(4)?.plus(8)?);
-    a.lea(x, n.times(8)?.plus(-8)?);
-    a.vpgatherdd(v, i.times(4)?, m);
-    a.ones(m);
-    a.vpgatherdd(v, i.times(8)?.plus(-8)?, m);
-    a.ones(m);
-    a.vpgatherdq(v, i.xmm().times(8)?, m);
-    a.ret();
-    let listing = intel::print(&kernite_compile::compile(&a.finish()?, &SysV)?, vec![], None)?;
-    let cases = [
-        ("lea rdi, [rsi*1]", "48 8d 3c 35 00 00 00 00"),
-        ("lea rdi, [rsi*2]", "48 8d 3c 75 00 00 00 00"),
-        ("lea rdi, [rsi*4]", "48 8d 3c b5 00 00 00 00"),
-        ("lea rdi, [rsi*4 + 8]", "48 8d 3c b5 08 00 00 00"),
-        ("lea rdi, [rsi*8 - 8]", "48 8d 3c f5 f8 ff ff ff"),
-        ("vpgatherdd ymm0, dword ptr [ymm2*4], ymm1", "c4 e2 75 90 04 95 00 00 00 00"),
-        ("vpgatherdd ymm0, dword ptr [ymm2*8 - 8], ymm1", "c4 e2 75 90 04 d5 f8 ff ff ff"),
-        ("vpgatherdq ymm0, qword ptr [xmm2*8], ymm1", "c4 e2 f5 90 04 d5 00 00 00 00"),
-    ];
-    for (line, _) in cases {
-        assert!(listing.code().any(|l| l == line), "{line} is not a line of\n{listing}");
-    }
-    encode("builder", &cases)?;
-    Ok(())
-}
-
-/// Text with each line break, `\r\n`, `\n` and `\r`, and what it is on one line: each line break a space of its own,
-/// one at either end too, and `\r\n` one line break and not two.
-const LINE_BREAKS: [(&str, &str); 6] = [
-    ("a\nint3", "a int3"),
-    ("a\r\nint3", "a int3"),
-    ("a\rint3", "a int3"),
-    ("\na\n\nint3\r\n", " a  int3 "),
-    ("\r\n\r\n\r\r\n\n", "     "),
-    ("\ra\r\r\n\nint3\n", " a   int3 "),
-];
-
-/// A note of the builder is one line, as a kernel's note is: each line break in it, `\r\n`, `\n` or `\r`, is a space,
-/// so that no text of it is code to an assembler, as `int3` would be on a line of its own.
-#[test]
-fn a_line_break_in_the_builders_note_is_a_space() -> Result {
-    for (text, shown) in LINE_BREAKS {
-        let mut a = Asm::new("k");
-        a.note(text);
-        a.ret();
-        let listing = intel::print(&kernite_compile::compile(&a.finish()?, &SysV)?, vec![], None)?;
-        let want = format!("# k() -> ()\n# frame: 0 bytes aligned to 0, saves []\n    # {shown}\n    ret\n");
-        assert_eq!(listing.to_string(), want, "{text:?}");
-        assert_eq!(listing.code().collect::<Vec<_>>(), ["ret"], "{text:?}");
-    }
-    Ok(())
-}
-
-/// The name of a kernel, a parameter, a variable and a slot of the builder is one line, as a note is, in the header, in
-/// the line of each variable and of each slot, and in the note of a spill, so that no text of it is code to an
-/// assembler.
-#[test]
-fn a_line_break_in_the_builders_names_is_a_space() -> Result {
-    // A kernel of a parameter, a slot that nothing uses and twenty variables alive at once, the first of which spills.
-    let print = |kernel: &str, param: &str, var: &str, slot: &str| -> Result<_> {
-        let mut a = Asm::new(kernel);
-        let p = a.param(param);
-        a.slot(slot, 8, 8);
-        let vars: Vec<_> = (0..20).map(|i| a.gpr(if i == 0 { var.to_string() } else { format!("v{i}") })).collect();
-        for (i, &v) in vars.iter().enumerate() {
-            a.mov(v, p);
-            a.add(v, i as i32);
-        }
-        let all = a.gpr("all");
-        a.mov(all, p);
-        for &v in &vars {
-            a.or_reg(all, v);
-        }
-        a.ret();
-        Ok(intel::print(&kernite_compile::compile(&a.finish()?, &SysV)?, vec![], None)?)
-    };
-    for (text, shown) in LINE_BREAKS {
-        let broken = print(&format!("k{text}"), &format!("p{text}"), &format!("x{text}"), &format!("s{text}"))?;
-        let spaced = print(&format!("k{shown}"), &format!("p{shown}"), &format!("x{shown}"), &format!("s{shown}"))?;
-        assert_eq!(broken.to_string(), spaced.to_string(), "{text:?}");
-        // What the comparison alone leaves open: that each name is in the listing where it is written.
-        let listing = broken.to_string();
-        for want in [
-            format!("# k{shown}(gpr) -> ()\n"),
-            format!("p{shown}=rdi"),
-            format!("# s{shown}: 8 bytes at "),
-            format!("# x{shown}, spilled: 8 bytes at "),
-            format!("    # x{shown} spilled\n"),
-            format!("    # x{shown} reloaded\n"),
-        ] {
-            assert!(listing.contains(&want), "{want:?} is not in\n{listing}");
-        }
-    }
-    Ok(())
-}
-
-/// The builder takes no more of an immediate than x86 reads, nor a scale x86 has not, as the
-/// language does not: an address is refused where it is made, and an instruction at `finish`, which
-/// says the first it was given.
-#[test]
-fn the_builder_refuses_what_x86_would_not_read() -> Result {
-    let finish = |build: fn(&mut Asm)| {
-        let mut a = Asm::new("k");
-        build(&mut a);
-        a.finish().err()
-    };
-    let refused = |want: &str, build: fn(&mut Asm)| assert_eq!(finish(build).as_deref(), Some(want));
-    refused("shl by 64: x86 shifts a gpr by 0 to 63", |a| {
-        let g = a.gpr("g");
-        a.shl(g, 64);
-    });
-    refused("shr by 255: x86 shifts a gpr by 0 to 63", |a| {
-        let g = a.gpr("g");
-        a.shr(g, 255);
-    });
-    refused("vextractf128 of lane 2: a ymm has 2", |a| {
-        let v = a.ymm("v");
-        a.vextractf128(v.xmm(), v, 2);
-    });
-    refused("vinserti128 of lane 3: a ymm has 2", |a| {
-        let v = a.ymm("v");
-        a.vinserti128(v, v, v.xmm(), 3);
-    });
-    refused("vpblendd of 4 lanes by 0x10", |a| {
-        let v = a.ymm("v").xmm();
-        a.vpblendd(v, v, v, 0x10);
-    });
-    // The first of two wrong values is the one it says.
-    refused("shl by 64: x86 shifts a gpr by 0 to 63", |a| {
-        let g = a.gpr("g");
-        a.shl(g, 64);
-        a.shr(g, 65);
-    });
-    refused("a seventh integer parameter, where SysV passes six in registers", |a| {
-        for name in ["a", "b", "c", "d", "e", "f", "g"] {
-            a.param(name);
-        }
-    });
-    refused("`slot` is aligned to 3, where an alignment is a power of two, a page at most", |a| {
-        a.slot("slot", 8, 3);
-    });
-    refused("`slot` is aligned to 8192, where an alignment is a power of two, a page at most", |a| {
-        a.slot("slot", 8, 8192);
-    });
-    refused("a constant is aligned to 6, which is no power of two", |a| {
-        a.constant(&[1], 6);
-    });
-    refused("a label in a captured stream", |a| {
-        let label = a.label();
-        a.capture(|a| a.place(label));
-    });
-    refused("`jmp` in a captured stream", |a| {
-        let label = a.label();
-        a.capture(|a| a.jmp(label));
-    });
-    refused("`vpgatherdd` reads memory at a vector of indices", |a| {
-        let (g, v) = (a.gpr("g"), a.ymm("v"));
-        a.vpgatherdd(v, g.at(0), v);
-    });
-    refused("`vpgatherdd` faults unless its result, indices and mask are three registers", |a| {
-        let (i, v) = (a.ymm("i"), a.ymm("v"));
-        if let Ok(from) = i.times(4) {
-            a.vpgatherdd(v, from, v);
-        }
-    });
-    let mut a = Asm::new("k");
-    let (g, v) = (a.gpr("g"), a.ymm("v"));
-    assert_eq!(g.times(3).err().as_deref(), Some("scale 3"));
-    assert_eq!(v.times(16).err().as_deref(), Some("scale 16"));
-    assert_eq!(v.xmm().times(0).err().as_deref(), Some("scale 0"));
-    assert_eq!(g.at(0).index(g, 4)?.index_ymm(v, 4).err().as_deref(), Some("one index to an address"));
-    assert_eq!(a.u32s(&[1]).index(g, 4).err().as_deref(), Some("a constant's address takes no index"));
-    assert_eq!(g.at(i32::MAX).plus(1).err().as_deref(), Some("a displacement past 32 bits"));
-    assert_eq!(g.at(i32::MIN).plus(-1).err().as_deref(), Some("a displacement past 32 bits"));
-    assert_eq!(g.at(i32::MAX).plus(i32::MIN)?, g.at(-1));
-    a.shl(g, 63);
-    a.vextractf128(v.xmm(), v, 1);
-    a.vpblendd(v, v, v, 0xff);
-    a.vpblendd(v.xmm(), v.xmm(), v.xmm(), 0x0f);
-    assert!(a.finish().is_ok());
-    Ok(())
-}
-
-/// A constant is aligned to its size up to 32, as many bytes as it has: one of more than 2 GiB is, and the program the
-/// builder finishes says so. It is the one case where the size, as a `u32`, has no power of 2 past it.
-#[test]
-fn the_builder_takes_a_constant_of_more_than_2_gib() -> Result {
-    let mut a = Asm::new("k");
-    a.u8s(&vec![0; (1 << 31) + 1]);
-    assert_eq!(a.finish()?.consts.iter().map(|c| c.align).collect::<Vec<_>>(), [32]);
     Ok(())
 }
 
@@ -3577,12 +3367,12 @@ fn a_safe_kernel_of_a_grid_keeps_each_thread_to_its_part() -> Result {
     let loops = [
         (
             other("xor(j, j); label(top); inc(j); cmp(j, s); jne(top);"),
-            "6:28: `inc` works out a number that a loop may wrap past what 64 bits hold",
+            "6:28: `inc` works out a number that no compare keeps from wrapping past what 64 bits hold",
         ),
         (
             k("mov(i, 1); shl(i, 40); xor(j, j); label(top); cmp(j, i); jae(done); cmp(j.r32, 5); je(done); inc(j);\n\
                jmp(top);"),
-            "6:75: `cmp` compares a number that a loop may wrap past what 32 bits hold",
+            "6:75: `cmp` compares a number that no compare keeps from wrapping past what 32 bits hold",
         ),
         (
             k("xor(j, j); jmp(mid); label(top); inc(j); label(mid); cmp(j, y.len); jb(top);"),

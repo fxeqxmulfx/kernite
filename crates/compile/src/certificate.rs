@@ -74,6 +74,8 @@ struct Shared {
 #[derive(Clone, Debug, Default)]
 struct Together {
     waits: Vec<usize>,
+    /// The items at which the threads of a warp work together.
+    warps: Vec<usize>,
     /// The numbers each guarded jump compares, where kernite follows them.
     decides: Vec<(usize, [Number; 2])>,
     /// The loops each item is in, by their heads.
@@ -169,8 +171,9 @@ impl Certificate {
         before + 1
     }
 
-    /// The barriers of `p` at the items `waits`, the guarded jumps and ends `splits`, which of its items `apart` says
-    /// the threads of a block may not all run as often, and the loops each item is in.
+    /// The barriers of `p` at the items `waits`, the instructions at which the threads of a warp work together at the
+    /// items `warps`, the guarded jumps and ends `splits`, which of its items `apart` says the threads of a block may not
+    /// all run as often, and the loops each item is in.
     ///
     /// # Errors
     ///
@@ -178,7 +181,7 @@ impl Certificate {
     pub fn barriers<Op>(
         &mut self,
         p: &Program<Op>,
-        waits: Vec<usize>,
+        (waits, warps): (Vec<usize>, Vec<usize>),
         splits: &[Split],
         apart: &[Option<usize>],
         loops: &[Vec<usize>],
@@ -191,7 +194,7 @@ impl Certificate {
             decides.extend(split.compared.clone().map(|compared| (split.at, compared)));
         }
         let parted = apart.iter().enumerate().filter_map(|(i, split)| split.map(|_| i)).collect();
-        self.together = Together { waits, decides, loops: loops.to_vec(), parted, joins };
+        self.together = Together { waits, warps, decides, loops: loops.to_vec(), parted, joins };
         Ok(())
     }
 
@@ -242,6 +245,7 @@ impl Certificate {
             })
             .collect();
         let (conditions, laid) = conditions(requires);
+        let whole = requires.iter().any(|r| r.why == Why::Warps);
         let numbers: Vec<String> = self
             .numbers
             .iter()
@@ -263,6 +267,7 @@ impl Certificate {
              \x20 parts := {}\n\
              \x20 conditions := {conditions}\n\
              \x20 laid := {laid}\n\
+             \x20 whole := {whole}\n\
              \x20 numbers := {}\n{together}  }}\n\n\
              /- Where this reports nothing, the checks hold, and `Grid.sound` says that then the kernel is safe.\n\
              Lean's compiler runs them: what it says is trusted as the compiler is, and no theorem of Lean's\n\
@@ -282,7 +287,7 @@ impl Certificate {
     /// The barriers and the accesses of shared memory, as Lean writes them, if the kernel has any.
     fn together(&self) -> Option<String> {
         let t = &self.together;
-        if self.shared.is_empty() && t.waits.is_empty() {
+        if self.shared.is_empty() && t.waits.is_empty() && t.warps.is_empty() {
             return None;
         }
         // The places after each, and the bodies that run under a guard.
@@ -351,11 +356,13 @@ impl Certificate {
             })
             .collect();
         let waits: Vec<usize> = waits.into_iter().collect();
+        let warps: Vec<usize> = t.warps.iter().map(|i| 2 * i).collect();
         Some(format!(
-            "{{\n    accesses := [{}]\n    waits := {}\n    decides := [{}]\n    loops := [{}]\n    \
+            "{{\n    accesses := [{}]\n    waits := {}\n    warps := {}\n    decides := [{}]\n    loops := [{}]\n    \
              parted := {}\n    jumps := [{}]\n    since := [{}] }}",
             accesses.join(",\n      "),
             numbers(&waits),
+            numbers(&warps),
             decides.join(", "),
             loops.join(", "),
             numbers(&parted),
@@ -488,7 +495,7 @@ fn conditions(requires: &[Requirement]) -> (String, String) {
     for r in requires {
         match r.why {
             Why::Aligned(pointer, bytes) => laid.push(format!("({pointer}, {bytes})")),
-            Why::Along(_) => {}
+            Why::Along(_) | Why::Warps => {}
             _ => match r.sums.as_slice() {
                 [one] => sums.push(sum(one)),
                 many => either.push(format!("[{}]", many.iter().map(|s| sum(s)).collect::<Vec<_>>().join(", "))),

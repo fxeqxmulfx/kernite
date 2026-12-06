@@ -1735,67 +1735,67 @@ fn a_kernels_safety_contract_says_nothing_else_touches_the_memory_it_names() -> 
     Ok(())
 }
 
-/// A kernel that is no `unsafe fn` is a function Rust calls without `unsafe`, so its docs have a `# Safety` only where
-/// its code needs CPU features past x86-64's own: it says that Rust checks them where the kernel is called, that only a
-/// function that has them calls it without `unsafe`, and that any other calls it in an `unsafe` block. A crate that
-/// forbids `unsafe_code` has such kernels and calls them: the code the macro writes for one is no `unsafe` of the
-/// crate's. Two of them run on a grid, and their launchers run them where the launch holds what kernite proved of
-/// them, and refuse it where it does not, which the fixture's own test checks.
+/// A kernel that is no `unsafe fn` is a function Rust calls without `unsafe`, and its docs have no `# Safety`. Where its
+/// code needs CPU features past x86-64's own, it checks that the CPU has them each time it is called, and its docs say
+/// so, and that it panics where the CPU has them not; a launcher of one that runs on a grid checks them with the rest
+/// of the launch. A crate that forbids `unsafe_code` has such kernels and calls them: the code the macro writes for
+/// one is no `unsafe` of the crate's. Three of them run on a grid, and their launchers run them where the launch holds
+/// what kernite proved of them, and refuse it where it does not, which the fixture's own test checks.
 #[test]
-fn a_safe_kernel_has_a_safety_contract_of_its_cpu_features_alone_and_a_crate_that_forbids_unsafe_calls_it() -> Result {
+fn a_safe_kernel_checks_its_cpu_features_and_a_crate_that_forbids_unsafe_calls_it() -> Result {
     builds_quietly("safe_kernels")?;
     let printed = runs_quietly(&["test"], "safe_kernels")?;
     assert!(printed.contains("test result: ok. 1 passed"), "fixtures/safe_kernels.rs printed:\n{printed}");
     let docs = documents_quietly("safe_kernels")?.join("cpu");
     let page = |f: &str| fs::read_to_string(docs.join(format!("fn.{f}.html")));
-    for f in ["twice", "first", "four_times", "sum_of", "fill", "tile", "second", "sum", "set", "add_each", "put_first"]
-    {
+    for f in [
+        "twice",
+        "first",
+        "four_times",
+        "sum_of",
+        "fill",
+        "tile",
+        "second",
+        "sum",
+        "set",
+        "add_each",
+        "add_floats",
+        "put_first",
+    ] {
         let page = page(f)?;
-        // `first` and `sum_of` alone need a CPU feature.
-        let needs = ["first", "sum_of"].contains(&f);
-        assert_eq!(page.contains(">Safety</h2>"), needs, "the docs of `{f}` have a `# Safety`, or lack one");
+        assert!(!page.contains(">Safety</h2>"), "the docs of `{f}` have a `# Safety`");
         assert!(!page.contains("unsafe fn"), "`{f}` is an `unsafe fn` in its docs");
+        assert!(!page.contains("target_feature"), "`{f}` is `#[target_feature]` in its docs");
     }
     let said = "The first of the four floats at <code>xs</code>.";
     assert!(page("first")?.contains(said), "the docs of `first` lack `{said}`");
-    // The paragraphs of the kernel's `# Safety`, as rustdoc writes them.
-    let safety = documented("safe_kernels", "cpu", ">Safety</h2>\n")?;
-    assert_eq!(
-        safety("first")?,
-        ["<p>Needs the CPU feature <code>avx</code>, past x86-64’s own, which Rust checks where it is called: only a \
-          function that has it, <code>#[target_feature(enable = \"avx\")]</code>, calls it without \
-          <code>unsafe</code>, and any other calls it in an <code>unsafe</code> block, which says why the CPU has \
-          it.</p>"]
-    );
-    // ADX is past x86-64-v3, and Rust takes it as it takes `avx`.
-    let said = "Needs the CPU feature <code>adx</code>, past x86-64’s own, which Rust checks where it is called";
+    let said = "Needs the CPU feature <code>avx</code>, past x86-64’s own, which it checks for each time it is called: \
+                on a CPU that has it not, it panics.";
+    assert!(page("first")?.contains(said), "the docs of `first` lack `{said}`");
+    // ADX is past x86-64-v3, and is checked as `avx` is.
+    let said = "Needs the CPU feature <code>adx</code>, past x86-64’s own, which it checks for each time it is called";
     assert!(page("sum_of")?.contains(said), "the docs of `sum_of` lack `{said}`");
-    assert!(!page("twice")?.contains("Needs the CPU"), "the docs of `twice` name a feature it needs not");
+    let said = "with no kernel run: the CPU has <code>avx</code>, past x86-64’s own, which the kernel’s code needs, the \
+                grid runs along x";
+    assert!(page("add_floats")?.contains(said), "the docs of `add_floats` lack `{said}`");
+    for f in ["twice", "add_each"] {
+        let page = page(f)?;
+        assert!(!page.contains("Needs the CPU") && !page.contains("the CPU has"), "`{f}` names a feature it needs not");
+    }
     Ok(())
 }
 
-/// Rust refuses a call of a safe kernel that needs `avx` by a function that has not got it, whatever features the
-/// build is configured with, and one of a kernel that is an `unsafe fn` outside an `unsafe` block, whatever features
-/// the caller has; it takes a call by a function that has `avx` and a call in an `unsafe` block. A kernel that calls
-/// one that needs it needs it too.
+/// Rust refuses a call of a kernel that is an `unsafe fn` outside an `unsafe` block, whatever features the caller has
+/// and the build is configured with. It takes a call of a safe kernel that needs `avx` by any function, one that has
+/// it or not, as the kernel checks for it; and a kernel that calls one that needs it needs it too.
 #[test]
-fn a_kernel_that_needs_a_cpu_feature_is_called_only_where_rust_knows_the_cpu_has_it() -> Result {
-    let call = |at: &str, f: &str| {
-        format!(
-            "src/lib.rs:{at}: error[E0133]: call to function `{f}` with `#[target_feature]` is unsafe and requires \
-             unsafe block: call to function with `#[target_feature]`"
-        )
-    };
-    let (first, again) = (call("31:5", "first"), call("31:22", "again"));
-    let lines: [&str; 4] = [
-        &first,
-        &again,
-        "src/lib.rs:52:5: error[E0133]: call to unsafe function `load` is unsafe and requires unsafe block: call \
+fn a_kernel_that_needs_a_cpu_feature_is_called_as_any_kernel_is() -> Result {
+    let lines: [&str; 2] = [
+        "src/lib.rs:43:5: error[E0133]: call to unsafe function `load` is unsafe and requires unsafe block: call \
          to unsafe function",
-        "error: could not compile `safe_kernels_refused` (lib) due to 3 previous errors",
+        "error: could not compile `safe_kernels_refused` (lib) due to 1 previous error",
     ];
     refuses("safe_kernels_refused", &lines)?;
-    // The features a build is configured with do not count: Rust asks for the attribute, or an `unsafe` block.
     let flags = "build.rustflags=[\"-C\", \"target-cpu=x86-64-v3\"]";
     refuses_by(&["build", "--config", flags], "safe_kernels_refused", &lines)
 }
@@ -1845,14 +1845,14 @@ fn a_gpu_kernel_that_is_no_unsafe_fn_has_a_safe_launcher_and_a_crate_that_forbid
 }
 
 /// GPU kernels that are no `unsafe fn` and jump, in a crate that forbids `unsafe_code`: a loop whose step is the grid's
-/// threads, a thread's dot product of its row, a store only where what the thread loaded says, and rounds that exchange
-/// a block's numbers through its shared memory between barriers, one of which reads all of a block's in a loop. Each is
-/// held to a scalar reference bit for bit on the GPU, and a launch that does not hold what the loops reach is an
-/// error.
+/// threads, a thread's dot product of its row, a store only where what the thread loaded says, a gather of rows at the
+/// indices the threads load, the sums of each warp's floats by shuffles, and rounds that exchange a block's numbers
+/// through its shared memory between barriers, one of which reads all of a block's in a loop. Each is held to a scalar
+/// reference bit for bit on the GPU, and a launch that does not hold what the loops reach is an error.
 #[test]
 fn safe_gpu_kernels_that_jump_run_as_their_references_say() -> Result {
     let printed = runs_quietly(&["test"], "safe_gpu_loops")?;
-    assert!(printed.contains("test result: ok. 6 passed"), "fixtures/safe_gpu_loops.rs printed:\n{printed}");
+    assert!(printed.contains("test result: ok. 8 passed"), "fixtures/safe_gpu_loops.rs printed:\n{printed}");
     Ok(())
 }
 
@@ -4662,6 +4662,19 @@ fn a_gpu_kernel_takes_the_halves_as_kernite_cuda_has_them() -> Result {
     Ok(())
 }
 
+/// A GPU kernel with instructions of the families of `sm_100`, `sm_110` and `sm_120` alone: Rust builds the crate
+/// without a word, and the fixture's test runs the kernel on a GPU of one of them, through its target, or sees the load
+/// refuse the module on any other GPU. It skips where there is no GPU.
+#[test]
+fn a_gpu_kernel_of_a_familys_instructions_runs_on_the_family_alone() -> Result {
+    let printed = runs_quietly(&["test"], "own_gpu")?;
+    assert!(
+        printed.contains("test result: ok. 1 passed"),
+        "fixtures/own_gpu.rs ran its tests, and printed:\n{printed}"
+    );
+    Ok(())
+}
+
 /// A type an x86 kernel takes or gives back that kernite refuses is kernite's error alone, at the type, once for each
 /// instance: `f128`, an `f16` in an array, a tuple or behind a reference, `!` as a parameter, and a type with no size,
 /// `[u64]`, `str` or `dyn Fn()`. Rust does not say that the type is unstable or has no size, as it says wherever the
@@ -5626,14 +5639,16 @@ fn a_crate_of_kernels_may_not_forbid_clippys_too_many_arguments() -> Result {
 
 /// A crate that forbids `unsafe_code` has kernels of slices and arrays of an aligned type, a struct of the module that
 /// aligns an array of numbers, and calls them as it calls any function: the code the macro writes for one is no
-/// `unsafe` of the crate's, and the kernel's docs have a `# Safety` of its CPU features alone, as any safe kernel's.
+/// `unsafe` of the crate's, and the kernel's docs have no `# Safety`, as any safe kernel's, but say the CPU features it
+/// checks for.
 #[test]
 fn a_kernel_of_an_aligned_type_is_no_unsafe_fn_and_a_crate_that_forbids_unsafe_calls_it() -> Result {
     builds_quietly("aligned")?;
     let docs = documents_quietly("aligned")?.join("cpu");
     for f in ["scale", "second"] {
         let page = fs::read_to_string(docs.join(format!("fn.{f}.html")))?;
-        assert!(page.contains(">Safety</h2>") && !page.contains("unsafe fn"), "the docs of `{f}`");
+        let checks = page.contains("which it checks for each time it is called");
+        assert!(!page.contains(">Safety</h2>") && !page.contains("unsafe fn") && checks, "the docs of `{f}`");
     }
     Ok(())
 }

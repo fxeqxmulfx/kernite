@@ -801,6 +801,7 @@ pub(crate) fn requirements_table(requires: &[Requirement], of: &str) -> String {
                 Why::SharedInside => "SharedInside".to_string(),
                 Why::SharedApart => "SharedApart".to_string(),
                 Why::Along(axes) => format!("Along({axes})"),
+                Why::Warps => "Warps".to_string(),
             };
             format!("{of}::Requirement {{ sums: &[{}], why: {of}::Why::{why} }}", sums.join(", "))
         })

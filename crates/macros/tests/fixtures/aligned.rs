@@ -38,8 +38,7 @@ pub mod cpu {
     }
 }
 
-/// The first float of the second `F4`, by a function that has AVX, which the kernel needs: a call of a safe function.
-#[target_feature(enable = "avx")]
+/// The first float of the second `F4`: a call of a safe function, which checks for AVX, which the kernel needs.
 pub fn second_of(xs: &[cpu::F4; 2]) -> f32 {
     cpu::second(xs)
 }

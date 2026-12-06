@@ -309,17 +309,32 @@ impl fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
-/// Checks a launch of `kernel`, which is no `unsafe fn`, over `grid`, before the kernel runs, as
-/// [`kernite_launch::check`] does, given `params`, `values`, `addresses` and `requires` as it takes them: the error
+/// Checks a launch of `kernel`, which is no `unsafe fn`, over `grid`, before the kernel runs: that the CPU has the
+/// `features` past x86-64's own that its code needs, each with whether `is_x86_feature_detected!` found it, and what
+/// [`kernite_launch::check`] checks, given `params`, `values`, `addresses` and `requires` as it takes them. The error
 /// says what does not hold, and no kernel runs.
 pub fn holds(
     grid: &Grid,
     kernel: &str,
+    features: &[(&str, bool)],
     params: &[&str],
     values: &[i128],
     addresses: &[u64],
     requires: &[Requirement],
 ) -> Result<(), Error> {
+    if features.iter().any(|&(_, found)| !found) {
+        let list = |names: Vec<String>| match names.split_last() {
+            Some((last, [])) => last.clone(),
+            Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
+            None => String::new(),
+        };
+        let noun = if let [_] = features { "feature" } else { "features" };
+        let all = list(features.iter().map(|(name, _)| format!("`{name}`")).collect());
+        let lacks = list(features.iter().filter(|(_, found)| !found).map(|(name, _)| format!("`{name}`")).collect());
+        let message =
+            format!("`{kernel}` needs the CPU {noun} {all}, past x86-64's own, and this CPU has not got {lacks}");
+        return Err(Error { message });
+    }
     let (blocks, threads) = (grid.blocks.map(|n| n as u64), grid.threads.map(|n| n as u64));
     kernite_launch::check(blocks, threads, grid.shared as u64, kernel, params, values, addresses, requires)
         .map_err(|message| Error { message })
@@ -1127,13 +1142,25 @@ mod tests {
     #[test]
     fn a_launch_that_does_not_hold_what_the_kernel_needs_says_what_does_not_hold() {
         let n = Requirement { sums: &[&[(1, &[Quantity::Len(0)]), (-1, &[Quantity::Param(1)])]], why: Why::Inside(0) };
-        assert_eq!(holds(&Grid::new(4, 2), "saxpy", &["x", "n"], &[8, 8], &[0; 2], &[n]), Ok(()));
-        let e = holds(&Grid::new(4, 2), "saxpy", &["x", "n"], &[7, 8], &[0; 2], &[n]).err();
+        let grid = Grid::new(4, 2);
+        let avx = [("avx", true)];
+        assert_eq!(holds(&grid, "saxpy", &avx, &["x", "n"], &[8, 8], &[0; 2], &[n]), Ok(()));
+        let e = holds(&grid, "saxpy", &avx, &["x", "n"], &[7, 8], &[0; 2], &[n]).err();
         assert_eq!(
             e.map(|e| e.to_string()).as_deref(),
             Some(
                 "`saxpy` is safe on this launch only if `x.len() >= n`, so that each element it reaches of `x` is \
                  inside it, and that does not hold: `x.len()` is 7, `n` is 8"
+            )
+        );
+        // A CPU that lacks a feature the code needs runs no kernel, whatever else holds.
+        let lacks = [("avx", true), ("fma", false), ("f16c", false)];
+        let e = holds(&grid, "saxpy", &lacks, &["x", "n"], &[8, 8], &[0; 2], &[n]).err();
+        assert_eq!(
+            e.map(|e| e.to_string()).as_deref(),
+            Some(
+                "`saxpy` needs the CPU features `avx`, `fma` and `f16c`, past x86-64's own, and this CPU has not got \
+                 `fma` and `f16c`"
             )
         );
     }

@@ -189,11 +189,15 @@ fn code(i: usize) -> When {
     When::Kept(Kept::Code(i))
 }
 
-/// The module's header: a part for each pair of what some of `entries` need most of PTX and of the
-/// GPU, each the largest of theirs. The part of the pair that what is kept needs is there, and no
-/// other: each thing kept is within the pair, and something kept needs each of its values, but a 0,
-/// which nothing needs. A pair that no entries reach has no part.
-fn headers(entries: &[Entry], files: &[&str]) -> Vec<(When, String)> {
+/// The module's header: a part for each pair of what some of `entries` need most of PTX and of the GPU, each the
+/// largest of theirs, and for each set of the GPUs with instructions of their own that have all such of some entries.
+/// The part of what is kept is there, and no other: each thing kept is within the pair, and something kept needs each
+/// of its values, but a 0, which nothing needs; and the set is of the GPUs that have each such instruction kept, and no
+/// more. A pair that no entries reach has no part. A module of such instructions names the target of the first GPU of
+/// the set, and after it, in a comment, `// or .version 8.8 .target sm_121f`, the other GPUs' targets, each with its
+/// version: the driver runs it through the target of the GPU it runs on. Where the set is of no GPU, the module is
+/// refused.
+fn headers(entries: &[Entry], files: &[&str]) -> (Vec<(When, String)>, Vec<Refusal>) {
     // `ptxas` 13.5 reads the characters of a name as they are, up to the next `"`, with no escape, so that `"a\"b"` is
     // a syntax error, and refuses one past ASCII, as `é`, "Unexpected non-ASCII character encountered": each such is
     // written `?`, with each that is not printable.
@@ -206,29 +210,74 @@ fn headers(entries: &[Entry], files: &[&str]) -> Vec<(When, String)> {
         all.dedup();
         all
     };
-    let mut parts = vec![];
-    for ptx in values(|n| n.ptx) {
-        for sm in values(|n| n.sm) {
-            let (within, beyond): (Vec<_>, Vec<_>) =
-                needs.iter().enumerate().partition(|(_, n)| n.ptx <= ptx && n.sm <= sm);
-            let reach = |value: u32, of: fn(&Needs) -> u32| -> Vec<When> {
-                within.iter().filter(|(_, n)| of(n) == value).map(|&(i, _)| code(i)).collect()
+    // Each set of the GPUs that have every instruction of their own of some entries, with whether one of those is of
+    // a GPU alone; and none, for entries of no such instruction.
+    let mut owns: Vec<Option<(u8, bool)>> = vec![None];
+    for n in &needs {
+        let Some(own) = n.own else { continue };
+        for k in 0..owns.len() {
+            let joined = match owns.get(k).copied().flatten() {
+                None => (own, n.alone),
+                Some((bits, alone)) => (bits & own, alone || n.alone),
             };
-            let (by_ptx, by_sm) = (reach(ptx, |n| n.ptx), reach(sm, |n| n.sm));
-            if (ptx > 0 && by_ptx.is_empty()) || (sm > 0 && by_sm.is_empty()) {
-                continue;
+            if !owns.contains(&Some(joined)) {
+                owns.push(Some(joined));
             }
-            let mut when = vec![When::Not(Box::new(When::Any(beyond.into_iter().map(|(i, _)| code(i)).collect())))];
-            when.extend((ptx > 0).then_some(When::Any(by_ptx)));
-            when.extend((sm > 0).then_some(When::Any(by_sm)));
-            let at = Needs { ptx, sm };
-            let (version, target) = (at.version(), at.target());
-            let text =
-                format!("// Written by kernite.\n\n.version {version}\n.target {target}\n.address_size 64\n{files}");
-            parts.push((When::All(when), text));
         }
     }
-    parts
+    let codes = |keep: &dyn Fn(&Needs) -> bool| -> Vec<When> {
+        needs.iter().enumerate().filter(|(_, n)| keep(n)).map(|(i, _)| code(i)).collect()
+    };
+    let none = |keep: &dyn Fn(&Needs) -> bool| When::Not(Box::new(When::Any(codes(keep))));
+    let (mut parts, mut refusals) = (vec![], vec![]);
+    for own in owns {
+        // What is kept has instructions of their own that the GPUs of `own` all have, and no other GPU does.
+        let by_own = match own {
+            None => none(&|n| n.own.is_some()),
+            Some((bits, alone)) => {
+                let lacks = |n: &Needs, b: u32| n.own.is_some_and(|o| o >> b & 1 == 0);
+                let mut all = vec![
+                    When::Any(codes(&|n| n.own.is_some())),
+                    none(&|n| n.own.is_some_and(|o| o & bits != bits)),
+                    if alone { When::Any(codes(&|n| n.alone)) } else { none(&|n| n.alone) },
+                ];
+                all.extend((0..u8::BITS).filter(|b| bits >> b & 1 == 0).map(|b| When::Any(codes(&|n| lacks(n, b)))));
+                When::All(all)
+            }
+        };
+        for ptx in values(|n| n.ptx) {
+            for sm in values(|n| n.sm) {
+                let (within, beyond): (Vec<_>, Vec<_>) =
+                    needs.iter().enumerate().partition(|(_, n)| n.ptx <= ptx && n.sm <= sm);
+                let reach = |value: u32, of: fn(&Needs) -> u32| -> Vec<When> {
+                    within.iter().filter(|(_, n)| of(n) == value).map(|&(i, _)| code(i)).collect()
+                };
+                let (by_ptx, by_sm) = (reach(ptx, |n| n.ptx), reach(sm, |n| n.sm));
+                if (ptx > 0 && by_ptx.is_empty()) || (sm > 0 && by_sm.is_empty()) {
+                    continue;
+                }
+                let mut when = vec![When::Not(Box::new(When::Any(beyond.into_iter().map(|(i, _)| code(i)).collect())))];
+                when.extend((ptx > 0).then_some(When::Any(by_ptx)));
+                when.extend((sm > 0).then_some(When::Any(by_sm)));
+                when.push(by_own.clone());
+                let at = Needs { ptx, sm, own: own.map(|(bits, _)| bits), alone: own.is_some_and(|(_, alone)| alone) };
+                let mut targets = at.targets().into_iter();
+                let Some((version, target)) = targets.next() else {
+                    let why = "kernite writes a module for the target of one GPU, and no GPU has every instruction \
+                               that some GPUs alone have of the kernels and functions kept"
+                        .to_string();
+                    refusals.push(Refusal { when: When::All(when), at: None, why });
+                    continue;
+                };
+                let others: String = targets.map(|(v, t)| format!("// or .version {v} .target {t}\n")).collect();
+                let text = format!(
+                    "// Written by kernite.\n\n.version {version}\n.target {target}\n{others}.address_size 64\n{files}"
+                );
+                parts.push((When::All(when), text));
+            }
+        }
+    }
+    (parts, refusals)
 }
 
 /// The PTX module of `entries`, kernels and functions, with `statics`, the module's memory, put
@@ -249,7 +298,7 @@ pub(crate) fn lined(entries: &[Entry], statics: &[Static], places: &[(String, u3
     let mut files = vec![];
     let texts: Vec<String> = entries.iter().map(|e| e.lined(places, &mut files)).collect();
     let kept = |j: usize| When::Kept(Kept::Static(j));
-    let (mut parts, mut refusals) = (headers(entries, &files), vec![]);
+    let (mut parts, mut refusals) = headers(entries, &files);
     // The names at the module's scope, and those of a kernel's or a function's parameters,
     // which a static's would hide there: PTX's own `WARP_SZ`, and what each name is, and whose.
     let mut names = vec![("WARP_SZ".to_string(), "PTX's own `WARP_SZ`".to_string(), When::always())];

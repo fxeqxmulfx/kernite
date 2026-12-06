@@ -193,7 +193,7 @@ fn displacement(disp: i64) -> String {
 
 /// Whether a listing names a constant or a function by `name`, `{c0}` or `{f0}`, as it names a
 /// static by its own, `{COUNTS}`: a static of that name would be taken for one of them.
-pub fn taken(name: &str) -> bool {
+pub(crate) fn taken(name: &str) -> bool {
     let digits = name.strip_prefix(['c', 'f']).unwrap_or("");
     !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())
 }

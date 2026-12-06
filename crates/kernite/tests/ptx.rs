@@ -1500,15 +1500,16 @@ fn a_special_register_goes_where_its_bits_are_those_the_instruction_reads() -> R
 
 /// What `ptxas` says of each of `lines` of PTX, each in a kernel of its own that declares `u`, `x` and `s`, of 64 bits,
 /// `i`, a `u32`, `j`, an `s32`, `f` and `r0` to `r3`, of `f32`, and `d`, an `f64`, in one module of the newest PTX for
-/// `sm_86`: its first error, or `None` where it takes the line.
+/// the newest GPU, which reads every special register kernite knows: its first error, or `None` where it takes the line.
 fn said_of(ptxas: &Path, dir: &str, lines: &[String]) -> Result<Vec<Option<String>>> {
     const DECLARED: &str =
         ".reg .u64 %u, %x, %s;\n\t.reg .u32 %i;\n\t.reg .s32 %j;\n\t.reg .f32 %f, %r0, %r1, %r2, %r3;\n\t.reg .f64 %d;";
-    let mut text = format!(".version {}\n.target sm_86\n.address_size 64\n\n", dotted(NEWEST));
+    let gpu = newest(NEWEST)?;
+    let mut text = format!(".version {}\n.target sm_{gpu}\n.address_size 64\n\n", dotted(NEWEST));
     for (n, line) in lines.iter().enumerate() {
         text += &format!(".visible .entry k{n}()\n{{\n\t{DECLARED}\n\t{line}\n\tret;\n}}\n");
     }
-    let (refused, _) = assemble(ptxas, dir, &[(text, 86)])?.remove(0);
+    let (refused, _) = assemble(ptxas, dir, &[(text, gpu)])?.remove(0);
     Ok((0..lines.len()).map(|n| refused.get(&format!("k{n}")).cloned()).collect())
 }
 
@@ -1543,7 +1544,8 @@ fn ptxas_takes_a_special_register_where_its_bits_are_those_the_instruction_reads
 }
 
 /// `ptxas` 13.5 refuses each special register in `st` alone, which stores one only as one of a vector's: it says that a
-/// special register is not allowed there. It fails the day `ptxas` takes one, for kernite to take it too.
+/// special register is not allowed there, or of `%is_explicit_cluster`, a predicate, that the arguments mismatch. It
+/// fails the day `ptxas` takes one, for kernite to take it too.
 #[test]
 fn ptxas_refuses_each_special_register_in_st_alone() -> Result {
     let Some(ptxas) = ptxas() else {
@@ -1551,9 +1553,13 @@ fn ptxas_refuses_each_special_register_in_st_alone() -> Result {
         return Ok(());
     };
     let lines: Vec<String> = forms::sregs().iter().map(|r| format!("st.global.b16 [%x], %{};", r.name)).collect();
-    for (line, said) in lines.iter().zip(said_of(&ptxas, "alone", &lines)?) {
+    for ((line, said), r) in lines.iter().zip(said_of(&ptxas, "alone", &lines)?).zip(forms::sregs()) {
         let said = said.ok_or_else(|| format!("ptxas takes `{line}`"))?;
-        assert!(said.ends_with("Special register argument not allowed for instruction 'st'"), "{line}: {said}");
+        let want = match r.ty {
+            Ty::Pred => "Arguments mismatch for instruction 'st'",
+            _ => "Special register argument not allowed for instruction 'st'",
+        };
+        assert!(said.ends_with(want), "{line}: {said}");
     }
     Ok(())
 }
@@ -2053,8 +2059,9 @@ fn ptxas_takes_a_b32_for_an_operand_of_fma_rn_bf16x2_and_no_integer_or_float() -
 }
 
 /// A name of each instruction PTX's ISA has for the GPUs from `sm_20` to `sm_86`, by the
-/// sections of its chapter of them, is of a form kernite knows; and the first word of each form
-/// is that of one of them, so that the list misses no first word kernite knows. `call` is not
+/// sections of its chapter of them, is of a form kernite knows, as is a name of each that
+/// kernite knows of the GPUs after them; and the first word of each form is that of one of them,
+/// so that the list misses no first word kernite knows. `call` is not
 /// among them: its operands are what the function it calls takes, as
 /// `a_call_passes_what_the_function_takes_and_returns` checks.
 #[test]
@@ -2080,7 +2087,12 @@ fn kernite_knows_every_instruction_ptx_has_for_sm_20_to_sm_86() -> Result {
         "mov.u32 shfl.sync.idx.b32 prmt.b32 ld.global.f32 ld.global.nc.f32 ldu.global.f32 st.global.f32 \
          prefetch.global.L1 prefetchu.L1 applypriority.global.L2::evict_normal discard.global.L2 \
          createpolicy.fractional.L2::evict_last.b64 isspacep.global cvta.global.u64 cvt.rn.f32.f64 \
-         cvt.pack.sat.u8.s32.b32 cp.async.ca.shared.global cp.async.commit_group cp.async.wait_group cp.async.wait_all",
+         cvt.pack.sat.u8.s32.b32 cp.async.ca.shared.global cp.async.commit_group cp.async.wait_group cp.async.wait_all \
+         st.bulk mapa.u64 getctarank.u64 cp.async.bulk.global.shared::cta.bulk_group \
+         cp.reduce.async.bulk.global.shared::cta.bulk_group.add.f32 cp.async.bulk.prefetch.L2.global \
+         cp.async.bulk.commit_group cp.async.bulk.wait_group \
+         cp.async.bulk.tensor.2d.shared::cluster.global.mbarrier::complete_tx::bytes prefetch.tensormap \
+         tensormap.replace.tile.rank.b1024.b32 multimem.ld_reduce.global.add.u32 ld.global.u32.proxy::readonly",
         // Texture, and surface.
         "tex.2d.v4.f32.f32 tld4.r.2d.v4.f32.f32 txq.width.b32 istypep.texref suld.b.2d.b32.trap sust.b.2d.b32.trap \
          sust.p.2d.b32.trap sured.b.add.1d.u32.trap suq.width.b32",
@@ -2090,12 +2102,14 @@ fn kernite_knows_every_instruction_ptx_has_for_sm_20_to_sm_86() -> Result {
         "bar.sync barrier.sync bar.warp.sync membar.gl fence.sc.gpu fence.proxy.alias atom.global.add.u32 \
          red.global.add.u32 vote.sync.all.pred match.any.sync.b32 activemask.b32 redux.sync.add.u32 \
          mbarrier.init.b64 mbarrier.inval.b64 mbarrier.arrive.b64 mbarrier.arrive_drop.b64 \
-         cp.async.mbarrier.arrive.b64 mbarrier.test_wait.b64 mbarrier.pending_count.b64",
+         cp.async.mbarrier.arrive.b64 mbarrier.test_wait.b64 mbarrier.pending_count.b64 barrier.cluster.arrive \
+         barrier.cluster.wait elect.sync griddepcontrol.wait mbarrier.expect_tx.b64 mbarrier.complete_tx.b64 \
+         mbarrier.try_wait.b64 clusterlaunchcontrol.query_cancel.is_canceled.pred.b128",
         // Warp level matrix multiply and accumulate.
         "wmma.load.a.sync.aligned.row.m16n16k16.f16 wmma.store.d.sync.aligned.row.m16n16k16.f32 \
          wmma.mma.sync.aligned.row.col.m16n16k16.f32.f32 mma.sync.aligned.m16n8k16.row.col.s32.s8.s8.s32 \
          ldmatrix.sync.aligned.m8n8.x1.b16 movmatrix.sync.aligned.m8n8.trans.b16 \
-         mma.sp.sync.aligned.m16n8k32.row.col.s32.s8.s8.s32",
+         mma.sp.sync.aligned.m16n8k32.row.col.s32.s8.s8.s32 stmatrix.sync.aligned.m8n8.x1.b16",
         // Stack manipulation.
         "stacksave.u64 stackrestore.u64 alloca.u64",
         // Video, and SIMD video.
@@ -2119,20 +2133,23 @@ fn kernite_knows_every_instruction_ptx_has_for_sm_20_to_sm_86() -> Result {
 }
 
 /// Each instruction of PTX's that [`forms::NEWER`] has is none that kernite knows, and each word
-/// none that a form of its instruction has, so that the error is the GPU it is for; and each GPU is
-/// newer than kernite writes for.
+/// none that a form of its instruction has, so that the error is the GPU it is for: of a GPU's own or a family's, that
+/// kernite writes what sm_120 has of those alone, and of a GPU and those after it, which kernite writes for, that it
+/// has no form of it yet.
 #[test]
 fn what_is_for_newer_gpus_says_which() -> Result {
     for (gpu, items) in forms::NEWER.lines().filter_map(|l| l.split_once(": ")) {
         let number: u32 =
             gpu.strip_prefix("sm_").ok_or("strip_prefix gave None")?.trim_end_matches(['a', 'f']).parse()?;
-        assert!(number > 86, "{gpu} is one kernite writes for");
+        assert!(kernite_ptx::GPUS.iter().any(|&(g, _)| g == number), "{gpu} is no GPU kernite writes for");
+        let why = match gpu.ends_with(['a', 'f']) {
+            true => format!("{gpu}, and of what some GPUs alone have, kernite writes what sm_120 and sm_121 have"),
+            false => format!("{gpu} and newer, and kernite has no form of it yet"),
+        };
         for item in items.split_whitespace() {
             let want = match item.split_once('.') {
-                Some((op, w)) => {
-                    format!("PTX's `{op}` takes `.{w}` on {gpu} and newer, and kernite writes PTX for sm_30 to sm_86")
-                }
-                None => format!("PTX's `{item}` is for {gpu} and newer, and kernite writes PTX for sm_30 to sm_86"),
+                Some((op, w)) => format!("PTX's `{op}` takes `.{w}` on {why}"),
+                None => format!("PTX's `{item}` is for {why}"),
             };
             assert_eq!(forms::find(item).err(), Some(want), "{item}");
         }
@@ -2153,14 +2170,14 @@ fn a_wrong_name_is_named_by_what_ptx_has() -> Result {
             "2:19: `shf.l.b32` leaves out one of `.clamp`, `.wrap`: `shf.l.clamp.b32`",
         ),
         (
-            "let i: u32; add.sat.u32(i, n, n);",
-            "2:21: PTX's `add` takes no `.sat` with the rest of `add.sat.u32`: `add.u32`",
+            "let i: u64; add.sat.u64(i, i, i);",
+            "2:21: PTX's `add` takes no `.sat` with the rest of `add.sat.u64`: `add.u64`",
         ),
         ("let i: u8; add.u8(i, i, i);", "2:16: PTX's `add` has no `.u8` that kernite knows"),
         (
-            "let (a, b, c, e): (f64, f64, f64, f64); ld.global.v4.f64((a, b, c, e), [x]);",
-            "2:54: `ld.global.v4.f64` moves 256 bits at once, which PTX's `ld` does on sm_100 and newer, and kernite \
-             writes PTX for sm_30 to sm_86: a vector of 128 bits at most, as `.v4.b32` or `.v2.b64`",
+            "let (a, b, c, e): (f64, f64, f64, f64); ld.volatile.shared.v4.f64((a, b, c, e), [x]);",
+            "2:63: `ld.volatile.shared.v4.f64` moves 256 bits at once, which PTX's `ld` does in global memory alone: a \
+             vector of 128 bits at most here, as `.v4.b32` or `.v2.b64`",
         ),
         (
             "let v: f32; cvt.f32.f64(v, d);",
@@ -2183,14 +2200,17 @@ fn a_wrong_name_is_named_by_what_ptx_has() -> Result {
             "2:21: `cvt.u32.f32` converts a float to an integer, so it says how it rounds to one: `cvt.rni.u32.f32` \
              to the nearest, `cvt.rzi` toward zero",
         ),
-        ("elect.sync(n);", "2:7: PTX's `elect` is for sm_90 and newer, and kernite writes PTX for sm_30 to sm_86"),
         (
-            "let (a, b): (f32, f32); ld.global.v8.f32((a, b, a, b, a, b, a, b), [x]);",
-            "2:38: PTX's `ld` takes `.v8` on sm_100 and newer, and kernite writes PTX for sm_30 to sm_86",
+            "fabric.wait.sync_restrict__read(n);",
+            "2:13: PTX's `fabric` is for sm_100 and newer, and kernite has no form of it yet",
         ),
         (
-            "fence.proxy.r#async();",
-            "2:13: PTX's `fence` takes `.async` on sm_90 and newer, and kernite writes PTX for sm_30 to sm_86",
+            "let (a, b): (u16, u16); ld.global.v8.u16((a, b, a, b, a, b, a, b), [x]);",
+            "2:38: `ld.global.v8.u16` moves eight values at once, which the ISA has of 32 bits alone, as `.v8.b32`",
+        ),
+        (
+            "let p: u64; createpolicy.range.fabric.L2__evict_last.b64(p, [x], n, n);",
+            "2:54: PTX's `createpolicy` takes `.fabric` on sm_100 and newer, and kernite has no form of it yet",
         ),
         (
             "call.sync(n);",
@@ -2350,9 +2370,9 @@ fn a_wrong_operand_is_named_by_what_ptx_lets_it_be() -> Result {
         ),
         ("let i: u32; add.u32(1, i, i);", "2:21: `add.u32` wants a `u32` variable to write; this is the integer 1"),
         (
-            "let i: u32; mov.u32(i, clusterid.x);",
-            "2:34: `clusterid.x` is a special register of PTX's that kernite does not read: it needs sm_90, and kernite \
-             writes PTX for sm_30 to sm_86",
+            "let i: u32; mov.u32(i, perctamemorysize);",
+            "2:24: `perctamemorysize` is a special register of PTX's that kernite does not read: a kernel has it only \
+             with the directive `.minperctamemory`, which kernite does not write",
         ),
         (
             "let d: s32; vmad.s32.s32.s32(d, -n, n, -n);",
@@ -2725,17 +2745,17 @@ fn a_mask_without_lane_0_is_taken_where_thread_0_may_not_run_the_instruction() -
 }
 
 /// Each form with a mask of lanes is marked: those of `bar.warp.sync`, `vote.sync`, `match.sync`,
-/// `redux.sync` and `shfl.sync`, and no others.
+/// `redux.sync`, `shfl.sync` and `elect.sync`, and no others.
 #[test]
 fn a_mask_of_lanes_is_marked_in_each_form_that_has_one() {
-    let with = ["bar.warp.sync", "vote.sync", "match.", "redux.sync", "shfl.sync"];
+    let with = ["bar.warp.sync", "vote.sync", "match.", "redux.sync", "shfl.sync", "elect.sync"];
     let mut marked = 0;
     for form in forms::forms() {
         let has = form.operands.iter().any(|s| s.lanes);
         assert_eq!(has, with.iter().any(|w| form.line.starts_with(w)), "{}", form.line);
         marked += usize::from(has);
     }
-    assert_eq!(marked, 8);
+    assert_eq!(marked, 9);
 }
 
 #[test]
@@ -4293,11 +4313,14 @@ enum Group {
 }
 
 /// Whether `ptxas` 13.5 takes the `f16x2` at `place` of `form` by a bug of its own, which kernite refuses: the first
-/// register of `tex.a2dms`, the sample, whose type `ptxas` does not check.
+/// register of `tex.a2dms`, the sample, and the address of a tensor copy's tensor-map, whose types `ptxas` does not
+/// check: it takes a register of any type for the address, even of 16 bits.
 fn ptxas_bug(form: &Form, place: &str) -> bool {
     let handle = form.operands.iter().position(|s| s.role == Role::Handle);
-    form.line.starts_with("tex{.base}.a2dms")
-        && handle.is_some_and(|h| place == format!("operand {}.2 of `{}`, lane 1", h + 1, form.line))
+    let at = |inner: usize, lane: &str| {
+        handle.is_some_and(|h| place == format!("operand {}.{inner} of `{}`{lane}", h + 1, form.line))
+    };
+    (form.line.starts_with("tex{.base}.a2dms") && at(2, ", lane 1")) || (form.line.contains(".tensor.") && at(1, ""))
 }
 
 /// The names of `form` the test writes, and the words of each: each word of each element with
@@ -4485,6 +4508,10 @@ impl Making {
             if lanes > 1 {
                 self.place = format!("{place}, lane {}", k + 1);
             }
+            if spec.sink && spec.ty.is_none() {
+                parts.push(Given::Special("_".into()));
+                continue;
+            }
             let t = match spec.lead {
                 Some(lead) if k == 0 => lead,
                 _ => b
@@ -4502,7 +4529,7 @@ impl Making {
                 value(t, spec)
             } else if style == Style::Specials
                 && spec.role == Role::Src
-                && spec.sreg
+                && (spec.sreg || (spec.lead_sreg && k == 0))
                 && (spec.count != Count::Vec || lanes > 1)
             {
                 ["tid.x", "clock64"]
@@ -4696,6 +4723,10 @@ fn by_hand(n: usize, name: &str, form: &'static Form, choice: Vec<Option<usize>>
 /// Operand `spec` of `b` as registers, each added to `regs`: one; a vector, braced even of
 /// one; or two written at once.
 fn registers(b: &Bound, spec: &Spec, regs: &mut Vec<Ty>) -> Result<String> {
+    // A result that goes to `_` alone, as `mbarrier.arrive` gives of another CTA's mbarrier.
+    if spec.sink && spec.ty.is_none() {
+        return Ok("_".into());
+    }
     let t = b.ty(spec.ty.ok_or("a register's operand has no type")?).ok_or("a name gives its operand no type")?;
     let lanes = match spec.count {
         Count::One => 1,
@@ -4843,7 +4874,7 @@ fn refused(ptxas: &Path, text: &str, gpu: u32, path: &Path) -> Result<(BTreeMap<
         let run = Command::new("sh")
             .args(["-c", "ulimit -c 0; exec \"$0\" \"$@\""])
             .arg(ptxas)
-            .args(["--gpu-name", &format!("sm_{gpu}"), "--warning-as-error", "--suppress-stack-size-warning"])
+            .args(["--gpu-name", &gpu_name(&text, gpu), "--warning-as-error", "--suppress-stack-size-warning"])
             .arg(&src)
             .arg("-o")
             .arg(&bin)
@@ -4928,12 +4959,40 @@ fn differ(ptxas: &Path, entries: &[Entry], gpu: u32) -> Result<Vec<String>> {
     })
 }
 
+/// Every GPU that `ptxas` 13.5 assembles for, in order. The driver compiles a module for the GPU it runs on, which may be
+/// newer than the module's `.target`, so a test hands `ptxas` what kernite writes for each of them.
+const ASSEMBLED: [u32; 13] = [75, 80, 86, 87, 88, 89, 90, 100, 103, 107, 110, 120, 121];
+
+/// `ptxas` assembles for each GPU of [`ASSEMBLED`] and no other, as `--list-arch` says. It fails the day `ptxas` takes
+/// another, for [`ASSEMBLED`] to have it.
+#[test]
+fn ptxas_assembles_for_the_gpus_of_assembled_and_no_other() -> Result {
+    let Some(ptxas) = ptxas() else {
+        eprintln!("no ptxas here: skipped; set PTXAS to run it");
+        return Ok(());
+    };
+    let run = Command::new(ptxas).arg("--list-arch").output()?;
+    let mut listed: Vec<u32> =
+        String::from_utf8(run.stdout)?.split_whitespace().map(str::parse).collect::<Result<_, _>>()?;
+    listed.sort_unstable();
+    assert_eq!(listed, ASSEMBLED);
+    Ok(())
+}
+
 /// The GPU `ptxas` assembles `text` for, but where another is said: the one it is for, or
 /// Turing, `sm_75`, the oldest that ptxas 13.5 assembles for.
 fn gpu_of(text: &str) -> Result<u32> {
     let target = text.lines().find_map(|l| l.strip_prefix(".target sm_")).ok_or("a module has no target")?;
-    let sm: u32 = target.parse().map_err(|e| format!("`.target sm_{target}`: {e}"))?;
+    let sm: u32 = target.trim_end_matches(['a', 'f']).parse().map_err(|e| format!("`.target sm_{target}`: {e}"))?;
     Ok(sm.max(75))
+}
+
+/// What `ptxas` is told to assemble the module `text` for, for the GPU `gpu`: `sm_120`, which it assembles a module of
+/// a family's target for, `sm_120f`, as for that of any GPU; or for a module of a GPU's own target, `sm_120a`, that
+/// target, which it assembles for no other.
+fn gpu_name(text: &str, gpu: u32) -> String {
+    let own = text.lines().any(|l| l.strip_prefix(".target sm_").is_some_and(|t| t.ends_with('a')));
+    format!("sm_{gpu}{}", if own { "a" } else { "" })
 }
 
 /// The module `text`, which `ptxas` should make `expect` of, for the GPU [`gpu_of`] gives.
@@ -5020,14 +5079,64 @@ fn came(sm: u32) -> Result<u32> {
 
 /// The module `text` as one of PTX `v` for the GPU `sm`.
 fn retarget(text: &str, v: u32, sm: u32) -> String {
+    retarget_to(text, v, &format!("sm_{sm}"))
+}
+
+/// The module `text` as one of PTX `v` for the target `target`, `sm_120f`.
+fn retarget_to(text: &str, v: u32, target: &str) -> String {
     text.lines()
         .filter(|l| v >= 23 || *l != ".address_size 64")
         .map(|l| match l {
             _ if l.starts_with(".version ") => format!(".version {}\n", dotted(v)),
-            _ if l.starts_with(".target ") => format!(".target sm_{sm}\n"),
+            _ if l.starts_with(".target ") => format!(".target {target}\n"),
             _ => format!("{l}\n"),
         })
         .collect()
+}
+
+/// The modules `ptxas` should make of `text`, whose kernels need PTX `ptx`, the GPU `sm`, and instructions that the
+/// GPUs of [`OWN`](kernite_ptx::OWN) whose places `own` has have alone, of one GPU each where `alone`: it takes the
+/// module through each of their targets, at the version kernite writes and at the newest, and refuses it one version
+/// older where the target came before, through the first GPU's target of every GPU, `sm_120`, through the target of
+/// each other GPU with instructions of its own, and through the first GPU's family's, where they are of it alone.
+fn own_modules(text: &str, (ptx, sm, own, alone): (u32, u32, u8, bool)) -> Result<Vec<(String, u32, Expect)>> {
+    let needs = kernite_ptx::Needs { ptx, sm, own: Some(own), alone };
+    let undotted = |v: &str| -> Result<u32> {
+        let (major, minor) = v.split_once('.').ok_or("a version has no dot")?;
+        Ok(major.parse::<u32>()? * 10 + minor.parse::<u32>()?)
+    };
+    let mut modules = vec![];
+    let targets = needs.targets();
+    for (v, target) in &targets {
+        let v = undotted(v)?;
+        modules.push(at(retarget_to(text, v, target), Expect::Takes)?);
+        if v != NEWEST {
+            modules.push(at(retarget_to(text, NEWEST, target), Expect::Takes)?);
+        }
+    }
+    let (v, first) = targets.first().ok_or("no GPU has the instructions of a group")?;
+    let (v, letter) = (undotted(v)?, if alone { 'a' } else { 'f' });
+    let g: u32 = first.trim_start_matches("sm_").trim_end_matches(letter).parse()?;
+    let came = |g: u32, letter: char| -> Result<u32> {
+        let &(_, family, its) =
+            kernite_ptx::OWN.iter().find(|o| o.0 == g).ok_or("a GPU of no instructions of its own")?;
+        Ok(crate::came(g)?.max(if letter == 'a' { its } else { family }))
+    };
+    if let Some(older) = before(ptx)?
+        && older >= came(g, letter)?
+    {
+        modules.push(at(retarget_to(text, older, first), Expect::Refuses)?);
+    }
+    modules.push(at(retarget_to(text, v, &format!("sm_{g}")), Expect::Refuses)?);
+    let others = kernite_ptx::OWN.iter().enumerate().filter(|&(i, &(o, ..))| own >> i & 1 == 0 && o >= sm);
+    for (_, &(other, ..)) in others {
+        let module = retarget_to(text, v.max(came(other, letter)?), &format!("sm_{other}{letter}"));
+        modules.push(at(module, Expect::Refuses)?);
+    }
+    if alone {
+        modules.push(at(retarget_to(text, v.max(came(g, 'f')?), &format!("sm_{g}f")), Expect::Refuses)?);
+    }
+    Ok(modules)
 }
 
 /// A module of one kernel that returns, of which [`retarget`] makes one of each version of PTX.
@@ -5128,8 +5237,10 @@ fn ptxas_takes_every_form_kernite_knows_where_kernite_says() -> Result {
     let mut what: BTreeMap<String, String> = BTreeMap::new();
     // What kernite says of each kernel it refuses, with an `f16x2` or by name, for `ptxas` to refuse too.
     let mut why: BTreeMap<String, String> = BTreeMap::new();
-    // A group is the kernels that need the same, and that `ptxas` should make the same of.
-    let mut groups: BTreeMap<(Group, u32, u32), Vec<Entry>> = BTreeMap::new();
+    // A group is the kernels that need the same, and that `ptxas` should make the same of: by what they are, then the
+    // fields of their `Needs`, `ptx`, `sm`, `own` and `alone`.
+    type Needed = (Group, u32, u32, Option<u8>, bool);
+    let mut groups: BTreeMap<Needed, Vec<Entry>> = BTreeMap::new();
     let mut add = |(e, place): (Entry, String), what: &mut BTreeMap<String, String>, group: Group| {
         let line = e.program.body.iter().find_map(|i| match i {
             kernite_core::Item::Inst(inst) => Some(inst.op.0.clone()),
@@ -5145,7 +5256,7 @@ fn ptxas_takes_every_form_kernite_knows_where_kernite_says() -> Result {
             line += ", a bug of ptxas that `ptxas_bug` says";
         }
         what.insert(e.program.name.clone(), line);
-        groups.entry((group, e.needs.ptx, e.needs.sm)).or_default().push(e);
+        groups.entry((group, e.needs.ptx, e.needs.sm, e.needs.own, e.needs.alone)).or_default().push(e);
     };
     let mut refused = vec![];
     for form in forms::forms() {
@@ -5226,7 +5337,7 @@ fn ptxas_takes_every_form_kernite_knows_where_kernite_says() -> Result {
     // the refusals of `ptxas_bug`, which it takes.
     let mut modules: Vec<(String, u32, Expect)> = vec![];
     let mut twins: Vec<(usize, &[Entry])> = vec![];
-    for (&(group, ptx, sm), entries) in groups.iter().filter(|((_, ptx, ..), _)| VERSIONS.contains(ptx)) {
+    for (&(group, ptx, sm, own, alone), entries) in groups.iter().filter(|((_, ptx, ..), _)| VERSIONS.contains(ptx)) {
         let gpu = newest(ptx)?;
         if gpu < sm {
             let v = dotted(ptx);
@@ -5246,6 +5357,10 @@ fn ptxas_takes_every_form_kernite_knows_where_kernite_says() -> Result {
             modules.push(at(module(&as_bits(entries))?, Expect::Takes)?);
             continue;
         }
+        if let Some(own) = own {
+            modules.extend(own_modules(&text, (ptx, sm, own, alone))?);
+            continue;
+        }
         let exact = retarget(&text, ptx, gpu);
         for &(g, _) in kernite_ptx::GPUS.iter().filter(|&&(g, _)| g >= sm) {
             let latest = retarget(&text, NEWEST, g);
@@ -5257,12 +5372,15 @@ fn ptxas_takes_every_form_kernite_knows_where_kernite_says() -> Result {
             modules.push(at(exact, Expect::Takes)?);
         }
         let target = gpu_of(&text)?;
-        for &(g, _) in kernite_ptx::GPUS.iter().filter(|&&(g, _)| g > target) {
+        for &g in ASSEMBLED.iter().filter(|&&g| g > target) {
             modules.push((text.clone(), g, Expect::Takes));
         }
         modules.push(at(text.clone(), Expect::Takes)?);
+        // One version older, for the GPU the kernels need where it came by then: some forms are of a GPU from one
+        // version, and of a newer from an older, as `cvt.e4m3x2` is of `sm_89` from 8.1 and of `sm_90` from 7.8.
         if let Some(v) = before(ptx)? {
-            modules.push(at(retarget(&text, v, newest(v)?), Expect::Refuses)?);
+            let g = if sm > 0 && came(sm)? <= v { sm } else { newest(v)? };
+            modules.push(at(retarget(&text, v, g), Expect::Refuses)?);
         }
         if sm > 0 {
             let g = kernite_ptx::GPUS.iter().map(|&(g, _)| g).rfind(|&g| g < sm).unwrap_or(FERMI);
@@ -5273,7 +5391,9 @@ fn ptxas_takes_every_form_kernite_knows_where_kernite_says() -> Result {
     // where nothing but the name is wrong.
     let refusals = refused.len();
     let mut hand = vec![];
-    for (form, name, choice, m) in refused {
+    // But `.v8` of fewer than 32 bits, which the ISA has none of: `ptxas` 13.5 takes it, and crashes on some loads.
+    let undocumented = |m: &str| m.contains("moves eight values at once, which the ISA has of 32 bits alone");
+    for (form, name, choice, m) in refused.into_iter().filter(|(.., m)| !undocumented(m)) {
         n += 1;
         let text = by_hand(n, &name, form, choice)?;
         let line = text.lines().find(|l| l.trim_start().starts_with(name.as_str())).ok_or("by_hand wrote no line")?;

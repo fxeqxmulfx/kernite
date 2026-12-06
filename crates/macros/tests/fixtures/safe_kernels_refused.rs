@@ -1,6 +1,6 @@
-//! Rust refuses a call of a kernel where the kernel's contract is not kept: a safe kernel that needs the CPU feature
-//! `avx` is called by a function that has it, or in an `unsafe` block, and by no other; and a kernel that is an
-//! `unsafe fn` is called in an `unsafe` block, as it was.
+//! Rust refuses a call of a kernel that is an `unsafe fn` outside an `unsafe` block, whatever CPU features the function
+//! that calls it has. A safe kernel that needs the CPU feature `avx` checks for it when it is called, so that any
+//! function calls it, one that has `avx` or not.
 
 #[kernite_macros::kernels]
 pub mod cpu {
@@ -31,19 +31,10 @@ pub fn without(xs: &[f32; 4]) -> f32 {
     cpu::first(xs) + cpu::again(xs)
 }
 
-/// A function that has `avx` calls both with no `unsafe`.
+/// So does a function that has `avx`.
 #[target_feature(enable = "avx")]
 pub fn with(xs: &[f32; 4]) -> f32 {
     cpu::first(xs) + cpu::again(xs)
-}
-
-/// A function that has found `avx` calls them in an `unsafe` block, which says why it holds.
-pub fn found(xs: &[f32; 4]) -> Option<f32> {
-    if !is_x86_feature_detected!("avx") {
-        return None;
-    }
-    // SAFETY: the CPU has `avx`, as the check above found.
-    Some(unsafe { cpu::first(xs) + cpu::again(xs) })
 }
 
 /// A kernel that is an `unsafe fn` is called with `unsafe`, whatever the function that calls it has.

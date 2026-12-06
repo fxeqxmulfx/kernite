@@ -80,7 +80,7 @@ pub fn passed(t: Ty) -> Ty {
 
 /// The type of a function's `.param` for a value of type `t`: bits for one of 8 or 16 bits,
 /// which `ptxas` passes to a function only as bits, and otherwise as [`passed`] has it.
-pub fn formal(t: Ty) -> Ty {
+pub(crate) fn formal(t: Ty) -> Ty {
     match t.bits() {
         8 => Ty::B8,
         16 => Ty::B16,
