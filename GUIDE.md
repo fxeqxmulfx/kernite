@@ -1283,9 +1283,10 @@ an `unsafe fn` when it:
 - names a static of the module's, which every kernel and the host reach;
 - calls a kernel that is an `unsafe fn`, or calls at an address, which reaches a function kernite cannot name;
 - gives a `bool` back, which must be 0 or 1, and kernite cannot prove that it is;
-- waits at `bar.sync(0)` or has shared memory, whose threads reach one memory at once;
-- reads where it is in a grid and reaches a slice where its threads would race, or takes an array it writes, as
-  [A safe kernel on a grid](#a-safe-kernel-on-a-grid) says.
+- waits at `bar.sync(0)` or has shared memory, and breaks a rule of [A safe kernel's shared memory on a
+  grid](#a-safe-kernels-shared-memory-on-a-grid);
+- reads where it is in a grid and reaches a slice where its threads would race, takes an array it writes, or works
+  out round a loop a number that may wrap, as [A safe kernel on a grid](#a-safe-kernel-on-a-grid) says.
 
 The code of a kernel may need CPU features past x86-64's own, as `sum8`'s `vmovups` of a `ymm` needs `avx`, and so does
 a kernel that calls one that does. Rust checks them where the kernel is called: the function it calls is
