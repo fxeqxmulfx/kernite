@@ -7,6 +7,10 @@ release gives it its version.
 
 ## Unreleased
 
+- An x86 kernel that is no `unsafe fn` may use its block's shared memory and wait at `bar.sync(0)`: kernite proves it
+  as a GPU block's, each access inside its variable, no two threads at one byte between two barriers with one
+  writing, and every thread at each barrier. kernite-cpu's launcher checks what the launch must hold, the grid's
+  shared bytes among it.
 - `./make.py sanitize` runs each test and doctest that launches on the GPU under Compute Sanitizer's memcheck, with
   its leak check, racecheck, initcheck and synccheck, and fails on any report but those tests make on purpose. First
   each tool must report a fault made for it in a kernel that kernite compiles.

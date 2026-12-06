@@ -15,7 +15,9 @@
 
 use std::collections::BTreeMap;
 
-use kernite_compile::{Certificate, Lent, Proof, Quantity, Reach, Split, facts, launch, races, unequal, wraps};
+use kernite_compile::{
+    Certificate, Lent, Proof, Quantity, Reach, Split, facts, launch, not_reached, races, unequal, wraps,
+};
 use kernite_core::VReg;
 use kernite_lang::{Fault, Operand as Given};
 
@@ -186,7 +188,7 @@ pub(crate) fn prove(
                 access(&mut proof, numbers, traced, memory, at, step).map(|reached| match reached {
                     Reached::Global(lent) => certificate.access(Lent { guard: own, ..lent }),
                     Reached::Shared { name, reach, size, align } => {
-                        certificate.shared(name, at, own.as_ref(), reach.clone(), size, align);
+                        certificate.shared(name, at, own.as_ref(), reach.clone(), (size, align), true);
                         reaches.insert(at, reach);
                     }
                 })
@@ -257,14 +259,7 @@ fn barrier(records: &BTreeMap<usize, Record>, i: &Step, apart: Option<usize>) ->
         return Err(cannot(&i.name, "runs under a guard, so that a thread of its block may not reach it"));
     }
     let Some(split) = apart.and_then(|split| instruction(records, split)) else { return Ok(()) };
-    let why = match ENDS.contains(&split.bound.form.op) {
-        true => "comes after a guard that ends some threads of a block and not others, which would not reach it",
-        false => {
-            "is on the way of a jump that not every thread of its block takes alike, so that they may not all reach \
-             it as often"
-        }
-    };
-    Err(cannot(&i.name, why))
+    Err(cannot(&i.name, not_reached(ENDS.contains(&split.bound.form.op))))
 }
 
 /// A load or a store, `i` at item `at`: each of its checks is an error at the instruction, or a condition on the

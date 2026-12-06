@@ -144,7 +144,7 @@ use kernite_lang::{Fault, Guard, Operand as Given, Span, Target, Value, pointer,
 use crate::bounds::{self, Inside, SliceArg};
 use crate::bytes;
 use crate::forms::{self, Feature, Form, Kind, Miss, Shape};
-use crate::grid;
+use crate::grid::{self, Reached};
 use crate::op::Op;
 use crate::operand::{constant_align, ymm};
 use crate::sysv::{CALL_CLOBBERS, FLOAT_PARAMS, FLOAT_RESULT, INT_PARAMS, INT_RESULT, PAGE, RAX, RCX, RDI, SysV};
@@ -744,6 +744,9 @@ pub struct Kernel {
     slices: Vec<(VReg, VReg, Slice, usize)>,
     /// The addresses it reaches in a slice, which a safe kernel keeps inside it, and in a grid, in its thread's part.
     inside: Vec<Inside>,
+    /// The addresses it reaches in its block's shared memory, which a safe kernel keeps inside it, and between two
+    /// barriers in a part of its thread's.
+    reached: Vec<Reached>,
     /// How many parameters it has so far.
     params: usize,
     /// Each integer and slice length it is given, by its register, as a number of a launch that a safe kernel of a grid
@@ -805,6 +808,7 @@ impl Kernel {
             arrays: vec![],
             slices: vec![],
             inside: vec![],
+            reached: vec![],
             params: 0,
             launched: vec![],
             grid: None,
@@ -1291,11 +1295,6 @@ impl Kernel {
     /// A variable of the kernel's own stands for its address in the block's, which [`finish`](Kernel::finish) gives it
     /// a place in; the launch's are all at its start.
     fn new_shared(&mut self, name: &str, ty: &str) -> Result<usize, String> {
-        if self.safe {
-            return Err("kernite does not prove a kernel whose threads share memory safe, so one that has shared \
-                        memory is an `unsafe fn`"
-                .into());
-        }
         let (_, size, len, align) = shape(ty, "shared")?;
         let offset = match len {
             Some(len) => {
@@ -1430,7 +1429,9 @@ impl Kernel {
             (place, message)
         };
         if self.placed {
-            return grid::prove(&self.p, self.places(), &self.launched, &self.inside).map_err(said);
+            let (accesses, barriers) = (&self.inside, &self.own);
+            return grid::prove(&self.p, self.places(), &self.launched, accesses, &self.reached, barriers)
+                .map_err(said);
         }
         if self.slices.is_empty() {
             return Ok((vec![], None));
@@ -1652,12 +1653,6 @@ impl Kernel {
             return Err(Fault::new(
                 "`bar.sync(0)` is for every thread of the block, under no `if`: kernite writes it with no guard, and a \
                  kernel that wants it under a condition the same in every thread of a block jumps around it",
-            ));
-        }
-        if self.safe {
-            return Err(Fault::new(
-                "kernite does not prove a kernel whose threads wait at `bar.sync(0)` safe, so one that does is an \
-                 `unsafe fn`",
             ));
         }
         self.meets = true;
@@ -2066,8 +2061,13 @@ impl Kernel {
             Some(Place::Stack(s))
                 if let (Some(slot), Some(ty)) = (self.p.slots.get(s.0 as usize), self.declared.get(s.0 as usize)) =>
             {
-                let memory =
-                    Region { name: &slot.name, bytes: Some(slot.size.into()), align: slot.align.into(), ty: Some(ty) };
+                let memory = Region {
+                    name: &slot.name,
+                    bytes: Some(slot.size.into()),
+                    align: slot.align.into(),
+                    ty: Some(ty),
+                    proved: false,
+                };
                 self.within(memory, index, m.disp, kind, access, name)?;
                 let disp = i32::try_from(m.disp).map_err(|_| far())?;
                 return Ok(Mem { base: Base::Slot(s), index, disp, width });
@@ -2080,7 +2080,13 @@ impl Kernel {
                         st.name
                     ));
                 }
-                let memory = Region { name: &st.name, bytes: Some(st.bytes()), align: st.align, ty: Some(&st.ty) };
+                let memory = Region {
+                    name: &st.name,
+                    bytes: Some(st.bytes()),
+                    align: st.align,
+                    ty: Some(&st.ty),
+                    proved: false,
+                };
                 self.within(memory, None, m.disp, kind, access, name)?;
                 let held = &st.name;
                 let Ok(disp) = i32::try_from(m.disp) else {
@@ -2101,12 +2107,19 @@ impl Kernel {
             }
             Some(Place::Shared(at)) if let Some(s) = self.shared.get(at) => {
                 let name_of = self.p.var_name(s.var);
-                let memory = Region { name: name_of, bytes: s.bytes, align: s.align, ty: Some(&s.ty) };
+                let memory = Region { name: name_of, bytes: s.bytes, align: s.align, ty: Some(&s.ty), proved: true };
                 self.within(memory, index, m.disp, kind, access, name)?;
                 let disp = i32::try_from(m.disp).ok().filter(|_| {
                     s.offset.is_none_or(|offset| offset.checked_add_signed(m.disp).is_some_and(|at| at <= FRAME))
                 });
                 let disp = disp.ok_or_else(far)?;
+                if self.safe
+                    && let Some(width) = kind.size()
+                {
+                    let write = matches!(access, Write | ReadWrite);
+                    let reached = self.reached_in_shared(at, index, disp, (width, kind), write, name, arg)?;
+                    self.reached.push(reached);
+                }
                 return Ok(Mem { base: Base::Reg(s.var), index, disp, width });
             }
             Some(Place::Array(reg)) if let Some((_, array)) = self.arrays.iter().find(|(r, _)| *r == reg) => {
@@ -2119,7 +2132,13 @@ impl Kernel {
                         array.ty()
                     ));
                 }
-                let memory = Region { name: given, bytes: Some(array.bytes()), align: array.elem.align, ty: None };
+                let memory = Region {
+                    name: given,
+                    bytes: Some(array.bytes()),
+                    align: array.elem.align,
+                    ty: None,
+                    proved: false,
+                };
                 self.within(memory, index, m.disp, kind, access, name)?;
                 let disp = i32::try_from(m.disp).map_err(|_| far())?;
                 return Ok(Mem { base: Base::Reg(reg), index, disp, width });
@@ -2136,7 +2155,7 @@ impl Kernel {
                         slice.ty()
                     ));
                 }
-                let memory = Region { name: given, bytes: None, align: slice.elem.align, ty: None };
+                let memory = Region { name: given, bytes: None, align: slice.elem.align, ty: None, proved: false };
                 self.within(memory, index, m.disp, kind, access, name)?;
                 let disp = i32::try_from(m.disp).map_err(|_| far())?;
                 if self.safe
@@ -2197,10 +2216,7 @@ impl Kernel {
         let mut times = 1;
         if let Some((i, scale)) = index {
             if i.class != Class::Gpr {
-                return Err(format!(
-                    "`{name}` reaches `{x}` at a vector of indices, which kernite cannot keep inside it, so a kernel \
-                     that does is an `unsafe fn`"
-                ));
+                return Err(at_vectors(name, x));
             }
             let scale = u64::from(scale);
             if scale != size && (size <= 8 || !size.is_multiple_of(scale)) {
@@ -2257,6 +2273,41 @@ impl Kernel {
         })
     }
 
+    /// The address in the block's shared memory, in its array `array`, that the instruction `name` reaches `width`
+    /// bytes at, `disp` bytes past `index`, as the operand `arg`: what a safe kernel keeps inside it, and in a part of
+    /// its thread's between two barriers; or why kernite cannot.
+    #[allow(clippy::too_many_arguments)]
+    fn reached_in_shared(
+        &self,
+        array: usize,
+        index: Option<(VReg, u8)>,
+        disp: i32,
+        (width, kind): (Width, Kind),
+        write: bool,
+        name: &str,
+        arg: usize,
+    ) -> Result<Reached, String> {
+        let (memory, bytes, align) =
+            self.shared.get(array).map_or(("", None, 1), |s| (self.p.var_name(s.var), s.bytes, s.align));
+        if index.is_some_and(|(i, _)| i.class != Class::Gpr) {
+            return Err(at_vectors(name, memory));
+        }
+        Ok(Reached {
+            at: self.p.body.len(),
+            operand: arg,
+            array,
+            bytes,
+            align,
+            index,
+            disp,
+            size: width.bytes(),
+            aligned: matches!(kind, Kind::Aligned(_)),
+            write,
+            name: name.to_string(),
+            memory: memory.to_string(),
+        })
+    }
+
     /// Whether the instruction `name` stays inside `memory`, of the stack or of the module's,
     /// reaching what `kind` says with `access` at `disp` bytes into it and `index` past that;
     /// else why not. The address is checked where the index is 0, the rest being the kernel's
@@ -2281,7 +2332,7 @@ impl Kernel {
             Some((i, _)) => format!(", when `{}` is 0", self.p.var_name(i)),
             None => String::new(),
         };
-        if self.safe && index.is_some() && kind.size().is_some() && memory.bytes.is_some() {
+        if self.safe && index.is_some() && kind.size().is_some() && memory.bytes.is_some() && !memory.proved {
             return Err(format!(
                 "`{name}` reaches `{at}`, at an index in a register, which kernite cannot keep inside `{v}`, so a \
                  kernel that does is an `unsafe fn`"
@@ -2361,6 +2412,18 @@ struct Region<'a> {
     /// Its type, as declared: `local<[f32; 64], 32>`; none for an array or a slice the kernel is given, whose address
     /// is a multiple of its elements' alignment, whatever the kernel writes.
     ty: Option<&'a str>,
+    /// Whether the proof of a safe kernel keeps each address inside it: the block's shared memory is, and for the rest
+    /// a safe kernel reaches only addresses known now.
+    proved: bool,
+}
+
+/// What is wrong with the instruction `name` that reaches `memory` at a vector of indices, where a safe kernel keeps
+/// each address inside the memory it reaches.
+fn at_vectors(name: &str, memory: &str) -> String {
+    format!(
+        "`{name}` reaches `{memory}` at a vector of indices, which kernite cannot keep inside it, so a kernel that \
+         does is an `unsafe fn`"
+    )
 }
 
 /// Whether `name` takes a count in `cl`.

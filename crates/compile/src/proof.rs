@@ -922,6 +922,19 @@ const MEETS_WRITE: &str =
 const MEETS_READ: &str =
     "reads a word of shared memory that another thread of its block may write between the same barriers";
 
+/// Why a barrier is refused where [`unequal`] says that some thread of its block may not reach it as often as the rest:
+/// it comes after a guard that ends some threads and not others, `ends`, or it is on the way of a jump that the threads
+/// do not take alike.
+pub fn not_reached(ends: bool) -> &'static str {
+    match ends {
+        true => "comes after a guard that ends some threads of a block and not others, which would not reach it",
+        false => {
+            "is on the way of a jump that not every thread of its block takes alike, so that they may not all reach \
+             it as often"
+        }
+    }
+}
+
 /// Why an address is not followed.
 const FAR: &str = "reaches an address too far for kernite to follow";
 

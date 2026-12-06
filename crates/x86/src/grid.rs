@@ -1,6 +1,7 @@
-//! Whether a safe kernel of a grid keeps its threads to the memory they are lent: kernite-compile's [`Proof`], given
-//! the address of each access of a slice, as a sum of the thread's and the launch's numbers and of the rounds of its
-//! loops, and the compares that every way to it passed.
+//! Whether a safe kernel of a grid keeps its threads to the memory they are lent, and the threads of a block to its
+//! shared memory: kernite-compile's [`Proof`], given the address of each access of a slice or of shared memory, as a
+//! sum of the thread's and the launch's numbers and of the rounds of its loops, and the compares that every way to it
+//! passed; and the barriers, `bar.sync(0)`, which every thread of a block must reach as often.
 //!
 //! kernite-compile's [`follow`] follows the kernel's gprs, from the integers it takes and the lengths of its slices,
 //! as [`numbers::value`](crate::numbers::value) works them out: a thread's place in the grid is a number too. A number
@@ -10,12 +11,13 @@
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Range;
 
 use kernite_compile::{
-    Atom, Certificate, Conditions, ENTERS_MIDDLE, Followed, Lent, Proof, Quantity, Requirement, Term, Vars, cannot,
-    facts, follow, forward, launch, may_fit, sources, wraps,
+    Atom, Certificate, Conditions, ENTERS_MIDDLE, Followed, Lent, Proof, Quantity, Requirement, Split, Term, Vars,
+    cannot, facts, follow, forward, launch, may_fit, not_reached, races, sources, unequal, wraps,
 };
-use kernite_core::{Base, Inst, Item, Mem, Operand, Program, VReg, Width};
+use kernite_core::{Base, Flow, Inst, Item, Mem, Operand, Program, VReg, Width};
 
 use crate::bounds::{Inside, compared, condition, keeps_flags};
 use crate::numbers::{self, read, value};
@@ -23,6 +25,33 @@ use crate::op::Op;
 
 /// What a safe kernel's proof gives: what each launch must hold, and its certificate, if it has one.
 pub(crate) type Proved = (Vec<Requirement>, Option<String>);
+
+/// An address a kernel reaches in a variable of its block's shared memory, which it must keep inside it, and apart from
+/// what another thread of its block reaches between the same barriers.
+#[derive(Clone, Debug)]
+pub(crate) struct Reached {
+    /// The item of the body that reaches it.
+    pub(crate) at: usize,
+    /// The operand of the instruction that is the address, counted as the source writes them.
+    pub(crate) operand: usize,
+    /// The variable, by its place among those the kernel declares, its bytes, none for the launch's, which the kernel
+    /// does not know, and what its address is a multiple of.
+    pub(crate) array: usize,
+    pub(crate) bytes: Option<u64>,
+    pub(crate) align: u64,
+    /// The variable that holds the index and what it is scaled by, if the address has one.
+    pub(crate) index: Option<(VReg, u8)>,
+    /// Where the address is from the index, times its scale, and how many bytes the instruction reaches there.
+    pub(crate) disp: i32,
+    pub(crate) size: u32,
+    /// Whether the instruction faults where the address is no multiple of its bytes.
+    pub(crate) aligned: bool,
+    /// Whether the instruction writes.
+    pub(crate) write: bool,
+    /// The instruction, and what the source calls the variable.
+    pub(crate) name: String,
+    pub(crate) memory: String,
+}
 
 /// A number of a thread's.
 type Number = numbers::Number<Atom>;
@@ -103,21 +132,26 @@ impl Kernel<'_> {
         Some((number(a)?, right, bits))
     }
 
-    /// The address that `access` reaches, in bytes from the start of its slice, where the variables hold `vars`, or why
-    /// it is not followed.
-    fn address(&self, access: &Inside, vars: &Vars<Atom>) -> Result<Number, String> {
-        let Some((index, scale)) = access.index else { return Ok(Number::int(access.disp.into())) };
-        let slice = self.p.var_name(access.slice);
+    /// The address that is `disp` bytes past `index`, scaled, in bytes from the start of `memory`, an index being the
+    /// number of an element that `times` of its number a register holds, where the variables hold `vars`, or why it is
+    /// not followed.
+    fn address(
+        &self,
+        memory: &str,
+        (index, times, disp): (Option<(VReg, u8)>, u64, i32),
+        vars: &Vars<Atom>,
+    ) -> Result<Number, String> {
+        let Some((index, scale)) = index else { return Ok(Number::int(disp.into())) };
         let held = self.p.var_name(index);
         let Some(number) = vars.get(&index.id).filter(|n| !lost(n)) else {
-            return Err(format!("reaches `{slice}` at an index in `{held}` that kernite does not follow"));
+            return Err(format!("reaches `{memory}` at an index in `{held}` that kernite does not follow"));
         };
-        let times = i128::from(access.times);
+        let times = i128::from(times);
         if number.terms().any(|(_, c)| c.checked_rem(times) != Some(0)) {
-            return Err(format!("reaches `{slice}` at an index in `{held}` that is not a multiple of {times}"));
+            return Err(format!("reaches `{memory}` at an index in `{held}` that is not a multiple of {times}"));
         }
-        let address = number.scale(scale.into()).and_then(|a| a.add(&Number::int(access.disp.into())));
-        address.ok_or_else(|| format!("reaches `{slice}` at an address too far for kernite to follow"))
+        let address = number.scale(scale.into()).and_then(|a| a.add(&Number::int(disp.into())));
+        address.ok_or_else(|| format!("reaches `{memory}` at an address too far for kernite to follow"))
     }
 }
 
@@ -139,18 +173,48 @@ fn flags(p: &Program<Op>) -> Vec<Option<usize>> {
     said.into_iter().map(Option::flatten).collect()
 }
 
+/// Whether one way from the jump at item `at` ends the thread at once, as `jb(stay); ret(); label(stay)` does: a guard
+/// that ends some threads of a block and not others, and not a jump that only parts them. The `ret` that closes the
+/// body is the end of the kernel, which a jump to its last item reaches.
+fn returns_at(p: &Program<Op>, at: usize) -> bool {
+    let ends = |from: usize| {
+        let mut items = p.body.iter().enumerate().skip(from);
+        let first = items.find_map(|(i, item)| if let Item::Inst(inst) = item { Some((i, inst)) } else { None });
+        first.is_some_and(|(i, inst)| matches!(inst.flow, Flow::Return) && i + 1 < p.body.len())
+    };
+    let Some(Item::Inst(jump)) = p.body.get(at) else { return false };
+    let target = p.body.iter().position(|item| matches!(item, Item::Label(l) if jump.flow.labels().contains(l)));
+    ends(at + 1) || target.is_some_and(|label| ends(label + 1))
+}
+
 /// Proves that the threads of the grid kernel `p` keep each address it reaches in a slice, `accesses`, inside it, and
-/// in a part of their own where the kernel may write the slice, and gives what each launch must hold for that, with
-/// the certificate of it; or the first it cannot prove, as the item of the body, the operand and the error. `place` is
-/// the register the thread's place in the grid is at, with each number of it at its displacement, and `launched` the
-/// register of each integer and length the kernel takes, with the number of the launch it is. A body that is not whole
-/// proves nothing: allocating registers says what is wrong with it.
+/// in a part of their own where the kernel may write the slice; that they keep each address they reach in the block's
+/// shared memory, `reached`, inside it, and no two of a block reach one byte between the same barriers, one writing;
+/// and that each barrier, `bar.sync(0)` in the body at the ranges `barriers`, is reached by every thread of its block
+/// as often: and gives what each launch must hold for that, with the certificate of it; or the first it cannot prove,
+/// as the item of the body, the operand and the error. `place` is the register the thread's place in the grid is at,
+/// with each number of it at its displacement, and `launched` the register of each integer and length the kernel
+/// takes, with the number of the launch it is. A body that is not whole proves nothing: allocating registers says
+/// what is wrong with it.
 pub(crate) fn prove(
     p: &Program<Op>,
     place: Place,
     launched: &[(VReg, Quantity)],
     accesses: &[Inside],
+    reached: &[Reached],
+    barriers: &[Range<usize>],
 ) -> Result<Proved, (usize, usize, String)> {
+    // A barrier is one place to the proof, as a GPU's is: its own loops of waiting fall through, so that what the
+    // threads do inside it is no jump that parts them. The items are the same, so an error is at the same place.
+    let mut straight = p.clone();
+    for range in barriers {
+        for item in straight.body.get_mut(range.clone()).into_iter().flatten() {
+            if let Item::Inst(inst) = item {
+                inst.flow = Flow::Next;
+            }
+        }
+    }
+    let p = &straight;
     let start: Vars<Atom> = launched.iter().map(|&(v, q)| (v.id, launch(q))).collect();
     // The number each instruction works out for a variable, by its item: the number, its bits and the variable.
     let works = RefCell::new(BTreeMap::new());
@@ -190,48 +254,106 @@ pub(crate) fn prove(
     });
     let indices = accesses.iter().filter_map(|a| a.index.map(|(i, _)| i.id));
     let read = sources(p, compares.flat_map(|inst| inst.reads()).map(|v| v.id).chain(indices).collect());
+    // The first barrier's instruction of each `bar.sync(0)`, which each thread of a block passes in one order: the
+    // threads that a jump they do not take alike parts do not all reach what is after it as often.
+    let barrier = |at: usize| barriers.iter().any(|b| b.start + 1 == at);
+    let splits: Vec<Split> = p
+        .body
+        .iter()
+        .enumerate()
+        .filter_map(|(at, item)| {
+            let Item::Inst(inst) = item else { return None };
+            if !matches!(inst.flow, Flow::Branch(_)) {
+                return None;
+            }
+            let compared = flags.get(at).copied().flatten().and_then(|set| kernel.compare(set));
+            Some(Split { at, ends: false, compared: compared.map(|(left, right, _)| [left, right]) })
+        })
+        .collect();
+    let Ok(apart) = unequal(p, &splits) else { return Ok((vec![], None)) };
     let (mut conditions, mut proof) = (Conditions::default(), Proof::default());
-    for (at, item) in p.body.iter().enumerate() {
-        let Item::Inst(inst) = item else { continue };
-        // What no way comes to never runs.
-        let (Some(Some(held)), Some(Some(vars))) = (held.get(at), kernel.followed.before.get(at)) else { continue };
-        let mut here: Vec<&Inside> = accesses.iter().filter(|a| a.at == at).collect();
-        here.sort_by_key(|a| a.operand);
-        for a in here {
-            let wrong = |what: &str| (at, a.operand, cannot(&a.name, what));
-            let address = kernel.address(a, vars).map_err(|what| wrong(&what))?;
-            let (size, bytes) = (i128::from(a.size), i128::from(a.bytes));
-            proof.facts.clone_from(held);
-            proof.inside(&mut conditions, a.param, size, &address, bytes).map_err(wrong)?;
-            if a.writable {
-                proof.apart(&mut conditions, a.param, &address, bytes, a.write).map_err(wrong)?;
+    let mut reaches = BTreeMap::new();
+    let proved = (|| {
+        for (at, item) in p.body.iter().enumerate() {
+            let Item::Inst(inst) = item else { continue };
+            // What no way comes to never runs.
+            let (Some(Some(held)), Some(Some(vars))) = (held.get(at), kernel.followed.before.get(at)) else { continue };
+            let name = inst.op.name();
+            if let (true, Some(Some(jump))) = (barrier(at), apart.get(at)) {
+                return Err((at, usize::MAX, cannot("bar.sync", not_reached(returns_at(p, *jump)))));
             }
-            certificate.pointer(a.param, size, a.align.into(), a.writable);
-            let name = format!("`{}` of `{}`", a.name, p.var_name(a.slice));
-            let (pointer, need, write) = (a.param, a.need.into(), a.write);
-            certificate.access(Lent { name, at, guard: None, pointer, offset: address, bytes, need, write });
-        }
-        let name = inst.op.name();
-        if let Some((number, bits, v)) = works.get(&at)
-            && read.contains(v)
-        {
-            if !conditions.fits(number, *bits, held) {
-                return Err((at, 0, cannot(name, &wraps("works out", *bits))));
-            }
-            certificate.works(name, at, number, *bits);
-        }
-        if read_by_jumps.contains(&at)
-            && let Some((left, right, 32)) = kernel.compare(at)
-        {
-            for n in [left, right] {
-                if !conditions.fits(&n, 32, held) {
-                    return Err((at, 0, cannot(name, &wraps("compares", 32))));
+            let mut here: Vec<&Inside> = accesses.iter().filter(|a| a.at == at).collect();
+            here.sort_by_key(|a| a.operand);
+            for a in here {
+                let wrong = |what: &str| (at, a.operand, cannot(&a.name, what));
+                let slice = p.var_name(a.slice);
+                let address = kernel.address(slice, (a.index, a.times, a.disp), vars).map_err(|what| wrong(&what))?;
+                let (size, bytes) = (i128::from(a.size), i128::from(a.bytes));
+                proof.facts.clone_from(held);
+                proof.inside(&mut conditions, a.param, size, &address, bytes).map_err(wrong)?;
+                if a.writable {
+                    proof.apart(&mut conditions, a.param, &address, bytes, a.write).map_err(wrong)?;
                 }
-                certificate.works(name, at, &n, 32);
+                certificate.pointer(a.param, size, a.align.into(), a.writable);
+                let name = format!("`{}` of `{}`", a.name, slice);
+                let (pointer, need, write) = (a.param, a.need.into(), a.write);
+                certificate.access(Lent { name, at, guard: None, pointer, offset: address, bytes, need, write });
             }
+            for a in reached.iter().filter(|a| a.at == at) {
+                let wrong = |what: &str| (at, a.operand, cannot(&a.name, what));
+                let address = kernel.address(&a.memory, (a.index, 1, a.disp), vars).map_err(|what| wrong(&what))?;
+                let bytes = i128::from(a.size);
+                // `vmovaps` and the rest that fault elsewhere are at a multiple of the bytes they move.
+                if a.aligned && address.terms().any(|(_, c)| c.checked_rem(bytes) != Some(0)) {
+                    let what = format!("reaches shared memory at an address that may be no multiple of {bytes} bytes");
+                    return Err(wrong(&what));
+                }
+                let size = a.bytes.map_or_else(|| launch(Quantity::Shared), |bytes| Number::int(bytes.into()));
+                proof.facts.clone_from(held);
+                let reach = proof.shared(&mut conditions, a.array, &size, &address, bytes, a.write).map_err(wrong)?;
+                let name = format!("`{}` of `{}`", a.name, a.memory);
+                certificate.shared(name, at, None, reach.clone(), (size, a.align.into()), a.aligned);
+                reaches.insert(at, reach);
+            }
+            if let Some((number, bits, v)) = works.get(&at)
+                && read.contains(v)
+            {
+                if !conditions.fits(number, *bits, held) {
+                    return Err((at, 0, cannot(name, &wraps("works out", *bits))));
+                }
+                certificate.works(name, at, number, *bits);
+            }
+            if read_by_jumps.contains(&at)
+                && let Some((left, right, 32)) = kernel.compare(at)
+            {
+                for n in [left, right] {
+                    if !conditions.fits(&n, 32, held) {
+                        return Err((at, 0, cannot(name, &wraps("compares", 32))));
+                    }
+                    certificate.works(name, at, &n, 32);
+                }
+            }
+        }
+        Ok(())
+    })();
+    // An access races with another that comes after it round a loop, so each is known before any is held against them:
+    // a race is found at the later of the two, and no later than the first error.
+    let Ok(race) = races(p, &reaches, barrier) else { return Ok((vec![], None)) };
+    let raced = race.and_then(|(at, why)| {
+        let a = reached.iter().find(|a| a.at == at)?;
+        Some((at, a.operand, cannot(&a.name, why)))
+    });
+    let waits = barriers.iter().map(|b| b.start + 1).collect();
+    if certificate.barriers(p, waits, &splits, &apart, &kernel.followed.loops).is_err() {
+        return Ok((vec![], None));
+    }
+    match (proved, raced) {
+        (Err((at, ..)), Some(raced)) if raced.0 < at => Err(raced),
+        (Err(wrong), _) | (Ok(()), Some(wrong)) => Err(wrong),
+        (Ok(()), None) => {
+            let requires = conditions.requires();
+            let certificate = certificate.lean(&p.name, &proof, &requires, false);
+            Ok((requires, Some(certificate)))
         }
     }
-    let requires = conditions.requires();
-    let certificate = certificate.lean(&p.name, &proof, &requires, false);
-    Ok((requires, Some(certificate)))
 }

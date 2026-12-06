@@ -315,10 +315,10 @@
 //! no block waits for another. Unlike a GPU's, a block has the one barrier, `bar.sync(0)`, and it waits for a thread
 //! that has returned too; GUIDE.md says how a kernel writes PTX's other barriers, and what a wait costs. A thread that
 //! waits spins, so a block has at most as many threads as the process runs at once, `kernite_cpu::most()`: the CPUs
-//! the caller's thread may run on, or fewer where a cgroup limits the process to fewer. More is an error. kernite
-//! proves none that waits or shares safe: it is an `unsafe fn`. A crate with a kernel that runs on a grid needs a
-//! dependency named `kernite-cpu` for it, not renamed in `Cargo.toml`, and the error is at the kernel when it has
-//! none.
+//! the caller's thread may run on, or fewer where a cgroup limits the process to fewer. More is an error. A kernel that
+//! is no `unsafe fn` is proved safe, one that waits or shares too, as GUIDE.md says. A crate with a kernel that runs on
+//! a grid needs a dependency named `kernite-cpu` for it, not renamed in `Cargo.toml`, and the error is at the kernel
+//! when it has none.
 //!
 //! `calls!` writes calls of kernels to a graph of `kernite-graph`'s, each as a call of a function is written, after
 //! the place that it is made at:
