@@ -7,6 +7,9 @@ release gives it its version.
 
 ## Unreleased
 
+- A jump of some threads of a block that comes after a guarded `ret` of the block's threads together, with no label
+  between them, parts the threads only until its ways meet again, as one after a label does: kernite took the threads
+  that end before the jump for ones that take its ways, and so refused a barrier after the place where they meet.
 - A safe GPU kernel may work on the registers of the threads of a warp together, by `shfl.sync`, `vote.sync`,
   `match.sync`, `redux.sync` and `elect.sync` of all 32 lanes, and by `mma.sync` and `movmatrix`, and move the rows of a
   matrix of shared memory by `ldmatrix` and `stmatrix` of `.m8n8` of `.b16`: where every thread of its block reaches

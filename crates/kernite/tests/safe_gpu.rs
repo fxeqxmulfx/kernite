@@ -1825,7 +1825,22 @@ fn a_barrier_in_a_loop_is_reached_by_every_thread_as_often() -> Result {
     let own = [rounds("t", &["add.u32(v, v, 1);"]), words(&["bar.sync(0);"])].concat();
     // The threads of a block end together, or not at all, before the barrier of a loop.
     let ended = [words(&["setp.ge.u32(skip, b, n);", "if skip {", "    ret();", "}"]), rounds("n", &["bar.sync(0);"])];
-    for lines in [rounds("n", &exchanged), together, own, ended.concat(), tiled()] {
+    // The threads of a block end together, and then some jump past a write, with no label between: the ways of the
+    // jump meet again before the barrier.
+    let rejoined = words(&[
+        "setp.ge.u32(past, b, n);",
+        "if past {",
+        "    ret();",
+        "}",
+        "setp.lt.u32(skip, t, 32);",
+        "if skip {",
+        "    bra(on);",
+        "}",
+        "add.u32(v, v, 1);",
+        "label(on);",
+        "bar.sync(0);",
+    ]);
+    for lines in [rounds("n", &exchanged), together, own, ended.concat(), rejoined, tiled()] {
         proved(&exchange(&lines))?;
     }
     let often = "`bar.sync` is on the way of a jump that not every thread of its block takes alike, so that they may \

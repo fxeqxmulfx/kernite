@@ -261,13 +261,19 @@ pub(crate) fn parted<Op>(p: &Program<Op>, splits: &[usize], leaves: &[usize]) ->
     Ok(parted)
 }
 
-/// The blocks on the ways from block `b` before they meet again, and the block they meet at, if they do before the
-/// end: the one block that every way from `b` to the end runs which each of them stops at first. The ways of one that
-/// `ends` a thread meet nowhere. `after` is what [`post_dominators`] says.
+/// The blocks on the ways from the end of block `b` before they meet again, and the block they meet at, if they do
+/// before the end: the one block that every way from the end of `b` to the end runs which each of them stops at first.
+/// A thread that ends in `b`, before its end, takes none of these ways. The ways of one that `ends` a thread meet
+/// nowhere. `after` is what [`post_dominators`] says.
 fn ways(blocks: &[Block], after: &[Bits], b: usize, ends: bool) -> (Bits, Option<usize>) {
-    let together = |to: usize| !ends && to != b && after.get(b).is_some_and(|after| after.contains(to));
+    let succs = blocks.get(b).map(|block| block.succs.clone()).unwrap_or_default();
+    let every = succs.iter().filter_map(|&to| after.get(to)).cloned().reduce(|mut every, after| {
+        every.intersect_with(&after);
+        every
+    });
+    let together = |to: usize| !ends && to != b && every.as_ref().is_some_and(|every| every.contains(to));
     let mut seen = Bits::new(blocks.len());
-    let mut todo = blocks.get(b).map(|block| block.succs.clone()).unwrap_or_default();
+    let mut todo = succs;
     let mut meet = None;
     while let Some(to) = todo.pop() {
         let Some(next) = blocks.get(to) else { continue };
