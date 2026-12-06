@@ -851,7 +851,7 @@ include!("ampere.rs");
 include!("pascal.rs");
 include!("hand_off.rs");
 
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
@@ -1070,15 +1070,22 @@ fn scale_on_blocks(x: &mut [f32], s: f32, on: Option<&[usize]>) -> Run {
     Ok(())
 }
 
-/// How many looks at an ack `hand_off::ask` makes before it gives up: about 50 s on page-locked memory.
+/// How many looks at an ack `hand_off::ask` makes before it gives up: about 50 s on page-locked memory. That is the
+/// kernel's way out where no host answers it, which a host that answers never needs.
 const LOOKS: u64 = 1 << 26;
 
 /// The sums that `hand_off::ask` makes of the `jobs` jobs it asks while it runs, one at a time, each for the dots of
 /// `rows` rows of `matrix`, of `width` floats each, with the job's `x`: the CPUs of `on` dot them while the kernel
 /// waits, a row a block of a grid whose threads spin for the next job. `jobs` and `rows` are 1 or more, `width` is a
-/// positive multiple of 32, and `matrix` has `rows` rows at least.
+/// positive multiple of 32, and `matrix` has `rows` rows at least. `gpu` is the kernel, loaded on GPU `index`.
+///
+/// The thread that answers calls the driver for nothing while the kernel runs, as a call of it may wait for the kernel,
+/// which waits for the answer: another thread's `cuMemFree` waits for every kernel of the GPU, this one too, and holds
+/// a lock of the driver's that its other calls wait for. A thread of its own waits for the kernel to end, and says so
+/// in `ended`, which the answering thread reads, so that it does not wait for a job that a kernel which has ended will
+/// never ask. An error before the last ack leaves the kernel to give up after its looks, and the call waits for that.
 fn answer_asks(
-    cuda: &Cuda,
+    index: usize,
     gpu: &hand_off::Kernels,
     matrix: &[f32],
     width: usize,
@@ -1090,6 +1097,7 @@ fn answer_asks(
     if jobs == 0 || rows == 0 || width == 0 || !width.is_multiple_of(32) {
         return Err("a job asks 1 row at least of a positive multiple of 32 floats, and there is 1 job at least".into());
     }
+    let cuda = Cuda::on(index)?;
     let span = (matrix.len() / width).checked_sub(rows).ok_or("the matrix has fewer rows than a job asks")? + 1;
     let mut job = cuda.pinned::<u32>(2 + width)?;
     let mut ack = cuda.pinned::<u32>(1)?;
@@ -1116,43 +1124,57 @@ fn answer_asks(
             LOOKS,
         )
     }?;
-    let ended = cuda.event()?;
-    ended.record()?;
-    let [posted, first, x_bits @ ..] = job.atomics() else { return Err("a job has no words".into()) };
-    let acked = ack.atomics().first().ok_or("the ack has no word")?;
-    let spin = Duration::from_millis(10);
-    let cpus = kernite_cpu::Grid::new(rows, 1).on(on).spin(spin);
-    let mut x = vec![0.0; width];
-    for i in 1..=jobs {
-        let mut looks = 0u32;
-        while posted.load(Ordering::Acquire) != i {
-            // A kernel that has ended asks no more: it gave up, or it failed, which `done` says.
-            looks = looks.wrapping_add(1);
-            if looks.is_multiple_of(1 << 16) && ended.done()? && posted.load(Ordering::Acquire) != i {
-                return Err(format!("the kernel ended before it asked job {i}").into());
-            }
-            std::hint::spin_loop();
-        }
-        for (x, bits) in x.iter_mut().zip(x_bits) {
-            *x = f32::from_bits(bits.load(Ordering::Relaxed));
-        }
-        let from = first.load(Ordering::Relaxed) as usize * width;
-        let asked = matrix.get(from..from + rows * width).ok_or("the job asks rows past the matrix")?;
-        // SAFETY: the kernel reads `dots` only once `ack` holds `i`, which is stored after this slice is let go, and
-        // writes none of it.
-        let answer = unsafe { dots.host_now_mut() };
-        kernite_cpu::launch_parts(cpus, kernite_cpu::Rows::new(answer, 1).by_rows(1), |_, mut part| {
-            for r in part.rows() {
-                if let (Some(to), Some(row)) = (part.row_mut(r), asked.chunks_exact(width).nth(r)) {
-                    // SAFETY: `row` and `x` are `width` floats each, a multiple of 32, and the cpu has what the kernel
-                    // needs.
-                    to.fill(unsafe { kernels::dot::<4>(row.as_ptr(), x.as_ptr(), width) });
+    let ended = AtomicBool::new(false);
+    std::thread::scope(|scope| -> Run {
+        let waiting = scope.spawn(|| {
+            let waited = Cuda::on(index).and_then(|cuda| cuda.sync());
+            ended.store(true, Ordering::Release);
+            waited
+        });
+        let answered = (|| -> Run {
+            let [posted, first, x_bits @ ..] = job.atomics() else { return Err("a job has no words".into()) };
+            let acked = ack.atomics().first().ok_or("the ack has no word")?;
+            let spin = Duration::from_millis(10);
+            let cpus = kernite_cpu::Grid::new(rows, 1).on(on).spin(spin);
+            let mut x = vec![0.0; width];
+            for i in 1..=jobs {
+                let mut looks = 0u32;
+                while posted.load(Ordering::Acquire) != i {
+                    // A kernel that has ended asks no more: it gave up, or it failed, which `sync` says.
+                    looks = looks.wrapping_add(1);
+                    if looks.is_multiple_of(1 << 16)
+                        && ended.load(Ordering::Acquire)
+                        && posted.load(Ordering::Acquire) != i
+                    {
+                        return Err(format!("the kernel ended before it asked job {i}").into());
+                    }
+                    std::hint::spin_loop();
                 }
+                for (x, bits) in x.iter_mut().zip(x_bits) {
+                    *x = f32::from_bits(bits.load(Ordering::Relaxed));
+                }
+                let from = first.load(Ordering::Relaxed) as usize * width;
+                let asked = matrix.get(from..from + rows * width).ok_or("the job asks rows past the matrix")?;
+                // SAFETY: the kernel reads `dots` only once `ack` holds `i`, which is stored after this slice is let
+                // go, and writes none of it.
+                let answer = unsafe { dots.host_now_mut() };
+                kernite_cpu::launch_parts(cpus, kernite_cpu::Rows::new(answer, 1).by_rows(1), |_, mut part| {
+                    for r in part.rows() {
+                        if let (Some(to), Some(row)) = (part.row_mut(r), asked.chunks_exact(width).nth(r)) {
+                            // SAFETY: `row` and `x` are `width` floats each, a multiple of 32, and the cpu has what the
+                            // kernel needs.
+                            to.fill(unsafe { kernels::dot::<4>(row.as_ptr(), x.as_ptr(), width) });
+                        }
+                    }
+                })?;
+                acked.store(i, Ordering::Release);
             }
-        })?;
-        acked.store(i, Ordering::Release);
-    }
-    cuda.sync()?;
+            Ok(())
+        })();
+        // A kernel that failed is the first error to say.
+        waiting.join().map_err(|_| "the thread that waits for the kernel panicked")??;
+        answered
+    })?;
     if gave_up.host()?.first() != Some(&0) {
         return Err("the kernel gave up on an ack".into());
     }
@@ -1578,7 +1600,7 @@ fn main() -> Run {
                 let matrix: Vec<f32> = Vec::from_fn(64 * 256, |i| (i % 11) as f32 - 5.0);
                 let answered = || -> Run<_> {
                     let kernels = hand_off::Kernels::load(&cuda)?;
-                    answer_asks(&cuda, &kernels, &matrix, 256, 12, 1000, &kernite_cpu::cpus()?)
+                    answer_asks(0, &kernels, &matrix, 256, 12, 1000, &kernite_cpu::cpus()?)
                 };
                 match answered() {
                     Ok(sums) => println!(
@@ -1627,7 +1649,7 @@ mod tests {
     use std::fs;
     use std::path::Path;
     use std::sync::Arc;
-    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
     use kernite_cuda::{Cuda, Error, Grid, f16};
 
@@ -3670,10 +3692,43 @@ mod tests {
             eprintln!("{} is sm_{}, older than sm_70: skipped", cuda.name(), cuda.sm());
             return Ok(());
         }
+        jobs_are_answered(&cuda)
+    }
+
+    /// The same, while another thread of the process allocates and frees memory of the GPU as fast as it can: each
+    /// `cuMemFree` waits for every kernel of the GPU, the one that asks too, and holds a lock that the driver's other
+    /// calls wait for, so a call of the thread that answers would wait for the kernel, which waits for the answer, till
+    /// the kernel gave up. The jobs are answered whatever the other tests of the binary do. On a machine with no GPU,
+    /// or one older than `sm_70`, skipped.
+    #[test]
+    fn a_gpu_kernels_jobs_are_answered_while_another_thread_calls_the_driver() -> Result {
+        let Some(cuda) = first_gpu()? else { return Ok(()) };
+        if cuda.sm() < 70 {
+            eprintln!("{} is sm_{}, older than sm_70: skipped", cuda.name(), cuda.sm());
+            return Ok(());
+        }
+        let done = AtomicBool::new(false);
+        std::thread::scope(|scope| -> Result {
+            let freeing = scope.spawn(|| -> Result {
+                let cuda = Cuda::new()?;
+                while !done.load(Ordering::Relaxed) {
+                    drop(cuda.upload(&[0f32; 1024])?);
+                }
+                Ok(())
+            });
+            let answered = jobs_are_answered(&cuda);
+            done.store(true, Ordering::Relaxed);
+            freeing.join().map_err(|_| "the thread that frees memory panicked")??;
+            answered
+        })
+    }
+
+    /// 1 000 jobs of `hand_off::ask` on GPU 0, answered by `answer_asks`: each sum is the scalar reference's.
+    fn jobs_are_answered(cuda: &Cuda) -> Result {
         let (width, rows, jobs, matrix_rows) = (256usize, 12, 1000, 64);
         let matrix = floats(matrix_rows * width, 1);
-        let kernels = hand_off::Kernels::load(&cuda)?;
-        let sums = answer_asks(&cuda, &kernels, &matrix, width, rows, jobs, &kernite_cpu::cpus()?)?;
+        let kernels = hand_off::Kernels::load(cuda)?;
+        let sums = answer_asks(0, &kernels, &matrix, width, rows, jobs, &kernite_cpu::cpus()?)?;
         let reference: Vec<f32> = (1..=jobs)
             .map(|i| {
                 let x: Vec<f32> = (0..width as u32).map(|k| ((31 * i + k) % 1024) as f32 / 1024.0).collect();
