@@ -459,6 +459,9 @@ st.v2 sust.v2 : writes two values at once, from registers taken together
 st.v4 sust.v4 : writes four values at once, from registers taken together
 ld.v8 : reads eight values at once, into registers taken together
 st.v8 : writes eight values at once, from registers taken together
+atom.v2 red.v2 : two values at once, in registers taken together, each changed as one step of its own
+atom.v4 red.v4 : four values at once, in registers taken together, each changed as one step of its own
+atom.v8 red.v8 : eight values at once, in registers taken together, each changed as one step of its own
 tex.v2 : two values: for the `f16x2` types, the four components of a texel, two in each
 tex.v4 tld4.v4 : four values: the four components of a texel, or one component of each of four texels
 rn : rounds to the nearest, to the even one if two are as near

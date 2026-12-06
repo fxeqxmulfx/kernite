@@ -716,6 +716,16 @@ atom$sem$ascope{.global}.add.noftz$hint.f16 : =_T, [X], T, {L2::cache_hint}b64 @
 atom$sem$ascope$shared.add.noftz.f16 : =_T, [X], T @6.3 @sm70
 atom$sem$ascope{.global}.add.noftz$hint.f16x2 : =_T, [X], T, {L2::cache_hint}b64 @6.2 @sm60
 atom$sem$ascope$shared.add.noftz.f16x2 : =_T, [X], T @6.2 @sm60
+atom$sem$ascope{.global}.add.noftz$hint(.bf16|.bf16x2|.f32@9.4) : =_T, [X], T, {L2::cache_hint}b64 @7.8 @sm90
+atom$sem$ascope$shared.add.noftz(.bf16|.bf16x2|.f32@9.4) : =_T, [X], T @7.8 @sm90
+atom$sem$ascope{.global}.exch$hint.b128 : =_T, [X], T, {L2::cache_hint}b64 @8.3 @sm90 +b128sys
+atom$sem$ascope$shared.exch.b128 : =_T, [X], T @8.3 @sm90 +b128sys
+atom$sem$ascope{.global}.cas.b128 : =_T, [X], T, T @8.3 @sm90 +b128sys
+atom$sem$ascope$shared.cas.b128 : =_T, [X], T, T @8.3 @sm90 +b128sys
+# Vectors, in global memory alone: each value changes as one step of its own.
+atom$sem$ascope{.global}.add{.noftz@9.4}$hint(.v2|.v4).f32 : =_T*v, [X], T*v, {L2::cache_hint}b64 @8.1 @sm90
+atom$sem$ascope{.global}(.add|.min|.max).noftz$hint(.v2|.v4|.v8)(.f16|.bf16) : =_T*v, [X], T*v, {L2::cache_hint}b64 @8.1 @sm90
+atom$sem$ascope{.global}(.add|.min|.max).noftz$hint(.v2|.v4)(.f16x2|.bf16x2) : =_T*v, [X], T*v, {L2::cache_hint}b64 @8.1 @sm90
 red$rsem$ascope{.global}(.and|.or|.xor)$hint(.b32|.b64@3.1@sm32) : [X], T, {L2::cache_hint}b64 @1.2
 red$rsem$ascope$shared(.and|.or|.xor)(.b32|.b64@3.1@sm32) : [X], T @1.2
 red$rsem$ascope{.global}(.add|.inc|.dec|.min|.max)$hint.u32 : [X], T, {L2::cache_hint}b64 @1.2
@@ -732,6 +742,11 @@ red$rsem$ascope{.global}.add.noftz$hint.f16 : [X], T, {L2::cache_hint}b64 @6.3 @
 red$rsem$ascope$shared.add.noftz.f16 : [X], T @6.3 @sm70
 red$rsem$ascope{.global}.add.noftz$hint.f16x2 : [X], T, {L2::cache_hint}b64 @6.2 @sm60
 red$rsem$ascope$shared.add.noftz.f16x2 : [X], T @6.2 @sm60
+red$rsem$ascope{.global}.add.noftz$hint(.bf16|.bf16x2|.f32@9.4) : [X], T, {L2::cache_hint}b64 @7.8 @sm90
+red$rsem$ascope$shared.add.noftz(.bf16|.bf16x2|.f32@9.4) : [X], T @7.8 @sm90
+red$rsem$ascope{.global}.add{.noftz@9.4}$hint(.v2|.v4).f32 : [X], T*v, {L2::cache_hint}b64 @8.1 @sm90
+red$rsem$ascope{.global}(.add|.min|.max).noftz$hint(.v2|.v4|.v8)(.f16|.bf16) : [X], T*v, {L2::cache_hint}b64 @8.1 @sm90
+red$rsem$ascope{.global}(.add|.min|.max).noftz$hint(.v2|.v4)(.f16x2|.bf16x2) : [X], T*v, {L2::cache_hint}b64 @8.1 @sm90
 
 # Copies that go on while the thread does, and the barriers in shared memory that count
 # what arrives. ptxas takes `cp.async.ca.shared::cta` from 7.0, though the ISA says 7.8.
@@ -1483,8 +1498,7 @@ pub fn forms() -> &'static [Form] {
 pub const NEWER: &str = "
 sm_90: multimem tensormap
 sm_90: ld.proxy::readonly st.async
-sm_90: atom.v2 atom.v4 atom.v8 atom.b128 atom.bf16 atom.bf16x2
-sm_90: red.v2 red.v4 red.v8 red.bf16 red.bf16x2 red.async
+sm_90: red.async
 sm_90: cp.tensor
 sm_90a: cp.multicast::cluster
 sm_107f: cp.multicast::cluster::32b cp.mbarrier::report::disabled

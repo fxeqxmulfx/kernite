@@ -7,6 +7,10 @@ release gives it its version.
 
 ## Unreleased
 
+- kernite writes the atomics that Hopper added, which `sm_120` has too: `atom` and `red` that add `bf16`, two of them
+  at once, and `f32` with `.noftz`; `exch` and `cas` of 128 bits; and of global memory, vectors of two, four or eight
+  values, each changed as one step of its own: `add` of `f32`, and `add`, `min` and `max` of `f16`, `bf16` and their
+  pairs.
 - kernite writes what Hopper added that `sm_120` has too: the scope of a cluster and its shared memory,
   `.shared::cluster`, with `mapa`, `getctarank`, `barrier.cluster` and the fences of a cluster; `elect.sync` and
   `griddepcontrol`; `mbarrier` with `expect_tx`, `complete_tx` and `try_wait`; bulk copies and reductions by the async
