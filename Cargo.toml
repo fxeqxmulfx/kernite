@@ -8,7 +8,7 @@ members = ["crates/*", "examples/*"]
 name = "kernite"
 
 [workspace.package]
-version = "0.8.1"
+version = "0.9.0"
 edition = "2024"
 rust-version = "1.100"
 license = "MIT"
@@ -19,19 +19,19 @@ categories = ["compilers", "hardware-support"]
 # The dependency rule, innermost first. `crates/kernite/tests/architecture.rs` checks every
 # manifest against it. crates.io takes a path dependency with its version, the workspace's.
 [workspace.dependencies]
-kernite-core = { path = "crates/core", version = "0.8.1" }
-kernite-lang = { path = "crates/lang", version = "0.8.1" }
-kernite-compile = { path = "crates/compile", version = "0.8.1" }
-kernite-build = { path = "crates/build", version = "0.8.1" }
-kernite-x86 = { path = "crates/x86", version = "0.8.1" }
-kernite-ptx = { path = "crates/ptx", version = "0.8.1" }
-kernite = { path = "crates/kernite", version = "0.8.1" }
-kernite-macros = { path = "crates/macros", version = "0.8.1" }
-kernite-launch = { path = "crates/launch", version = "0.8.1" }
-kernite-cuda = { path = "crates/cuda", version = "0.8.1" }
-kernite-cpu = { path = "crates/cpu", version = "0.8.1" }
-kernite-graph = { path = "crates/graph", version = "0.8.1" }
-kernite-graph-engine = { path = "crates/graph-engine", version = "0.8.1" }
+kernite-core = { path = "crates/core", version = "0.9.0" }
+kernite-lang = { path = "crates/lang", version = "0.9.0" }
+kernite-compile = { path = "crates/compile", version = "0.9.0" }
+kernite-build = { path = "crates/build", version = "0.9.0" }
+kernite-x86 = { path = "crates/x86", version = "0.9.0" }
+kernite-ptx = { path = "crates/ptx", version = "0.9.0" }
+kernite = { path = "crates/kernite", version = "0.9.0" }
+kernite-macros = { path = "crates/macros", version = "0.9.0" }
+kernite-launch = { path = "crates/launch", version = "0.9.0" }
+kernite-cuda = { path = "crates/cuda", version = "0.9.0" }
+kernite-cpu = { path = "crates/cpu", version = "0.9.0" }
+kernite-graph = { path = "crates/graph", version = "0.9.0" }
+kernite-graph-engine = { path = "crates/graph-engine", version = "0.9.0" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

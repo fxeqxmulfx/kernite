@@ -1,11 +1,13 @@
 # Changelog
 
-Every crate of kernite has the same version, and each release publishes all twelve to crates.io. A release that may
+Every crate of kernite has the same version, and each release publishes all thirteen to crates.io. A release that may
 break a crate built on the one before raises the minor version, as Cargo reads it: 0.6.0 may break what built with
 0.5.0, and 0.3.2 may not break what built with 0.3.1. Unreleased is what master has that no release has yet, and a
 release gives it its version.
 
 ## Unreleased
+
+## 0.9.0 (2026-12-06)
 
 - my-app's kernels that kernite proves safe are safe kernels: `add_pairs`, `product_by_mulx` and `product_by_mul`
   take arrays by reference for pointers, and their callers need `unsafe` for a CPU feature alone.
