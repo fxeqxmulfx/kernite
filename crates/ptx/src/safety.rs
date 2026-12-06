@@ -55,7 +55,8 @@ const REFUSED: &[(&str, &str)] = &[
     ("brx", "jumps through a table of labels"),
     ("call", "calls a function"),
     (
-        "cvta mapa getctarank ldu prefetch prefetchu applypriority discard createpolicy stacksave stackrestore alloca",
+        "cvta mapa getctarank ldu prefetch prefetchu applypriority discard createpolicy stacksave stackrestore alloca \
+         tensormap",
         "reaches memory in a way kernite does not follow",
     ),
 ];

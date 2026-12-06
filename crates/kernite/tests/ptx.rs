@@ -2090,7 +2090,9 @@ fn kernite_knows_every_instruction_ptx_has_for_sm_20_to_sm_86() -> Result {
          cvt.pack.sat.u8.s32.b32 cp.async.ca.shared.global cp.async.commit_group cp.async.wait_group cp.async.wait_all \
          st.bulk mapa.u64 getctarank.u64 cp.async.bulk.global.shared::cta.bulk_group \
          cp.reduce.async.bulk.global.shared::cta.bulk_group.add.f32 cp.async.bulk.prefetch.L2.global \
-         cp.async.bulk.commit_group cp.async.bulk.wait_group",
+         cp.async.bulk.commit_group cp.async.bulk.wait_group \
+         cp.async.bulk.tensor.2d.shared::cluster.global.mbarrier::complete_tx::bytes prefetch.tensormap \
+         tensormap.replace.tile.rank.b1024.b32",
         // Texture, and surface.
         "tex.2d.v4.f32.f32 tld4.r.2d.v4.f32.f32 txq.width.b32 istypep.texref suld.b.2d.b32.trap sust.b.2d.b32.trap \
          sust.p.2d.b32.trap sured.b.add.1d.u32.trap suq.width.b32",
@@ -2207,8 +2209,8 @@ fn a_wrong_name_is_named_by_what_ptx_has() -> Result {
             "2:38: `ld.global.v8.u16` moves eight values at once, which the ISA has of 32 bits alone, as `.v8.b32`",
         ),
         (
-            "prefetch.tensormap([x]);",
-            "2:10: PTX's `prefetch` takes `.tensormap` on sm_90 and newer, and kernite has no form of it yet",
+            "let p: u64; createpolicy.range.fabric.L2__evict_last.b64(p, [x], n, n);",
+            "2:54: PTX's `createpolicy` takes `.fabric` on sm_100 and newer, and kernite has no form of it yet",
         ),
         (
             "call.sync(n);",
@@ -4311,11 +4313,14 @@ enum Group {
 }
 
 /// Whether `ptxas` 13.5 takes the `f16x2` at `place` of `form` by a bug of its own, which kernite refuses: the first
-/// register of `tex.a2dms`, the sample, whose type `ptxas` does not check.
+/// register of `tex.a2dms`, the sample, and the address of a tensor copy's tensor-map, whose types `ptxas` does not
+/// check: it takes a register of any type for the address, even of 16 bits.
 fn ptxas_bug(form: &Form, place: &str) -> bool {
     let handle = form.operands.iter().position(|s| s.role == Role::Handle);
-    form.line.starts_with("tex{.base}.a2dms")
-        && handle.is_some_and(|h| place == format!("operand {}.2 of `{}`, lane 1", h + 1, form.line))
+    let at = |inner: usize, lane: &str| {
+        handle.is_some_and(|h| place == format!("operand {}.{inner} of `{}`{lane}", h + 1, form.line))
+    };
+    (form.line.starts_with("tex{.base}.a2dms") && at(2, ", lane 1")) || (form.line.contains(".tensor.") && at(1, ""))
 }
 
 /// The names of `form` the test writes, and the words of each: each word of each element with

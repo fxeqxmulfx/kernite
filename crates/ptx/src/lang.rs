@@ -1777,14 +1777,18 @@ fn describe(b: &Bound, spec: &Spec) -> String {
         Role::Labels => return "labels taken together, as `(a, b)`, for an index to pick one".into(),
         Role::Func => return "a function of the module, whose address it takes".into(),
         Role::Handle => {
-            let what = if b.form.op.starts_with("su") { "surface" } else { "texture" };
-            let Some(at) = spec.inner.get(1) else { return format!("a {what}'s handle in brackets, `[t]`") };
+            let what = match b.form.op {
+                "cp" => "tensor-map's address",
+                op if op.starts_with("su") => "surface's handle",
+                _ => "texture's handle",
+            };
+            let Some(at) = spec.inner.get(1) else { return format!("a {what} in brackets, `[t]`") };
             let names = if at.lead.is_some() { ["i", "x", "y", "z"] } else { ["x", "y", "z", "w"] };
             let at = match b.count(at) {
                 1 => names[0].to_string(),
                 n => format!("({})", names.get(..n).unwrap_or_default().join(", ")),
             };
-            return format!("a {what}'s handle and the coordinates in it, in brackets: `[t, {at}]`");
+            return format!("a {what} and the coordinates in it, in brackets: `[t, {at}]`");
         }
         Role::Imm(_) => return "an integer known now".into(),
         Role::Dst if spec.sink && spec.ty.is_none() => "`_`".into(),

@@ -50,7 +50,7 @@ use crate::{GPUS, Kind, Needs, OWN, Ty};
 /// `u32[0,1024]/32` both; `u32&0x1f1f` is one with no bits but those of 0x1f1f. `f32(0,1]`
 /// is a fraction, more than 0 and at most 1, and `f32(0,1]/16` one of sixteenths. `[R]`, `[W]`
 /// and `[X]` are memory read, written, or both, `[X:shared]` in shared memory whatever the name says, and `[%u64,T*2]` a texture or a surface by
-/// its handle, in brackets with the coordinates in it; `lab` is a label, `labs` labels
+/// its handle, or a tensor by the address of its tensor-map, in brackets with the coordinates in it; `lab` is a label, `labs` labels
 /// taken together, `fn` a function of the module or a kernel, whose address it takes, and
 /// `lanes` a mask of lanes, a `u32` from 1, whose bits are the lanes of a warp that take part;
 /// `#` is an integer known now, `#8` one of 8 bits, `#=4|8|16` one of those, and `#^23` a
@@ -482,6 +482,8 @@ st.mmio.release.sys{.global}$ty64 : [W], T @9.3 @sm70 +wide
 st.bulk{.weak} : [W], u64[0,16777216]/8, #=0 @8.6 @sm100
 prefetch{.global|.local}(.L1|.L2) : [R] @2.0
 prefetch.global(.L2::evict_last|.L2::evict_normal) : [R] @7.4 @sm80
+prefetch{.global}.L1::32B.valid_addr : [R] @9.4 @sm90
+prefetch{.const|.param}.tensormap : [R] @8.0 @sm90
 prefetchu.L1 : [R] @2.0
 applypriority{.global}.L2::evict_normal : [R], #=128 @7.4 @sm80
 discard{.global}.L2 : [W], #=128 @7.4 @sm80
@@ -694,6 +696,17 @@ fence.proxy.async::generic.release.sync_restrict::shared::cta.cluster @8.6 @sm90
 fence.proxy.async::generic.release.sync_restrict::shared::cluster::read.cluster @9.4 @sm90
 fence.proxy.tensormap::generic.release$scope @8.3 @sm90
 fence.proxy.tensormap::generic.acquire$scope : [R], #=128 @8.3 @sm90 +addr32
+# The fields of a tensor-map of 128 bytes, in global or shared memory: a field of each dimension at the ordinal
+# before the value, and a field of a kind at the number of the kind, known now.
+tensormap.replace.tile.rank{.global|.shared::cta}.b1024.b32 : [X], u32 @8.8 @sm100f+110f+120f
+tensormap.replace.tile(.box_dim|.global_dim|.element_stride){.global|.shared::cta}.b1024.b32 : [X], #=0|1|2|3|4, u32 @8.8 @sm100f+110f+120f
+tensormap.replace.tile.global_stride{.global|.shared::cta}.b1024.b64 : [X], #=0|1|2|3|4, ~u64 @8.8 @sm100f+110f+120f
+tensormap.replace.tile.elemtype{.global|.shared::cta}.b1024.b32 : [X], #=0|1|2|3|4|5|6|7|8|9|10|11|12|13|14|15 @8.8 @sm100f+110f+120f
+tensormap.replace.tile.interleave_layout{.global|.shared::cta}.b1024.b32 : [X], #=0|1|2 @8.8 @sm100f+110f+120f
+tensormap.replace.tile(.swizzle_mode|.swizzle_atomicity){.global|.shared::cta}.b1024.b32 : [X], #=0|1|2|3 @8.8 @sm100f+110f+120f
+tensormap.replace.tile.fill_mode{.global|.shared::cta}.b1024.b32 : [X], #=0|1 @8.8 @sm100f+110f+120f
+tensormap.replace.tile.global_address{.alloc_small@9.5|.alloc_large@9.5|.alloc_same@9.5}{.global|.shared::cta}.b1024.b64 : [X], ~u64 @8.8 @sm100f+110f+120f
+tensormap.replace.tile(.alloc_small|.alloc_large){.global|.shared::cta}.b1024 : [X] @9.5 @sm100f+110f+120f
 atom$sem$ascope{.global}(.and|.or|.xor)$hint(.b32|.b64@3.1@sm32) : =_T, [X], T, {L2::cache_hint}b64 @1.0
 atom$sem$ascope$shared(.and|.or|.xor)(.b32|.b64@3.1@sm32) : =_T, [X], T @1.2
 atom$sem$ascope{.global}(.add|.inc|.dec|.min|.max)$hint.u32 : =_T, [X], T, {L2::cache_hint}b64 @1.0
@@ -803,6 +816,56 @@ cp.reduce.async.bulk$rbulk.global.shared::cta.bulk_group{.L2::cache_hint}.add.no
 cp.reduce.async.bulk$rbulk.global.shared::cta.bulk_group{.L2::cache_hint}(.min|.max)(.u32|.s32|.u64|.s64|.f16|.bf16) : [X], [R], ~u32[0,1048560]/16, {L2::cache_hint}b64 @8.0 @sm90
 cp.reduce.async.bulk$rbulk.global.shared::cta.bulk_group{.L2::cache_hint}(.inc|.dec).u32 : [X], [R], ~u32[0,1048560]/16, {L2::cache_hint}b64 @8.0 @sm90
 cp.reduce.async.bulk$rbulk.global.shared::cta.bulk_group{.L2::cache_hint}(.and|.or|.xor)(.b32|.b64) : [X], [R], ~u32[0,1048560]/16, {L2::cache_hint}b64 @8.0 @sm90
+# Tensor copies, by the async proxy, of a box of a tensor that a tensor-map of 128 bytes describes, at the generic
+# address that is the first operand in the brackets, at the coordinates after it, one for each dimension the name
+# says: into shared memory, completing on the mbarrier as a bulk copy does; out of it, in the bulk async-group; and
+# into the L2 cache alone. `.im2col` takes the offsets of its window after the mbarrier, a `u16` for each dimension
+# after the second, and `.im2col::w` two, the window's halo and its offset.
+cp.async.bulk.tensor.1d.shared::cluster.global{.tile}.mbarrier::complete_tx::bytes{.L2::cache_hint} : [W], [%u64,~s32*1], [X:shared], {L2::cache_hint}b64 @8.0 @sm90
+cp.async.bulk.tensor.1d.shared::cta.global{.tile}.mbarrier::complete_tx::bytes{.L2::cache_hint} : [W], [%u64,~s32*1], [X:shared], {L2::cache_hint}b64 @8.6 @sm90
+cp.async.bulk.tensor.2d.shared::cluster.global{.tile}.mbarrier::complete_tx::bytes{.L2::cache_hint} : [W], [%u64,~s32*2], [X:shared], {L2::cache_hint}b64 @8.0 @sm90
+cp.async.bulk.tensor.2d.shared::cta.global{.tile}.mbarrier::complete_tx::bytes{.L2::cache_hint} : [W], [%u64,~s32*2], [X:shared], {L2::cache_hint}b64 @8.6 @sm90
+cp.async.bulk.tensor.3d.shared::cluster.global{.tile}.mbarrier::complete_tx::bytes{.L2::cache_hint} : [W], [%u64,~s32*3], [X:shared], {L2::cache_hint}b64 @8.0 @sm90
+cp.async.bulk.tensor.3d.shared::cta.global{.tile}.mbarrier::complete_tx::bytes{.L2::cache_hint} : [W], [%u64,~s32*3], [X:shared], {L2::cache_hint}b64 @8.6 @sm90
+cp.async.bulk.tensor.4d.shared::cluster.global{.tile}.mbarrier::complete_tx::bytes{.L2::cache_hint} : [W], [%u64,~s32*4], [X:shared], {L2::cache_hint}b64 @8.0 @sm90
+cp.async.bulk.tensor.4d.shared::cta.global{.tile}.mbarrier::complete_tx::bytes{.L2::cache_hint} : [W], [%u64,~s32*4], [X:shared], {L2::cache_hint}b64 @8.6 @sm90
+cp.async.bulk.tensor.5d.shared::cluster.global{.tile}.mbarrier::complete_tx::bytes{.L2::cache_hint} : [W], [%u64,~s32*5], [X:shared], {L2::cache_hint}b64 @8.0 @sm90
+cp.async.bulk.tensor.5d.shared::cta.global{.tile}.mbarrier::complete_tx::bytes{.L2::cache_hint} : [W], [%u64,~s32*5], [X:shared], {L2::cache_hint}b64 @8.6 @sm90
+cp.async.bulk.tensor.3d.shared::cluster.global.im2col.mbarrier::complete_tx::bytes{.L2::cache_hint} : [W], [%u64,~s32*3], [X:shared], ~u16*1, {L2::cache_hint}b64 @8.0 @sm90
+cp.async.bulk.tensor.3d.shared::cta.global.im2col.mbarrier::complete_tx::bytes{.L2::cache_hint} : [W], [%u64,~s32*3], [X:shared], ~u16*1, {L2::cache_hint}b64 @8.6 @sm90
+cp.async.bulk.tensor.3d.shared::cta.global.im2col::w.mbarrier::complete_tx::bytes{.L2::cache_hint} : [W], [%u64,~s32*3], [X:shared], ~u16*2, {L2::cache_hint}b64 @8.6 @sm100
+cp.async.bulk.tensor.4d.shared::cluster.global.im2col.mbarrier::complete_tx::bytes{.L2::cache_hint} : [W], [%u64,~s32*4], [X:shared], ~u16*2, {L2::cache_hint}b64 @8.0 @sm90
+cp.async.bulk.tensor.4d.shared::cta.global.im2col.mbarrier::complete_tx::bytes{.L2::cache_hint} : [W], [%u64,~s32*4], [X:shared], ~u16*2, {L2::cache_hint}b64 @8.6 @sm90
+cp.async.bulk.tensor.4d.shared::cta.global.im2col::w.mbarrier::complete_tx::bytes{.L2::cache_hint} : [W], [%u64,~s32*4], [X:shared], ~u16*2, {L2::cache_hint}b64 @8.6 @sm100
+cp.async.bulk.tensor.5d.shared::cluster.global.im2col.mbarrier::complete_tx::bytes{.L2::cache_hint} : [W], [%u64,~s32*5], [X:shared], ~u16*3, {L2::cache_hint}b64 @8.0 @sm90
+cp.async.bulk.tensor.5d.shared::cta.global.im2col.mbarrier::complete_tx::bytes{.L2::cache_hint} : [W], [%u64,~s32*5], [X:shared], ~u16*3, {L2::cache_hint}b64 @8.6 @sm90
+cp.async.bulk.tensor.5d.shared::cta.global.im2col::w.mbarrier::complete_tx::bytes{.L2::cache_hint} : [W], [%u64,~s32*5], [X:shared], ~u16*2, {L2::cache_hint}b64 @8.6 @sm100
+# `.tile::gather4` copies four rows of a tensor of two dimensions: the column, then the four rows.
+cp.async.bulk.tensor.2d.shared::cta.global.tile::gather4.mbarrier::complete_tx::bytes{.L2::cache_hint} : [W], [%u64,~s32*5], [X:shared], {L2::cache_hint}b64 @8.6 @sm100
+cp.async.bulk.tensor.1d.global.shared::cta{.tile}.bulk_group{.L2::cache_hint} : [%u64,~s32*1], [R:shared], {L2::cache_hint}b64 @8.0 @sm90
+cp.async.bulk.tensor.2d.global.shared::cta{.tile}.bulk_group{.L2::cache_hint} : [%u64,~s32*2], [R:shared], {L2::cache_hint}b64 @8.0 @sm90
+cp.async.bulk.tensor.3d.global.shared::cta{.tile}.bulk_group{.L2::cache_hint} : [%u64,~s32*3], [R:shared], {L2::cache_hint}b64 @8.0 @sm90
+cp.async.bulk.tensor.4d.global.shared::cta{.tile}.bulk_group{.L2::cache_hint} : [%u64,~s32*4], [R:shared], {L2::cache_hint}b64 @8.0 @sm90
+cp.async.bulk.tensor.5d.global.shared::cta{.tile}.bulk_group{.L2::cache_hint} : [%u64,~s32*5], [R:shared], {L2::cache_hint}b64 @8.0 @sm90
+cp.async.bulk.tensor.3d.global.shared::cta.im2col_no_offs.bulk_group{.L2::cache_hint} : [%u64,~s32*3], [R:shared], {L2::cache_hint}b64 @8.0 @sm90
+cp.async.bulk.tensor.4d.global.shared::cta.im2col_no_offs.bulk_group{.L2::cache_hint} : [%u64,~s32*4], [R:shared], {L2::cache_hint}b64 @8.0 @sm90
+cp.async.bulk.tensor.5d.global.shared::cta.im2col_no_offs.bulk_group{.L2::cache_hint} : [%u64,~s32*5], [R:shared], {L2::cache_hint}b64 @8.0 @sm90
+cp.reduce.async.bulk.tensor.1d.global.shared::cta(.add|.min|.max|.inc|.dec|.and|.or|.xor){.tile}.bulk_group{.L2::cache_hint} : [%u64,~s32*1], [R:shared], {L2::cache_hint}b64 @8.0 @sm90
+cp.reduce.async.bulk.tensor.2d.global.shared::cta(.add|.min|.max|.inc|.dec|.and|.or|.xor){.tile}.bulk_group{.L2::cache_hint} : [%u64,~s32*2], [R:shared], {L2::cache_hint}b64 @8.0 @sm90
+cp.reduce.async.bulk.tensor.3d.global.shared::cta(.add|.min|.max|.inc|.dec|.and|.or|.xor){.tile}.bulk_group{.L2::cache_hint} : [%u64,~s32*3], [R:shared], {L2::cache_hint}b64 @8.0 @sm90
+cp.reduce.async.bulk.tensor.4d.global.shared::cta(.add|.min|.max|.inc|.dec|.and|.or|.xor){.tile}.bulk_group{.L2::cache_hint} : [%u64,~s32*4], [R:shared], {L2::cache_hint}b64 @8.0 @sm90
+cp.reduce.async.bulk.tensor.5d.global.shared::cta(.add|.min|.max|.inc|.dec|.and|.or|.xor){.tile}.bulk_group{.L2::cache_hint} : [%u64,~s32*5], [R:shared], {L2::cache_hint}b64 @8.0 @sm90
+cp.reduce.async.bulk.tensor.3d.global.shared::cta(.add|.min|.max|.inc|.dec|.and|.or|.xor).im2col_no_offs.bulk_group{.L2::cache_hint} : [%u64,~s32*3], [R:shared], {L2::cache_hint}b64 @8.0 @sm90
+cp.reduce.async.bulk.tensor.4d.global.shared::cta(.add|.min|.max|.inc|.dec|.and|.or|.xor).im2col_no_offs.bulk_group{.L2::cache_hint} : [%u64,~s32*4], [R:shared], {L2::cache_hint}b64 @8.0 @sm90
+cp.reduce.async.bulk.tensor.5d.global.shared::cta(.add|.min|.max|.inc|.dec|.and|.or|.xor).im2col_no_offs.bulk_group{.L2::cache_hint} : [%u64,~s32*5], [R:shared], {L2::cache_hint}b64 @8.0 @sm90
+cp.async.bulk.prefetch.tensor.1d.L2.global{.tile}{.L2::cache_hint} : [%u64,~s32*1], {L2::cache_hint}b64 @8.0 @sm90
+cp.async.bulk.prefetch.tensor.2d.L2.global{.tile}{.L2::cache_hint} : [%u64,~s32*2], {L2::cache_hint}b64 @8.0 @sm90
+cp.async.bulk.prefetch.tensor.3d.L2.global{.tile}{.L2::cache_hint} : [%u64,~s32*3], {L2::cache_hint}b64 @8.0 @sm90
+cp.async.bulk.prefetch.tensor.4d.L2.global{.tile}{.L2::cache_hint} : [%u64,~s32*4], {L2::cache_hint}b64 @8.0 @sm90
+cp.async.bulk.prefetch.tensor.5d.L2.global{.tile}{.L2::cache_hint} : [%u64,~s32*5], {L2::cache_hint}b64 @8.0 @sm90
+cp.async.bulk.prefetch.tensor.3d.L2.global.im2col{.L2::cache_hint} : [%u64,~s32*3], ~u16*1, {L2::cache_hint}b64 @8.0 @sm90
+cp.async.bulk.prefetch.tensor.4d.L2.global.im2col{.L2::cache_hint} : [%u64,~s32*4], ~u16*2, {L2::cache_hint}b64 @8.0 @sm90
+cp.async.bulk.prefetch.tensor.5d.L2.global.im2col{.L2::cache_hint} : [%u64,~s32*5], ~u16*3, {L2::cache_hint}b64 @8.0 @sm90
 cp.async.wait_group : #6 @7.0 @sm80
 cp.async.wait_all @7.0 @sm80
 cp.async.mbarrier.arrive{.noinc}{.shared|.shared::cta@7.8}.b64 : [X] @7.0 @sm80 +addr32
@@ -1496,18 +1559,17 @@ pub fn forms() -> &'static [Form] {
 /// GPU's own, and with an `f` its family's: of those, kernite writes what `sm_120` and `sm_121`
 /// have, and lists the rest.
 pub const NEWER: &str = "
-sm_90: multimem tensormap
+sm_90: multimem
 sm_90: ld.proxy::readonly st.async
 sm_90: red.async
-sm_90: cp.tensor
 sm_90a: cp.multicast::cluster
 sm_107f: cp.multicast::cluster::32b cp.mbarrier::report::disabled
 sm_90: mbarrier.check_layout mbarrier.phase_type::primary mbarrier.phase_type::conditional
-sm_90: prefetch.tensormap prefetch.L1::32B prefetch.valid_addr
 sm_90a: setmaxnreg wgmma
 sm_100: clusterlaunchcontrol fabric createpolicy.fabric
 sm_100: fence.generic::fabric fence.fabric::generic fence.fabric::fabric
 sm_100a: tcgen05 cvt.rs cvt.s2f6x2
+sm_100f: cp.tile::scatter4 cp.im2col::w::128 cp.cta_group::1 cp.cta_group::2
 sm_100f: redux.f32 redux.abs redux.NaN
 sm_107a: spcompress spdecompress
 sm_107f: mbarrier.multicast::cluster::32b

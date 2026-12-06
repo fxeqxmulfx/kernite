@@ -178,6 +178,10 @@ st.bulk : Writes zeros to as many bytes of shared memory as the second operand s
 prefetch : Hints that the line of memory at the address will be read soon, and brings it to the cache that the word
     names. It writes nothing, and changes no value.
 prefetchu : Hints that the line of memory at the generic address will be read soon, and brings it to the uniform cache.
+tensormap.replace : Writes the last operand to the field that the word names of the tensor-map of 128 bytes at the
+    address, as an access to all its bytes; of a field of each dimension, the field of the dimension that the operand
+    before it says, 0 to 4. A copy through the tensor-map reads the change once `fence.proxy.tensormap::generic` orders
+    it.
 applypriority : Sets the eviction priority of the 128 bytes at the global address, in the L2 cache, to the one that the
     word names.
 discard : Drops the 128 bytes at the global address from the L2 cache, without writing them back to memory. What
@@ -269,6 +273,17 @@ cp.async.bulk.wait_group : Waits until at most as many of the thread's groups of
     number known now, are still going on.
 cp.async.bulk.prefetch : Fetches as many bytes as the second operand says, a multiple of 16, from the global address in
     the first, a multiple of 16, into the cache the name says, while the thread goes on.
+cp.async.bulk.tensor : Copies the box at the coordinates in the brackets of the tensor that the tensor-map at the
+    generic address before them describes, between the tensor in global memory and shared memory at the other address,
+    by the async proxy, while the thread goes on. A copy into shared memory counts its bytes at the mbarrier at the
+    address after the brackets when it has written them; a copy out of it is in the thread's group of bulk copies, which
+    `cp.async.bulk.wait_group` waits for.
+cp.reduce.async.bulk.tensor : Combines the elements at the shared address after the brackets into the box at the
+    coordinates in them of the tensor that the tensor-map at the generic address before them describes, as the word
+    says, each as one step that no other thread's access splits, by the async proxy, while the thread goes on, in the
+    thread's group of bulk copies, which `cp.async.bulk.wait_group` waits for.
+cp.async.bulk.prefetch.tensor : Fetches the box at the coordinates in the brackets of the tensor that the tensor-map at
+    the generic address before them describes into the cache the name says, while the thread goes on.
 cp.reduce.async.bulk : Combines the elements at the address in the second operand into those at the address in the
     first, as many bytes as the third says, a multiple of 16, at addresses that are multiples of 16, as the word says,
     each as one step that no other thread's access splits, by the async proxy, while the thread goes on. A reduction
@@ -355,6 +370,35 @@ trap : Ends the kernel with an error, which the host sees as one of the launch.
 /// works out.
 const PHRASES: &str = r#"
 1d : of one dimension, with one coordinate
+4d : of four dimensions, with four coordinates
+5d : of five dimensions, with five coordinates
+tile : copies the box as it lies in the tensor, which a copy does by default
+im2col : copies the columns of a window of the tensor, as a convolution reads them, at the offsets after the mbarrier,
+    one for each dimension after the second
+im2col::w : copies the columns of a window along the width alone, its halo and its offset after the mbarrier
+im2col_no_offs : writes the columns of a window, as `.im2col` reads them, at no offsets
+tile::gather4 : copies four rows of a tensor of two dimensions: from the column of the first coordinate, the rows of the
+    other four
+prefetch.tensormap : fetches the tensor-map of 128 bytes at the address, of a parameter, of constant memory, or generic,
+    for the copies through it
+valid_addr : hints only where the thread may read the address, and PTX leaves it undefined if it may not
+L1::32B : fetches the 32 bytes at the address into L1
+tensormap.tile : of a tensor-map of the tile mode, the one mode of all
+rank : the number of dimensions, less one
+box_dim : the size of the box a copy moves, along the dimension
+global_dim : the size of the tensor along the dimension
+global_stride : the bytes from an element to the next along the dimension
+element_stride : the step between the elements a copy moves along the dimension
+elemtype : the type of the elements, by its number in PTX's ISA, 0 to 15
+interleave_layout : how the elements are interleaved, by its number, 0 to 2: none, 16 bytes or 32
+swizzle_mode : how a copy swizzles the box in shared memory, by its number, 0 to 3: none, 32 bytes, 64 or 128
+swizzle_atomicity : how many bytes a swizzle keeps together, by its number, 0 to 3
+fill_mode : what a copy reads outside the tensor: zeros, 0, or NaNs, 1
+global_address : the address of the tensor in global memory
+alloc_small : marks the tensor as of a small allocation
+alloc_large : marks the tensor as of a large allocation
+alloc_same : leaves the size of the tensor's allocation as it is
+b1024 : of 1024 bits, which a tensor-map is
 2d : of two dimensions, with two coordinates
 3d : of three dimensions, with three coordinates
 2dms : of two dimensions, with several samples to a texel
@@ -985,7 +1029,8 @@ fn operand(b: &Bound, spec: &Spec, spaces: &mut std::vec::IntoIter<Space>, notes
         Role::Handle => {
             notes.say(
                 "A texture or a surface is `[u64, ..]` in brackets: its handle, then the coordinates it is read at, \
-                 as `[t, (x, y)]` in a kernel.",
+                 as `[t, (x, y)]` in a kernel; and a tensor is the generic address of its tensor-map, then the \
+                 coordinates of the box, as `[m, (x, y)]`.",
             );
             let inner: Vec<String> = spec.inner.iter().map(|s| operand(b, s, spaces, notes)).collect();
             ("", format!("[{}]", inner.join(", ")))
@@ -1063,7 +1108,7 @@ fn chapter(b: &Bound) -> Option<&'static str> {
         "setp" | "set" | "selp" | "slct" => "Comparison and Selection Instructions",
         "and" | "or" | "xor" | "not" | "cnot" | "lop3" | "shf" | "shl" | "shr" => "Logic and Shift Instructions",
         "mov" | "shfl" | "prmt" | "ld" | "ldu" | "st" | "prefetch" | "prefetchu" | "applypriority" | "discard"
-        | "createpolicy" | "isspacep" | "cvta" | "cvt" | "cp" | "mapa" | "getctarank" => {
+        | "createpolicy" | "isspacep" | "cvta" | "cvt" | "cp" | "mapa" | "getctarank" | "tensormap" => {
             "Data Movement and Conversion Instructions"
         }
         "tex" | "tld4" | "txq" | "istypep" => "Texture Instructions",
