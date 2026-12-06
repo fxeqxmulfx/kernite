@@ -52,19 +52,28 @@ pub fn one<'a, N: Native>(
     Ok(Ok(compiled))
 }
 
+/// What [`all`] makes of a module.
+#[derive(Debug)]
+pub struct Whole {
+    /// The module of every kernel and function; or why the device makes none.
+    pub module: Result<String, String>,
+    /// The certificate of each instance of a kernel that is proved safe, by its name.
+    pub certificates: Vec<(String, String)>,
+}
+
 /// Each function of `module` that the GPU runs, each instance of each, compiled by `device`, in
 /// one module with the statics; or the first error, in the module's order, a static's before any
 /// function's, or why the device makes none. A helper has no instance, but its
 /// `#[instances(..)]`, its `#[cooperative]` and its directives are errors. Once the device has
 /// made its module, what is wrong with the rest of the module is the error as well, as `one`
 /// says.
-pub fn all<D: Device>(module: &Module, device: &D) -> Result<Result<String, String>, Error> {
+pub fn all<D: Device>(module: &Module, device: &D) -> Result<Whole, Error> {
     let mut prepared = prepare(module, device);
     prepared.refuse_room(module, device);
     for s in &prepared.statics {
         s.as_ref().map_err(Clone::clone)?;
     }
-    let mut codes = vec![];
+    let (mut codes, mut certificates) = (vec![], vec![]);
     for item in &module.items {
         let ItemKind::Fn(f) = &item.kind else { continue };
         // Passed over: a function the process runs, and one of an ABI kernite knows nothing of. A
@@ -74,7 +83,11 @@ pub fn all<D: Device>(module: &Module, device: &D) -> Result<Result<String, Stri
         }
         attributes(f)?;
         for args in kernite_lang::instances(module, f)? {
-            codes.push(compile(module, &prepared, device, f, &args, &mut vec![])?.code);
+            let code = compile(module, &prepared, device, f, &args, &mut vec![])?.code;
+            if let Some(text) = device.certificate(&code) {
+                certificates.push((kernite_lang::instance(f, &args)?, text.to_string()));
+            }
+            codes.push(code);
         }
     }
     let assembly = device.module(&codes, &prepared.made);
@@ -85,7 +98,7 @@ pub fn all<D: Device>(module: &Module, device: &D) -> Result<Result<String, Stri
     if made.is_ok() {
         rules(module)?;
     }
-    Ok(made)
+    Ok(Whole { module: made, certificates })
 }
 
 /// What is wrong with `module` that no compile finds, as the macro says it, the first error, in

@@ -51,7 +51,11 @@ pub use kernite_build::{
 };
 pub use kernite_lang as lang;
 
-use kernite_build::{Absent, all, compile, one, prepare, statics};
+mod certificates;
+
+use std::path::Path;
+
+use kernite_build::{Absent, Backend, all, compile, one, prepare, statics};
 use kernite_lang::{Fn, Module, Value};
 use kernite_ptx::{Entry, Ptx, Static};
 use kernite_x86::X86;
@@ -66,10 +70,13 @@ use kernite_x86::lang::Static as X86Static;
 /// runs on the threads of a grid. It may call the module's functions `extern "sysv64"`, and
 /// each instance of one, but one that runs on a grid, which its listing names in
 /// [`Listing::funcs`]. It names the module's memory, its statics, as [`x86_statics`] has them,
-/// which its listing names in [`Listing::statics`].
+/// which its listing names in [`Listing::statics`]. Where `KERNITE_CERTIFY` names a directory, a safe kernel's
+/// certificate is written there, or the error, at `f`, is why it cannot be.
 pub fn x86(module: &Module, f: &Fn, args: &[Value]) -> Result<Compiled<Listing>, kernite_lang::Error> {
     let machine = X86::default();
-    compile(module, &prepare(module, &machine), &machine, f, args, &mut vec![])
+    let compiled = compile(module, &prepare(module, &machine), &machine, f, args, &mut vec![])?;
+    certificates::asked_of(f, args, machine.certificate(&compiled.code))?;
+    Ok(compiled)
 }
 
 /// The statics of `module`, its memory in the process's, in order, for its x86 kernels to name
@@ -89,7 +96,9 @@ pub fn x86_statics(module: &Module) -> Vec<Result<Compiled<X86Static>, kernite_l
 /// mended, and each item of the module is what [`ModuleOut`] says, for whatever writes the
 /// module out for Rust. A module that is `refused` whole, at its attribute, is not compiled, and
 /// nothing is said of its items: each is what it is otherwise. With `sanitize`, its x86 kernels tell that sanitizer's
-/// runtime of their accesses, as [`X86::sanitize`](kernite_x86::X86::sanitize) says.
+/// runtime of their accesses, as [`X86::sanitize`](kernite_x86::X86::sanitize) says. With `certify`, the certificate of
+/// each safe kernel is written in that directory, by its path from the root, and none where it is empty: a kernel whose
+/// certificate cannot be written has the error among its own.
 pub fn module(
     module: Module,
     given: Option<Given>,
@@ -97,8 +106,13 @@ pub fn module(
     scope: &str,
     places: Vec<(String, u32, u32)>,
     sanitize: Option<Sanitizer>,
+    certify: Option<&Path>,
 ) -> ModuleOut {
-    kernite_build::module(module, given, refused, &X86 { sanitize }, &Ptx::new(scope, places))
+    let mut made = kernite_build::module(module, given, refused, &X86 { sanitize }, &Ptx::new(scope, places));
+    if let Some(dir) = certify {
+        certificates::certified(&mut made, dir);
+    }
+    made
 }
 
 /// Kernel `name` of the module in `src`, for x86-64, or its instance `tile::<4>`; an error reads
@@ -106,15 +120,20 @@ pub fn module(
 /// a function of an ABI kernite knows nothing of is the error at the ABI, as `ptx_str` says it; any
 /// other that names no kernel the process runs is an error with no place, which says why: the GPU
 /// runs the function, which `ptx_str` compiles; the function has no instance of that name; or no
-/// kernel has it.
+/// kernel has it. Where `KERNITE_CERTIFY` names a directory, a safe kernel's certificate is written there, or the error
+/// is, with no place, why it cannot be.
 pub fn x86_str(src: &str, name: &str) -> Result<Listing, String> {
     let module = kernite_lang::parse(src).map_err(|e| e.at(src))?;
     let found = one(&module, &X86::default(), name).map_err(|e| e.at(src))?;
-    found.map(|k| k.code).map_err(|absent| match absent {
+    let listing = found.map(|k| k.code).map_err(|absent| match absent {
         Absent::Gpu(f) => format!("`{f}` runs on the GPU: `ptx_str` compiles it"),
         Absent::Instance(f) => format!("`{f}` has no instance `{name}`"),
         Absent::Kernel => format!("no kernel `{name}`"),
-    })
+    })?;
+    if let Some(certificate) = X86::default().certificate(&listing) {
+        certificates::asked(&kernite_lang::nfc(name), certificate)?;
+    }
+    Ok(listing)
 }
 
 /// Kernel `f` of `module`, in PTX, for the compile-time arguments `args`, those of one of its
@@ -129,10 +148,13 @@ pub fn x86_str(src: &str, name: &str) -> Result<Listing, String> {
 /// `scope`, the namespaces [`ptx_scope`] writes: C++'s name for it, which the tools that read
 /// PTX show. With no scope, `""`, one that takes no compile-time arguments is its own name.
 /// It names the module's memory, its statics, as [`ptx_statics`] has them in `scope`. A kernel
-/// that is [`cooperative`] may wait for its grid, `grid.sync()`.
+/// that is [`cooperative`] may wait for its grid, `grid.sync()`. Where `KERNITE_CERTIFY` names a directory, a safe
+/// kernel's certificate is written there, or the error, at `f`, is why it cannot be.
 pub fn ptx(module: &Module, f: &Fn, args: &[Value], scope: &str) -> Result<Compiled<Entry>, kernite_lang::Error> {
     let machine = Ptx::new(scope, vec![]);
-    compile(module, &prepare(module, &machine), &machine, f, args, &mut vec![])
+    let compiled = compile(module, &prepare(module, &machine), &machine, f, args, &mut vec![])?;
+    certificates::asked_of(f, args, machine.certificate(&compiled.code))?;
+    Ok(compiled)
 }
 
 /// `path`, the namespaces a module's PTX kernels are in for [`ptx`], each in the one before:
@@ -165,8 +187,14 @@ pub fn ptx_room(types: &[&str]) -> Vec<Option<String>> {
 
 /// Every kernel `extern "ptx-kernel"` and function `extern "ptx-func"` of the module in
 /// `src`, each instance of each, in one PTX module, in no scope, with its statics; an error
-/// reads `line:column: what`. A helper's `#[instances(..)]` is one, and its `#[cooperative]`.
+/// reads `line:column: what`. A helper's `#[instances(..)]` is one, and its `#[cooperative]`. Where `KERNITE_CERTIFY`
+/// names a directory, the certificate of each safe kernel is written there, or the error is, with no place, why one
+/// cannot be.
 pub fn ptx_str(src: &str) -> Result<String, String> {
     let module = kernite_lang::parse(src).map_err(|e| e.at(src))?;
-    all(&module, &Ptx::new("", vec![])).map_err(|e| e.at(src))?
+    let whole = all(&module, &Ptx::new("", vec![])).map_err(|e| e.at(src))?;
+    for (name, certificate) in &whole.certificates {
+        certificates::asked(name, certificate)?;
+    }
+    whole.module
 }

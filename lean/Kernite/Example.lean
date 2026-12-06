@@ -457,7 +457,7 @@ def known (place : Nat) : Known := if place = 2 then Known.start.limit 2 1 (-1) 
 
 def proved (xs : Slice) : Proved (sum xs) where
   known := known
-  first r valid := by simpa [known, sum] using start_sound valid
+  first r given := by simpa [known, sum] using start_sound given.valid
   each u r w r' went sat := by
     obtain ⟨valid, ways⟩ := went
     rcases ways with ⟨rfl, rfl, _⟩ | ⟨rfl, rfl, below, rfl⟩ | ⟨rfl, rfl, _⟩

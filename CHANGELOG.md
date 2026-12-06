@@ -18,6 +18,10 @@ release gives it its version.
   as a parameter of the function that ptxas makes of `shfl.sync`, `vote.sync`, `match.any.sync`, `match.all.sync`,
   `bar.warp.sync`, some `barrier` and some `mma`, `mask` or `arg0` say, where the first kernel that runs the
   instruction is not the last. A kernel of the macros is named in the workspace's namespace, and never has such a name.
+- With `KERNITE_CERTIFY` set to a directory, by its path from the root, kernite writes the certificate of each safe
+  kernel on a grid, and of each safe x86 kernel that takes a slice: a module of Lean that checks what kernite proved of
+  the kernel against the rules that `lean/` proves sound. Empty, it asks for none. `./make.py check` has Lean check the
+  certificate of each kernel its tests build. `kernite::module` takes the directory as its last argument.
 - A launch of a safe kernel is refused only where no bound kernite proved an access by holds: one proved inside by
   the compares or by the grid's shape asks either, of the first 16 it finds, and the error says each. kernite-launch's
   `Requirement` has `sums`, one of which must hold, in place of `terms`.

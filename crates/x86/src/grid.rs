@@ -12,14 +12,17 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 
 use kernite_compile::{
-    Atom, Conditions, ENTERS_MIDDLE, Followed, Proof, Quantity, Requirement, Term, Vars, cannot, facts, follow,
-    forward, launch, may_fit, sources, wraps,
+    Atom, Certificate, Conditions, ENTERS_MIDDLE, Followed, Lent, Proof, Quantity, Requirement, Term, Vars, cannot,
+    facts, follow, forward, launch, may_fit, sources, wraps,
 };
 use kernite_core::{Base, Inst, Item, Mem, Operand, Program, VReg, Width};
 
 use crate::bounds::{Inside, compared, condition, keeps_flags};
 use crate::numbers::{self, read, value};
 use crate::op::Op;
+
+/// What a safe kernel's proof gives: what each launch must hold, and its certificate, if it has one.
+pub(crate) type Proved = (Vec<Requirement>, Option<String>);
 
 /// A number of a thread's.
 type Number = numbers::Number<Atom>;
@@ -137,17 +140,17 @@ fn flags(p: &Program<Op>) -> Vec<Option<usize>> {
 }
 
 /// Proves that the threads of the grid kernel `p` keep each address it reaches in a slice, `accesses`, inside it, and
-/// in a part of their own where the kernel may write the slice, and gives what each launch must hold for that; or the
-/// first it cannot prove, as the item of the body, the operand and the error. `place` is the register the thread's
-/// place in the grid is at, with each number of it at its displacement, and `launched` the register of each integer and
-/// length the kernel takes, with the number of the launch it is. A body that is not whole proves nothing: allocating
-/// registers says what is wrong with it.
+/// in a part of their own where the kernel may write the slice, and gives what each launch must hold for that, with
+/// the certificate of it; or the first it cannot prove, as the item of the body, the operand and the error. `place` is
+/// the register the thread's place in the grid is at, with each number of it at its displacement, and `launched` the
+/// register of each integer and length the kernel takes, with the number of the launch it is. A body that is not whole
+/// proves nothing: allocating registers says what is wrong with it.
 pub(crate) fn prove(
     p: &Program<Op>,
     place: Place,
     launched: &[(VReg, Quantity)],
     accesses: &[Inside],
-) -> Result<Vec<Requirement>, (usize, usize, String)> {
+) -> Result<Proved, (usize, usize, String)> {
     let start: Vars<Atom> = launched.iter().map(|&(v, q)| (v.id, launch(q))).collect();
     // The number each instruction works out for a variable, by its item: the number, its bits and the variable.
     let works = RefCell::new(BTreeMap::new());
@@ -162,10 +165,10 @@ pub(crate) fn prove(
     let followed = match followed {
         Ok(Ok(followed)) => followed,
         Ok(Err(jump)) => {
-            let Some(Item::Inst(inst)) = p.body.get(jump) else { return Ok(vec![]) };
+            let Some(Item::Inst(inst)) = p.body.get(jump) else { return Ok((vec![], None)) };
             return Err((jump, 0, cannot(inst.op.name(), ENTERS_MIDDLE)));
         }
-        Err(_) => return Ok(vec![]),
+        Err(_) => return Ok((vec![], None)),
     };
     let works = works.into_inner();
     let kernel = Kernel { p, place, followed };
@@ -177,7 +180,8 @@ pub(crate) fn prove(
         let (Some(cmp), Some((left, right, _))) = (cmp, compare) else { return [None, None] };
         [cmp.fact(&left, &right, true), cmp.fact(&left, &right, false)]
     };
-    let Ok(held) = facts(p, says) else { return Ok(vec![]) };
+    let Ok(held) = facts(p, says) else { return Ok((vec![], None)) };
+    let mut certificate = Certificate::new(p, says, &held);
     // The compares that a jump reads, and the variables that they and the addresses are worked out from.
     let read_by_jumps: BTreeSet<usize> = flags.iter().copied().flatten().collect();
     let compares = read_by_jumps.iter().filter_map(|&at| match p.body.get(at) {
@@ -202,20 +206,32 @@ pub(crate) fn prove(
             if a.writable {
                 proof.apart(&mut conditions, a.param, &address, bytes, a.write).map_err(wrong)?;
             }
+            certificate.pointer(a.param, size, a.align.into(), a.writable);
+            let name = format!("`{}` of `{}`", a.name, p.var_name(a.slice));
+            let (pointer, need, write) = (a.param, a.need.into(), a.write);
+            certificate.access(Lent { name, at, guard: None, pointer, offset: address, bytes, need, write });
         }
         let name = inst.op.name();
         if let Some((number, bits, v)) = works.get(&at)
             && read.contains(v)
-            && !conditions.fits(number, *bits, held)
         {
-            return Err((at, 0, cannot(name, &wraps("works out", *bits))));
+            if !conditions.fits(number, *bits, held) {
+                return Err((at, 0, cannot(name, &wraps("works out", *bits))));
+            }
+            certificate.works(name, at, number, *bits);
         }
         if read_by_jumps.contains(&at)
             && let Some((left, right, 32)) = kernel.compare(at)
-            && ![left, right].iter().all(|n| conditions.fits(n, 32, held))
         {
-            return Err((at, 0, cannot(name, &wraps("compares", 32))));
+            for n in [left, right] {
+                if !conditions.fits(&n, 32, held) {
+                    return Err((at, 0, cannot(name, &wraps("compares", 32))));
+                }
+                certificate.works(name, at, &n, 32);
+            }
         }
     }
-    Ok(conditions.requires())
+    let requires = conditions.requires();
+    let certificate = certificate.lean(&p.name, &proof, &requires, false);
+    Ok((requires, Some(certificate)))
 }

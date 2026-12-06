@@ -42,9 +42,10 @@ Every change serves these nine.
 
 ## Commands
 
-- `./make.py check`: formatting, clippy on every target, every test, the docs, and the Lean proofs of `lean/`.
+- `./make.py check`: formatting, clippy on every target, every test, the docs, the Lean proofs of `lean/`, and Lean's
+  check of the certificate of each safe kernel the tests build.
   Clippy and the docs run with Cargo's `build.warnings` set to deny: any warning fails the check, Cargo's own
-  too, an unused dependency say. It passes before every commit. It takes about a minute here.
+  too, an unused dependency say. It passes before every commit. It takes a few minutes here.
 - `./make.py fmt` formats every crate.
 - `./make.py publish` publishes each crate that crates.io lacks at its version, one at a time, those
   it needs first. Publishing is the user's call alone.
@@ -141,8 +142,8 @@ list of crates in the repository's `README.md`, and a `LICENSE` that links to th
   runtime (`$CLANG`, or the newest `/usr/lib/llvm-*/bin/clang` that has it), `strace` (`$STRACE`), Valgrind
   (`$VALGRIND`, or `valgrind` on the path), rust-analyzer (`$RUST_ANALYZER`, or the stable toolchain's, which the hover
   tests of kernite-macros ask what an editor shows), Lean's `lake` (`$LAKE`, the path, or `~/.elan/bin/lake`, for
-  `lean/`) or a GPU skip where it is missing, and say so. This machine has them all: CUDA 13.5 and an RTX 3050,
-  `sm_86`, with 4 GB, whose counters a user may read.
+  `lean/` and the tests of certificates) or a GPU skip where it is missing, and say so. This machine has them all: CUDA
+  13.5 and an RTX 3050, `sm_86`, with 4 GB, whose counters a user may read.
 
 ## How to work here
 

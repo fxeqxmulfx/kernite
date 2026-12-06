@@ -90,6 +90,10 @@ const SHARED: u64 = 48 << 10;
 /// Local memory a thread has, at most: 512 KB.
 const LOCAL: u64 = 512 << 10;
 
+/// What following a kernel's numbers gives: what its listing says its memory moves, what each launch of it must hold,
+/// and its certificate.
+type Followed = (Vec<String>, Vec<Requirement>, Option<String>);
+
 /// A kernel being written in the language, for PTX.
 pub struct Kernel {
     /// What the source calls it, for messages: `saxpy`, or `tile::<4>` for an instance. Its
@@ -326,9 +330,9 @@ impl Kernel {
     pub fn finish(mut self) -> Result<Entry, Unfinished> {
         // What a kernel's memory moves is said of the kernels, not of the functions they call, which are not proved
         // either.
-        let (report, requires) = match self.func {
+        let (report, requires, certificate) = match self.func {
             None => self.followed()?,
-            Some(_) => (vec![], vec![]),
+            Some(_) => (vec![], vec![], None),
         };
         // The module's memory the module declares.
         let memory = self.memory.into_iter().filter(|m| matches!(m.space, Space::Shared | Space::Local)).collect();
@@ -348,12 +352,13 @@ impl Kernel {
             directives: self.directives,
             requires,
             report,
+            certificate,
         })
     }
 
     /// Follows the kernel's numbers, and proves it if it is to be proved safe: what the listing says its memory moves,
-    /// and what each launch of it must hold.
-    fn followed(&mut self) -> Result<(Vec<String>, Vec<Requirement>), Unfinished> {
+    /// what each launch of it must hold, and its certificate.
+    fn followed(&mut self) -> Result<Followed, Unfinished> {
         let unfinished = |records: &BTreeMap<usize, Record>, item: Option<usize>, fault: Fault| {
             let at = item.and_then(|item| records.get(&item)).and_then(|record| match record {
                 // At the operand that is at fault, if one is, as `kernite-lang` places a fault.
@@ -366,11 +371,12 @@ impl Kernel {
         };
         let traced = numbers::trace(&self.p, &self.numbers, &self.records, self.safe)
             .map_err(|e| unfinished(&self.records, None, Fault::new(e.to_string())))?;
+        let mut certified = None;
         let report = match traced {
             Ok(traced) => {
                 if self.safe {
-                    safety::prove(&self.records, &traced, &mut self.numbers, &self.memory)
-                        .map_err(|(item, fault)| unfinished(&self.records, item, fault))?;
+                    let proved = safety::prove(&self.records, &traced, &mut self.numbers, &self.memory);
+                    certified = Some(proved.map_err(|(item, fault)| unfinished(&self.records, item, fault))?);
                 }
                 traffic::report(&self.numbers, &self.records, &traced)
             }
@@ -381,7 +387,8 @@ impl Kernel {
         };
         let numbers = std::mem::replace(&mut self.numbers, Numbers::new());
         let requires = if self.safe { numbers.conditions.requires() } else { vec![] };
-        Ok((report, requires))
+        let certificate = certified.map(|(certificate, proof)| certificate.lean(&self.name, &proof, &requires, true));
+        Ok((report, requires, certificate))
     }
 
     /// A new variable, its register named after it, as `ident` writes it: with `_` after a

@@ -1,0 +1,1084 @@
+/-
+A certificate of a safe kernel of a grid, GPU's or x86's: what kernite's proof found of each load and store of the
+memory it is lent, written out of the kernel's program, which Lean checks here. A certificate that passes meets the
+rules of `Grid.lean`, so that its kernel reaches only inside that memory, and no two threads of it reach one byte with
+one of them writing, for each launch that holds what the launcher checks.
+
+What the certificate says the kernel is, its flow, what each way says and each access's address, is the program's as
+kernite reads it: what is checked here is what kernite proves of it.
+-/
+import Kernite.Check
+import Kernite.Grid
+import Kernite.Phases
+
+namespace Kernite.Certificate
+open Kernite Poly Check
+
+/-- A way from one place to the next, with what holds on it. -/
+structure Edge where
+  src : Nat
+  dst : Nat
+  says : List Poly
+
+/-- A load or a store of the memory a pointer parameter is lent. -/
+structure Access where
+  /-- What it is, for what is said of it. -/
+  name : String
+  place : Nat
+  pointer : Nat
+  offset : Poly
+  bytes : Int
+  need : Int
+  write : Bool
+
+/-- What multiplies the thread's index in its block and the block's in its grid, along one axis. -/
+structure Steps where
+  thread : Poly
+  block : Poly
+
+/-- The part of a pointer's memory that a thread has for itself: `Frame` of `proof.rs`, but for the constant, which
+each access says. -/
+structure Part where
+  shift : Poly
+  x : Steps
+  y : Steps
+  z : Steps
+  order : List (Fin 3)
+
+/-- A number the kernel works out, which must not wrap past what `bits` bits hold, or below 0. -/
+structure Worked where
+  name : String
+  place : Nat
+  number : Poly
+  bits : Nat
+
+/-- An access of an array of a block's shared memory. -/
+structure SharedAccess where
+  name : String
+  place : Nat
+  reach : Reach
+  /-- The whole address, from where the variable starts. -/
+  address : Poly
+  /-- The bytes of the variable. -/
+  size : Poly
+  /-- What the variable starts at a multiple of, and what the address must be one of. -/
+  align : Int
+  need : Int
+
+/-- A place the threads of a block may part at: where their ways meet again, if they do before the end, and the places
+on them before. -/
+structure Jump where
+  place : Nat
+  join : Option Nat
+  region : List Nat
+
+/-- What kernite proves of a block's barriers and shared memory: `unequal` and `races`. -/
+structure Together where
+  accesses : List SharedAccess := []
+  /-- The places of the barriers. -/
+  waits : List Nat := []
+  /-- For a place with two ways, the numbers its guard compares, if kernite follows them. -/
+  decides : List (Nat × List Poly) := []
+  /-- Each loop, by its head's item, with its places. -/
+  loops : List (Nat × List Nat) := []
+  /-- The places that the threads of a block may not all run as often. -/
+  parted : List Nat := []
+  jumps : List Jump := []
+  /-- The barriers a thread may have passed last at each place, the top of the kernel where it is none. -/
+  since : List (Nat × List (Option Nat)) := []
+
+/-- Whether there is a barrier or shared memory to keep. -/
+def Together.used (t : Together) : Bool := !(t.accesses.isEmpty && t.waits.isEmpty)
+
+/-- A certificate of a grid's kernel. Item `i` of its program is place `2 * i`, and what runs under its guard, if it is
+an access with one, place `2 * i + 1`. -/
+structure Grid where
+  entry : Nat
+  edges : List Edge
+  /-- What holds at each place, where any compare says. -/
+  facts : List (Nat × List Poly)
+  pointers : List Pointer
+  accesses : List Access
+  parts : List (Nat × Part)
+  /-- What the launcher checks of the launch's numbers. -/
+  conditions : Conditions
+  /-- And that the memory of these pointers is at a multiple of these bytes. -/
+  laid : List (Nat × Int)
+  numbers : List Worked
+  together : Together := {}
+
+/-- The atoms that get new values on the way from place `u` to place `w`: kernite gives the number of its own that item
+`at` gave variable `var` as `.moving (at * 2 ^ 32 + var)`. A loop's rounds change on each way to its head, the item
+`head`, and a number of its own on each way out of the item that gave it, and on each way to it, where it is a
+join's. -/
+def changes (u w : Nat) : Atom → Bool
+  | .rounds head => w == 2 * head
+  | .moving k => (k / 2 ^ 32 == w / 2 || k / 2 ^ 32 == u / 2) && u / 2 != w / 2
+  | _ => false
+
+namespace Grid
+
+variable (c : Grid)
+
+def factsAt (n : Nat) : List Poly := (c.facts.lookup n).getD []
+
+def flow : Flow Nat where
+  entry := c.entry
+  way u w := ∃ e ∈ c.edges, e.src = u ∧ e.dst = w
+  says u w := (c.edges.filter fun e => e.src == u && e.dst == w).flatMap (·.says)
+  changes u w a := Certificate.changes u w a = true
+
+def pointer (p : Nat) : Pointer := c.pointers.getD p ⟨1, 1, false⟩
+
+def kernel : Kernel Nat where
+  flow := c.flow
+  accesses x := ∃ a ∈ c.accesses, x = ⟨a.place, a.pointer, a.offset, a.bytes, a.need, a.write⟩
+  pointers := c.pointer
+
+end Grid
+
+/-- The numbers of a launch, and 0 for each of a thread's. -/
+def given (l : Launch) : Env := fun a => match a with | .launch q => l.numbers q | _ => 0
+
+namespace Grid
+
+variable (c : Grid)
+
+/-- A launch that runs a thread and holds what the launcher checks. -/
+structure Meets (l : Launch) : Prop where
+  nonneg : ∀ q, 0 ≤ l.numbers q
+  threads : ∀ d, 1 ≤ l.numbers (.threads d)
+  blocks : ∀ d, 1 ≤ l.numbers (.blocks d)
+  holds : c.conditions.Hold (given l)
+  laid : ∀ p b, (p, b) ∈ c.laid → b ∣ l.base p
+
+end Grid
+
+theorem given_runs {c : Grid} {l : Launch} (meets : c.Meets l) : Runs (given l) := by
+  refine ⟨fun a => ?_, fun a size => ?_⟩
+  · cases a <;> first | exact meets.nonneg _ | exact Int.le_refl 0
+  · cases a with
+    | launch q =>
+      cases q with
+      | threads d => exact meets.threads d
+      | blocks d => exact meets.blocks d
+      | param i => simp [isSize] at size
+      | len i => simp [isSize] at size
+      | shared => simp [isSize] at size
+    | thread d => simp [isSize] at size
+    | block d => simp [isSize] at size
+    | rounds h => simp [isSize] at size
+    | moving k => simp [isSize] at size
+
+theorem given_same {l : Launch} {v : Env} (gives : l.Gives v) : SameLaunch v (given l) := fun q => gives q
+
+/-- What the conditions say of a launch's number holds for each thread of the launch. -/
+theorem checked {c : Grid} {l : Launch} (meets : c.Meets l) {p : Poly}
+    (is : implied c.conditions.sums p = true) {v : Env} (gives : l.Gives v) : 0 ≤ eval v p := by
+  rw [eval_only (given_same gives) (implied_only is)]
+  exact implied_sound is (given_runs meets) meets.holds.sums
+
+/-- A bound the facts say of `p`, which is not below 0 for any thread of the launch. -/
+theorem bounded {c : Grid} {l : Launch} (meets : c.Meets l) {facts : List Poly} {p : Poly}
+    (is : proves facts c.conditions p = true) :
+    ∃ r, Least facts p r ∧ ∀ v, l.Gives v → 0 ≤ eval v r := by
+  obtain ⟨r, least, only, there⟩ := proves_least is (given_runs meets) meets.holds
+  exact ⟨r, least, fun v gives => by rw [eval_only (given_same gives) only]; exact there⟩
+
+/-! ## A thread's part -/
+
+def Part.axis (f : Part) (d : Fin 3) : Steps := if d = 0 then f.x else if d = 1 then f.y else f.z
+
+def threads (d : Fin 3) : Poly := atom (.launch (.threads d))
+
+def blocks (d : Fin 3) : Poly := atom (.launch (.blocks d))
+
+/-- The part a pointer has where kernite claims none: a thread's index along each axis, apart along each. No access is
+checked against it. -/
+def Part.whole : Part :=
+  ⟨[], ⟨const 1, threads 0⟩, ⟨const 1, threads 1⟩, ⟨const 1, threads 2⟩, [0, 1, 2]⟩
+
+/-- Its smallest step along `d`: a thread's, or a block's where it has no thread. -/
+def Part.step (f : Part) (d : Fin 3) : Poly := if isZero (f.axis d).thread then (f.axis d).block else (f.axis d).thread
+
+/-- All that the threads of a grid reach along `d`. -/
+def Part.grid (f : Part) (d : Fin 3) : Poly :=
+  if isZero (f.axis d).block then mul (f.axis d).thread (threads d) else mul (f.axis d).block (blocks d)
+
+/-- The part on a launch whose numbers `v` gives. -/
+def Part.at (f : Part) (v : Env) : Frame where
+  shift := eval v f.shift
+  axes d := ⟨eval v (f.axis d).thread, eval v (f.axis d).block, isZero (f.axis d).thread, isZero (f.axis d).block⟩
+  order := f.order
+
+def used (f : Part) (d : Fin 3) : Bool := !(isZero (f.axis d).thread && isZero (f.axis d).block)
+
+/-- What a launch holds along `d` for the threads to keep to their parts: `Axis.Holds`. -/
+def axisOk (sums : List Poly) (f : Part) (d : Fin 3) : Bool :=
+  let a := f.axis d
+  launchOnly a.thread && launchOnly a.block && nonneg a.thread &&
+  (!isZero a.thread || implied sums (sub (const 1) (threads d))) &&
+  (!isZero a.block || implied sums (sub (const 1) (blocks d))) &&
+  (isZero a.thread || isZero a.block || implied sums (sub a.block (mul (threads d) a.thread))) &&
+  (decide (d ∈ f.order) == used f d)
+
+def partOk (sums : List Poly) (f : Part) : Bool :=
+  launchOnly f.shift && decide f.order.Nodup && [0, 1, 2].all (axisOk sums f)
+
+theorem mem_three (d : Fin 3) : d ∈ ([0, 1, 2] : List (Fin 3)) := by
+  revert d
+  decide
+
+theorem axisOk_of {sums : List Poly} {f : Part} (ok : partOk sums f = true) (d : Fin 3) : axisOk sums f d = true := by
+  simp only [partOk, Bool.and_eq_true] at ok
+  exact List.all_eq_true.1 ok.2 d (mem_three d)
+
+theorem part_holds {c : Grid} {l : Launch} (meets : c.Meets l) {f : Part}
+    (ok : partOk c.conditions.sums f = true) :
+    (f.at (given l)).Holds (fun d => l.numbers (.threads d)) (fun d => l.numbers (.blocks d)) := by
+  have gives : l.Gives (given l) := fun _ => rfl
+  have nodup : f.order.Nodup := by
+    simp only [partOk, Bool.and_eq_true, decide_eq_true_eq] at ok
+    exact ok.1.2
+  refine ⟨fun d => ?_, nodup, fun d => ?_⟩
+  · have at_d := axisOk_of ok d
+    simp only [axisOk, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', beq_iff_eq] at at_d
+    obtain ⟨⟨⟨⟨⟨⟨_, _⟩, factors⟩, thread⟩, block⟩, room⟩, _⟩ := at_d
+    refine ⟨fun none => ⟨eval_isZero none, ?_⟩, fun none => ⟨eval_isZero none, ?_⟩,
+      eval_nonneg_of (given_runs meets).nonneg factors, fun a b => ?_⟩
+    · simp only [Part.at] at none
+      have := checked meets (thread.resolve_left (by simp [none])) gives
+      simp only [eval_sub, eval_const, threads, eval_atom] at this
+      show l.numbers (.threads d) ≤ 1
+      have is : given l (.launch (.threads d)) = l.numbers (.threads d) := rfl
+      omega
+    · simp only [Part.at] at none
+      have := checked meets (block.resolve_left (by simp [none])) gives
+      simp only [eval_sub, eval_const, blocks, eval_atom] at this
+      show l.numbers (.blocks d) ≤ 1
+      have is : given l (.launch (.blocks d)) = l.numbers (.blocks d) := rfl
+      omega
+    · simp only [Part.at] at a b
+      have := checked meets (room.resolve_left (by simp [a, b])) gives
+      simp only [eval_sub, eval_mul, threads, eval_atom] at this
+      have is : given l (.launch (.threads d)) = l.numbers (.threads d) := rfl
+      simp only [Part.at]
+      rw [is] at this
+      omega
+  · have at_d := axisOk_of ok d
+    simp only [axisOk, Bool.and_eq_true, beq_iff_eq] at at_d
+    have is := at_d.2
+    simp only [Part.at, Axis.used]
+    have : used f d = !(isZero (f.axis d).thread && isZero (f.axis d).block) := rfl
+    rw [this] at is
+    constructor
+    · intro inside
+      simpa [decide_eq_true inside] using is.symm
+    · intro some_
+      rw [some_] at is
+      exact of_decide_eq_true is
+
+/-! ## What a loop adds -/
+
+/-- The axis that a number a loop moves is whole grids of, the last of the order: the monomial's quotient by the grid's
+only product. -/
+def wholeOf (f : Part) (m : Monomial) : Option (Fin 3 × Monomial) :=
+  f.order.reverse.findSome? fun d =>
+    match norm (f.grid d) with
+    | [g] =>
+      (without g.atoms m.atoms).bind fun rest =>
+        if g.coef ≠ 0 ∧ m.coef % g.coef = 0 then some (d, ⟨m.coef / g.coef, rest⟩) else none
+    | _ => none
+
+/-- The grids of axis `d` that the loops move the offset by. -/
+def rounds (f : Part) (offset : Poly) (d : Fin 3) : Poly :=
+  (norm offset).filterMap fun m =>
+    if m.atoms.any Atom.moves then
+      (wholeOf f m).bind fun (axis, q) => if axis = d then some q else none
+    else none
+
+/-- What a thread adds to the offset along `d`, by its indices. -/
+def digit (f : Part) (d : Fin 3) : Poly :=
+  add (mul (f.axis d).thread (atom (.thread d))) (mul (f.axis d).block (atom (.block d)))
+
+/-- What it adds along `d` with what the loops move there. -/
+def adds (f : Part) (offset : Poly) (d : Fin 3) : Poly := add (digit f d) (mul (f.grid d) (rounds f offset d))
+
+/-- The sum of what a thread adds along the axes of `ds`. -/
+def addsAlong (f : Part) (offset : Poly) : List (Fin 3) → Poly
+  | [] => []
+  | d :: ds => add (adds f offset d) (addsAlong f offset ds)
+
+/-- What is left of the offset past the shift and what the thread adds: the bytes into its part, where a number. -/
+def start (f : Part) (offset : Poly) : Poly := norm (sub (sub offset f.shift) (addsAlong f offset f.order))
+
+/-- The number `p` is, if it has no atom. -/
+def constant (p : Poly) : Option Int :=
+  match p with
+  | [] => some 0
+  | [m] => if m.atoms = [] then some m.coef else none
+  | _ => none
+
+theorem eval_constant {p : Poly} {k : Int} (h : constant p = some k) (v : Env) : eval v p = k := by
+  unfold constant at h
+  split at h
+  · cases h; rfl
+  · rename_i m
+    split at h
+    · rename_i none
+      cases h
+      simp [none, product]
+    · cases h
+  · cases h
+
+/-- The splits of the order, into what is before an axis, the axis and what is after. -/
+def splits : List (Fin 3) → List (List (Fin 3) × Fin 3 × List (Fin 3))
+  | [] => []
+  | d :: ds => ([], d, ds) :: (splits ds).map fun (b, e, a) => (d :: b, e, a)
+
+theorem mem_splits {before after : List (Fin 3)} {d : Fin 3} {order : List (Fin 3)}
+    (is : order = before ++ d :: after) : (before, d, after) ∈ splits order := by
+  induction before generalizing order with
+  | nil => subst is; simp [splits]
+  | cons e before ih =>
+    subst is
+    simp only [List.cons_append, splits, List.mem_cons, List.mem_map, Prod.mk.injEq]
+    exact Or.inr ⟨(before, d, after), ih rfl, rfl, rfl, rfl⟩
+
+/-- Whether what the axes before each add stays within one of its steps: `Frame.Stacked`, but for the first axis, where
+nothing is before. -/
+def stackedOk (facts : List Poly) (f : Part) (offset : Poly) : Bool :=
+  f.order.head?.all fun first =>
+    (splits f.order).all fun (before, d, _) =>
+      before.isEmpty ||
+        (always facts (addsAlong f offset before) &&
+          always facts (sub (sub (f.step d) (f.step first)) (addsAlong f offset before)))
+
+/-- An access of a pointer the kernel may write, in its thread's part. -/
+def apartOk (facts sums : List Poly) (f : Part) (offset : Poly) (bytes : Int) : Bool :=
+  f.order.isEmpty ||
+    (constant (start f offset)).any fun at_ =>
+      (f.order.head?.all fun first => decide (0 ≤ at_) && implied sums (sub (f.step first) (const (at_ + bytes)))) &&
+        stackedOk facts f offset
+
+theorem eval_addsAlong (f : Part) (offset : Poly) (ds : List (Fin 3)) (v : Env) (add' : Fin 3 → Int)
+    (each : ∀ d ∈ ds, eval v (adds f offset d) = add' d) : eval v (addsAlong f offset ds) = (ds.map add').sum := by
+  induction ds with
+  | nil => rfl
+  | cons d ds ih =>
+    simp only [addsAlong, eval_add, List.map_cons, List.sum_cons]
+    rw [each d (by simp), ih fun e he => each e (by simp [he])]
+
+/-- Where an axis's grid is one product, what the loops add along it is whole grids of it. -/
+theorem part_step (f : Part) {v w : Env} (same : SameLaunch v w) (d : Fin 3)
+    (only : launchOnly (f.axis d).thread = true) (only' : launchOnly (f.axis d).block = true) :
+    eval v (f.step d) = ((f.at w).axes d).step ∧ eval v (f.grid d) =
+      ((f.at w).axes d).grid (w (.launch (.threads d))) (w (.launch (.blocks d))) := by
+  have t := eval_only same only
+  have b := eval_only same only'
+  have one := same (.threads d)
+  have other := same (.blocks d)
+  refine ⟨?_, ?_⟩
+  · by_cases none : isZero (f.axis d).thread = true <;> simp [Part.step, Axis.step, Part.at, none, t, b]
+  · by_cases none : isZero (f.axis d).block = true <;>
+      simp [Part.grid, Axis.grid, Part.at, none, threads, blocks, t, b, one, other]
+
+theorem apart_found {c : Grid} {l : Launch} (meets : c.Meets l) {f : Part}
+    (ok : partOk c.conditions.sums f = true) {facts : List Poly} {offset : Poly} {bytes : Int}
+    (is : apartOk facts c.conditions.sums f offset bytes = true) :
+    (f.at (given l)).order = [] ∨ ∃ at_, (f.at (given l)).Within at_ bytes
+      ∧ ∀ v, v.Valid → l.Gives v → (∀ g ∈ facts, 0 ≤ eval v g) → ∃ loops : Fin 3 → Int,
+        (∀ d ∈ (f.at (given l)).order,
+          ((f.at (given l)).axes d).Moves (l.numbers (.threads d)) (l.numbers (.blocks d)) (loops d))
+        ∧ (f.at (given l)).Stacked ((f.at (given l)).adds (fun d => v (.block d)) (fun d => v (.thread d)) loops)
+        ∧ eval v offset = (f.at (given l)).address at_
+          ((f.at (given l)).adds (fun d => v (.block d)) (fun d => v (.thread d)) loops) := by
+  simp only [apartOk, Bool.or_eq_true] at is
+  rcases is with none | is
+  · exact Or.inl (by simpa [Part.at] using none)
+  obtain ⟨at_, found, is⟩ := any_get is
+  rw [Bool.and_eq_true] at is
+  obtain ⟨within, stacked⟩ := is
+  have shift_only : launchOnly f.shift = true := by
+    simp only [partOk, Bool.and_eq_true] at ok
+    exact ok.1.1
+  have axis_only : ∀ d, launchOnly (f.axis d).thread = true ∧ launchOnly (f.axis d).block = true := by
+    intro d
+    have at_d := axisOk_of ok d
+    simp only [axisOk, Bool.and_eq_true] at at_d
+    exact ⟨at_d.1.1.1.1.1.1, at_d.1.1.1.1.1.2⟩
+  have gives : l.Gives (given l) := fun _ => rfl
+  refine Or.inr ⟨at_, fun first head => ?_, fun v valid gives_v held => ?_⟩
+  · simp only [Part.at] at head
+    rw [head] at within
+    simp only [Option.all_some, Bool.and_eq_true, decide_eq_true_eq] at within
+    have room := checked meets within.2 gives
+    simp only [eval_sub, eval_const] at room
+    have step := (part_step f (v := given l) (w := given l) (fun _ => rfl) first (axis_only first).1
+      (axis_only first).2).1
+    exact ⟨within.1, by omega⟩
+  · have same : SameLaunch v (given l) := given_same gives_v
+    refine ⟨fun d => eval v (mul (f.grid d) (rounds f offset d)), ?_, ?_, ?_⟩
+    all_goals
+      have each : ∀ d, eval v (adds f offset d) = (f.at (given l)).adds (fun d => v (.block d)) (fun d => v (.thread d))
+          (fun d => eval v (mul (f.grid d) (rounds f offset d))) d := by
+        intro d
+        have t := eval_only same (axis_only d).1
+        have b := eval_only same (axis_only d).2
+        simp only [adds, digit, eval_add, eval_mul, eval_atom, Frame.adds, Axis.digit, Part.at, t, b]
+    · intro d _
+      have grid := (part_step f same d (axis_only d).1 (axis_only d).2).2
+      have one : given l (.launch (.threads d)) = l.numbers (.threads d) := rfl
+      have other : given l (.launch (.blocks d)) = l.numbers (.blocks d) := rfl
+      rw [one, other] at grid
+      exact ⟨eval v (rounds f offset d), by simp only [eval_mul, grid]⟩
+    · intro first before d after head split
+      simp only [Part.at] at head split
+      simp only [stackedOk, head, Option.all_some] at stacked
+      have this_ := List.all_eq_true.1 stacked (before, d, after) (mem_splits split)
+      simp only [Bool.or_eq_true, Bool.and_eq_true, List.isEmpty_iff] at this_
+      have steps : ∀ e, eval v (f.step e) = ((f.at (given l)).axes e).step := fun e =>
+        (part_step f same e (axis_only e).1 (axis_only e).2).1
+      rcases this_ with nothing | both
+      · subst nothing
+        have : d = first := by
+          rw [split] at head
+          simpa using head
+        simp [this]
+      · have low := always_holds both.1 valid held
+        have high := always_holds both.2 valid held
+        have sum := eval_addsAlong f offset before v _ fun e _ => each e
+        rw [sum] at low
+        simp only [eval_sub, sum, steps] at high
+        exact ⟨low, by omega⟩
+    · have value := eval_constant found v
+      rw [start, eval_norm] at value
+      simp only [eval_sub] at value
+      have sum := eval_addsAlong f offset f.order v _ fun e _ => each e
+      have shift := eval_only same shift_only
+      simp only [Frame.address, Part.at] at sum ⊢
+      omega
+
+/-! ## Apart in shared memory -/
+
+/-- Whether no atom of the shift is the thread's index along x, nor one that a loop moves: `Reach.Still`. -/
+def still (r : Reach) : Bool := r.shift.all fun m => m.atoms.all fun a => a != .thread 0 && !a.moves
+
+/-- Whether `a` and `b` are apart by one of the ways `Apart` has: `meet` of `proof.rs` says no. -/
+def apart (a b : Reach) : Bool :=
+  a.array != b.array ||
+    (still a && still b &&
+      ((a.step == b.step && (constant (norm (sub a.shift b.shift))).any fun d => distanceApart a b d) ||
+        nonneg (sub b.start a.finish) || nonneg (sub a.start b.finish)))
+
+theorem still_of {r : Reach} (h : still r = true) : r.Still := by
+  intro m hm a ha
+  have := List.all_eq_true.1 (List.all_eq_true.1 h m hm) a ha
+  simpa using this
+
+theorem apart_sound {a b : Reach} (h : apart a b = true) : Apart a b := by
+  simp only [apart, Bool.or_eq_true, bne_iff_ne, Bool.and_eq_true] at h
+  rcases h with differ | ⟨⟨stilla, stillb⟩, how⟩
+  · exact .variables differ
+  have stills : a.Still ∧ b.Still := ⟨still_of stilla, still_of stillb⟩
+  rcases how with (distance | below) | above
+  · obtain ⟨step, found⟩ := distance
+    obtain ⟨d, is, apart_⟩ := any_get found
+    refine .distance stills d (by simpa using step) (fun v => ?_) apart_
+    have := eval_constant is v
+    rwa [eval_norm, eval_sub] at this
+  · refine .below stills ⟨norm (sub b.start a.finish), fun v => by rw [eval_norm, eval_sub], fun m hm => ?_⟩
+    simpa using List.all_eq_true.1 below m hm
+  · refine .above stills ⟨norm (sub a.start b.finish), fun v => by rw [eval_norm, eval_sub], fun m hm => ?_⟩
+    simpa using List.all_eq_true.1 above m hm
+
+/-- The constant and the factor of the thread's index along x of a sum of those alone. -/
+def linear : Poly → Option (Int × Int)
+  | [] => some (0, 0)
+  | m :: p =>
+    (linear p).bind fun (c, k) =>
+      if m.atoms = [] then some (c + m.coef, k)
+      else if m.atoms = [.thread 0] then some (c, k + m.coef)
+      else none
+
+theorem eval_linear {p : Poly} {c k : Int} (h : linear p = some (c, k)) (v : Env) :
+    eval v p = c + k * v (.thread 0) := by
+  induction p generalizing c k with
+  | nil =>
+    simp only [linear, Option.some.injEq, Prod.mk.injEq] at h
+    obtain ⟨rfl, rfl⟩ := h
+    simp
+  | cons m p ih =>
+    simp only [linear, Option.bind_eq_some_iff] at h
+    obtain ⟨⟨c', k'⟩, rest, h⟩ := h
+    rw [eval_cons, ih rest]
+    split at h
+    · rename_i none
+      simp only [Option.some.injEq, Prod.mk.injEq] at h
+      obtain ⟨rfl, rfl⟩ := h
+      rw [none]
+      simp only [product]
+      grind
+    · split at h
+      · rename_i one
+        simp only [Option.some.injEq, Prod.mk.injEq] at h
+        obtain ⟨rfl, rfl⟩ := h
+        rw [one]
+        simp only [product]
+        grind
+      · simp at h
+
+/-- Whether the least and the most index of the threads that make `r` are what a fact says, or 0 and none: `narrowed`
+of `SharedProved`. -/
+def narrowed (facts : List Poly) (r : Reach) : Bool :=
+  (r.least == 0 ||
+    facts.any fun f => (linear (norm f)).any fun (c, m) => decide (0 < m) && r.least == -(c / m)) &&
+  (r.most.isNone ||
+    facts.any fun f => (linear (norm f)).any fun (c, m) => decide (m < 0) && r.most == some (c / -m))
+
+theorem dvd_eval {d : Int} {p : Poly} (h : ∀ m ∈ p, d ∣ m.coef) (v : Env) : d ∣ eval v p := by
+  induction p with
+  | nil => simp
+  | cons m p ih =>
+    rw [eval_cons]
+    exact Int.dvd_add (Int.dvd_trans (h m List.mem_cons_self) (Int.dvd_mul_right _ _))
+      (ih fun n hn => h n (List.mem_cons_of_mem _ hn))
+
+/-! ## A kernel of a grid -/
+
+namespace Grid
+
+variable (c : Grid)
+
+def part (p : Nat) : Part := (c.parts.lookup p).getD Part.whole
+
+/-- Whether a way changes none of the atoms of `p`. -/
+def keeps (e : Edge) (p : Poly) : Bool := p.all fun m => m.atoms.all fun a => !Certificate.changes e.src e.dst a
+
+/-- Whether each place has but what every way to it says, or had before it and keeps: `Facts`. -/
+def factsOk : Bool :=
+  (c.factsAt c.entry).isEmpty &&
+    decide (c.edges.map fun e => (e.src, e.dst)).Nodup &&
+    c.edges.all fun e =>
+      (c.factsAt e.dst).all fun f => e.says.contains f || ((c.factsAt e.src).contains f && keeps e f)
+
+/-- Whether the part of each pointer that may be written holds. -/
+def partsOk : Bool :=
+  (List.range c.pointers.length).all fun p => !(c.pointer p).writable || partOk c.conditions.sums (c.part p)
+
+/-- The claims of each access, by what they are: `gpu` asks for whole elements besides, at a multiple of what is
+moved. -/
+def claims (gpu : Bool) (a : Access) : List (String × Bool) :=
+  let p := c.pointer a.pointer
+  let facts := c.factsAt a.place
+  [(s!"{a.name} moves a byte or more", decide (0 < a.bytes)),
+   (s!"{a.name} writes memory it may write", !a.write || p.writable),
+   (s!"{a.name} is at a multiple of {a.need} bytes",
+    (a.offset.all fun m => decide (a.need ∣ m.coef)) &&
+      (decide (a.need ∣ p.align) || c.laid.any fun (q, b) => q == a.pointer && decide (a.need ∣ b))),
+   (s!"{a.name} is inside from where its memory starts", proves facts c.conditions a.offset),
+   (s!"{a.name} is inside to where its memory ends",
+    proves facts c.conditions (sub (sub (lent a.pointer p.size) a.offset) (const a.bytes))),
+   (s!"{a.name} is in its thread's part",
+    !p.writable || (decide (a.pointer < c.pointers.length)
+      && apartOk facts c.conditions.sums (c.part a.pointer) a.offset a.bytes))] ++
+  if gpu then
+    [(s!"{a.name} moves whole elements", decide (p.size ∣ a.bytes)),
+     (s!"{a.name} is at a multiple of all it moves", decide (a.need = a.bytes))]
+  else []
+
+def wraps (n : Worked) : List (String × Bool) :=
+  let facts := c.factsAt n.place
+  [(s!"{n.name} is not below 0", proves facts c.conditions n.number),
+   (s!"{n.name} fits in {n.bits} bits", proves facts c.conditions (sub (const (2 ^ n.bits - 1)) n.number))]
+
+def successors (u : Nat) : List Nat := (c.edges.filter fun e => e.src == u).map (·.dst)
+
+/-- The numbers that decide the way from `u`: none where there is one way, and those the certificate has. -/
+def decidesAt (u : Nat) : Option (List Poly) :=
+  if (c.successors u).length ≤ 1 then some [] else c.together.decides.lookup u
+
+def inLoop (loop p : Nat) : Bool := ((c.together.loops.lookup loop).getD []).contains p
+
+def isParted (p : Nat) : Bool := c.together.parted.contains p
+
+def wait (p : Nat) : Bool := c.together.waits.contains p
+
+/-- Whether the threads of a block have the atom the same: `Atom.Same`. -/
+def sameAtom : Atom → Bool
+  | .block _ | .launch _ => true
+  | .rounds loop => !c.isParted (2 * loop)
+  | .thread _ | .moving _ => false
+
+/-- Whether every thread of a block takes the same way from `u`. -/
+def alikeAt (u : Nat) : Bool :=
+  (c.decidesAt u).any fun ns => ns.all fun p => p.all fun m => m.atoms.all c.sameAtom
+
+def jump (u : Nat) : Jump := (c.together.jumps.find? fun j => j.place == u).getD ⟨u, none, []⟩
+
+/-- Whether the places on the ways from `u` are those its jump says, parted: `parts`, `meets` and `restarts`. -/
+def jumpOk (u : Nat) : Bool :=
+  let j := c.jump u
+  let within := fun s => j.join == some s || j.region.contains s
+  (c.successors u).all within &&
+    (j.region.all fun r => (c.successors r).all within) &&
+    (j.join.isNone || (!(c.successors u).isEmpty && j.region.all fun r => !(c.successors r).isEmpty)) &&
+    j.region.all c.isParted &&
+    c.together.loops.all fun l =>
+      !(c.inLoop l.1 u && j.join == some (2 * l.1) && j.region.any fun r => !c.inLoop l.1 r) || c.isParted (2 * l.1)
+
+def since (p : Nat) : List (Option Nat) := (c.together.since.lookup p).getD []
+
+def barrierChecks : List (String × Bool) :=
+  [("a loop is entered at its head", c.together.loops.all fun l =>
+      c.edges.all fun e => !c.inLoop l.1 e.dst || c.inLoop l.1 e.src || e.dst == 2 * l.1),
+   ("the places a block's threads part at keep their ways apart",
+      c.edges.all fun e => c.alikeAt e.src || c.jumpOk e.src),
+   ("no barrier is where a block's threads part", c.together.parted.all fun p => !c.wait p),
+   ("the barriers passed last are those of every way", (c.since c.entry).contains none &&
+      c.edges.all fun e => (if c.wait e.src then [some e.src] else c.since e.src).all (c.since e.dst).contains),
+   ("each place has one access of shared memory at most", decide (c.together.accesses.map (·.place)).Nodup),
+   ("a block has one thread along y and z", c.together.accesses.isEmpty ||
+      (implied c.conditions.sums (sub (const 1) (threads 1)) &&
+        implied c.conditions.sums (sub (const 1) (threads 2))))]
+
+/-- Whether `a` and `b` may be made between the same barriers, one writing. -/
+def conflict (a b : SharedAccess) : Bool :=
+  (a.reach.write || b.reach.write) && (c.since a.place).any (c.since b.place).contains
+
+def sharedClaims (a : SharedAccess) : List (String × Bool) :=
+  let facts := c.factsAt a.place
+  let r := a.reach
+  [(s!"{a.name} is at the address it says",
+    isZero (sub a.address (add r.shift (mul (const r.step) (atom (.thread 0)))))),
+   (s!"{a.name} is inside from where its array starts", proves facts c.conditions a.address),
+   (s!"{a.name} is inside to where its array ends",
+    proves facts c.conditions (sub (sub a.size a.address) (const r.bytes))),
+   (s!"{a.name} is at a multiple of {a.need} bytes",
+    (a.address.all fun m => decide (a.need ∣ m.coef)) && decide (a.need ∣ a.align)),
+   (s!"{a.name} is made by the threads it says", narrowed facts r),
+   (s!"{a.name} is apart from what another thread of its block reaches between the same barriers",
+    c.together.accesses.all fun b => !c.conflict a b || apart r b.reach)]
+
+/-- Each claim of the certificate, by what it is, and whether it holds. -/
+def checks (gpu : Bool) : List (String × Bool) :=
+  [("the facts are those that every way says", c.factsOk), ("each thread's part holds", c.partsOk)] ++
+    c.accesses.flatMap (c.claims gpu) ++ c.numbers.flatMap c.wraps ++
+    (if c.together.used then c.barrierChecks ++ c.together.accesses.flatMap c.sharedClaims else [])
+
+/-- What the certificate assumes of each guard that parts its threads: those for which the numbers it compares are the
+same go the same way. -/
+def Decided : Prop := ∀ u ns, c.together.decides.lookup u = some ns → ∀ v w v' x y x',
+  Step c.flow (2 * ·) (fun loop p => c.inLoop loop p = true) u v w v' →
+  Step c.flow (2 * ·) (fun loop p => c.inLoop loop p = true) u x y x' →
+  (∀ p ∈ ns, eval v p = eval x p) → w = y
+
+end Grid
+
+theorem facts_given {c : Grid} (ok : c.factsOk = true) : Facts c.flow c.factsAt := by
+  simp only [Grid.factsOk, Bool.and_eq_true, decide_eq_true_eq] at ok
+  obtain ⟨⟨entry, _⟩, edges⟩ := ok
+  refine ⟨by simpa [Grid.flow] using entry, fun u w way f hf => ?_⟩
+  obtain ⟨e, he, rfl, rfl⟩ := way
+  have := List.all_eq_true.1 (List.all_eq_true.1 edges e he) f hf
+  simp only [Bool.or_eq_true, Bool.and_eq_true] at this
+  rcases this with says | ⟨had, keeps⟩
+  · refine Or.inr (List.mem_flatMap.2 ⟨e, List.mem_filter.2 ⟨he, by simp⟩, by simpa using says⟩)
+  · refine Or.inl ⟨by simpa using had, fun m hm a ha changed => ?_⟩
+    have := List.all_eq_true.1 (List.all_eq_true.1 keeps m hm) a ha
+    simp only [Grid.flow] at changed
+    rw [changed] at this
+    simp at this
+
+/-! ## Barriers and shared memory -/
+
+theorem mem_successors {c : Grid} {u w : Nat} (way : c.flow.way u w) : w ∈ c.successors u := by
+  obtain ⟨e, he, rfl, rfl⟩ := way
+  exact List.mem_map.2 ⟨e, List.mem_filter.2 ⟨he, by simp⟩, rfl⟩
+
+theorem alike_of {c : Grid} {u : Nat} (is : c.alikeAt u = true)
+    (decides : Nat → Option (List Poly)) (same : decides u = c.decidesAt u) :
+    Alike decides (2 * ·) (fun p => c.isParted p = true) u := by
+  obtain ⟨ns, found, all⟩ := any_get is
+  refine ⟨ns, same ▸ found, fun p hp m hm a ha => ?_⟩
+  have := List.all_eq_true.1 (List.all_eq_true.1 (List.all_eq_true.1 all p hp) m hm) a ha
+  cases a with
+  | block d => trivial
+  | launch q => trivial
+  | rounds loop => simpa [Grid.sameAtom, Atom.Same] using this
+  | thread d => simp [Grid.sameAtom] at this
+  | moving k => simp [Grid.sameAtom] at this
+
+theorem jumpOk_region {c : Grid} {u : Nat} (ok : c.jumpOk u = true) {v : Nat}
+    (within : Region c.flow u (c.jump u).join v) : v ∈ (c.jump u).region := by
+  simp only [Grid.jumpOk, Bool.and_eq_true] at ok
+  obtain ⟨⟨⟨⟨first, on⟩, _⟩, _⟩, _⟩ := ok
+  have into : ∀ s, (c.jump u).join ≠ some s →
+      ((c.jump u).join == some s || (c.jump u).region.contains s) = true → s ∈ (c.jump u).region := by
+    intro s not h
+    simp only [Bool.or_eq_true, beq_iff_eq, List.contains_iff_mem] at h
+    exact h.resolve_left not
+  induction within with
+  | first way before => exact into _ before (List.all_eq_true.1 first _ (mem_successors way))
+  | on _ way before ih => exact into _ before (List.all_eq_true.1 (List.all_eq_true.1 on _ ih) _ (mem_successors way))
+
+/-- Every way from `u` that ends comes to where its jump says its ways meet. -/
+theorem jumpOk_meets {c : Grid} {u j : Nat} (ok : c.jumpOk u = true) (join : (c.jump u).join = some j)
+    (rest : List Nat) (ends : Ends c.flow (u :: rest)) : j ∈ rest := by
+  simp only [Grid.jumpOk, Bool.and_eq_true] at ok
+  obtain ⟨⟨⟨⟨first, on⟩, goes⟩, _⟩, _⟩ := ok
+  simp only [join, Option.isNone_some, Bool.false_or, Bool.and_eq_true, Bool.not_eq_true'] at goes
+  have walk : ∀ (rest : List Nat) (x : Nat), (x = u ∨ x ∈ (c.jump u).region) → Ends c.flow (x :: rest) →
+      j ∈ rest := by
+    intro rest
+    induction rest with
+    | nil =>
+      intro x here ends
+      have more : c.successors x ≠ [] := by
+        rcases here with rfl | inside
+        · simpa using goes.1
+        · simpa using List.all_eq_true.1 goes.2 x inside
+      obtain ⟨y, hy⟩ := List.exists_mem_of_ne_nil _ more
+      obtain ⟨e, he, rfl⟩ := List.mem_map.1 hy
+      obtain ⟨member, src⟩ := List.mem_filter.1 he
+      exact absurd ⟨e, member, by simpa using src, rfl⟩ (ends.last x rfl e.dst)
+    | cons y rest ih =>
+      intro x here ends
+      cases ends.path with
+      | cons way path =>
+        have next : ((c.jump u).join == some y || (c.jump u).region.contains y) = true := by
+          rcases here with rfl | inside
+          · exact List.all_eq_true.1 first y (mem_successors way)
+          · exact List.all_eq_true.1 (List.all_eq_true.1 on x inside) y (mem_successors way)
+        simp only [join, Bool.or_eq_true, beq_iff_eq, Option.some.injEq, List.contains_iff_mem] at next
+        rcases next with rfl | inside
+        · exact List.mem_cons_self
+        · exact List.mem_cons_of_mem _ (ih y (Or.inr inside) (Barriers.Ends.suffix ends (List.suffix_cons x _)))
+  exact walk rest u (Or.inl rfl) ends
+
+theorem used_lookup {c : Grid} {loop p : Nat} (is : c.inLoop loop p = true) :
+    ∃ l ∈ c.together.loops, l.1 = loop := by
+  unfold Grid.inLoop at is
+  cases found : c.together.loops.lookup loop with
+  | none => simp [found] at is
+  | some ps =>
+    obtain ⟨before, after, split, _⟩ := List.lookup_eq_some_iff.1 found
+    exact ⟨(loop, ps), by rw [split]; simp, rfl⟩
+
+/-- The barrier checks, one by one. -/
+structure Grid.BarriersOk (c : Grid) : Prop where
+  entered : (c.together.loops.all fun l =>
+    c.edges.all fun e => !c.inLoop l.1 e.dst || c.inLoop l.1 e.src || e.dst == 2 * l.1) = true
+  ways : (c.edges.all fun e => c.alikeAt e.src || c.jumpOk e.src) = true
+  between : (c.together.parted.all fun p => !c.wait p) = true
+  since : (c.since c.entry).contains none = true ∧
+    (c.edges.all fun e => (if c.wait e.src then [some e.src] else c.since e.src).all (c.since e.dst).contains) = true
+  nodup : (c.together.accesses.map (·.place)).Nodup
+  one : (c.together.accesses.isEmpty || (implied c.conditions.sums (sub (const 1) (threads 1)) &&
+    implied c.conditions.sums (sub (const 1) (threads 2)))) = true
+
+theorem barriers_ok {c : Grid} (ok : c.barrierChecks.all Prod.snd = true) : c.BarriersOk := by
+  simp only [Grid.barrierChecks, List.all_cons, List.all_nil, Bool.and_true, Bool.and_eq_true,
+    decide_eq_true_eq] at ok
+  obtain ⟨entered, ways, between, since, nodup, one⟩ := ok
+  exact ⟨entered, ways, between, since, nodup, one⟩
+
+/-- Where a block's threads may part, the ways are as its jump says. -/
+theorem jump_of_differs {c : Grid} (ok : c.BarriersOk) {u : Nat}
+    (differ : ¬Alike c.decidesAt (2 * ·) (fun p => c.isParted p = true) u) : c.jumpOk u = true := by
+  have not : c.alikeAt u = false := by
+    refine Bool.eq_false_iff.2 fun is => differ (alike_of is _ rfl)
+  have more : c.successors u ≠ [] := by
+    intro none
+    simp [Grid.alikeAt, Grid.decidesAt, none] at not
+  obtain ⟨y, hy⟩ := List.exists_mem_of_ne_nil _ more
+  obtain ⟨e, he, _⟩ := List.mem_map.1 hy
+  obtain ⟨member, src⟩ := List.mem_filter.1 he
+  have := List.all_eq_true.1 ok.ways e member
+  rw [show e.src = u by simpa using src, not] at this
+  simpa using this
+
+/-- The barriers that a certificate whose checks hold says, where its guards are `Decided`. -/
+def Grid.barriers (c : Grid) (decided : c.Decided) (ok : c.BarriersOk) : Barriers c.flow where
+  wait := c.wait
+  decides := c.decidesAt
+  head := (2 * ·)
+  inLoop loop p := c.inLoop loop p = true
+  parted p := c.isParted p = true
+  join u := (c.jump u).join
+  decided u ns decides v w v' x y x' one other same := by
+    unfold Grid.decidesAt at decides
+    split at decides
+    · rename_i short
+      have first := mem_successors one.way
+      have second := mem_successors other.way
+      revert first second short
+      generalize c.successors u = ways
+      intro short first second
+      match ways, short, first, second with
+      | [a], _, first, second =>
+        simp only [List.mem_singleton] at first second
+        rw [first, second]
+    · exact decided u ns decides v w v' x y x' one other same
+  entered u w loop way inside outside := by
+    obtain ⟨e, he, rfl, rfl⟩ := way
+    obtain ⟨l, member, rfl⟩ := used_lookup inside
+    have := List.all_eq_true.1 (List.all_eq_true.1 ok.entered l member) e he
+    simp only [Bool.or_eq_true, Bool.not_eq_true', beq_iff_eq] at this
+    rcases this with (no | had) | head
+    · rw [inside] at no
+      cases no
+    · exact absurd had outside
+    · exact head
+  fixed u w a changed := by
+    cases a <;> simp [Grid.flow, Certificate.changes, Atom.moves] at changed ⊢
+  counted u loop _ := by simp [Grid.flow, Certificate.changes]
+  meets u j rest differ join ends := jumpOk_meets (jump_of_differs ok differ) join rest ends
+  parts u v differ within := by
+    have jump := jump_of_differs ok differ
+    have inside := jumpOk_region jump within
+    simp only [Grid.jumpOk, Bool.and_eq_true] at jump
+    exact List.all_eq_true.1 jump.1.2 v inside
+  restarts u loop differ inside join out := by
+    have jump := jump_of_differs ok differ
+    obtain ⟨v, within, outside⟩ := out
+    have member := jumpOk_region jump within
+    simp only [Grid.jumpOk, Bool.and_eq_true] at jump
+    obtain ⟨l, found, rfl⟩ := used_lookup inside
+    have := List.all_eq_true.1 jump.2 l found
+    simp only [Bool.or_eq_true, Bool.not_eq_true'] at this
+    rcases this with no | parted
+    · have yes : (c.inLoop l.1 u && (c.jump u).join == some (2 * l.1) &&
+          (c.jump u).region.any fun r => !c.inLoop l.1 r) = true := by
+        simp only [inside, join, beq_self_eq_true, Bool.true_and, List.any_eq_true, Bool.not_eq_true']
+        exact ⟨v, member, by simpa using outside⟩
+      rw [yes] at no
+      cases no
+    · exact parted
+  none_between v parted := by
+    have := List.all_eq_true.1 ok.between v (List.contains_iff_mem.1 parted)
+    simpa using this
+
+/-- Each barrier that may be passed last at a place is among those the certificate says. -/
+theorem since_mem {c : Grid} {decided : c.Decided} {ok : c.BarriersOk} {o : Option Nat} {x : Nat}
+    (since : (c.barriers decided ok).Since o x) : o ∈ c.since x := by
+  have step : ∀ u w, c.flow.way u w → ∀ o ∈ (if c.wait u then [some u] else c.since u), o ∈ c.since w := by
+    intro u w way o member
+    obtain ⟨e, he, rfl, rfl⟩ := way
+    have := List.all_eq_true.1 (List.all_eq_true.1 ok.since.2 e he) o member
+    simpa using this
+  induction since with
+  | top => simpa [Grid.flow] using ok.since.1
+  | @passed b w barrier way =>
+    have waits : c.wait b = true := barrier
+    exact step b w way (some b) (by simp [waits])
+  | @on o u w _ no way ih =>
+    have waits : c.wait u = false := no
+    exact step u w way o (by simpa [waits] using ih)
+
+def Grid.reachAt (c : Grid) (x : Nat) : Option Reach :=
+  (c.together.accesses.find? fun a => a.place == x).map (·.reach)
+
+theorem reach_of {c : Grid} {x : Nat} {r : Reach} (is : c.reachAt x = some r) :
+    ∃ a ∈ c.together.accesses, a.place = x ∧ a.reach = r := by
+  simp only [Grid.reachAt, Option.map_eq_some_iff] at is
+  obtain ⟨a, found, rfl⟩ := is
+  exact ⟨a, List.mem_of_find?_eq_some found, by simpa using List.find?_some found, rfl⟩
+
+theorem reach_at {c : Grid} (ok : c.BarriersOk) {a : SharedAccess} (member : a ∈ c.together.accesses) :
+    c.reachAt a.place = some a.reach := by
+  have one : ∀ l : List SharedAccess, (l.map (·.place)).Nodup → a ∈ l →
+      (l.find? fun b => b.place == a.place) = some a := by
+    intro l
+    induction l with
+    | nil => simp
+    | cons b l ih =>
+      intro nodup member
+      simp only [List.map_cons, List.nodup_cons, List.mem_map, not_exists, not_and] at nodup
+      rcases List.mem_cons.1 member with rfl | later
+      · simp
+      · have differ : b.place ≠ a.place := fun same => nodup.1 a later same.symm
+        rw [List.find?_cons_of_neg (by simpa using differ)]
+        exact ih nodup.2 later
+  simp only [Grid.reachAt, one _ ok.nodup member, Option.map_some]
+
+/-- What a certificate says of a block's barriers and shared memory. -/
+structure SafeTogether (c : Grid) : Prop where
+  /-- Each access of shared memory is inside its array, at its alignment. -/
+  inside : ∀ l, c.Meets l → ∀ a ∈ c.together.accesses, ∀ v, Run c.flow a.place v → l.Gives v →
+    0 ≤ a.reach.address v ∧ a.reach.address v + a.reach.bytes ≤ eval v a.size ∧
+      a.need ∣ a.reach.address v ∧ a.need ∣ a.align
+  /-- The barriers and the accesses are as `Phases.lean` asks, so that `shared_race_free` holds of them. -/
+  barriers : c.Decided → ∃ k : Barriers c.flow, k.wait = c.wait ∧
+    ∃ proved : SharedProved k, proved.reach = c.reachAt
+  /-- A block has one thread along y and z where it reaches shared memory. -/
+  one : ∀ l, c.Meets l → c.together.accesses ≠ [] → ∀ d : Fin 3, d ≠ 0 → l.numbers (.threads d) ≤ 1
+
+theorem safe_together {c : Grid} (facts : Facts c.flow c.factsAt) (ok : c.barrierChecks.all Prod.snd = true)
+    (claims : ∀ a ∈ c.together.accesses, ∀ claim ∈ c.sharedClaims a, claim.2 = true) : SafeTogether c := by
+  have ok := barriers_ok ok
+  have each : ∀ a ∈ c.together.accesses,
+      isZero (sub a.address (add a.reach.shift (mul (const a.reach.step) (atom (.thread 0))))) = true ∧
+      proves (c.factsAt a.place) c.conditions a.address = true ∧
+      proves (c.factsAt a.place) c.conditions (sub (sub a.size a.address) (const a.reach.bytes)) = true ∧
+      ((a.address.all fun m => decide (a.need ∣ m.coef)) && decide (a.need ∣ a.align)) = true ∧
+      narrowed (c.factsAt a.place) a.reach = true ∧
+      (c.together.accesses.all fun b => !c.conflict a b || apart a.reach b.reach) = true := by
+    intro a member
+    have := claims a member
+    simp only [Grid.sharedClaims, List.forall_mem_cons] at this
+    exact ⟨this.1, this.2.1, this.2.2.1, this.2.2.2.1, this.2.2.2.2.1, this.2.2.2.2.2.1⟩
+  refine ⟨fun l meets a member v run gives => ?_, fun decided => ?_, fun l meets some_ d other => ?_⟩
+  · obtain ⟨says, low, high, aligned, _, _⟩ := each a member
+    obtain ⟨r, least, is⟩ := bounded meets low
+    obtain ⟨s, least', is'⟩ := bounded meets high
+    obtain ⟨valid, held⟩ := facts_hold facts run
+    have inside := shared_inside_sound valid held least least' (is v gives) (is' v gives)
+    have address : eval v a.address = a.reach.address v := by
+      have := eval_isZero (v := v) says
+      simp only [eval_sub, eval_add, eval_mul, eval_const, eval_atom] at this
+      simp only [Reach.address]
+      omega
+    simp only [Bool.and_eq_true, decide_eq_true_eq] at aligned
+    rw [address] at inside
+    refine ⟨inside.1, inside.2, ?_, aligned.2⟩
+    rw [← address]
+    exact dvd_eval (fun m hm => of_decide_eq_true (List.all_eq_true.1 aligned.1 m hm)) v
+  · refine ⟨c.barriers decided ok, rfl, ⟨{
+      reach := c.reachAt
+      facts := c.factsAt
+      given := facts
+      narrowed := fun x r is => ?_
+      race_free := fun o x y r s since since' at_x at_y writes => ?_
+    }, rfl⟩⟩
+    · obtain ⟨a, member, rfl, rfl⟩ := reach_of is
+      have := (each a member).2.2.2.2.1
+      simp only [narrowed, Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq] at this
+      obtain ⟨least, most⟩ := this
+      constructor
+      · rcases least with zero | found
+        · exact Or.inl zero
+        · obtain ⟨f, hf, is⟩ := List.any_eq_true.1 found
+          obtain ⟨⟨k, m⟩, linear_, both⟩ := any_get is
+          simp only [Bool.and_eq_true, decide_eq_true_eq, beq_iff_eq] at both
+          exact Or.inr ⟨f, hf, k, m, fun v => by rw [← eval_norm]; exact eval_linear linear_ v, both.1, both.2⟩
+      · rcases most with none | found
+        · exact Or.inl (by simpa using none)
+        · obtain ⟨f, hf, is⟩ := List.any_eq_true.1 found
+          obtain ⟨⟨k, m⟩, linear_, both⟩ := any_get is
+          simp only [Bool.and_eq_true, decide_eq_true_eq, beq_iff_eq] at both
+          exact Or.inr ⟨f, hf, k, m, fun v => by rw [← eval_norm]; exact eval_linear linear_ v, both.1, both.2⟩
+    · obtain ⟨a, member, rfl, rfl⟩ := reach_of at_x
+      obtain ⟨b, member', rfl, rfl⟩ := reach_of at_y
+      have := List.all_eq_true.1 (each a member).2.2.2.2.2 b member'
+      have conflicting : c.conflict a b = true := by
+        simp only [Grid.conflict, Bool.and_eq_true, Bool.or_eq_true, List.any_eq_true, List.contains_iff_mem]
+        exact ⟨writes, o, since_mem since, since_mem since'⟩
+      rw [conflicting] at this
+      exact apart_sound (by simpa using this)
+  · have one := ok.one
+    simp only [Bool.or_eq_true, List.isEmpty_iff, Bool.and_eq_true] at one
+    rcases one with none | ⟨y, z⟩
+    · exact absurd none some_
+    have at_ : ∀ d : Fin 3, implied c.conditions.sums (sub (const 1) (threads d)) = true →
+        l.numbers (.threads d) ≤ 1 := by
+      intro d is
+      have := implied_sound is (given_runs meets) meets.holds.sums
+      simp only [eval_sub, eval_const, threads, eval_atom, given] at this
+      omega
+    have three : ∀ d : Fin 3, d ≠ 0 → d = 1 ∨ d = 2 := by decide
+    rcases three d other with rfl | rfl
+    · exact at_ 1 y
+    · exact at_ 2 z
+
+/-- What a certificate says of a launch that holds what the launcher checks: its accesses are as `Grid.lean` asks, and
+no number it works out wraps. -/
+structure Safe (c : Grid) (gpu : Bool) : Prop where
+  proved : ∀ l, c.Meets l → Nonempty (Proved c.kernel l)
+  gpu_proved : gpu = true → ∀ l, c.Meets l → Nonempty (GpuProved c.kernel l)
+  fits : ∀ l, c.Meets l → ∀ n ∈ c.numbers, ∀ v, Run c.flow n.place v → l.Gives v →
+    eval v n.number % 2 ^ n.bits = eval v n.number
+  together : c.together.used = true → SafeTogether c
+
+theorem Grid.sound (c : Grid) (gpu : Bool) (holds : (c.checks gpu).all Prod.snd = true) : Safe c gpu := by
+  have all : ∀ claim ∈ c.checks gpu, claim.2 = true := List.all_eq_true.1 holds
+  have facts : Facts c.flow c.factsAt := facts_given (all ("the facts are those that every way says", c.factsOk)
+    (by simp [Grid.checks]))
+  have parts : c.partsOk = true := all ("each thread's part holds", c.partsOk) (by simp [Grid.checks])
+  simp only [Grid.partsOk] at parts
+  have claim : ∀ a ∈ c.accesses, ∀ claim ∈ c.claims gpu a, claim.2 = true := fun a ha claim hc =>
+    all claim (by
+      simp only [Grid.checks, List.mem_append, List.mem_flatMap]
+      exact Or.inl (Or.inl (Or.inr ⟨a, ha, hc⟩)))
+  have part_ok : ∀ p, (c.pointer p).writable = true → partOk c.conditions.sums (c.part p) = true := by
+    intro p writable
+    by_cases inside : p < c.pointers.length
+    · have := List.all_eq_true.1 parts p (List.mem_range.2 inside)
+      simpa [writable] using this
+    · have : c.pointer p = ⟨1, 1, false⟩ := by
+        simp [Grid.pointer, List.getD_eq_getElem?_getD, List.getElem?_eq_none (by omega : c.pointers.length ≤ p)]
+      rw [this] at writable
+      cases writable
+  have proved : ∀ l, c.Meets l → ∃ proved : Proved c.kernel l, ∀ x, c.kernel.accesses x → ∀ a ∈ c.accesses,
+      x = ⟨a.place, a.pointer, a.offset, a.bytes, a.need, a.write⟩ → ∀ claim ∈ c.claims gpu a, claim.2 = true := by
+    intro l meets
+    refine ⟨{
+      facts := c.factsAt
+      given := facts
+      frame := fun p => (c.part p).at (given l)
+      frames := fun p writable => part_holds meets (part_ok p writable)
+      moved := fun x hx => ?_
+      writes := fun x hx write => ?_
+      aligned := fun x hx => ?_
+      inside := fun x hx => ?_
+      apart := fun x hx writable => ?_
+    }, fun x _ a ha _ => claim a ha⟩
+    all_goals obtain ⟨a, ha, rfl⟩ := hx
+    all_goals have claims := claim a ha
+    all_goals simp only [Grid.claims, List.forall_mem_append, List.forall_mem_cons] at claims
+    all_goals obtain ⟨⟨moved, writes, aligned, low, high, part, _⟩, _⟩ := claims
+    · exact of_decide_eq_true moved
+    · simp only at write
+      show (c.pointer a.pointer).writable = true
+      simpa [write] using writes
+    · simp only [Bool.and_eq_true, Bool.or_eq_true, decide_eq_true_eq] at aligned
+      refine ⟨fun m hm => of_decide_eq_true (List.all_eq_true.1 aligned.1 m hm), ?_⟩
+      rcases aligned.2 with elements | checked_
+      · exact Or.inl elements
+      · obtain ⟨⟨q, b⟩, hq, is⟩ := List.any_eq_true.1 checked_
+        simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at is
+        exact Or.inr (Int.dvd_trans is.2 (is.1 ▸ meets.laid q b hq))
+    · obtain ⟨r, least, is⟩ := bounded meets low
+      obtain ⟨s, least', is'⟩ := bounded meets high
+      exact ⟨r, s, least, least', is, is'⟩
+    · simp only [Grid.kernel] at writable
+      simp only [Bool.or_eq_true, Bool.not_eq_true', Bool.and_eq_true] at part
+      exact apart_found meets (part_ok _ writable) (part.resolve_left (by simp [writable])).2
+  have together : c.together.used = true → SafeTogether c := by
+    intro used
+    have member : ∀ claim ∈ c.barrierChecks ++ c.together.accesses.flatMap c.sharedClaims, claim.2 = true :=
+      fun claim hc => all claim (by
+        simp only [Grid.checks, used, ↓reduceIte]
+        exact List.mem_append_right _ hc)
+    exact safe_together facts (List.all_eq_true.2 fun claim hc => member claim (List.mem_append_left _ hc))
+      fun a ha claim hc => member claim (List.mem_append_right _ (List.mem_flatMap.2 ⟨a, ha, hc⟩))
+  refine ⟨fun l meets => ⟨(proved l meets).choose⟩, fun is l meets => ?_, fun l meets n hn v run gives => ?_,
+    together⟩
+  · obtain ⟨base, _⟩ := proved l meets
+    refine ⟨{ base with elements := fun x hx => ?_, whole := fun x hx => ?_ }⟩
+    all_goals obtain ⟨a, ha, rfl⟩ := hx
+    all_goals have claims := claim a ha
+    all_goals simp only [Grid.claims, is, ↓reduceIte, List.forall_mem_append, List.forall_mem_cons] at claims
+    all_goals obtain ⟨_, elements, whole, _⟩ := claims
+    · exact of_decide_eq_true elements
+    · exact of_decide_eq_true whole
+  · have wraps : ∀ claim ∈ c.wraps n, claim.2 = true := fun claim hc => all claim (by
+      simp only [Grid.checks, List.mem_append, List.mem_flatMap]
+      exact Or.inl (Or.inr ⟨n, hn, hc⟩))
+    simp only [Grid.wraps, List.forall_mem_cons] at wraps
+    obtain ⟨r, least, is⟩ := bounded meets wraps.1
+    obtain ⟨s, least', is'⟩ := bounded meets wraps.2.1
+    obtain ⟨valid, held⟩ := facts_hold facts run
+    exact fits_sound valid held least least' (is v gives) (is' v gives)
+
+end Kernite.Certificate

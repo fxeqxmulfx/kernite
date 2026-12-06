@@ -106,7 +106,7 @@ impl Backend for X86 {
         if let Some((at, message)) = kernel.unowned().or_else(|| kernel.unordered()) {
             return Err(Unfinished { at, message });
         }
-        let requires = kernel.prove().map_err(|(at, message)| Unfinished { at, message })?;
+        let (requires, certificate) = kernel.prove().map_err(|(at, message)| Unfinished { at, message })?;
         let (traffic, block) = (kernel.traffic(), kernel.block());
         let program = kernel.finish(|called| changed_by(called, done), |name| may_run_sse(name, done));
         let allocated = kernite_compile::compile(&program, &SysV)
@@ -120,8 +120,13 @@ impl Backend for X86 {
         listing.traffic = traffic;
         listing.requires = requires;
         listing.block = block;
+        listing.certificate = certificate;
         needed_by(&mut listing, done);
         Ok(listing)
+    }
+
+    fn certificate<'a>(&self, code: &'a Listing) -> Option<&'a str> {
+        code.certificate.as_deref()
     }
 }
 
@@ -188,6 +193,7 @@ impl Native for X86 {
             aligned: code.aligned.iter().cloned().collect(),
             requires: code.requires.clone(),
             block: code.block,
+            certificate: code.certificate.clone(),
         }
     }
 

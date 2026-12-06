@@ -683,14 +683,14 @@ fn orders(axes: &[u8]) -> Vec<Vec<u8>> {
 
 /// An access of an array of a block's shared memory that [`Proof::shared`] proved inside it: `bytes` at `at` bytes from
 /// where the array starts, by a thread of the block whose index is `from` or more, and `to` or less where `to` is some.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Reach {
-    array: usize,
-    at: Number,
-    bytes: i128,
-    write: bool,
-    from: i128,
-    to: Option<i128>,
+    pub(crate) array: usize,
+    pub(crate) at: Number,
+    pub(crate) bytes: i128,
+    pub(crate) write: bool,
+    pub(crate) from: i128,
+    pub(crate) to: Option<i128>,
 }
 
 /// What a kernel with no `unsafe` is proved to do so far.
@@ -704,6 +704,12 @@ pub struct Proof {
 }
 
 impl Proof {
+    /// The part of each pointer's memory that a thread has for itself, by its place among the parameters: the shift,
+    /// what multiplies the thread's index and the block's along each axis, and the order the axes are in.
+    pub(crate) fn parts(&self) -> impl Iterator<Item = (usize, &Number, &[(Number, Number); 3], &[u8])> {
+        self.frames.iter().map(|(&pointer, f)| (pointer, &f.shift, &f.axes, f.order.as_slice()))
+    }
+
     /// That `bytes` at `a` bytes into array `array` of the block's shared memory, which is `size` bytes, are inside it,
     /// as an access that [`races`] holds apart from those of other threads; or why not.
     pub fn shared(
@@ -920,7 +926,7 @@ const MEETS_READ: &str =
 const FAR: &str = "reaches an address too far for kernite to follow";
 
 /// What multiplies the thread's index in `p`, and what does not: `None` where a term has the index twice.
-fn affine(p: &Number) -> Option<(Number, Number)> {
+pub(crate) fn affine(p: &Number) -> Option<(Number, Number)> {
     let (mut shift, mut step) = (Poly::default(), Poly::default());
     for (k, c) in p.terms() {
         let thread = Term::Its(Atom::Thread(0));

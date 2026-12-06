@@ -109,6 +109,10 @@ impl Backend for Ptx {
         }
         Ok(code)
     }
+
+    fn certificate<'a>(&self, code: &'a Entry) -> Option<&'a str> {
+        code.certificate.as_deref()
+    }
 }
 
 impl Device for Ptx {

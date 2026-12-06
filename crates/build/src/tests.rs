@@ -158,6 +158,14 @@ struct Told {
     safe: bool,
 }
 
+/// What Echo says the certificate of a kernel that is no `unsafe fn` is.
+const CERTIFICATE: &str = "a certificate";
+
+/// The certificate a launch of such a kernel holds.
+fn certified() -> Option<String> {
+    Some(CERTIFICATE.into())
+}
+
 thread_local! {
     /// The name of each kernel Echo was told to write on this thread, in order.
     static MADE: RefCell<Vec<String>> = const { RefCell::new(vec![]) };
@@ -270,6 +278,11 @@ impl Backend for Echo {
             return Err(Unfinished::blaming(blamed, &kernel.declared, format!("`{var}` fails")));
         }
         Ok(kernel)
+    }
+
+    /// A kernel that is no `unsafe fn` has a certificate.
+    fn certificate<'a>(&self, code: &'a Told) -> Option<&'a str> {
+        code.safe.then_some(CERTIFICATE)
     }
 }
 
@@ -386,6 +399,7 @@ impl Native for Echo {
             aligned: vec![],
             requires: vec![],
             block: None,
+            certificate: code.safe.then(|| CERTIFICATE.into()),
         }
     }
 
@@ -837,9 +851,9 @@ fn all_compiles_each_instance_in_order() -> Result {
     let heard = "memory A\ncallee tile::<4>: tile [4] PtxFunc\ncallee tile::<2>: tile [2] PtxFunc\n\
                  callee k: k [] PtxKernel\nend";
     let codes = ["tile::<4>: tile [4]", "tile::<2>: tile [2]", "k: k []"].map(|line| format!("new {line}\n{heard}"));
-    assert_eq!(all(&parse(src)?, &Echo), Ok(Ok(format!("static A\n{}\n", codes.join("\n")))));
+    assert_eq!(all(&parse(src)?, &Echo).map(|whole| whole.module), Ok(Ok(format!("static A\n{}\n", codes.join("\n")))));
     let x86 = "unsafe extern \"sysv64\" fn x() {}";
-    assert_eq!(all(&parse(x86)?, &Echo), Ok(Err("nothing to load".into())));
+    assert_eq!(all(&parse(x86)?, &Echo).map(|whole| whole.module), Ok(Err("nothing to load".into())));
     let not = "`#[cooperative]` goes on a GPU kernel whose blocks wait for each other, `extern \"ptx-kernel\"`; `h` is \
                a helper, inlined where it is called";
     let helper = "a helper is compiled where it is called, for what `::<..>` gives it there: `#[instances(..)]` lists \
@@ -870,7 +884,7 @@ fn all_compiles_each_instance_in_order() -> Result {
         ("unsafe extern \"ptx-kernel\" fn k() {}\nextern \"C\" fn c() {}", format!("2:8: {ABI_C}")),
     ];
     for (src, want) in failing {
-        assert_eq!(all(&parse(src)?, &Echo).map_err(|e| e.at(src)), Err(want));
+        assert_eq!(all(&parse(src)?, &Echo).map(|whole| whole.module).map_err(|e| e.at(src)), Err(want));
     }
     Ok(())
 }
@@ -1317,12 +1331,30 @@ fn a_safe_gpu_kernel_is_launched_with_what_its_machine_requires() -> Result {
     let grid = Requirement { sums: vec![vec![(1, vec![Quantity::Blocks(0)]), (-1, vec![])]], why: Why::Fits };
     let n = |n| vec![Value::Int(n, Some(IntTy::U32))];
     let want = Launcher::Of(vec![
-        Launch { args: n(2), symbol: 0, requires: vec![grid.clone()] },
-        Launch { args: n(4), symbol: 1, requires: vec![grid] },
+        Launch { args: n(2), symbol: 0, requires: vec![grid.clone()], certificate: certified() },
+        Launch { args: n(4), symbol: 1, requires: vec![grid], certificate: certified() },
     ]);
     assert_eq!(tile.launcher.as_ref(), Some(&want));
-    let want = Launcher::Of(vec![Launch { args: vec![], symbol: 2, requires: vec![] }]);
+    let want = Launcher::Of(vec![Launch { args: vec![], symbol: 2, requires: vec![], certificate: None }]);
     assert_eq!(raw.launcher.as_ref(), Some(&want));
+    Ok(())
+}
+
+/// The certificate of a safe kernel is handed out with its code: `all` names each instance that has one, a launch of
+/// the GPU's has it, and so has each instance the process runs; a kernel that is an `unsafe fn` has none.
+#[test]
+fn a_safe_kernels_certificate_is_handed_out_with_its_code() -> Result {
+    let gpu =
+        "#[instances(2, 4)] extern \"ptx-kernel\" fn tile<const N: u32>() {}\nunsafe extern \"ptx-kernel\" fn raw() {}";
+    let whole = all(&parse(gpu)?, &Echo).map_err(|e| e.at(gpu))?;
+    let said = |name: &str| (name.to_string(), CERTIFICATE.to_string());
+    assert_eq!(whole.certificates, [said("tile::<2>"), said("tile::<4>")]);
+    let process = echoed("extern \"sysv64\" fn safe() {}\nunsafe extern \"sysv64\" fn raw() {}")?;
+    let [ItemOut::Native(safe), ItemOut::Native(raw)] = &process.items[..] else {
+        return Err(format!("{:?}", process.items).into());
+    };
+    let held = |k: &crate::NativeOut| k.instances.iter().map(|i| i.naked.certificate.clone()).collect::<Vec<_>>();
+    assert_eq!((held(safe), held(raw)), (vec![certified()], vec![None]));
     Ok(())
 }
 
@@ -1540,7 +1572,7 @@ fn the_gpu_s_kernels_are_launched_by_index() -> Result {
     }
     let launchers: Vec<_> = functions.iter().map(|d| d.launcher.as_ref()).collect();
     let n = |n| vec![Value::Int(n, Some(IntTy::U32))];
-    let one = |args, symbol| Launch { args, symbol, requires: vec![] };
+    let one = |args, symbol| Launch { args, symbol, requires: vec![], certificate: None };
     let tile = Launcher::Of(vec![one(n(2), 1), one(n(4), 2)]);
     let want = [
         Some(&Launcher::Of(vec![one(vec![], 0)])),

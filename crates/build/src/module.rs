@@ -154,7 +154,8 @@ pub fn module<N: Native, D: Device>(
         let mut launched = vec![];
         for (args, code) in compiled {
             if launches {
-                launched.push(Launch { args, symbol: symbols.len(), requires: device.requires(&code) });
+                let certificate = device.certificate(&code).map(String::from);
+                launched.push(Launch { args, symbol: symbols.len(), requires: device.requires(&code), certificate });
                 symbols.push((codes.len(), device.symbol(&code)));
             }
             codes.push(code);

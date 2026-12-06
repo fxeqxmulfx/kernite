@@ -19,9 +19,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use kernite_compile::{Cmp, forward};
+use kernite_compile::{Cmp, edges, forward, integer};
 use kernite_core::Access::{ReadWrite, Write};
-use kernite_core::{Arg, Base, Class, Imm, Inst, Item, Mem, Operand, Program, VReg, Width};
+use kernite_core::{Arg, Base, Class, Flow, Imm, Inst, Item, Mem, Operand, Program, VReg, Width};
 
 use crate::op::Op;
 
@@ -45,6 +45,9 @@ pub(crate) struct Inside {
     pub(crate) message: String,
     /// The bytes of an element of the slice.
     pub(crate) size: u64,
+    /// What the slice's address is a multiple of, and what the address the instruction reaches must be one of.
+    pub(crate) align: u64,
+    pub(crate) need: u64,
     /// Whether the kernel may write the slice, and whether this instruction does.
     pub(crate) writable: bool,
     pub(crate) write: bool,
@@ -58,12 +61,13 @@ pub(crate) struct Inside {
     pub(crate) param: usize,
 }
 
-/// A slice's length: the variable that holds it, and the most it can be, as long as memory.
-pub(crate) struct Length {
-    /// The variable.
+/// A slice the kernel is given: the variable that holds its length in elements, the bytes of an element, what the
+/// slice starts at a multiple of, and whether the kernel may write it.
+pub(crate) struct SliceArg {
     pub(crate) var: VReg,
-    /// The most elements the slice has.
-    pub(crate) most: u64,
+    pub(crate) size: u64,
+    pub(crate) align: u64,
+    pub(crate) writable: bool,
 }
 
 /// No most is known.
@@ -75,6 +79,62 @@ const ZERO: usize = 0;
 /// The sum of two bounds, which is none if either is.
 fn plus(a: i128, b: i128) -> i128 {
     if a == NONE || b == NONE { NONE } else { a + b }
+}
+
+/// What an instruction does to the state, as the nodes of the bounds say it.
+enum Effect {
+    /// The node is a number known now.
+    Set(usize, u64),
+    /// `a = b + c`, as numbers that wrap.
+    Assign(usize, usize, i128),
+    /// `a = b * k`, as numbers that wrap.
+    Times(usize, usize, u64),
+    /// Each of the nodes is written with a number of any value.
+    Forget(Vec<usize>),
+    /// `a = b` where the condition holds, which is none for one that says nothing of the flags, and else `a` stays.
+    Cmov(Option<Cmp>, usize, usize),
+    /// The flags are those of comparing `a` with `b`.
+    Compare(usize, usize),
+    /// The flags are those of comparing `a` with a number known now.
+    CompareWith(usize, u64),
+    /// The flags are none that the state follows.
+    Clobber,
+}
+
+impl Effect {
+    /// The effect as `Op` of `Kernite.Registers`.
+    fn lean(&self) -> String {
+        match *self {
+            Effect::Set(a, value) => format!(".set {a} {value}"),
+            Effect::Assign(a, b, c) => format!(".copy {a} {b} {}", integer(c)),
+            Effect::Times(a, b, k) => format!(".times {a} {b} {k}"),
+            Effect::Forget(ref nodes) => format!(".forget {}", list(nodes.iter().map(usize::to_string))),
+            Effect::Cmov(rel, a, b) => {
+                let rel = rel.map_or_else(|| "none".into(), |rel| format!("(some {})", lean_rel(rel)));
+                format!(".cmov {rel} {a} {b}")
+            }
+            Effect::Compare(a, b) => format!(".compare {a} {b}"),
+            Effect::CompareWith(a, value) => format!(".compareWith {a} {value}"),
+            Effect::Clobber => ".clobber".into(),
+        }
+    }
+}
+
+/// `items` as a list of Lean's.
+fn list(items: impl Iterator<Item = String>) -> String {
+    format!("[{}]", items.collect::<Vec<_>>().join(", "))
+}
+
+/// `rel` as `Rel` of `Kernite.X86`.
+fn lean_rel(rel: Cmp) -> &'static str {
+    match rel {
+        Cmp::Eq => ".eq",
+        Cmp::Ne => ".ne",
+        Cmp::Lt => ".lt",
+        Cmp::Le => ".le",
+        Cmp::Gt => ".gt",
+        Cmp::Ge => ".ge",
+    }
 }
 
 /// What the flags say: the last compare, if the flags are still its.
@@ -358,11 +418,11 @@ impl State {
         self.equal(a, ZERO, i128::from(value));
     }
 
-    /// What the compare of `flags` says on the way a jump `cc` goes, `taken`, or on the way it falls through.
-    fn refine(&mut self, cc: &str, taken: bool) {
+    /// What the compare of `flags` says where `rel` holds, which is none for a condition that says nothing of it.
+    fn refine(&mut self, rel: Option<Cmp>) {
         let Flags::Cmp { a, b, k } = self.flags else { return };
-        let Some(rel) = condition(cc) else { return };
-        match if taken { rel } else { !rel } {
+        let Some(rel) = rel else { return };
+        match rel {
             Cmp::Eq => {
                 self.limit(a, b, k);
                 self.limit(b, a, -k);
@@ -380,6 +440,52 @@ impl State {
                     self.limit(a, b, k - 1);
                 }
             }
+        }
+    }
+
+    /// The state as `Claim` of `Kernite.Registers`.
+    fn lean(&self) -> String {
+        if self.dead {
+            return "{ dead := true }".into();
+        }
+        let places = self
+            .place
+            .iter()
+            .enumerate()
+            .filter_map(|(a, place)| place.map(|(class, above)| format!("({a}, {class}, {})", integer(above))));
+        let classes = 0..self.bound.len();
+        let bounds = classes
+            .clone()
+            .flat_map(|p| classes.clone().filter(move |&q| p != q && self.of(p, q) != NONE).map(move |q| (p, q)));
+        let bounds = bounds.map(|(p, q)| format!("({p}, {q}, {})", integer(self.of(p, q))));
+        let scaled = self.scaled.iter().map(|(a, (root, m))| format!("({a}, {root}, {m})"));
+        let flags = match self.flags {
+            Flags::Unknown => "none".into(),
+            Flags::Cmp { a, b, k } => format!("some ({a}, {b}, {})", integer(k)),
+        };
+        let (places, bounds, scaled) = (list(places), list(bounds), list(scaled));
+        format!("{{ places := {places}, bounds := {bounds}, scaled := {scaled}, flags := {flags} }}")
+    }
+
+    /// Carries out `effect`.
+    fn carry(&mut self, effect: &Effect) {
+        match *effect {
+            Effect::Set(a, value) => self.set(a, value),
+            Effect::Assign(a, b, c) => self.assign(a, b, c),
+            Effect::Times(a, b, k) => self.times(a, b, k),
+            Effect::Forget(ref nodes) => nodes.iter().for_each(|&a| self.forget(a)),
+            Effect::Cmov(rel, a, b) => {
+                // Where the condition holds `a` is `b`, and where it does not `a` is as it was: what is known of
+                // either.
+                let (mut moved, mut stayed) = (self.clone(), self.clone());
+                moved.refine(rel);
+                moved.assign(a, b, 0);
+                stayed.refine(rel.map(|rel| !rel));
+                *self = moved.join(&stayed);
+            }
+            Effect::Compare(a, b) => self.flags = Flags::Cmp { a, b, k: 0 },
+            Effect::CompareWith(a, value) => self.flags = Flags::Cmp { a, b: ZERO, k: i128::from(value) },
+            Effect::Clobber => self.flags = Flags::Unknown,
         }
     }
 
@@ -445,6 +551,10 @@ impl State {
     }
 }
 
+/// What was found at an instruction: what is wrong there, what is known before it, what it does, and each address it
+/// reaches with the node of its element's number, if one is kept inside.
+type Said<'a> = (Vec<(usize, String)>, State, Vec<Effect>, Vec<(&'a Inside, Option<usize>)>);
+
 /// The kernel's variables as the nodes of the bounds.
 struct Bounds {
     /// The node of each variable that has one, by its number: those that [`needed`] says.
@@ -452,6 +562,62 @@ struct Bounds {
 }
 
 impl Bounds {
+    /// The certificate of the kernel `p`, named `name`, as Lean checks it, `Kernite.Registers` of `lean/`: what each
+    /// instruction does, each way from one item to the next with what its condition says, what is known at each item,
+    /// the slices, and each address with the node that holds its element's number.
+    fn certificate(&self, name: &str, p: &Program<Op>, slices: &[SliceArg], said: &[Option<Said>]) -> String {
+        // What is known at each item: at a label or a note, what is known at the instruction after it.
+        let mut known = vec![None; p.body.len()];
+        let mut next = None;
+        for ((slot, item), said) in known.iter_mut().zip(&p.body).zip(said).rev() {
+            if let Item::Inst(_) = item {
+                next = said.as_ref().map(|said| &said.1);
+            }
+            *slot = next;
+        }
+        let claims = known.iter().map(|k| k.map_or_else(|| "{ dead := true }".into(), State::lean));
+        let ops = said.iter().map(|s| list(s.iter().flat_map(|said| said.2.iter().map(Effect::lean))));
+        let ways = edges(p).into_iter().map(|(from, to, jumps)| {
+            let rel = match p.body.get(from) {
+                Some(Item::Inst(inst)) if matches!(inst.flow, Flow::Branch(_)) => {
+                    let cc = inst.op.name().strip_prefix('j').and_then(condition);
+                    cc.map(|rel| if jumps { rel } else { !rel })
+                }
+                _ => None,
+            };
+            format!("⟨{from}, {to}, {}⟩", rel.map_or_else(|| "none".into(), |rel| format!("some {}", lean_rel(rel))))
+        });
+        let shapes = slices.iter().map(|s| {
+            let len = self.node(s.var).unwrap_or(ZERO);
+            format!("⟨{}, {}, {len}, {}⟩", s.size, s.align, s.writable)
+        });
+        let accesses = said.iter().flatten().flat_map(|said| &said.3).filter_map(|&(o, number)| {
+            let slice = slices.iter().position(|s| s.var == o.len)?;
+            let index = o.index.map_or(Some(ZERO), |(i, _)| self.node(i))?;
+            // Where no way comes, any number is taken.
+            let number = number.unwrap_or(index);
+            let (scale, count) = (o.size / o.times, o.times);
+            let (at, disp, bytes, need, write) = (o.at, o.disp, o.bytes, o.need, o.write);
+            Some(format!("⟨{at}, {slice}, {index}, {number}, {count}, {scale}, {disp}, {bytes}, {need}, {write}⟩"))
+        });
+        format!(
+            "import Kernite.Registers\nopen Kernite Kernite.Registers\nset_option maxRecDepth 100000\n\n\
+             /- `{name}`, as kernite proved it. -/\n\
+             namespace Certified\n\ndef certificate : Certificate := {{\n  gprs := {}\n  entry := 0\n  ops := {}\n  \
+             edges := {}\n  claims := {}\n  slices := {}\n  accesses := {}\n}}\n\n\
+             /- Where this reports nothing, the checks hold, and `Certificate.proved` and `x86_safe` say that\n\
+             then the kernel is safe. Lean's compiler runs them: what it says is trusted as the compiler is, and\n\
+             no theorem of Lean's kernel states it. -/\n\
+             #eval report certificate\n\nend Certified\n",
+            self.nodes.len() + 1,
+            list(ops),
+            list(ways),
+            list(claims),
+            list(shapes),
+            list(accesses),
+        )
+    }
+
     fn node(&self, v: VReg) -> Option<usize> {
         self.nodes.get(&v.id).copied()
     }
@@ -472,107 +638,87 @@ impl Bounds {
         }
     }
 
-    /// Whether the address `o` is kept inside, where the state is `now`: the element's number is below the length by
-    /// what the address reaches. It is the number the index is `o.times` times, and, where `o.times` is 1, the index
-    /// itself as well, whatever it is a multiple of.
-    fn holds(&self, now: &State, o: &Inside) -> bool {
+    /// The node of the number of the element that `o` reaches, if one is kept inside, where the state is `now`: below
+    /// the length by what the address reaches. It is the number the index is `o.times` times, and, where `o.times` is
+    /// 1, the index itself as well, whatever it is a multiple of.
+    fn number(&self, now: &State, o: &Inside) -> Option<usize> {
         let index = o.index.map_or(Some(ZERO), |(i, _)| self.node(i));
         let numbers = [index.and_then(|i| now.root_of(i, o.times)), index.filter(|_| o.times == 1)];
-        now.dead
-            || self
-                .node(o.len)
-                .is_some_and(|len| numbers.into_iter().flatten().any(|i| now.at(i, len) <= -i128::from(o.reaches)))
+        let len = self.node(o.len)?;
+        numbers.into_iter().flatten().find(|&i| now.at(i, len) <= -i128::from(o.reaches))
     }
 
-    /// Carries out the instruction `name` on `now`, where it is one of those whose result is known of the variables;
-    /// whether it is.
-    fn model(&self, name: &str, args: &[Arg<VReg>], now: &mut State) -> bool {
-        match (name, args) {
+    /// What the instruction `name` does to the variables, where it is one of those whose result is known of them.
+    fn model(&self, name: &str, args: &[Arg<VReg>]) -> Option<Effect> {
+        Some(match (name, args) {
             ("mov", [to, from]) => match (self.whole(to), self.whole(from), Self::imm(from)) {
-                (Some(a), Some(b), _) => now.assign(a, b, 0),
-                (Some(a), None, Some(value)) => now.set(a, value as u64),
-                _ => return false,
+                (Some(a), Some(b), _) => Effect::Assign(a, b, 0),
+                (Some(a), None, Some(value)) => Effect::Set(a, value as u64),
+                _ => return None,
             },
             // `xor` of a gpr with itself, whole or its low 32 bits, as `zero` is: 0.
             ("xor", [to, from]) if to.operand == from.operand => match to.operand {
-                Operand::Reg(a, Width::W64 | Width::W32) => match self.node(a) {
-                    Some(a) => now.set(a, 0),
-                    None => return false,
-                },
-                _ => return false,
+                Operand::Reg(a, Width::W64 | Width::W32) => Effect::Set(self.node(a)?, 0),
+                _ => return None,
             },
             ("lea", [to, from]) => match (self.whole(to), from.operand) {
-                (Some(a), Operand::Mem(Mem { base: Base::Reg(b), index: None, disp, .. })) => match self.node(b) {
-                    Some(b) => now.assign(a, b, i128::from(disp)),
-                    None => return false,
-                },
-                (Some(a), Operand::Mem(Mem { base: Base::None, index: Some((b, k)), disp: 0, .. })) => {
-                    match self.node(b) {
-                        Some(b) => now.times(a, b, u64::from(k)),
-                        None => return false,
-                    }
+                (Some(a), Operand::Mem(Mem { base: Base::Reg(b), index: None, disp, .. })) => {
+                    Effect::Assign(a, self.node(b)?, i128::from(disp))
                 }
-                _ => return false,
+                (Some(a), Operand::Mem(Mem { base: Base::None, index: Some((b, k)), disp: 0, .. })) => {
+                    Effect::Times(a, self.node(b)?, u64::from(k))
+                }
+                _ => return None,
             },
             ("shl", [to, by]) => match (self.whole(to), Self::imm(by)) {
-                (Some(a), Some(c @ 0..=63)) => now.times(a, a, 1 << c),
-                _ => return false,
+                (Some(a), Some(c @ 0..=63)) => Effect::Times(a, a, 1 << c),
+                _ => return None,
             },
             ("imul", [to, from, by]) => match (self.whole(to), self.whole(from), Self::imm(by)) {
-                (Some(a), Some(b), Some(c @ 1..)) => now.times(a, b, c as u64),
-                _ => return false,
+                (Some(a), Some(b), Some(c @ 1..)) => Effect::Times(a, b, c as u64),
+                _ => return None,
             },
             ("add" | "sub", [to, by]) => match (self.whole(to), Self::imm(by)) {
-                (Some(a), Some(c)) => now.assign(a, a, i128::from(c) * if name == "add" { 1 } else { -1 }),
-                _ => return false,
+                (Some(a), Some(c)) => Effect::Assign(a, a, i128::from(c) * if name == "add" { 1 } else { -1 }),
+                _ => return None,
             },
-            ("inc" | "dec", [to]) => match self.whole(to) {
-                Some(a) => now.assign(a, a, if name == "inc" { 1 } else { -1 }),
-                None => return false,
-            },
-            _ => return false,
-        }
-        true
+            ("inc" | "dec", [to]) => {
+                Effect::Assign(self.whole(to)?, self.whole(to)?, if name == "inc" { 1 } else { -1 })
+            }
+            _ => return None,
+        })
     }
 
-    /// The state after the instruction `inst`, given the one before it.
-    fn apply(&self, inst: &Inst<Op, VReg>, now: &mut State) {
+    /// What the instruction `inst` does to the state: to the variables, and then to what the flags say.
+    fn effects(&self, inst: &Inst<Op, VReg>) -> Vec<Effect> {
         let (name, args) = (inst.op.name(), inst.args.as_slice());
         if let Some(cc) = name.strip_prefix("cmov")
             && let [to, from] = args
             && let (Some(a), Some(b)) = (self.whole(to), self.whole(from))
         {
-            // Where the condition holds `a` is `b`, and where it does not `a` is as it was: what is known of either.
-            let (mut moved, mut stayed) = (now.clone(), now.clone());
-            moved.refine(cc, true);
-            moved.assign(a, b, 0);
-            stayed.refine(cc, false);
-            *now = moved.join(&stayed);
-            return;
+            return vec![Effect::Cmov(condition(cc), a, b)];
         }
-        let flags = compared(name, args).map(|(a, b)| match (self.whole(a), b) {
-            (Some(a), None) => Flags::Cmp { a, b: ZERO, k: 0 },
-            (Some(a), Some(b)) => match (self.whole(b), Self::imm(b)) {
-                (Some(b), _) => Flags::Cmp { a, b, k: 0 },
-                (None, Some(value)) => Flags::Cmp { a, b: ZERO, k: i128::from(value as u64) },
-                _ => Flags::Unknown,
-            },
-            (None, _) => Flags::Unknown,
+        let variables = self.model(name, args).or_else(|| {
+            let written: Vec<_> = inst
+                .operands()
+                .filter_map(|arg| match (arg.operand, arg.access) {
+                    (Operand::Reg(v, _), Write | ReadWrite) => self.node(v),
+                    _ => None,
+                })
+                .collect();
+            (!written.is_empty()).then_some(Effect::Forget(written))
         });
-        if !self.model(name, args, now) {
-            for arg in inst.operands() {
-                if let (Operand::Reg(v, _), Write | ReadWrite) = (arg.operand, arg.access)
-                    && let Some(a) = self.node(v)
-                {
-                    now.forget(a);
-                }
-            }
-        }
-        match flags {
-            Some(flags) => now.flags = flags,
-            None if !keeps_flags(name) => now.flags = Flags::Unknown,
-            None => {}
-        }
+        let flags = compared(name, args).map(|(a, b)| match (self.whole(a), b) {
+            (Some(a), None) => Effect::CompareWith(a, 0),
+            (Some(a), Some(b)) => match (self.whole(b), Self::imm(b)) {
+                (Some(b), _) => Effect::Compare(a, b),
+                (None, Some(value)) => Effect::CompareWith(a, value as u64),
+                _ => Effect::Clobber,
+            },
+            (None, _) => Effect::Clobber,
+        });
+        let flags = flags.or_else(|| (!keeps_flags(name)).then_some(Effect::Clobber));
+        variables.into_iter().chain(flags).collect()
     }
 }
 
@@ -594,7 +740,7 @@ fn relates(inst: &Inst<Op, VReg>) -> Option<(VReg, VReg)> {
 /// The gprs the proof needs a node for: each length and each index, and each gpr that [`relates`] relates to one of
 /// them, and so on. A gpr of no node is a number of any value, which costs the proof nothing, however many the kernel
 /// has.
-fn needed(p: &Program<Op>, lengths: &[Length], inside: &[Inside]) -> BTreeSet<VReg> {
+fn needed(p: &Program<Op>, slices: &[SliceArg], inside: &[Inside]) -> BTreeSet<VReg> {
     let mut related: BTreeMap<VReg, Vec<VReg>> = BTreeMap::new();
     for item in &p.body {
         if let Item::Inst(inst) = item
@@ -605,7 +751,7 @@ fn needed(p: &Program<Op>, lengths: &[Length], inside: &[Inside]) -> BTreeSet<VR
         }
     }
     let indices = inside.iter().filter_map(|o| o.index.map(|(i, _)| i));
-    let mut todo: Vec<VReg> = lengths.iter().map(|l| l.var).chain(indices).collect();
+    let mut todo: Vec<VReg> = slices.iter().map(|s| s.var).chain(indices).collect();
     let mut needed = BTreeSet::new();
     while let Some(v) = todo.pop() {
         if needed.insert(v) {
@@ -615,17 +761,22 @@ fn needed(p: &Program<Op>, lengths: &[Length], inside: &[Inside]) -> BTreeSet<VR
     needed
 }
 
-/// The first address of `inside` that the kernel `p` does not keep inside its slice, or write of a slice's length, if
-/// there is one: the item of the body, the operand of the instruction it is at, and what is wrong. `lengths` are the
-/// variables that hold the lengths of the slices the kernel is given. A body that is not whole has none: allocating
-/// registers says what is wrong with it.
-pub(crate) fn unproven(p: &Program<Op>, lengths: &[Length], inside: &[Inside]) -> Option<(usize, usize, String)> {
-    let nodes = needed(p, lengths, inside).into_iter().zip(1..).map(|(v, node)| (v.id, node)).collect();
+/// Proves that the kernel `p`, whose name is `name`, keeps each address of `inside` inside its slice, and writes no
+/// slice's length, and gives the certificate of it; or the first it cannot prove: the item of the body, the operand of
+/// the instruction it is at, and what is wrong. `slices` are those the kernel is given. A body that is not whole has
+/// no certificate: allocating registers says what is wrong with it.
+pub(crate) fn prove(
+    name: &str,
+    p: &Program<Op>,
+    slices: &[SliceArg],
+    inside: &[Inside],
+) -> Result<Option<String>, (usize, usize, String)> {
+    let nodes = needed(p, slices, inside).into_iter().zip(1..).map(|(v, node)| (v.id, node)).collect();
     let bounds = Bounds { nodes };
     let mut start = State::new(bounds.nodes.len() + 1);
-    for length in lengths {
-        if let Some(len) = bounds.node(length.var) {
-            start.limit(len, ZERO, i128::from(length.most));
+    for slice in slices {
+        if let Some(len) = bounds.node(slice.var) {
+            start.limit(len, ZERO, i128::from(isize::MAX.unsigned_abs() as u64 / slice.size));
         }
     }
     let said = forward(
@@ -634,17 +785,19 @@ pub(crate) fn unproven(p: &Program<Op>, lengths: &[Length], inside: &[Inside]) -
         |old: &State, new: &State, back: bool| if back { old.widen(new) } else { old.join(new) },
         |i, inst, now: &mut State| {
             now.close();
-            let mut wrong: Vec<(usize, String)> = inside
+            let numbers: Vec<(&Inside, Option<usize>)> =
+                inside.iter().filter(|o| o.at == i).map(|o| (o, bounds.number(now, o))).collect();
+            let mut wrong: Vec<(usize, String)> = numbers
                 .iter()
-                .filter(|o| o.at == i && !bounds.holds(now, o))
-                .map(|o| (o.operand, o.message.clone()))
+                .filter(|(_, number)| !now.dead && number.is_none())
+                .map(|(o, _)| (o.operand, o.message.clone()))
                 .collect();
             // The lengths stay as the kernel was given them.
             for (k, arg) in inst.args.iter().enumerate() {
                 if let (Operand::Reg(v, _), Write | ReadWrite) = (arg.operand, arg.access)
-                    && let Some(length) = lengths.iter().find(|l| l.var == v)
+                    && let Some(slice) = slices.iter().find(|s| s.var == v)
                 {
-                    let len = p.var_name(length.var);
+                    let len = p.var_name(slice.var);
                     wrong.push((
                         k,
                         format!(
@@ -655,19 +808,23 @@ pub(crate) fn unproven(p: &Program<Op>, lengths: &[Length], inside: &[Inside]) -
                     ));
                 }
             }
-            bounds.apply(inst, now);
-            wrong
+            let (known, effects) = (now.clone(), bounds.effects(inst));
+            effects.iter().for_each(|effect| now.carry(effect));
+            (wrong, known, effects, numbers)
         },
         |inst, taken, state: &mut State| {
             if let Some(cc) = inst.op.name().strip_prefix('j') {
-                state.refine(cc, taken);
+                state.refine(condition(cc).map(|rel| if taken { rel } else { !rel }));
             }
         },
-    )
-    .ok()?;
-    p.body.iter().zip(said).enumerate().find_map(|(i, (item, said))| {
-        let Item::Inst(_) = item else { return None };
-        let (operand, message) = said?.into_iter().min_by_key(|(operand, _)| *operand)?;
-        Some((i, operand, message))
-    })
+    );
+    let Ok(said) = said else { return Ok(None) };
+    let first = p.body.iter().enumerate().zip(&said).find_map(|((i, _), said)| {
+        let (operand, message) = said.as_ref()?.0.iter().min_by_key(|(operand, _)| *operand)?;
+        Some((i, *operand, message.clone()))
+    });
+    match first {
+        Some(first) => Err(first),
+        None => Ok(Some(bounds.certificate(name, p, slices, &said))),
+    }
 }

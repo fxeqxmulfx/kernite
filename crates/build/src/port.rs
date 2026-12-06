@@ -57,6 +57,11 @@ pub trait Backend {
     /// code of a function that does not compile, and none of one that waits for this one: the function itself, if it
     /// calls itself, and each that calls it.
     fn finish(&self, kernel: Self::Kernel, done: &[Done<Self::Code>]) -> Result<Self::Code, Unfinished>;
+    /// The certificate of `code`, a kernel with no `unsafe` that is proved safe: a module of Lean that checks the proof
+    /// against the rules of `lean/`. A machine that writes none says none.
+    fn certificate<'a>(&self, _: &'a Self::Code) -> Option<&'a str> {
+        None
+    }
 }
 
 /// A machine whose kernels Rust calls in the process, as naked functions.
