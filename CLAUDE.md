@@ -137,6 +137,9 @@ list of crates in the repository's `README.md`, and a `LICENSE` that links to th
   run on the real targets, through `kernite::x86_str` and `kernite::ptx_str`, in `crates/kernite/tests/`;
   kernite-lang may not depend on a target, even for its tests.
 - A test kernel really compiles: each variable written before it is read, each operand one the machine takes.
+- No sanitizer runs safe code. A kernel that kernite proves safe is held by its proof, and Rust with no `unsafe` by
+  Rust: `./make.py sanitize` runs each tool over unsafe code alone, a kernel that is an `unsafe fn` and Rust's
+  `unsafe`, and kernite writes no sanitizer's checks into a safe kernel.
 - Tests that need `ptxas` (`$PTXAS`, the path, or `/usr/local/*/bin`), Nsight Compute's `ncu` (`$NCU`, the path, or
   `/usr/local/*/bin`, and the driver's leave to read the GPU's counters), Nsight Systems' `nsys` (`$NSYS`, the same),
   Compute Sanitizer (`$COMPUTE_SANITIZER`, the path, or `/usr/local/*/compute-sanitizer/compute-sanitizer`),
