@@ -7,6 +7,16 @@ release gives it its version.
 
 ## Unreleased
 
+- kernite writes what Hopper added that `sm_120` has too: the scope of a cluster and its shared memory,
+  `.shared::cluster`, with `mapa`, `getctarank`, `barrier.cluster` and the fences of a cluster; `elect.sync` and
+  `griddepcontrol`; `mbarrier` with `expect_tx`, `complete_tx` and `try_wait`; bulk copies and reductions by the async
+  proxy, `cp.async.bulk` and `cp.reduce.async.bulk`, with their groups and the fences of the async proxy; `stmatrix`;
+  and `add`, `min`, `max` and compares of `bf16` and of integers of 16 bits in pairs. Of `sm_100` and newer, `add`,
+  `sub`, `mul` and `fma` of two `f32` at once, `.f32x2`, and `st.bulk`; of the families of `sm_100`, `sm_110` and
+  `sm_120`, `ldmatrix` of bytes and of numbers of 6 and 4 bits, each loaded to a byte, and `stmatrix` of bytes; and of
+  `sm_107f` and `sm_120f`, `add.sat` of a `u32` and of 16 bits in pairs, and of integers of 8 bits in fours. The table
+  writes an address in shared memory whatever the name says, `[X:shared]`, as of a bulk copy's mbarrier, and a result
+  that goes to `_` alone, `=_`, as `mbarrier.arrive` gives of another CTA's mbarrier.
 - kernite writes the instructions of `sm_89` to `sm_121` that it has forms of, and of those that only some GPUs have,
   what `sm_120` and `sm_121` have: `cvt` to and from floats of 8 bits on `sm_89` and newer, and of 6 and 4 bits and
   `ue8m0x2` on the families of `sm_100`, `sm_110` and `sm_120`; `mma` of floats of 8 bits on `sm_89` and newer, of

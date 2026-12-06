@@ -2059,8 +2059,9 @@ fn ptxas_takes_a_b32_for_an_operand_of_fma_rn_bf16x2_and_no_integer_or_float() -
 }
 
 /// A name of each instruction PTX's ISA has for the GPUs from `sm_20` to `sm_86`, by the
-/// sections of its chapter of them, is of a form kernite knows; and the first word of each form
-/// is that of one of them, so that the list misses no first word kernite knows. `call` is not
+/// sections of its chapter of them, is of a form kernite knows, as is a name of each that
+/// kernite knows of the GPUs after them; and the first word of each form is that of one of them,
+/// so that the list misses no first word kernite knows. `call` is not
 /// among them: its operands are what the function it calls takes, as
 /// `a_call_passes_what_the_function_takes_and_returns` checks.
 #[test]
@@ -2086,7 +2087,10 @@ fn kernite_knows_every_instruction_ptx_has_for_sm_20_to_sm_86() -> Result {
         "mov.u32 shfl.sync.idx.b32 prmt.b32 ld.global.f32 ld.global.nc.f32 ldu.global.f32 st.global.f32 \
          prefetch.global.L1 prefetchu.L1 applypriority.global.L2::evict_normal discard.global.L2 \
          createpolicy.fractional.L2::evict_last.b64 isspacep.global cvta.global.u64 cvt.rn.f32.f64 \
-         cvt.pack.sat.u8.s32.b32 cp.async.ca.shared.global cp.async.commit_group cp.async.wait_group cp.async.wait_all",
+         cvt.pack.sat.u8.s32.b32 cp.async.ca.shared.global cp.async.commit_group cp.async.wait_group cp.async.wait_all \
+         st.bulk mapa.u64 getctarank.u64 cp.async.bulk.global.shared::cta.bulk_group \
+         cp.reduce.async.bulk.global.shared::cta.bulk_group.add.f32 cp.async.bulk.prefetch.L2.global \
+         cp.async.bulk.commit_group cp.async.bulk.wait_group",
         // Texture, and surface.
         "tex.2d.v4.f32.f32 tld4.r.2d.v4.f32.f32 txq.width.b32 istypep.texref suld.b.2d.b32.trap sust.b.2d.b32.trap \
          sust.p.2d.b32.trap sured.b.add.1d.u32.trap suq.width.b32",
@@ -2096,12 +2100,14 @@ fn kernite_knows_every_instruction_ptx_has_for_sm_20_to_sm_86() -> Result {
         "bar.sync barrier.sync bar.warp.sync membar.gl fence.sc.gpu fence.proxy.alias atom.global.add.u32 \
          red.global.add.u32 vote.sync.all.pred match.any.sync.b32 activemask.b32 redux.sync.add.u32 \
          mbarrier.init.b64 mbarrier.inval.b64 mbarrier.arrive.b64 mbarrier.arrive_drop.b64 \
-         cp.async.mbarrier.arrive.b64 mbarrier.test_wait.b64 mbarrier.pending_count.b64",
+         cp.async.mbarrier.arrive.b64 mbarrier.test_wait.b64 mbarrier.pending_count.b64 barrier.cluster.arrive \
+         barrier.cluster.wait elect.sync griddepcontrol.wait mbarrier.expect_tx.b64 mbarrier.complete_tx.b64 \
+         mbarrier.try_wait.b64",
         // Warp level matrix multiply and accumulate.
         "wmma.load.a.sync.aligned.row.m16n16k16.f16 wmma.store.d.sync.aligned.row.m16n16k16.f32 \
          wmma.mma.sync.aligned.row.col.m16n16k16.f32.f32 mma.sync.aligned.m16n8k16.row.col.s32.s8.s8.s32 \
          ldmatrix.sync.aligned.m8n8.x1.b16 movmatrix.sync.aligned.m8n8.trans.b16 \
-         mma.sp.sync.aligned.m16n8k32.row.col.s32.s8.s8.s32",
+         mma.sp.sync.aligned.m16n8k32.row.col.s32.s8.s8.s32 stmatrix.sync.aligned.m8n8.x1.b16",
         // Stack manipulation.
         "stacksave.u64 stackrestore.u64 alloca.u64",
         // Video, and SIMD video.
@@ -2162,8 +2168,8 @@ fn a_wrong_name_is_named_by_what_ptx_has() -> Result {
             "2:19: `shf.l.b32` leaves out one of `.clamp`, `.wrap`: `shf.l.clamp.b32`",
         ),
         (
-            "let i: u32; add.sat.u32(i, n, n);",
-            "2:21: PTX's `add` takes no `.sat` with the rest of `add.sat.u32`: `add.u32`",
+            "let i: u64; add.sat.u64(i, i, i);",
+            "2:21: PTX's `add` takes no `.sat` with the rest of `add.sat.u64`: `add.u64`",
         ),
         ("let i: u8; add.u8(i, i, i);", "2:16: PTX's `add` has no `.u8` that kernite knows"),
         (
@@ -2192,14 +2198,17 @@ fn a_wrong_name_is_named_by_what_ptx_has() -> Result {
             "2:21: `cvt.u32.f32` converts a float to an integer, so it says how it rounds to one: `cvt.rni.u32.f32` \
              to the nearest, `cvt.rzi` toward zero",
         ),
-        ("elect.sync(n);", "2:7: PTX's `elect` is for sm_90 and newer, and kernite has no form of it yet"),
+        (
+            "multimem.st.global.f32([x], 1.5);",
+            "2:20: PTX's `multimem` is for sm_90 and newer, and kernite has no form of it yet",
+        ),
         (
             "let (a, b): (u16, u16); ld.global.v8.u16((a, b, a, b, a, b, a, b), [x]);",
             "2:38: `ld.global.v8.u16` moves eight values at once, which the ISA has of 32 bits alone, as `.v8.b32`",
         ),
         (
-            "fence.proxy.r#async();",
-            "2:13: PTX's `fence` takes `.async` on sm_90 and newer, and kernite has no form of it yet",
+            "prefetch.tensormap([x]);",
+            "2:10: PTX's `prefetch` takes `.tensormap` on sm_90 and newer, and kernite has no form of it yet",
         ),
         (
             "call.sync(n);",
@@ -2734,17 +2743,17 @@ fn a_mask_without_lane_0_is_taken_where_thread_0_may_not_run_the_instruction() -
 }
 
 /// Each form with a mask of lanes is marked: those of `bar.warp.sync`, `vote.sync`, `match.sync`,
-/// `redux.sync` and `shfl.sync`, and no others.
+/// `redux.sync`, `shfl.sync` and `elect.sync`, and no others.
 #[test]
 fn a_mask_of_lanes_is_marked_in_each_form_that_has_one() {
-    let with = ["bar.warp.sync", "vote.sync", "match.", "redux.sync", "shfl.sync"];
+    let with = ["bar.warp.sync", "vote.sync", "match.", "redux.sync", "shfl.sync", "elect.sync"];
     let mut marked = 0;
     for form in forms::forms() {
         let has = form.operands.iter().any(|s| s.lanes);
         assert_eq!(has, with.iter().any(|w| form.line.starts_with(w)), "{}", form.line);
         marked += usize::from(has);
     }
-    assert_eq!(marked, 8);
+    assert_eq!(marked, 9);
 }
 
 #[test]
@@ -4494,6 +4503,10 @@ impl Making {
             if lanes > 1 {
                 self.place = format!("{place}, lane {}", k + 1);
             }
+            if spec.sink && spec.ty.is_none() {
+                parts.push(Given::Special("_".into()));
+                continue;
+            }
             let t = match spec.lead {
                 Some(lead) if k == 0 => lead,
                 _ => b
@@ -4705,6 +4718,10 @@ fn by_hand(n: usize, name: &str, form: &'static Form, choice: Vec<Option<usize>>
 /// Operand `spec` of `b` as registers, each added to `regs`: one; a vector, braced even of
 /// one; or two written at once.
 fn registers(b: &Bound, spec: &Spec, regs: &mut Vec<Ty>) -> Result<String> {
+    // A result that goes to `_` alone, as `mbarrier.arrive` gives of another CTA's mbarrier.
+    if spec.sink && spec.ty.is_none() {
+        return Ok("_".into());
+    }
     let t = b.ty(spec.ty.ok_or("a register's operand has no type")?).ok_or("a name gives its operand no type")?;
     let lanes = match spec.count {
         Count::One => 1,

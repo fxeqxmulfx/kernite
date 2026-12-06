@@ -37,9 +37,12 @@ const PURE: &str = "add sub mul mad clmad mul24 mad24 sad div rem abs neg min ma
 /// What the instructions that are neither [`PURE`] nor a plain load or store, nor the end of a thread, do, which
 /// kernite cannot prove safe; `call` and `grid` are the language's, and no instruction of the table.
 const REFUSED: &[(&str, &str)] = &[
-    ("bar barrier membar fence mbarrier grid", "makes threads wait for each other, or orders what they write"),
     (
-        "shfl vote match activemask redux ldmatrix movmatrix mma wmma",
+        "bar barrier membar fence mbarrier grid griddepcontrol",
+        "makes threads wait for each other, or orders what they write",
+    ),
+    (
+        "shfl vote match activemask redux elect ldmatrix stmatrix movmatrix mma wmma",
         "works on the registers of the threads of a warp together",
     ),
     ("atom red cp sured", "reaches memory that other threads reach at once"),
@@ -47,7 +50,7 @@ const REFUSED: &[(&str, &str)] = &[
     ("brx", "jumps through a table of labels"),
     ("call", "calls a function"),
     (
-        "cvta ldu prefetch prefetchu applypriority discard createpolicy stacksave stackrestore alloca",
+        "cvta mapa getctarank ldu prefetch prefetchu applypriority discard createpolicy stacksave stackrestore alloca",
         "reaches memory in a way kernite does not follow",
     ),
 ];

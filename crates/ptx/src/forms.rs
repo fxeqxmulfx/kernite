@@ -36,7 +36,8 @@ use crate::{GPUS, Kind, Needs, OWN, Ty};
 /// `$` for one a special register may be, `~` for one that takes no `f16x2` for an integer,
 /// which ptxas 13.5 takes for most, and of bits, a variable of bits alone, as a `b16` and not a
 /// `u16`, and `&` for memory the kernel declares, which stands
-/// for its address; and after it `*2` for so many taken together, `u32+T*3` for four
+/// for its address; `=_` alone is a result it gives back to `_` alone, which `mbarrier.arrive` does of another
+/// CTA's mbarrier; and after it `*2` for so many taken together, `u32+T*3` for four
 /// of which the first is a `u32` that takes no `f16x2`, and `~` is of the other three, `u32$+T*3` four of which
 /// the first alone may be a special register,
 /// `*v` for as many as `.v2` or `.v4` say, of which `_`
@@ -48,7 +49,7 @@ use crate::{GPUS, Kind, Needs, OWN, Ty};
 /// `u32[0,15]` is one from 0 to 15, if it is one known now, `u32/32` a multiple of 32, and
 /// `u32[0,1024]/32` both; `u32&0x1f1f` is one with no bits but those of 0x1f1f. `f32(0,1]`
 /// is a fraction, more than 0 and at most 1, and `f32(0,1]/16` one of sixteenths. `[R]`, `[W]`
-/// and `[X]` are memory read, written, or both, and `[%u64,T*2]` a texture or a surface by
+/// and `[X]` are memory read, written, or both, `[X:shared]` in shared memory whatever the name says, and `[%u64,T*2]` a texture or a surface by
 /// its handle, in brackets with the coordinates in it; `lab` is a label, `labs` labels
 /// taken together, `fn` a function of the module or a kernel, whose address it takes, and
 /// `lanes` a mask of lanes, a `u32` from 1, whose bits are the lanes of a warp that take part;
@@ -80,9 +81,9 @@ $cmpu = (.lt|.eq|.ne|.le|.gt|.ge|.lo|.ls|.hi|.hs)~cmp
 $cmpf = (.lt|.eq|.ne|.le|.gt|.ge|.equ|.neu|.ltu|.leu|.gtu|.geu|.num|.nan)~cmp
 $bool = (.and|.or|.xor)
 $cc = (.u32|.s32|.u64@4.3|.s64@4.3)
-$space = (.const@3.1|.global|.local|.shared|.shared::cta@7.8|.param@7.7@sm70|.param::entry@8.3@sm70)
-$ldss = (.const|.local|.param|.param::entry@8.3|.shared|.shared::cta@7.8)
-$shared = (.shared|.shared::cta@7.8)
+$space = (.const@3.1|.global|.local|.shared|.shared::cta@7.8|.shared::cluster@7.8@sm90|.param@7.7@sm70|.param::entry@8.3@sm70)
+$ldss = (.const|.local|.param|.param::entry@8.3|.shared|.shared::cta@7.8|.shared::cluster@7.8@sm90)
+$shared = (.shared|.shared::cta@7.8|.shared::cluster@7.8@sm90)
 $cop = {.ca@2.0|.cg@2.0|.cs@2.0|.lu@2.0|.cv@2.0}
 $scop = {.wb@2.0|.cg@2.0|.cs@2.0|.wt@2.0}
 $l1 = {.L1::evict_normal@7.4@sm70|.L1::evict_unchanged@7.4@sm70|.L1::evict_first@7.4@sm70|.L1::evict_last@7.4@sm70|.L1::no_allocate@7.4@sm70}
@@ -97,10 +98,10 @@ $vec8 = {.v2|.v4|.v8}
 $l2 = {.L2::evict_normal@8.8@sm100|.L2::evict_first@8.8@sm100|.L2::evict_last@8.8@sm100}
 $ty = (.b8|.b16|.b32|.b64|.b128@8.3@sm70|.u8|.u16|.u32|.u64|.s8|.s16|.s32|.s64|.f32|.f64)
 $ty64 = (.b8|.b16|.b32|.b64|.u8|.u16|.u32|.u64|.s8|.s16|.s32|.s64|.f32|.f64)
-$scope = (.cta|.gpu|.sys)
+$scope = (.cta|.cluster@7.8@sm90|.gpu|.sys)
 $sem = {.relaxed@6.0@sm70|.acquire@6.0@sm70|.release@6.0@sm70|.acq_rel@6.0@sm70}
 $rsem = {.relaxed@6.0@sm70|.release@6.0@sm70}
-$ascope = {.cta@5.0@sm60|.gpu@5.0@sm60|.sys@5.0@sm60}
+$ascope = {.cta@5.0@sm60|.cluster@7.8@sm90|.gpu@5.0@sm60|.sys@5.0@sm60}
 $cvty = (.u8|.u16|.u32|.u64|.s8|.s16|.s32|.s64|.f16|.f32|.f64)
 $cvti = (.u8|.u16|.u32|.u64|.s8|.s16|.s32|.s64)
 $cvtf = (.f16|.f32|.f64)
@@ -116,6 +117,9 @@ $vty = (.u32|.s32)(.u32|.s32)(.u32|.s32)
 $vop = (.add|.min|.max)
 $bty = (.b8|.b16|.b32|.b64)
 $sucop = {.ca|.cg|.cs|.cv}
+$arel = {.release.cta@8.0|.release.cluster@8.0@sm90|.relaxed.cta@8.6@sm90|.relaxed.cluster@8.6@sm90}
+$await = {.acquire.cta@8.0|.acquire.cluster@8.0@sm90|.relaxed.cta@8.6@sm90|.relaxed.cluster@8.6@sm90}
+$rbulk = {.relaxed.cta@9.3|.relaxed.cluster@9.3|.relaxed.gpu@9.3|.relaxed.sys@9.3}
 $f8 = (.e4m3|.e5m2)
 $f8x2 = (.e4m3x2|.e5m2x2)
 $f6x2 = (.e2m3x2|.e3m2x2)
@@ -158,6 +162,21 @@ abs(.s16|.s32|.s64) : =T, T @1.0
 neg(.s16|.s32|.s64) : =T, T @1.0
 min$int : =T, T, T @1.0
 max$int : =T, T, T @1.0
+min.relu.s32 : =T, T, T @8.0 @sm90
+max.relu.s32 : =T, T, T @8.0 @sm90
+# Integers packed in a `b32`, two of 16 bits, or four of 8: ptxas takes their operands as variables of bits alone.
+add(.u16x2|.s16x2) : =~b32, %~b32, %~b32 @8.0 @sm90
+min.u16x2 : =~b32, %~b32, %~b32 @8.0 @sm90
+min{.relu}.s16x2 : =~b32, %~b32, %~b32 @8.0 @sm90
+max.u16x2 : =~b32, %~b32, %~b32 @8.0 @sm90
+max{.relu}.s16x2 : =~b32, %~b32, %~b32 @8.0 @sm90
+add.sat(.u16x2|.s16x2) : =~b32, %~b32, %~b32 @9.2 @sm107f+120f
+add.sat.u32 : =T, T, T @9.2 @sm107f+120f
+add{.sat}(.u8x4|.s8x4) : =~b32, %~b32, %~b32 @9.2 @sm107f+120f
+min.u8x4 : =~b32, %~b32, %~b32 @9.2 @sm107f+120f
+min{.relu}.s8x4 : =~b32, %~b32, %~b32 @9.2 @sm107f+120f
+max.u8x4 : =~b32, %~b32, %~b32 @9.2 @sm107f+120f
+max{.relu}.s8x4 : =~b32, %~b32, %~b32 @9.2 @sm107f+120f
 popc(.b32|.b64) : =~u32, T @2.0
 clz(.b32|.b64) : =~u32, T @2.0
 bfind{.shiftamt}(.u32|.u64|.s32|.s64) : =~u32, T @2.0
@@ -199,6 +218,11 @@ mul(.rn|.rz|.rm@2.0|.rp@2.0)~round{.ftz@1.4}{.sat}.f32 : =T, T, T @1.0
 mul(.rn|.rz|.rm@1.2|.rp@1.2)~round.f64 : =T, T, T @1.0
 fma$rnd{.ftz}{.sat}.f32 : =T, T, T, T @2.0
 fma$rnd.f64 : =T, T, T, T @1.4
+# Two `f32` at once, in the halves of 64 bits, the first in the low half.
+add$rnd{.ftz}.f32x2 : =~b64, %~b64, %~b64 @8.6 @sm100
+sub$rnd{.ftz}.f32x2 : =~b64, %~b64, %~b64 @8.6 @sm100
+mul$rnd{.ftz}.f32x2 : =~b64, %~b64, %~b64 @8.6 @sm100
+fma$rnd{.ftz}.f32x2 : =~b64, %~b64, %~b64, %~b64 @8.6 @sm100
 mad$rnd{.ftz}{.sat}.f32 : =T, T, T, T @2.0
 mad(.rn|.rz|.rm@1.2|.rp@1.2)~round.f64 : =T, T, T, T @1.0
 div.approx{.ftz}.f32 : =T, T, T @1.4
@@ -246,6 +270,12 @@ max{.ftz}{.NaN}{.xorsign.abs@7.2@sm86}(.f16|.f16x2) : =T, T, T @7.0 @sm80
 max{.NaN}{.xorsign.abs@7.2@sm86}(.bf16|.bf16x2) : =T, T, T @7.0 @sm80
 tanh.approx(.f16|.f16x2) : =T, T @7.0 @sm75
 ex2.approx(.f16|.f16x2) : =T, T @7.0 @sm75
+add.rn~round(.bf16|.bf16x2) : =T, T, T @7.8 @sm90
+sub.rn~round(.bf16|.bf16x2) : =T, T, T @7.8 @sm90
+mul.rn~round(.bf16|.bf16x2) : =T, T, T @7.8 @sm90
+fma.rn~round.oob{.relu}(.f16|.f16x2|.bf16|.bf16x2) : =T, T, T, T @8.1 @sm90
+tanh.approx(.bf16|.bf16x2) : =T, T @7.8 @sm90
+ex2.approx.ftz(.bf16|.bf16x2) : =T, T @7.8 @sm90
 
 # Comparisons and selection.
 setp$cmpb$bits : =_pred[|=_pred], T, T @1.0
@@ -262,6 +292,10 @@ setp$cmpf{.ftz}.f16 : =_pred, T, T @4.2 @sm53
 setp$cmpf$bool{.ftz}.f16 : =_pred, T, T, !pred @4.2 @sm53
 setp$cmpf{.ftz}.f16x2 : =_pred|=_pred, T, T @4.2 @sm53
 setp$cmpf$bool{.ftz}.f16x2 : =_pred|=_pred, T, T, !pred @4.2 @sm53
+setp$cmpf.bf16 : =_pred, %T, %T @7.8 @sm90
+setp$cmpf$bool.bf16 : =_pred, %T, %T, %!pred @7.8 @sm90
+setp$cmpf.bf16x2 : =_pred|=_pred, %T, %T @7.8 @sm90
+setp$cmpf$bool.bf16x2 : =_pred|=_pred, %T, %T, %!pred @7.8 @sm90
 set$cmpb(.u32|.s32|.f32)$bits : =T, U, U @1.0
 set$cmpb$bool(.u32|.s32|.f32)$bits : =T, U, U, !pred @1.0
 set$cmpu(.u32|.s32|.f32)(.u16|.u32|.u64) : =T, U, U @1.0
@@ -286,6 +320,18 @@ set$cmpf{.ftz}(.u16|.s16|.u32|.s32).f16 : =T, U, U @6.5 @sm53
 set$cmpf$bool{.ftz}(.u16|.s16|.u32|.s32).f16 : =T, U, U, !pred @6.5 @sm53
 set$cmpf{.ftz}(.f16x2|.u32@6.5|.s32@6.5).f16x2 : =T, U, U @4.2 @sm53
 set$cmpf$bool{.ftz}(.f16x2|.u32@6.5|.s32@6.5).f16x2 : =T, U, U, !pred @4.2 @sm53
+set$cmpb.bf16$bits : =T, U, U @7.8 @sm90
+set$cmpb$bool.bf16$bits : =T, U, U, %!pred @7.8 @sm90
+set$cmpu.bf16(.u16|.u32|.u64) : =T, U, U @7.8 @sm90
+set$cmpu$bool.bf16(.u16|.u32|.u64) : =T, U, U, %!pred @7.8 @sm90
+set$cmps.bf16(.s16|.s32|.s64) : =T, U, U @7.8 @sm90
+set$cmps$bool.bf16(.s16|.s32|.s64) : =T, U, U, %!pred @7.8 @sm90
+set$cmpf.bf16(.f16|.bf16|.f32|.f64) : =T, %U, %U @7.8 @sm90
+set$cmpf$bool.bf16(.f16|.bf16|.f32|.f64) : =T, %U, %U, %!pred @7.8 @sm90
+set$cmpf(.u16|.s16|.u32|.s32).bf16 : =T, %U, %U @7.8 @sm90
+set$cmpf$bool(.u16|.s16|.u32|.s32).bf16 : =T, %U, %U, %!pred @7.8 @sm90
+set$cmpf(.bf16x2|.u32|.s32).bf16x2 : =T, %U, %U @7.8 @sm90
+set$cmpf$bool(.bf16x2|.u32|.s32).bf16x2 : =T, %U, %U, %!pred @7.8 @sm90
 selp$num : =T, T, T, !pred @1.0
 slct$num.s32 : =T, T, T, U @1.0
 slct{.ftz@1.4}$num.f32 : =T, T, T, U @1.0
@@ -407,7 +453,7 @@ ld{.weak@6.0@sm70}{.global}$cop$hint$size$vec8$ty : =_T*v, [R], {L2::cache_hint}
 ld{.weak@6.0@sm70}{.global}$l1$l2$hint$size$vec8$ty : =_T*v, [R], {L2::cache_hint}b64 @1.0 +wide +vec
 ld{.weak@6.0@sm70}$ldss$cop$vec$ty : =_T*v, [R] @1.0 +wide +vec
 ld.volatile{.global}$size$vec8$ty : =_T*v, [R] @1.1 +wide +vec
-ld.volatile(.local@9.1|.shared|.shared::cta@7.8)$vec$ty : =_T*v, [R] @1.1 +wide +vec
+ld.volatile(.local@9.1|.shared|.shared::cta@7.8|.shared::cluster@7.8@sm90)$vec$ty : =_T*v, [R] @1.1 +wide +vec
 ld(.relaxed|.acquire)$scope{.global}$l1$l2$hint$size$vec8$ty : =_T*v, [R], {L2::cache_hint}b64 @6.0 @sm70 +wide +vec +b128sys
 ld(.relaxed|.acquire)$scope$shared$vec$ty : =_T*v, [R] @6.0 @sm70 +wide +vec +b128sys
 ld.mmio.relaxed.sys{.global}$ty64 : =T, [R] @8.2 @sm70 +wide
@@ -424,12 +470,16 @@ ldu{.global}$vec$ty : =_T*v, [R] @2.0 +wide +vec
 # float, `0f3F800000`, which both take beside a `b32`.
 st{.weak@6.0@sm70}{.global}$scop$hint$vec8$ty : [W], $T*v, {L2::cache_hint}b64 @1.0 +wide +vec
 st{.weak@6.0@sm70}{.global}$l1$l2$hint$vec8$ty : [W], $T*v, {L2::cache_hint}b64 @1.0 +wide +vec
-st{.weak@6.0@sm70}(.local|.shared|.shared::cta@7.8)$scop$vec$ty : [W], $T*v @1.0 +wide +vec
-st.volatile{.global|.local@9.1|.shared|.shared::cta@7.8}$vec8$ty : [W], $T*v @1.1 +wide +vec
+st{.weak@6.0@sm70}(.local|.shared|.shared::cta@7.8|.shared::cluster@7.8@sm90)$scop$vec$ty : [W], $T*v @1.0 +wide +vec
+st.volatile{.global|.local@9.1|.shared|.shared::cta@7.8|.shared::cluster@7.8@sm90}$vec8$ty : [W], $T*v @1.1 +wide +vec
 st(.relaxed|.release)$scope{.global}$l1$l2$hint$vec8$ty : [W], $T*v, {L2::cache_hint}b64 @6.0 @sm70 +wide +vec +b128sys
 st(.relaxed|.release)$scope$shared$vec$ty : [W], $T*v @6.0 @sm70 +wide +vec +b128sys
 st.mmio.relaxed.sys{.global}$ty64 : [W], T @8.2 @sm70 +wide
 st.mmio.release.sys{.global}$ty64 : [W], T @9.3 @sm70 +wide
+# Zeros to `size` bytes of shared memory, a multiple of 8, from a generic address that is a multiple of 8. ptxas 13.5
+# takes `.shared::cta` too, but not of a variable's address: `st.bulk.shared::cta [s+8], 64, 0` is "Argument 1 of
+# instruction 'add': must be register".
+st.bulk{.weak} : [W], u64[0,16777216]/8, #=0 @8.6 @sm100
 prefetch{.global|.local}(.L1|.L2) : [R] @2.0
 prefetch.global(.L2::evict_last|.L2::evict_normal) : [R] @7.4 @sm80
 prefetchu.L1 : [R] @2.0
@@ -443,8 +493,12 @@ createpolicy.cvt.L2.b64 : =T, b64 @7.4 @sm80
 isspacep$space : =pred, u64 @2.0
 isspacep$space : =pred, %~u32 @2.0
 cvta$space.u64 : =T, T @2.0
-cvta(.const@3.1|.global|.local|.shared|.shared::cta@7.8).u64 : =T, &T @2.0
+cvta(.const@3.1|.global|.local|.shared|.shared::cta@7.8|.shared::cluster@7.8@sm90).u64 : =T, &T @2.0
 cvta.to$space.u64 : =T, T @2.0
+mapa{.shared::cluster}(.u32|.u64) : =T, T, ~u32 @7.8 @sm90
+mapa.shared::cluster(.u32|.u64) : =T, &T, ~u32 @7.8 @sm90
+getctarank{.shared::cluster}(.u32|.u64) : =~u32, T @7.8 @sm90
+getctarank.shared::cluster(.u32|.u64) : =~u32, &T @7.8 @sm90
 # ptxas 13.5 takes a special register in a `cvt` of an integer to an integer, and in none to a float or from one,
 # whatever its bits, `envreg0`, a `b32`, from an `f32` say: "Special register argument not allowed for instruction
 # 'cvt'".
@@ -454,7 +508,7 @@ cvt$cvtr$cvtf$cvti : =T, U @1.0 +wide +cvt
 cvt(.rn|.rz)~round{.relu@7.0@sm80}{.satfinite@8.1@sm70}(.f16|.bf16@7.0@sm80).f32 : =T, U @1.0 +wide
 cvt(.rn|.rz)~round{.relu}{.satfinite@8.1}(.f16x2|.bf16x2).f32 : =T, U, U @7.0 @sm80 +wide
 cvt.rna{.satfinite@8.1}.tf32.f32 : =T, U @7.0 @sm80
-cvt.f32.bf16 : =T, U @7.1 @sm80
+cvt{.ftz@7.8@sm90}.f32.bf16 : =T, U @7.1 @sm80
 cvt.pack.sat(.u16|.s16).s32 : =u32, s32, s32 @6.5 @sm72 +wide
 # A float of 8 bits or fewer is packed two to a `b16`, or for `e2m1` to a `b8`, the second operand's in the high bits,
 # and ptxas 13.5 takes a variable of bits alone for one, not a `u16`.
@@ -626,7 +680,20 @@ bar$cta.red(.and|.or).pred : =T, ~u32[0,15], ~u32[0,1024]/32, !pred @2.0
 membar(.cta|.gl|.sys@2.0) @1.4
 membar.proxy.alias @7.5 @sm60
 fence{.sc|.acq_rel}$scope @6.0 @sm70
+fence(.acquire|.release)$scope @8.6 @sm90
+fence.acquire.sync_restrict::shared::cluster.cluster @8.6 @sm90
+fence.release.sync_restrict::shared::cta.cluster @8.6 @sm90
+fence.mbarrier_init.release.cluster @8.0 @sm90
 fence.proxy.alias @7.5 @sm70
+fence.proxy.alias(.acquire|.release).sys @9.4 @sm90
+fence.alias.sync_restrict::read.release.sys @9.5 @sm90
+fence.proxy.async{.global|.shared::cta|.shared::cluster} @8.0 @sm90
+membar.proxy.async @8.0 @sm90
+fence.proxy.async::generic.acquire.sync_restrict::shared::cluster.cluster @8.6 @sm90
+fence.proxy.async::generic.release.sync_restrict::shared::cta.cluster @8.6 @sm90
+fence.proxy.async::generic.release.sync_restrict::shared::cluster::read.cluster @9.4 @sm90
+fence.proxy.tensormap::generic.release$scope @8.3 @sm90
+fence.proxy.tensormap::generic.acquire$scope : [R], #=128 @8.3 @sm90 +addr32
 atom$sem$ascope{.global}(.and|.or|.xor)$hint(.b32|.b64@3.1@sm32) : =_T, [X], T, {L2::cache_hint}b64 @1.0
 atom$sem$ascope$shared(.and|.or|.xor)(.b32|.b64@3.1@sm32) : =_T, [X], T @1.2
 atom$sem$ascope{.global}(.add|.inc|.dec|.min|.max)$hint.u32 : =_T, [X], T, {L2::cache_hint}b64 @1.0
@@ -695,19 +762,60 @@ cp.async.cg(.shared|.shared::cta).global.L2::cache_hint@7.4@sm80$size : [W], [R]
 cp.async.cg(.shared|.shared::cta).global$size : [W], [R], #=16, %!pred @7.5 @sm80 +addr32
 cp.async.cg(.shared|.shared::cta).global.L2::cache_hint@7.4@sm80$size : [W], [R], #=16, %!pred, b64 @7.5 @sm80
 cp.async.commit_group @7.0 @sm80
+# Bulk copies, by the async proxy: `size` bytes, a multiple of 16, between addresses that are multiples of 16. A copy
+# into shared memory completes on the mbarrier of the last address, in shared memory, by its bytes, and a copy out of
+# it by its bulk async-group. ptxas takes `.weak`, and `.relaxed` with a scope and `.b128`, on any GPU from sm_90,
+# though the ISA has them on sm_90a and the families of sm_100 and sm_110 alone.
+cp.async.bulk{.weak@9.3}.shared::cluster.global.mbarrier::complete_tx::bytes{.L2::cache_hint} : [W], [R], ~u32[0,1048560]/16, [X:shared], {L2::cache_hint}b64 @8.0 @sm90
+cp.async.bulk{.weak@9.3}.shared::cta.global.mbarrier::complete_tx::bytes{.L2::cache_hint} : [W], [R], ~u32[0,1048560]/16, [X:shared], {L2::cache_hint}b64 @8.6 @sm90
+cp.async.bulk.relaxed$scope.shared::cta.global.mbarrier::complete_tx::bytes{.L2::cache_hint}.b128 : [W], [R], ~u32[0,1048560]/16, [X:shared], {L2::cache_hint}b64 @9.3 @sm90
+cp.async.bulk{.weak@9.3}.shared::cta.global.mbarrier::complete_tx::bytes{.L2::cache_hint}.ignore_oob : [W], [R], ~u32[0,1048560]/16, ~u32[0,15], ~u32[0,15], [X:shared], {L2::cache_hint}b64 @9.2 @sm90
+cp.async.bulk{.weak@9.3}.shared::cluster.shared::cta.mbarrier::complete_tx::bytes : [W], [R], ~u32[0,1048560]/16, [X:shared] @8.0 @sm90
+cp.async.bulk.relaxed(.cta|.cluster).shared::cluster.shared::cta.mbarrier::complete_tx::bytes.b128 : [W], [R], ~u32[0,1048560]/16, [X:shared] @9.3 @sm90
+cp.async.bulk{.weak@9.3}.global.shared::cta.bulk_group{.L2::cache_hint} : [W], [R], ~u32[0,1048560]/16, {L2::cache_hint}b64 @8.0 @sm90
+cp.async.bulk.relaxed$scope.global.shared::cta.bulk_group{.L2::cache_hint}.b128 : [W], [R], ~u32[0,1048560]/16, {L2::cache_hint}b64 @9.3 @sm90
+cp.async.bulk{.weak@9.3}.global.shared::cta.bulk_group{.L2::cache_hint}.cp_mask : [W], [R], ~u32[0,1048560]/16, {L2::cache_hint}b64, u16 @8.6 @sm100
+cp.async.bulk.commit_group @8.0 @sm90
+cp.async.bulk.wait_group{.read} : #6 @8.0 @sm90
+cp.async.bulk.prefetch.L2.global{.L2::cache_hint} : [R], ~u32[0,1048560]/16, {L2::cache_hint}b64 @8.0 @sm90
+# Bulk reductions of the elements at the second address into those at the first, as `red` does each.
+cp.reduce.async.bulk{.relaxed.cta@9.3|.relaxed.cluster@9.3}.shared::cluster.shared::cta.mbarrier::complete_tx::bytes.add(.u32|.s32|.u64) : [X], [R], ~u32[0,1048560]/16, [X:shared] @8.0 @sm90
+cp.reduce.async.bulk{.relaxed.cta@9.3|.relaxed.cluster@9.3}.shared::cluster.shared::cta.mbarrier::complete_tx::bytes(.min|.max)(.u32|.s32) : [X], [R], ~u32[0,1048560]/16, [X:shared] @8.0 @sm90
+cp.reduce.async.bulk{.relaxed.cta@9.3|.relaxed.cluster@9.3}.shared::cluster.shared::cta.mbarrier::complete_tx::bytes(.inc|.dec).u32 : [X], [R], ~u32[0,1048560]/16, [X:shared] @8.0 @sm90
+cp.reduce.async.bulk{.relaxed.cta@9.3|.relaxed.cluster@9.3}.shared::cluster.shared::cta.mbarrier::complete_tx::bytes(.and|.or|.xor).b32 : [X], [R], ~u32[0,1048560]/16, [X:shared] @8.0 @sm90
+cp.reduce.async.bulk$rbulk.global.shared::cta.bulk_group{.L2::cache_hint}.add(.u32|.s32|.u64|.f32|.f64) : [X], [R], ~u32[0,1048560]/16, {L2::cache_hint}b64 @8.0 @sm90
+cp.reduce.async.bulk$rbulk.global.shared::cta.bulk_group{.L2::cache_hint}.add.noftz(.f16|.bf16|.f32@9.4) : [X], [R], ~u32[0,1048560]/16, {L2::cache_hint}b64 @8.0 @sm90
+cp.reduce.async.bulk$rbulk.global.shared::cta.bulk_group{.L2::cache_hint}(.min|.max)(.u32|.s32|.u64|.s64|.f16|.bf16) : [X], [R], ~u32[0,1048560]/16, {L2::cache_hint}b64 @8.0 @sm90
+cp.reduce.async.bulk$rbulk.global.shared::cta.bulk_group{.L2::cache_hint}(.inc|.dec).u32 : [X], [R], ~u32[0,1048560]/16, {L2::cache_hint}b64 @8.0 @sm90
+cp.reduce.async.bulk$rbulk.global.shared::cta.bulk_group{.L2::cache_hint}(.and|.or|.xor)(.b32|.b64) : [X], [R], ~u32[0,1048560]/16, {L2::cache_hint}b64 @8.0 @sm90
 cp.async.wait_group : #6 @7.0 @sm80
 cp.async.wait_all @7.0 @sm80
 cp.async.mbarrier.arrive{.noinc}{.shared|.shared::cta@7.8}.b64 : [X] @7.0 @sm80 +addr32
 mbarrier.init{.shared|.shared::cta@7.8}.b64 : [W], ~u32[1,1048575] @7.0 @sm80
+mbarrier.init.layout::v0{.shared|.shared::cta}.b64 : [W], ~u32[1,1048575] @9.3 @sm90
+mbarrier.init.layout::v1{.shared|.shared::cta}.b64 : [W], ~u32[1,511] @9.3 @sm90
 mbarrier.inval{.shared|.shared::cta@7.8}.b64 : [W] @7.0 @sm80
-mbarrier.arrive{.release.cta@8.0}{.shared|.shared::cta@7.8}.b64 : =u64, [X] @7.0 @sm80
-mbarrier.arrive{.release.cta@8.0}{.shared|.shared::cta@7.8}.b64 : =_u64, [X] @7.1 @sm80
+mbarrier.arrive$arel{.shared|.shared::cta@7.8}.b64 : =u64, [X] @7.0 @sm80
+mbarrier.arrive$arel{.shared|.shared::cta@7.8}.b64 : =_u64, [X] @7.1 @sm80
+mbarrier.arrive$arel{.shared|.shared::cta}.b64 : =_u64, [X], ~u32[1,1048575] @7.8 @sm90
 mbarrier.arrive.noComplete{.release.cta@8.0}{.shared|.shared::cta@7.8}.b64 : =u64, [X], ~u32[1,1048575] @7.0 @sm80
 mbarrier.arrive.noComplete{.release.cta@8.0}{.shared|.shared::cta@7.8}.b64 : =_u64, [X], ~u32[1,1048575] @7.1 @sm80
-mbarrier.arrive_drop{.release.cta@8.0}{.shared|.shared::cta@7.8}.b64 : =_u64, [X] @7.0 @sm80
+mbarrier.arrive.expect_tx$arel{.shared|.shared::cta}.b64 : =_u64, [X], ~u32[0,1048575] @8.0 @sm90
+mbarrier.arrive_drop$arel{.shared|.shared::cta@7.8}.b64 : =_u64, [X] @7.0 @sm80
+mbarrier.arrive_drop$arel{.shared|.shared::cta}.b64 : =_u64, [X], ~u32[1,1048575] @7.8 @sm90
 mbarrier.arrive_drop.noComplete{.release.cta@8.0}{.shared|.shared::cta@7.8}.b64 : =_u64, [X], ~u32[1,1048575] @7.0 @sm80
-mbarrier.test_wait{.acquire.cta@8.0}{.shared|.shared::cta@7.8}.b64 : =pred, [R], u64 @7.0 @sm80
-mbarrier.test_wait.parity{.acquire.cta@8.0}{.shared|.shared::cta@7.8}.b64 : =pred, [R], ~u32[0,1] @7.1 @sm80
+mbarrier.arrive_drop.expect_tx$arel{.shared|.shared::cta}.b64 : =_u64, [X], ~u32[0,1048575] @8.0 @sm90
+# An arrive at the mbarrier of a CTA of the cluster, by its address in `.shared::cluster`, gives back no state.
+mbarrier.arrive$arel.shared::cluster.b64 : =_, [X], ~u32[1,1048575]? @8.0 @sm90
+mbarrier.arrive.expect_tx$arel.shared::cluster.b64 : =_, [X], ~u32[0,1048575] @8.0 @sm90
+mbarrier.arrive_drop$arel.shared::cluster.b64 : =_, [X], ~u32[1,1048575]? @8.0 @sm90
+mbarrier.arrive_drop.expect_tx$arel.shared::cluster.b64 : =_, [X], ~u32[0,1048575] @8.0 @sm90
+mbarrier.expect_tx{.relaxed.cta|.relaxed.cluster}{.shared|.shared::cta|.shared::cluster}.b64 : [X], ~u32[0,1048575] @8.0 @sm90
+mbarrier.complete_tx{.relaxed.cta|.relaxed.cluster}{.shared|.shared::cta|.shared::cluster}.b64 : [X], ~u32[0,1048575] @8.0 @sm90
+mbarrier.test_wait$await{.shared|.shared::cta@7.8}.b64 : =pred, [R], u64 @7.0 @sm80
+mbarrier.test_wait.parity$await{.shared|.shared::cta@7.8}.b64 : =pred, [R], ~u32[0,1] @7.1 @sm80
+mbarrier.try_wait$await{.shared|.shared::cta}.b64 : =pred, [R], u64, ~u32? @7.8 @sm90
+mbarrier.try_wait.parity$await{.shared|.shared::cta}.b64 : =pred, [R], ~u32[0,1], ~u32? @7.8 @sm90
 mbarrier.pending_count.b64 : =~u32, u64 @7.0 @sm80
 
 # The threads of a warp together. A mask of lanes holds the thread that runs the instruction,
@@ -715,6 +823,9 @@ mbarrier.pending_count.b64 : =~u32, u64 @7.0 @sm80
 # code for it as for any other mask known now. Nor does a mask leave out lane 0 where every
 # thread runs the instruction: thread 0 is in lane 0.
 bar.warp.sync : lanes @6.0 @sm30 +params=mask
+barrier.cluster.arrive{.release@8.0|.relaxed@8.0}{.aligned} @7.8 @sm90
+barrier.cluster.wait{.acquire@8.0}{.aligned} @7.8 @sm90
+griddepcontrol(.launch_dependents|.wait) @7.8 @sm90
 vote.sync~sync(.all|.any|.uni).pred : =T, !pred, lanes @6.0 @sm30 +params=mask,parg
 # ptxas 13.5 takes `vote.ballot.b32 %r1, %p1;` in a module of PTX 6.0 or 6.1 without a word, though it warns of it
 # in every other module it takes, and of every other `shfl` and `vote` without `.sync` in those two. It looks like a
@@ -723,6 +834,7 @@ vote.sync~sync.ballot.b32 : =T, !pred, lanes @6.0 @sm30 +params=mask,parg
 match.any.sync(.b32|.b64) : =b32, T, lanes @6.0 @sm70 +params=arg1,mask
 match.all.sync(.b32|.b64) : =_b32[|=_pred], T, lanes @6.0 @sm70 +params=arg1,mask
 activemask.b32 : =T @6.2 @sm30
+elect.sync : =_~u32|=pred, lanes @8.0 @sm90
 # ptxas 13.5 takes no `f16x2` for the `u32` or the `s32` of `redux.sync` with `.add`, `.min` or `.max`, where it
 # takes one for most: `redux.sync.add.u32 %r1, %h1, %r2;` is "Arguments mismatch for instruction 'redux'".
 redux.sync(.add|.min|.max)(.u32|.s32) : =~T, ~T, lanes @7.0 @sm80
@@ -740,6 +852,25 @@ redux.sync(.and|.or|.xor).b32 : =T, T, lanes @7.0 @sm80
 ldmatrix.sync.aligned.m8n8.x1{.trans}{.shared|.shared::cta@7.8}.b16 : =b32*1, [R] @6.5 @sm75 +addr32
 ldmatrix.sync.aligned.m8n8.x2{.trans}{.shared|.shared::cta@7.8}.b16 : =_b32*2, [R] @6.5 @sm75 +addr32
 ldmatrix.sync.aligned.m8n8.x4{.trans}{.shared|.shared::cta@7.8}.b16 : =_b32*4, [R] @6.5 @sm75 +addr32
+# Matrices of bytes, sixteen by sixteen, which load transposed alone; and rows of sixteen elements of six or four bits
+# with padding, each loaded to a byte, or of sixteen of four bits with sign, each loaded to a signed byte.
+ldmatrix.sync.aligned.m16n16.x1.trans{.shared|.shared::cta}.b8 : =_b32*2, [R] @8.8 @sm100f+110f+120f +addr32
+ldmatrix.sync.aligned.m16n16.x2.trans{.shared|.shared::cta}.b8 : =_b32*4, [R] @8.8 @sm100f+110f+120f +addr32
+ldmatrix.sync.aligned.m16n16.x1.trans{.shared|.shared::cta}.b8x16(.b6x16_p32|.b4x16_p64) : =_b32*2, [R] @8.8 @sm100f+110f+120f +addr32
+ldmatrix.sync.aligned.m16n16.x2.trans{.shared|.shared::cta}.b8x16(.b6x16_p32|.b4x16_p64) : =_b32*4, [R] @8.8 @sm100f+110f+120f +addr32
+ldmatrix.sync.aligned.m8n16.x1{.shared|.shared::cta}.b8x16(.b6x16_p32|.b4x16_p64) : =b32*1, [R] @8.8 @sm100f+110f+120f +addr32
+ldmatrix.sync.aligned.m8n16.x2{.shared|.shared::cta}.b8x16(.b6x16_p32|.b4x16_p64) : =_b32*2, [R] @8.8 @sm100f+110f+120f +addr32
+ldmatrix.sync.aligned.m8n16.x4{.shared|.shared::cta}.b8x16(.b6x16_p32|.b4x16_p64) : =_b32*4, [R] @8.8 @sm100f+110f+120f +addr32
+ldmatrix.sync.aligned.m8n16.x1{.shared|.shared::cta}.s8.s4 : =b32*1, [R] @9.4 @sm100f+110f+120f +addr32
+ldmatrix.sync.aligned.m8n16.x2{.shared|.shared::cta}.s8.s4 : =_b32*2, [R] @9.4 @sm100f+110f+120f +addr32
+ldmatrix.sync.aligned.m8n16.x4{.shared|.shared::cta}.s8.s4 : =_b32*4, [R] @9.4 @sm100f+110f+120f +addr32
+# Stores of matrices, as `ldmatrix` loads them.
+stmatrix.sync.aligned.m8n8.x1{.trans}{.shared|.shared::cta}.b16 : [W], %b32*1 @7.8 @sm90 +addr32
+stmatrix.sync.aligned.m8n8.x2{.trans}{.shared|.shared::cta}.b16 : [W], %b32*2 @7.8 @sm90 +addr32
+stmatrix.sync.aligned.m8n8.x4{.trans}{.shared|.shared::cta}.b16 : [W], %b32*4 @7.8 @sm90 +addr32
+stmatrix.sync.aligned.m16n8.x1.trans{.shared|.shared::cta}.b8 : [W], %b32*1 @8.8 @sm100f+110f+120f +addr32
+stmatrix.sync.aligned.m16n8.x2.trans{.shared|.shared::cta}.b8 : [W], %b32*2 @8.8 @sm100f+110f+120f +addr32
+stmatrix.sync.aligned.m16n8.x4.trans{.shared|.shared::cta}.b8 : [W], %b32*4 @8.8 @sm100f+110f+120f +addr32
 movmatrix.sync.aligned.m8n8.trans.b16 : =b32, %b32 @7.8 @sm75
 mma.sync.aligned.m8n8k4(.row|.col)(.row|.col).f16.f16.f16.f16 : =_f16x2*4, %f16x2*2, %f16x2*2, %f16x2*4 @6.4 @sm70 +params=a1:no-row.col,c1,c2,c3,dst0,dst1,dst2,mma_dst
 mma.sync.aligned.m8n8k4(.row|.col)(.row|.col).f32.f16.f16.f16 : =_f32*8, %f16x2*2, %f16x2*2, %f16x2*4 @6.4 @sm70 +params=a1:no-row.col,c0,c1,c2,c3,mma_dst
@@ -1138,6 +1269,9 @@ pub struct Spec {
     pub when: Option<&'static str>,
     /// Whether it may be left out, at the end.
     pub optional: bool,
+    /// The state space of an address, where the name gives none in its place: the mbarrier of `cp.async.bulk`'s, in
+    /// shared memory.
+    pub space: Option<Space>,
     /// The second of two written at once, `a|b`, and whether it may be left out.
     pub second: Option<(Box<Spec>, bool)>,
     /// What it needs where it is there, beyond what the form needs: an offset's PTX 4.3.
@@ -1315,13 +1449,22 @@ impl Bound {
         self.words().find_map(Space::of).unwrap_or(Space::Generic)
     }
 
-    /// Where each of its addresses points, in order: into the state space the name gives in
-    /// the same place, or the last it gives, as `cp.async.ca.shared.global` writes shared
-    /// memory and reads global; anywhere, by a generic address, if it gives none.
+    /// Where each of its addresses points, in order: into the state space the table gives it, or the name gives in
+    /// the same place among those it gives none, or the last the name gives, as `cp.async.ca.shared.global` writes
+    /// shared memory and reads global; anywhere, by a generic address, if it gives none.
     pub fn spaces(&self) -> Vec<Space> {
         let given: Vec<Space> = self.words().filter_map(Space::of).collect();
-        let addrs = self.form.operands.iter().filter(|s| matches!(s.role, Role::Addr(_))).count();
-        Vec::from_fn(addrs, |i| given.get(i).or(given.last()).copied().unwrap_or(Space::Generic))
+        let mut place = 0;
+        let addrs = self.form.operands.iter().filter(|s| matches!(s.role, Role::Addr(_)));
+        addrs
+            .map(|s| match s.space {
+                Some(space) => space,
+                None => {
+                    place += 1;
+                    given.get(place - 1).or(given.last()).copied().unwrap_or(Space::Generic)
+                }
+            })
+            .collect()
     }
 }
 
@@ -1338,26 +1481,22 @@ pub fn forms() -> &'static [Form] {
 /// GPU's own, and with an `f` its family's: of those, kernite writes what `sm_120` and `sm_121`
 /// have, and lists the rest.
 pub const NEWER: &str = "
-sm_90: elect getctarank griddepcontrol mapa multimem stmatrix tensormap
-sm_90: ld.cluster ld.shared::cluster ld.proxy::readonly st.cluster st.shared::cluster st.async
-sm_90: atom.cluster atom.shared::cluster atom.v2 atom.v4 atom.v8 atom.b128 atom.bf16 atom.bf16x2
-sm_90: red.cluster red.shared::cluster red.v2 red.v4 red.v8 red.bf16 red.bf16x2 red.async
-sm_90: cp.bulk cp.reduce barrier.cluster isspacep.shared::cluster cvta.shared::cluster
-sm_90: fence.cluster fence.acquire fence.release fence.mbarrier_init fence.async fence.async::generic
-sm_90: fence.tensormap::generic
-sm_90: mbarrier.try_wait mbarrier.expect_tx mbarrier.complete_tx mbarrier.check_layout
-sm_90: mbarrier.layout::v0 mbarrier.layout::v1 mbarrier.relaxed mbarrier.cluster mbarrier.shared::cluster
+sm_90: multimem tensormap
+sm_90: ld.proxy::readonly st.async
+sm_90: atom.v2 atom.v4 atom.v8 atom.b128 atom.bf16 atom.bf16x2
+sm_90: red.v2 red.v4 red.v8 red.bf16 red.bf16x2 red.async
+sm_90: cp.tensor
+sm_90a: cp.multicast::cluster
+sm_107f: cp.multicast::cluster::32b cp.mbarrier::report::disabled
+sm_90: mbarrier.check_layout mbarrier.phase_type::primary mbarrier.phase_type::conditional
 sm_90: prefetch.tensormap prefetch.L1::32B prefetch.valid_addr
-sm_90: add.bf16 add.bf16x2 add.u16x2 add.s16x2 sub.bf16 sub.bf16x2 mul.bf16 mul.bf16x2 fma.oob
-sm_90: min.u16x2 min.s16x2 min.relu max.u16x2 max.s16x2 max.relu
-sm_90: set.bf16 set.bf16x2 setp.bf16 setp.bf16x2 tanh.bf16 tanh.bf16x2 ex2.bf16 ex2.bf16x2
 sm_90a: setmaxnreg wgmma
 sm_100: clusterlaunchcontrol fabric createpolicy.fabric
-sm_100: st.bulk
-sm_100: add.f32x2 sub.f32x2 mul.f32x2 fma.f32x2 fence.generic::fabric fence.fabric::generic fence.fabric::fabric
+sm_100: fence.generic::fabric fence.fabric::generic fence.fabric::fabric
 sm_100a: tcgen05 cvt.rs cvt.s2f6x2
-sm_100a: redux.f32 redux.abs redux.NaN ldmatrix.m16n16 ldmatrix.m8n16 ldmatrix.b8
+sm_100f: redux.f32 redux.abs redux.NaN
 sm_107a: spcompress spdecompress
+sm_107f: mbarrier.multicast::cluster::32b
 sm_107f: cvt.pzo cvt.scaled::n1::ue8m0 cvt.ue5m3x2
 ";
 
@@ -2151,9 +2290,23 @@ fn one(s: &'static str, line: &str) -> Result<Spec, String> {
         part: None,
         when: None,
         optional: false,
+        space: None,
         second: None,
         needs,
         inner: vec![],
+    };
+    // `[X:shared]` is an address of shared memory, whatever the name says.
+    let s = match s.split_once(':').filter(|(a, _)| matches!(*a, "[R" | "[W" | "[X")) {
+        Some((a, r)) => {
+            let space = r.strip_suffix(']').and_then(Space::of);
+            spec.space = Some(space.ok_or_else(|| format!("`{line}`: `{s}` names no state space"))?);
+            match a {
+                "[R" => "[R]",
+                "[W" => "[W]",
+                _ => "[X]",
+            }
+        }
+        None => s,
     };
     let num = |n: &str| n.parse::<i64>().map_err(|_| format!("`{line}`: `{s}` has no number `{n}`"));
     match s {
@@ -2259,6 +2412,10 @@ fn one(s: &'static str, line: &str) -> Result<Spec, String> {
                 (Count::Fixed(n), Some(_)) => Count::Fixed(n + 1),
                 _ => return Err(format!("`{line}`: `{s}` leads so many taken together, `u32+T*3`")),
             };
+            // `=_` is a result the instruction gives back to `_` alone, of no type.
+            if ty.is_empty() && spec.role == Role::Dst && spec.sink {
+                return Ok(spec);
+            }
             spec.ty = Some(match ty {
                 "T" => TyRef::Slot(0),
                 "U" => TyRef::Slot(1),

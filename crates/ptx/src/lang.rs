@@ -797,6 +797,12 @@ impl Kernel {
 
     /// `a` as one register of `spec`: a variable, or what else `spec` lets it be.
     fn one(&self, b: &Bound, spec: &Spec, a: &Given<Var>, name: &str, w: &mut Written) -> Result<String, String> {
+        if spec.role == Role::Dst && spec.ty.is_none() {
+            return match a {
+                Given::Special(s) if s == "_" => Ok("_".into()),
+                _ => Err(format!("`{name}` gives back no result here, which it writes `_`")),
+            };
+        }
         let t = typed(b, spec, name)?;
         let write = spec.role == Role::Dst;
         let var = |reg: VReg, ty: Ty, w: &mut Written| {
@@ -1781,6 +1787,7 @@ fn describe(b: &Bound, spec: &Spec) -> String {
             return format!("a {what}'s handle and the coordinates in it, in brackets: `[t, {at}]`");
         }
         Role::Imm(_) => return "an integer known now".into(),
+        Role::Dst if spec.sink && spec.ty.is_none() => "`_`".into(),
         Role::Dst if spec.sink => format!("{} variable to write, or `_`", with_article(t)),
         Role::Dst => format!("{} variable to write", with_article(t)),
         Role::Src if spec.memory => "memory the kernel declares, whose address it takes".into(),
