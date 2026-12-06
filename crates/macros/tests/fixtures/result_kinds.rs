@@ -1,9 +1,9 @@
-//! The result of a kernel that can have none. The threads of a cooperative x86 kernel return nothing, and so
+//! The result of a kernel that can have none. The threads of an x86 kernel on a grid return nothing, and so
 //! does a GPU kernel, and kernite says so, at the result's type. Rust sees that type as it sees a plain x86
 //! kernel's, which is beside them for the words to be the same: it says what it says of any function's result,
 //! once, at the same place, and counts an import that only the result names as used. The crate's functions
 //! call every kernel as Rust calls it, and Rust says nothing there. A `&` in a launcher's result takes a lifetime
-//! from what the launcher takes, a cooperative kernel's grid or a GPU kernel's `self`, so Rust asks for none.
+//! from what the launcher takes, an x86 kernel's grid or a GPU kernel's `self`, so Rust asks for none.
 
 pub struct Ret(pub u64);
 
@@ -50,43 +50,43 @@ pub mod plain {
 pub mod cpu {
     use super::{NeedsCopy, Ret};
 
-    #[cooperative]
     pub unsafe extern "sysv64" fn size(p: *const u8) -> *const core::ffi::CStr {
+        bar.sync(0);
         ret(p);
     }
 
-    #[cooperative]
     pub unsafe extern "sysv64" fn bound(p: *const u8) -> *const NeedsCopy<String> {
+        bar.sync(0);
         ret(p);
     }
 
-    #[cooperative]
     pub unsafe extern "sysv64" fn reference(p: *const u8) -> &u64 {
+        bar.sync(0);
         ret(p);
     }
 
-    #[cooperative]
     pub unsafe extern "sysv64" fn lifetime(p: *const u8) -> &'a u64 {
+        bar.sync(0);
         ret(p);
     }
 
-    #[cooperative]
     pub unsafe extern "sysv64" fn blank(p: *const u8) -> *const _ {
+        bar.sync(0);
         ret(p);
     }
 
-    #[cooperative]
     pub unsafe extern "sysv64" fn module(p: *const u8) -> core::f16 {
+        bar.sync(0);
         ret(p);
     }
 
-    #[cooperative]
     pub unsafe extern "sysv64" fn wide(p: *const u8) -> *const f128 {
+        bar.sync(0);
         ret(p);
     }
 
-    #[cooperative]
     pub unsafe extern "sysv64" fn import(p: *const u8) -> Ret {
+        bar.sync(0);
         ret(p);
     }
 }
@@ -95,22 +95,22 @@ pub mod cpu {
 pub mod cpu_tiles {
     use super::Ret;
 
-    #[cooperative]
     #[instances(1, 2)]
     pub unsafe extern "sysv64" fn size<const N: u64>(p: *const u8) -> *const core::ffi::CStr {
+        bar.sync(0);
         add(p, N);
         ret(p);
     }
 
-    #[cooperative]
     #[instances(1, 2)]
     pub unsafe extern "sysv64" fn array<const N: usize>(p: *const u8) -> *const [u8; N] {
+        bar.sync(0);
         ret(p);
     }
 
-    #[cooperative]
     #[instances(1, 2)]
     pub unsafe extern "sysv64" fn import<const N: u64>(p: *const u8) -> Ret {
+        bar.sync(0);
         add(p, N);
         ret(p);
     }
@@ -192,8 +192,8 @@ pub mod gpu_coop {
 /// `Result` of the launch.
 #[kernite_macros::kernels]
 pub mod cpu_unit {
-    #[cooperative]
     pub unsafe extern "sysv64" fn unit(p: *mut u32) -> () {
+        bar.sync(0);
         mov(dword[p], 1);
     }
 }
@@ -216,8 +216,8 @@ pub mod plain_object {
 
 #[kernite_macros::kernels]
 pub mod cpu_object {
-    #[cooperative]
     pub unsafe extern "sysv64" fn object(p: *const u8) -> *mut dyn Copy {
+        bar.sync(0);
         ret(p);
     }
 }
@@ -230,7 +230,7 @@ pub mod gpu_object {
 }
 
 /// `!` is no result of these kernels either, and a pointer to it, `*const !`, is a type that Rust has made
-/// stable: it says nothing of the `!` of a plain kernel's result, nor of a cooperative kernel's or a GPU kernel's.
+/// stable: it says nothing of the `!` of a plain kernel's result, nor of an x86 kernel's on a grid or a GPU kernel's.
 #[kernite_macros::kernels]
 pub mod plain_never {
     pub unsafe extern "sysv64" fn pointer(p: *const u8) -> *const ! {
@@ -240,13 +240,13 @@ pub mod plain_never {
 
 #[kernite_macros::kernels]
 pub mod cpu_never {
-    #[cooperative]
     pub unsafe extern "sysv64" fn forever(p: *mut u32) -> ! {
+        bar.sync(0);
         mov(dword[p], 1);
     }
 
-    #[cooperative]
     pub unsafe extern "sysv64" fn pointer(p: *const u8) -> *const ! {
+        bar.sync(0);
         ret(p);
     }
 }

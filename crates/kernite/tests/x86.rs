@@ -1066,7 +1066,10 @@ fn a_wrong_operand_is_named_by_what_the_instruction_wants() -> Result {
         ("let v: ymm; vaddps(v, v, 1.5);", "2:26: x86 takes floats from memory: `[1.5]`"),
         ("vfrobps(x);", "2:1: x86 has no instruction `vfrobps` that kernite knows"),
         ("let v: ymm; vaddps(v, v, w);", "2:26: `w` is not defined"),
-        ("let v: zmm;", "2:8: x86 variables are `gpr`, `ymm`, `xmm` and stack memory, `local<..>`; not `zmm`"),
+        (
+            "let v: zmm;",
+            "2:8: x86 variables are `gpr`, `ymm`, `xmm` and memory, `local<..>` or `shared<..>`; not `zmm`",
+        ),
         ("let v: ymm; vaddps(v, v, v);", "2:5: `v` is read before anything writes it"),
         ("shl(x, 64);", "2:8: `shl` wants an integer, 0 to 63; this is the integer 64"),
         ("sar(x, -1);", "2:8: `sar` wants an integer, 0 to 63; this is the integer -1"),
@@ -1629,10 +1632,10 @@ fn a_float_is_read_as_far_as_every_way_to_the_read_has_written_it() {
     }
     let body = "zero(x);\ncall(stop);\nlabel(top);\nvmovups([p], x);\njmp(top);";
     assert_eq!(calling(params, "", body).map(|_| ()), Ok(()), "{body}");
-    // A cooperative kernel's `grid.sync()` leaves what the kernel wrote of `x` as it was, and refuses what it did not.
+    // `bar.sync(0)` leaves what the kernel wrote of `x` as it was, and refuses what it did not.
     let want = past_the_float("vmovups", 128, 32, "x");
-    assert_eq!(cooperative("x: f32, p: *mut f32", "grid.sync();\nvmovups([p], x);"), Err(format!("4:1: {want}")));
-    assert_eq!(cooperative("x: f32, p: *mut f32", "zero(x);\ngrid.sync();\nvmovups([p], x);").map(|_| ()), Ok(()));
+    assert_eq!(placed("x: f32, p: *mut f32", "bar.sync(0);\nvmovups([p], x);"), Err(format!("3:1: {want}")));
+    assert_eq!(placed("x: f32, p: *mut f32", "zero(x);\nbar.sync(0);\nvmovups([p], x);").map(|_| ()), Ok(()));
 }
 
 /// What rustc writes for a float, written as kernels, compiles to what rustc writes: each instruction carries the bits
@@ -2437,7 +2440,7 @@ fn a_type_in_a_message_is_written_as_rust_writes_it() -> Result {
     let src = "const N: usize = 3;\nunsafe extern \"sysv64\" fn k() -> [usize;N*2] {}";
     let returns = "a kernel returns a float, an integer or a pointer, or never, `!`; not `[usize; N*2]`";
     assert_eq!(kernite::x86_str(src, "k").err().ok_or("x86_str gave Ok")?, format!("2:34: {returns}"));
-    let vars = "x86 variables are `gpr`, `ymm`, `xmm` and stack memory, `local<..>`; not";
+    let vars = "x86 variables are `gpr`, `ymm`, `xmm` and memory, `local<..>` or `shared<..>`; not";
     let src = "const N: usize = 3;\nunsafe extern \"sysv64\" fn k() { let v: Wrap<[usize;N*2]>; }";
     assert_eq!(kernite::x86_str(src, "k").err().ok_or("x86_str gave Ok")?, format!("2:40: {vars} `Wrap<[usize; 6]>`"));
     let src = "const N: usize = 3;\nunsafe extern \"sysv64\" fn k() { let v: a::Wrap<[usize;N*2]>; }";
@@ -3038,22 +3041,21 @@ fn a_static_is_its_kernels_memory() -> Result {
     Ok(())
 }
 
-/// A cooperative kernel's thread reads its place in the grid from the register after its
-/// parameters, and `grid.sync()` is code of the kernel's own, in its body and in a helper's:
-/// each thread counts itself in with `lock xadd`, and the last lets the others go, who spin
-/// on the generation with `pause`. Its labels are the kernel's own, beside the body's.
+/// A thread of a block finds its barrier by the register after its parameters, and `bar.sync(0)` is code of the
+/// kernel's own, in its body and in a helper's: the thread counts one more, and at each step stores that in the line it
+/// tells and waits until the line it waits on holds as much, spinning with `pause`. Its labels are the kernel's own,
+/// beside the body's.
 #[test]
-fn a_cooperative_kernel_waits_for_its_grid_at_a_barrier_of_its_own() -> Result {
+fn bar_sync_waits_for_the_block_by_code_of_its_own() -> Result {
     let src = r#"
-        #[cooperative]
         unsafe extern "sysv64" fn k(x: *mut u64) {
             let (t, u): (gpr, gpr);
-            mov(t, grid.thread);
+            mov(t, tid.x);
             mov([x + t * 8], t);
-            grid.sync();
+            bar.sync(0);
             note("the next thread's index");
             inc(t);
-            cmp(t, grid.threads);
+            cmp(t, ntid.x);
             jnz(read);
             zero(t);
             label(read);
@@ -3063,63 +3065,69 @@ fn a_cooperative_kernel_waits_for_its_grid_at_a_barrier_of_its_own() -> Result {
         }
 
         fn wait() {
-            grid.sync();
+            bar.sync(0);
         }
     "#;
     let want = "# k(gpr, gpr) -> ()
 # frame: 0 bytes aligned to 0, saves []
-# x=rdi t=rax u=rcx grid=rsi barrier=rcx,rdx generation=rdx,r8
-# arrived=r8,r9
+# x=rdi t=rax u=rcx grid=rsi meet=rcx,rdx count=rdx,rsi
+# line=r8
     .p2align 6
-    mov rax, qword ptr [rsi]
+    mov rax, qword ptr [rsi + 48]
     mov qword ptr [rdi + rax*8], rax
-    # grid.sync()
-    mov rcx, qword ptr [rsi + 16]
-    mov rdx, qword ptr [rcx + 8]
-    mov r8, 1
-    lock xadd qword ptr [rcx], r8
-    inc r8
-    cmp r8, qword ptr [rsi + 8]
-    jnz 2f
-    # the last to come lets the others go
-    mov qword ptr [rcx], 0
+    # bar.sync(0)
+    mov rcx, qword ptr [rsi + 112]
+    mov rdx, qword ptr [rcx]
     inc rdx
-    mov qword ptr [rcx + 8], rdx
-    jmp 3f
+    mov qword ptr [rcx], rdx
+    add rcx, 8
     .p2align 5
 2:
-    # the others wait for it
-    pause
-    cmp rdx, qword ptr [rcx + 8]
-    jz 2b
+    mov r8, qword ptr [rcx]
+    test r8, r8
+    jz 5f
+    mov qword ptr [r8], rdx
+    mov r8, qword ptr [rcx + 8]
+    .p2align 5
 3:
+    cmp qword ptr [r8], rdx
+    jae 4f
+    pause
+    jmp 3b
+4:
+    add rcx, 16
+    jmp 2b
+5:
     # the next thread's index
     inc rax
-    cmp rax, qword ptr [rsi + 8]
-    jnz 4f
+    cmp rax, qword ptr [rsi + 72]
+    jnz 6f
     xor eax, eax
-4:
-    mov rcx, qword ptr [rdi + rax*8]
-    # grid.sync()
-    mov rdx, qword ptr [rsi + 16]
-    mov r8, qword ptr [rdx + 8]
-    mov r9, 1
-    lock xadd qword ptr [rdx], r9
-    inc r9
-    cmp r9, qword ptr [rsi + 8]
-    jnz 5f
-    # the last to come lets the others go
-    mov qword ptr [rdx], 0
-    inc r8
-    mov qword ptr [rdx + 8], r8
-    jmp 6f
-    .p2align 5
-5:
-    # the others wait for it
-    pause
-    cmp r8, qword ptr [rdx + 8]
-    jz 5b
 6:
+    mov rcx, qword ptr [rdi + rax*8]
+    # bar.sync(0)
+    mov rdx, qword ptr [rsi + 112]
+    mov rsi, qword ptr [rdx]
+    inc rsi
+    mov qword ptr [rdx], rsi
+    add rdx, 8
+    .p2align 5
+7:
+    mov r8, qword ptr [rdx]
+    test r8, r8
+    jz 12f
+    mov qword ptr [r8], rsi
+    mov r8, qword ptr [rdx + 8]
+    .p2align 5
+8:
+    cmp qword ptr [r8], rsi
+    jae 9f
+    pause
+    jmp 8b
+9:
+    add rdx, 16
+    jmp 7b
+12:
     mov qword ptr [rdi + rax*8], rcx
     ret
 ";
@@ -3127,16 +3135,118 @@ fn a_cooperative_kernel_waits_for_its_grid_at_a_barrier_of_its_own() -> Result {
     Ok(())
 }
 
-/// The cooperative kernel `k` around `body`, compiled, or the error.
-fn cooperative(params: &str, body: &str) -> Result<String, String> {
-    let src = format!("#[cooperative]\nunsafe extern \"sysv64\" fn k({params}) {{\n{body}\n}}\n");
+/// Shared memory is declared as stack memory is, `shared<[f32; 8], 64>`, or `shared<[f32]>`, the launch's, and reached
+/// by its name: a variable's address is its place past the block's, which the kernel reads from its place in the grid,
+/// and the launch's variables are all at the start of what the launch gives, read from the next word. An address past
+/// the end of a variable whose size is known, and `vmovaps` at less than its alignment, are refused.
+#[test]
+fn shared_memory_is_reached_by_its_name() -> Result {
+    let src = r#"
+        unsafe extern "sysv64" fn k(x: *const f32, n: usize) {
+            let first: shared<[f32; 8]>;
+            let lined: shared<[f32; 8], 64>;
+            let rest: shared<[f32]>;
+            let i: gpr;
+            mov(i, tid.x);
+            let v: ymm;
+            vmovups(v, [x]);
+            vmovups([first], v);
+            vmovaps([lined], v);
+            vmovups([lined + i * 4], v);
+            vmovups([rest + i * 4], v);
+            vmovups([rest + n * 4], v);
+            lea(i, [first + 4]);
+            mov([x], i);
+        }
+    "#;
+    let want = "# k(gpr, gpr, gpr) -> ()
+# needs: avx
+# frame: 0 bytes aligned to 0, saves []
+# x=rdi n=rsi i=rdx grid=rdx v=ymm0 shared=rax
+# launched=rcx
+    mov rax, qword ptr [rdx + 96]
+    mov rcx, qword ptr [rdx + 104]
+    mov rdx, qword ptr [rdx + 48]
+    vmovups ymm0, ymmword ptr [rdi]
+    vmovups ymmword ptr [rax], ymm0
+    vmovaps ymmword ptr [rax + 64], ymm0
+    vmovups ymmword ptr [rax + rdx*4 + 64], ymm0
+    vmovups ymmword ptr [rcx + rdx*4], ymm0
+    vmovups ymmword ptr [rcx + rsi*4], ymm0
+    lea rdx, [rax + 4]
+    mov qword ptr [rdi], rdx
+    vzeroupper
+    ret
+";
+    assert_eq!(without_traffic(kernite::x86_str(src, "k")?), want);
+    let most = "this makes the kernel's shared memory more than 2147483647 bytes, the most an address reaches past its \
+                start";
+    let cases = [
+        (
+            "let s: shared<[f32; 8]>; vmovups(v, [s + 4]);",
+            "2:58: `vmovups` reads 32 bytes at `[s + 4]`, past the end of `s`, 32 bytes".to_string(),
+        ),
+        (
+            "let s: shared<[f32; 8]>; vmovups(v, [s - 4]);",
+            "2:58: `vmovups` reads at `[s - 4]`, before `s` starts".into(),
+        ),
+        ("let s: shared<[f32]>; vmovups(v, [s - 4]);", "2:55: `vmovups` reads at `[s - 4]`, before `s` starts".into()),
+        (
+            "let s: shared<[f32; 8]>; vmovaps(v, [s]);",
+            "2:58: `vmovaps` reads 32 bytes at once, at an address that is a multiple of 32; `s` is at a multiple of \
+             4: `shared<[f32; 8], 32>`, or `vmovups` at any"
+                .into(),
+        ),
+        (
+            "let s: shared<[f32; 16], 32>; vmovaps(v, [s + 16]);",
+            "2:63: `vmovaps` reads 32 bytes at once, at an address that is a multiple of 32; `[s + 16]` is not one"
+                .into(),
+        ),
+        (
+            "let s: shared<[f32]>; vmovaps(v, [s]);",
+            "2:55: `vmovaps` reads 32 bytes at once, at an address that is a multiple of 32; `s` is at a multiple of \
+             4: `shared<[f32], 32>`, or `vmovups` at any"
+                .into(),
+        ),
+        ("let s: shared<[u8; 2147483648]>;", format!("2:29: {most}")),
+        ("let s: shared<[u8; 2147483647]>; let t: shared<u8>;", format!("2:62: {most}")),
+        (
+            "let s: shared<[f32; 8]>; vaddps(v, v, s);",
+            "2:60: `vaddps` takes no memory as an operand: `lea(p, [s])` puts the address of `s` in `p`, and `[s]` is \
+             what it holds"
+                .into(),
+        ),
+        (
+            "let s: shared<[bool; 4]>;",
+            "2:29: shared memory holds Rust's numbers, `u8` to `u64`, `i8` to `i64`, `usize`, `isize`, `f32` and \
+             `f64`; not `bool`"
+                .into(),
+        ),
+        ("let s: shared<[f32; 4], 3>;", "2:29: what an address is a multiple of is a power of two, not 3".into()),
+        (
+            "let s: shared<[f32; 4], 16, 2>;",
+            "2:29: `shared<..>` is an array of Rust's numbers and what its address is a multiple of, \
+             `shared<[f32; 64], 32>`, or one, `shared<u64>`; not `shared<[f32; 4], 16, 2>`"
+                .into(),
+        ),
+    ];
+    for (body, want) in cases {
+        let src = format!("let v: ymm; zero(v); {body}");
+        assert_eq!(placed("", &src).err().ok_or("placed gave Ok")?, want, "{body}");
+    }
+    Ok(())
+}
+
+/// The kernel `k` around `body`, which runs on a grid, compiled, or the error.
+fn placed(params: &str, body: &str) -> Result<String, String> {
+    let src = format!("unsafe extern \"sysv64\" fn k({params}) {{\n{body}\n}}\n");
     kernite::x86_str(&src, "k").map(|l| l.code().collect::<Vec<_>>().join("\n"))
 }
 
 /// A kernel that reads where it is, `ctaid.x` say, takes its place in the grid in the register after its parameters,
-/// and reads each number it names there: `ctaid`, `nctaid`, `tid` and `ntid` along x, y and z, 8 bytes each, after
-/// the three words a cooperative kernel reads. It reads none it does not name, and a name it writes under an `if`
-/// that is left out makes it one all the same.
+/// and reads each number it names there: `ctaid`, `nctaid`, `tid` and `ntid` along x, y and z, 8 bytes each, from the
+/// place's start. It reads none it does not name, and a name it writes under an `if` that is left out makes it one all
+/// the same.
 #[test]
 fn a_kernel_that_reads_where_it_is_reads_the_numbers_of_its_place() -> Result {
     let src = r#"
@@ -3155,13 +3265,13 @@ fn a_kernel_that_reads_where_it_is_reads_the_numbers_of_its_place() -> Result {
     let want = "# k(gpr, gpr) -> ()
 # frame: 0 bytes aligned to 0, saves []
 # p=rdi t=rax grid=rsi
-    mov rax, qword ptr [rsi + 24]
+    mov rax, qword ptr [rsi]
     mov qword ptr [rdi], rax
-    mov rax, qword ptr [rsi + 48]
+    mov rax, qword ptr [rsi + 24]
     mov qword ptr [rdi + 8], rax
-    mov rax, qword ptr [rsi + 72]
+    mov rax, qword ptr [rsi + 48]
     mov qword ptr [rdi + 16], rax
-    mov rax, qword ptr [rsi + 96]
+    mov rax, qword ptr [rsi + 72]
     mov qword ptr [rdi + 24], rax
     ret
 ";
@@ -3170,7 +3280,7 @@ fn a_kernel_that_reads_where_it_is_reads_the_numbers_of_its_place() -> Result {
     let reads: Vec<String> = names.iter().flat_map(|n| ["y", "z"].map(|axis| format!("add(t, {n}.{axis});"))).collect();
     let src = format!("unsafe extern \"sysv64\" fn k() {{\nlet t: gpr;\nzero(t);\n{}\n}}\n", reads.join("\n"));
     let code: Vec<String> = kernite::x86_str(&src, "k")?.code().map(String::from).collect();
-    let want = [32, 40, 56, 64, 80, 88, 104, 112].map(|at| format!("add rax, qword ptr [rdi + {at}]"));
+    let want = [8, 16, 32, 40, 56, 64, 80, 88].map(|at| format!("add rax, qword ptr [rdi + {at}]"));
     assert_eq!(code.get(1..9), Some(&want[..]), "{code:?}");
     // So does one that reads it through helpers, at any depth, as a GPU's does: a helper is compiled where it is
     // called.
@@ -3186,7 +3296,7 @@ fn a_kernel_that_reads_where_it_is_reads_the_numbers_of_its_place() -> Result {
     let want = "# k(gpr, gpr) -> ()
 # frame: 0 bytes aligned to 0, saves []
 # p=rdi t=rax grid=rsi
-    mov rax, qword ptr [rsi + 24]
+    mov rax, qword ptr [rsi]
     add rax, 1
     mov qword ptr [rdi], rax
     ret
@@ -3197,25 +3307,30 @@ fn a_kernel_that_reads_where_it_is_reads_the_numbers_of_its_place() -> Result {
     Ok(())
 }
 
-/// What a kernel that reads where it is may not do, and what a kernel that does not may not read: `grid.thread`,
-/// `grid.threads` and `grid.sync()` are a cooperative kernel's, whose threads wait for each other; its own numbers are
-/// read, not written or addressed; it takes five integers at most, returns nothing, and no kernel calls it.
+/// What a kernel that runs on a grid may not do: write or take the address of where it is, take more than five
+/// integers, return anything, say `#[cooperative]`, or be called by a kernel. The words x86 had for a grid,
+/// `grid.thread`, `grid.threads` and `grid.sync()`, say what to write instead.
 #[test]
-fn a_kernel_that_reads_where_it_is_waits_for_no_block() -> Result {
-    let placed = |body: &str| {
-        let src = format!("unsafe extern \"sysv64\" fn k() {{\nlet b: gpr; mov(b, ctaid.x);\n{body}\n}}\n");
-        kernite::x86_str(&src, "k").map(|_| ())
-    };
-    let but = "`#[cooperative]`, and `k` is not: it reads where it is by `tid.x` and `ntid.x`";
+fn what_a_kernel_on_a_grid_may_not_do() -> Result {
+    let compiled = |body: &str| placed("", &format!("let b: gpr; mov(b, ctaid.x);\n{body}")).map(|_| ());
+    let waits = "the threads of a kernel's block wait for each other at `bar.sync(0)`";
     let cases = [
-        ("mov(b, grid.thread);", format!("3:13: `grid.thread` is of the grid a kernel runs on when it is {but}")),
-        ("cmp(b, grid.threads);", format!("3:13: `grid.threads` is of the grid a kernel runs on when it is {but}")),
         (
-            "grid.sync();",
-            "3:6: `grid.sync()` waits for every thread of the grid, which runs all at once only if `k` is \
-             `#[cooperative]`: its blocks wait for none"
+            "mov(b, grid.thread);",
+            "3:13: `grid.thread` is none of x86's: a thread's place in its block is `tid.x`".into(),
+        ),
+        (
+            "cmp(b, grid.threads);",
+            "3:13: `grid.threads` is none of x86's: how many threads a block has is `ntid.x`".into(),
+        ),
+        (
+            "mov(b, grid.block);",
+            "3:13: `grid.block` is none of x86's: a thread of a grid reads where it is as `ctaid`, `nctaid`, `tid` and \
+             `ntid`"
                 .into(),
         ),
+        ("grid.sync();", format!("3:6: `grid.sync` is none of x86's: {waits}")),
+        ("grid.arrive();", format!("3:6: `grid.arrive` is none of x86's: {waits}")),
         ("mov(ctaid.x, b);", "3:11: `ctaid.x` is read, as in `mov(t, ctaid.x)`; the launcher writes it".into()),
         (
             "lea(b, tid.z);",
@@ -3225,13 +3340,17 @@ fn a_kernel_that_reads_where_it_is_waits_for_no_block() -> Result {
         ("mov(b, tid.w);", "3:12: `tid.w` is not defined".into()),
     ];
     for (body, want) in cases {
-        assert_eq!(placed(body), Err(want), "{body}");
+        assert_eq!(compiled(body), Err(want), "{body}");
     }
+    // The place takes the sixth integer register; floats go in registers of their own.
+    let five = "a: usize, b: usize, c: usize, d: usize, e: usize";
+    assert_eq!(placed(&format!("{five}, x: f32"), "bar.sync(0);").map(|_| ()), Ok(()));
     let cases = [
         (
-            "#[cooperative]\nunsafe extern \"sysv64\" fn k() {\nlet t: gpr;\nmov(t, tid.x);\n}",
-            "4:12: `tid.x` is of a kernel that waits for no other block, and `k` is `#[cooperative]`: its threads read \
-             `grid.thread` and `grid.threads`",
+            "#[cooperative]\nunsafe extern \"sysv64\" fn k() {\nbar.sync(0);\n}",
+            "1:3: `#[cooperative]` is a GPU kernel's: the threads of an x86 kernel's block wait for each other at \
+             `bar.sync(0)`, so a kernel whose threads all wait says no attribute, and runs on a grid of one block, \
+             `Grid::new(1, threads)`",
         ),
         (
             "unsafe extern \"sysv64\" fn k(a: u64, b: u64, c: u64, d: u64, e: u64, f: u64) { mov(a, tid.x); }",
@@ -3251,12 +3370,17 @@ fn a_kernel_that_reads_where_it_is_waits_for_no_block() -> Result {
     for (src, want) in cases {
         assert_eq!(kernite::x86_str(src, "k").err().ok_or("x86_str gave Ok")?, want, "{src}");
     }
-    let src = "unsafe extern \"sysv64\" fn k() { let t: gpr; mov(t, tid.x); }\n\
-               unsafe extern \"sysv64\" fn c() { call(k); }";
-    assert_eq!(
-        kernite::x86_str(src, "c").err().ok_or("x86_str gave Ok")?,
-        "2:38: `k` reads where it is in a grid, which its launcher starts, so no kernel calls it"
-    );
+    for kernel in ["mov(t, tid.x);", "bar.sync(0);", "let s: shared<[u32; 4]>; mov(t, [s]);"] {
+        let src = format!(
+            "unsafe extern \"sysv64\" fn k() {{ let t: gpr; zero(t); {kernel} }}\n\
+             unsafe extern \"sysv64\" fn c() {{ call(k); }}"
+        );
+        assert_eq!(
+            kernite::x86_str(&src, "c").err().ok_or("x86_str gave Ok")?,
+            "2:38: `k` runs on a grid, which its launcher starts, so no kernel calls it",
+            "{kernel}"
+        );
+    }
     Ok(())
 }
 
@@ -3491,8 +3615,30 @@ fn a_safe_kernel_of_a_grid_keeps_each_thread_to_its_part() -> Result {
         ),
         (
             "#[cooperative]\nextern \"sysv64\" fn k(y: &mut [u64]) {}\n",
-            "1:3: the threads of a grid run at once, and kernite cannot prove that they reach memory apart, so a \
-             `#[cooperative]` kernel is an `unsafe fn`",
+            "1:3: `#[cooperative]` is a GPU kernel's: the threads of an x86 kernel's block wait for each other at \
+             `bar.sync(0)`, so a kernel whose threads all wait says no attribute, and runs on a grid of one block, \
+             `Grid::new(1, threads)`",
+        ),
+        // kernite proves none that waits or shares safe.
+        (
+            "extern \"sysv64\" fn k() { bar.sync(0); }",
+            "1:30: kernite does not prove a kernel whose threads wait at `bar.sync(0)` safe, so one that does is an \
+             `unsafe fn`",
+        ),
+        (
+            "extern \"sysv64\" fn k() { let s: shared<[u32; 4]>; }",
+            "1:33: kernite does not prove a kernel whose threads share memory safe, so one that has shared memory is \
+             an `unsafe fn`",
+        ),
+        (
+            "extern \"sysv64\" fn k(y: &mut [u32]) { let (s, t): (shared<u32>, gpr); mov(t, tid.x); }",
+            "1:52: kernite does not prove a kernel whose threads share memory safe, so one that has shared memory is \
+             an `unsafe fn`",
+        ),
+        (
+            "fn wait() { bar.sync(0); }\nextern \"sysv64\" fn k() { wait(); }",
+            "1:17: kernite does not prove a kernel whose threads wait at `bar.sync(0)` safe, so one that does is an \
+             `unsafe fn`",
         ),
     ] {
         assert_eq!(kernite::x86_str(src, "k").err().ok_or("x86_str gave Ok")?, want, "{src}");
@@ -3500,62 +3646,32 @@ fn a_safe_kernel_of_a_grid_keeps_each_thread_to_its_part() -> Result {
     Ok(())
 }
 
-/// What a thread may do with the grid: read where it is, which is memory, and wait for every
-/// thread, in a kernel that runs on a grid, `#[cooperative]`, which takes five integers at
-/// most and returns nothing.
+/// `bar.sync(0)` is the one barrier a block of x86 threads has, and every thread of it comes: it takes no guard.
 #[test]
-fn the_grid_is_a_cooperative_kernels_to_read_and_wait_for() -> Result {
+fn a_block_of_x86_threads_has_one_barrier() -> Result {
+    let one = "a block of x86 threads has one barrier, of all of them, `bar.sync(0)`: a kernel makes others of shared \
+               memory and `lock.xadd`, as GUIDE.md shows";
     let cases = [
-        (
-            "let t: gpr; mov(t, grid.block);",
-            "3:25: a thread reads `grid.thread`, its index in the grid, and `grid.threads`, how many there are; not \
-             `grid.block`",
-        ),
-        ("mov(grid.thread, x);", "3:10: `grid.thread` is read, as in `mov(t, grid.thread)`; the launcher writes it"),
-        ("inc(grid.threads);", "3:10: `grid.threads` is read, as in `mov(t, grid.threads)`; the launcher writes it"),
-        (
-            "let t: gpr; lea(t, grid.thread);",
-            "3:25: `grid.thread` is read, as in `mov(t, grid.thread)`; `lea` takes the address of the kernel's memory",
-        ),
-        ("grid.wait();", "3:6: kernite's barrier for the grid is `grid.sync()`; not `grid.wait`"),
-        ("grid();", "3:1: kernite's barrier for the grid is `grid.sync()`; not `grid`"),
-        ("grid.sync(x);", "3:6: `grid.sync` takes no operands, not 1"),
-        (
-            "let g: gpr; zero(g); if g { grid.sync(); }",
-            "3:34: `grid.sync()` is for every thread of the grid, under no `if`: kernite writes it with no guard, and a \
-             kernel that wants it under a condition the same in every thread jumps around it",
-        ),
+        ("bar.sync(1);", 5),
+        ("bar.sync(0, 2);", 5),
+        ("bar.sync(n);", 5),
+        ("bar.arrive(0, 2);", 5),
+        ("bar.red.popc.u32(n.r32, 0, n);", 14),
+        ("barrier.sync(0);", 9),
+        ("bar.warp.sync(1);", 10),
+        ("bar();", 1),
     ];
-    for (body, want) in cases {
-        assert_eq!(cooperative("x: usize", body).err().ok_or("cooperative gave Ok")?, want, "{body}");
+    for (body, column) in cases {
+        assert_eq!(placed("n: usize", body), Err(format!("2:{column}: {one}")), "{body}");
     }
-    let not = [
-        (
-            "let t: gpr; mov(t, grid.thread);",
-            "2:25: `grid.thread` is of the grid a kernel runs on when it is `#[cooperative]`, and `k` is not",
-        ),
-        (
-            "grid.sync();",
-            "2:6: `grid.sync()` waits for every thread of the grid, which runs all at once only if `k` is \
-             `#[cooperative]`",
-        ),
-    ];
-    for (body, want) in not {
-        assert_eq!(compile("x: usize", body).err().ok_or("compile gave Ok")?, want, "{body}");
-    }
-    // The place takes the sixth integer register; floats go in registers of their own.
-    let five = "a: usize, b: usize, c: usize, d: usize, e: usize";
-    assert_eq!(cooperative(&format!("{five}, x: f32"), "")?, "ret");
+    let guarded = "let g: gpr; zero(g); if g { bar.sync(0); }";
     assert_eq!(
-        cooperative(&format!("{five}, f: usize"), "").err().ok_or("cooperative gave Ok")?,
-        "2:82: a cooperative kernel takes five integers at most: SysV passes six in registers, and the sixth is the \
-         thread's place in the grid"
+        placed("", guarded).err().ok_or("placed gave Ok")?,
+        "2:33: `bar.sync(0)` is for every thread of the block, under no `if`: kernite writes it with no guard, and a \
+         kernel that wants it under a condition the same in every thread of a block jumps around it"
     );
-    let src = "#[cooperative]\nunsafe extern \"sysv64\" fn k() -> f32 {}\n";
-    assert_eq!(
-        kernite::x86_str(src, "k").err().ok_or("x86_str gave Ok")?,
-        "2:34: a cooperative kernel's threads return nothing: they write what they compute to memory"
-    );
+    // Jumps around it are the kernel's business.
+    assert_eq!(placed("n: usize", "test(n, n);\njz(past);\nbar.sync(0);\nlabel(past);").map(|_| ()), Ok(()));
     Ok(())
 }
 
@@ -3839,10 +3955,6 @@ fn stack_memory_is_checked_where_kernite_can() -> Result {
             "let b: local<[f32; 4], 16, 2>;",
             "2:8: `local<..>` is an array of Rust's numbers and what its address is a multiple of, `local<[f32; 64], \
              32>`, or one, `local<u64>`; not `local<[f32; 4], 16, 2>`",
-        ),
-        (
-            "let b: shared<[f32; 4]>;",
-            "2:8: `shared<..>` is a GPU's memory; an x86 kernel has stack memory, `local<[f32; 4]>`",
         ),
         (
             "let b: local<[u64; 300000000]>;",
@@ -4575,8 +4687,7 @@ unsafe extern "sysv64" fn broken() { let t: gpr; add(t, t); }
 unsafe extern "sysv64" fn stop() -> ! { ud2(); }
 #[instances(1, 2)]
 unsafe extern "sysv64" fn tile<const N: usize>(p: *mut f32) {}
-#[cooperative]
-unsafe extern "sysv64" fn together(x: *mut u64) {}
+unsafe extern "sysv64" fn together(x: *mut u64) { bar.sync(0); }
 extern "ptx-func" fn on_gpu(a: u32) -> u32 { ret(a); }
 unsafe extern "sysv64" fn narrow(a: u32) {}
 "#;
@@ -4981,11 +5092,7 @@ fn a_call_is_checked_against_its_callee() -> Result {
             "let v: ymm; call(v, half, gcd);",
             "2:27: `half` takes an `f32` `x`; this is the function `gcd`: `lea(p, [gcd])` puts its address in `p`",
         ),
-        (
-            "call(together, x);",
-            "2:6: `together` is `#[cooperative]`: its threads run on a grid, which its launcher starts, so no kernel \
-             calls it",
-        ),
+        ("call(together, x);", "2:6: `together` runs on a grid, which its launcher starts, so no kernel calls it"),
         (
             "call(on_gpu, x);",
             "2:6: `on_gpu` is no x86 function: an x86 kernel calls those of its module `extern \"sysv64\"`",
@@ -5009,8 +5116,7 @@ fn a_call_is_checked_against_its_callee() -> Result {
         ),
         (
             "let p: gpr; lea(p, [together]);",
-            "2:20: `together` is `#[cooperative]`: its threads run on a grid, which its launcher starts, so no \
-             kernel calls it",
+            "2:20: `together` runs on a grid, which its launcher starts, so no kernel calls it",
         ),
         (
             "let p: gpr; mov(p, gcd);",
@@ -5057,8 +5163,8 @@ fn a_call_is_checked_against_its_callee() -> Result {
     Ok(())
 }
 
-/// A function that never returns, `-> !`, may not, and a cooperative kernel returns. Control does not reach the end of
-/// a body that ends in a jump, as one that spins for ever does.
+/// A function that never returns, `-> !`, may not, and a kernel that runs on a grid returns. Control does not reach the
+/// end of a body that ends in a jump, as one that spins for ever does.
 #[test]
 fn a_function_that_never_returns_is_checked() -> Result {
     let cases = [
@@ -5078,8 +5184,8 @@ fn a_function_that_never_returns_is_checked() -> Result {
              `ud2()` or in a call of a function that never returns",
         ),
         (
-            "#[cooperative]\nunsafe extern \"sysv64\" fn k() -> ! {\nud2();\n}",
-            "2:34: a cooperative kernel's threads return nothing: they write what they compute to memory",
+            "unsafe extern \"sysv64\" fn k() -> ! {\nbar.sync(0);\nud2();\n}",
+            "1:34: the threads of a kernel that runs on a grid return nothing: they write what they compute to memory",
         ),
     ];
     for (src, want) in cases {

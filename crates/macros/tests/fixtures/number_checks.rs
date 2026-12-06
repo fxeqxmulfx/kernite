@@ -2,7 +2,7 @@
 //! under `#![deny(warnings)]`: a result of each kind of number, and a parameter of each; parameters
 //! named as the locals the macros write for them; a kernel that never returns; kernels deprecated,
 //! by `#[deprecated]` and by `cfg_attr`, and kernels configured out, by `#[cfg]` and by `cfg_attr`.
-//! Each is plain, of compile-time arguments and cooperative, on x86, and a GPU kernel too.
+//! Each is plain, of compile-time arguments and on a grid, on x86, and a GPU kernel too.
 //! Clippy asks of each public x86 kernel a `# Safety`, as of any `unsafe fn`, which these have not: allowed here.
 //! Clippy asks for a better name than `__0` and `__1` too: allowed here, as the kernels are named to test the macros.
 
@@ -78,14 +78,14 @@ pub mod cpu {
         ud2();
     }
 
-    #[cooperative]
     pub unsafe extern "sysv64" fn together(a: u64, b: f64) {
+        bar.sync(0);
         ret();
     }
 
-    #[cooperative]
     #[instances(1, 2)]
     pub unsafe extern "sysv64" fn together_tiles<const N: u64>(__0: f32, a: u64) {
+        bar.sync(0);
         ret();
     }
 
@@ -113,15 +113,15 @@ pub mod cpu {
     }
 
     #[deprecated]
-    #[cooperative]
     pub unsafe extern "sysv64" fn old_together(a: u64, b: f32) {
+        bar.sync(0);
         ret();
     }
 
     #[cfg_attr(all(), deprecated)]
-    #[cooperative]
     #[instances(1, 2)]
     pub unsafe extern "sysv64" fn older_together<const N: u64>(a: f64) {
+        bar.sync(0);
         ret();
     }
 
@@ -142,9 +142,9 @@ pub mod cpu {
     }
 
     #[cfg_attr(all(), cfg(any()))]
-    #[cooperative]
     #[instances(1, 2)]
     pub unsafe extern "sysv64" fn gone_too_together<const N: u64>(a: f32) {
+        bar.sync(0);
         ret();
     }
 }

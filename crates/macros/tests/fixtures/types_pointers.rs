@@ -13,8 +13,8 @@ pub mod cpu_float {
         mov(qword[x], N);
     }
 
-    #[cooperative]
     pub unsafe extern "sysv64" fn together(x: *mut f128) {
+        bar.sync(0);
         mov(qword[x], 0);
     }
 
@@ -39,8 +39,8 @@ pub mod cpu_slice {
         mov(qword[x], N);
     }
 
-    #[cooperative]
     pub unsafe extern "sysv64" fn together(x: *mut [u64]) {
+        bar.sync(0);
         mov(qword[x], 0);
     }
 

@@ -26,18 +26,18 @@ pub mod instances {
 }
 
 #[kernite_macros::kernels]
-pub mod cooperative {
-    #[cooperative]
+pub mod grid {
     pub unsafe extern "sysv64" fn k(p: *const impl Copy, n: usize) {
+        bar.sync(0);
         mov(qword[p], n);
     }
 }
 
 #[kernite_macros::kernels]
-pub mod cooperative_instances {
-    #[cooperative]
+pub mod grid_instances {
     #[instances(1, 2)]
     pub unsafe extern "sysv64" fn k<const N: usize>(p: *const impl Copy, n: usize) {
+        bar.sync(0);
         mov(qword[p], n);
     }
 }

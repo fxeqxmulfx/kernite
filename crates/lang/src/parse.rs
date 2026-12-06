@@ -6,7 +6,7 @@ use crate::ast::{
     BinOp, Block, Const, Cooperative, Directive, Expr, Fn, Generic, Instances, Item, ItemKind, Module, Param, Ret,
     Shape, Static, Stmt, Struct, Type, UnOp,
 };
-use crate::token::{Delim, Span, Tree, calls_one, names_place, path, primitive, read_type, root, text, unraw};
+use crate::token::{Delim, Span, Tree, calls_one, names_grid, path, primitive, read_type, root, text, unraw};
 use crate::value::{self, Value, Want};
 use crate::{Error, nested};
 
@@ -100,24 +100,24 @@ pub fn read(trees: &[Tree], given: usize) -> (Module, Option<Error>) {
     (Module { items, rust: false }, error.or(shared))
 }
 
-/// Says of each function of `items` that it names its place if a helper it calls does, at any depth: a helper is
-/// compiled where it is called, so what it reads, its caller reads.
+/// Says of each function of `items` that it names what only a grid's threads have if a helper it calls does, at any
+/// depth: a helper is compiled where it is called, so what it names, its caller does.
 fn place_by_helpers(trees: &[Tree], items: &mut [Item]) {
     loop {
         let placed: Vec<String> = items
             .iter()
             .filter_map(|item| match &item.kind {
-                ItemKind::Fn(f) if f.abi.is_none() && f.names_place => Some(f.name.clone()),
+                ItemKind::Fn(f) if f.abi.is_none() && f.names_grid => Some(f.name.clone()),
                 _ => None,
             })
             .collect();
         let mut more = false;
         for item in items.iter_mut() {
             if let ItemKind::Fn(f) = &mut item.kind
-                && !f.names_place
+                && !f.names_grid
                 && trees.get(item.tokens.clone()).is_some_and(|trees| calls_one(trees, &placed))
             {
-                (f.names_place, more) = (true, true);
+                (f.names_grid, more) = (true, true);
             }
         }
         if !more {
@@ -354,8 +354,8 @@ impl<'a> Parser<'a> {
                     "cooperative" => {
                         if !rest.is_empty() {
                             return at(
-                                "`#[cooperative]` takes nothing: it says that a kernel's blocks or threads wait for \
-                                 each other",
+                                "`#[cooperative]` takes nothing: it says that a GPU kernel's blocks wait for each \
+                                 other",
                             );
                         }
                         if cooperative.is_some() {
@@ -402,8 +402,8 @@ impl<'a> Parser<'a> {
             })
             .or(cooperative.as_ref().map(|c| Error {
                 span: c.span,
-                message: "`#[cooperative]` goes on a kernel whose blocks or threads wait for each other, `extern \
-                          \"ptx-kernel\"` or `extern \"sysv64\"`"
+                message: "`#[cooperative]` goes on a GPU kernel whose blocks wait for each other, `extern \
+                          \"ptx-kernel\"`"
                     .into(),
             }))
             .or(directives.first().map(|d| Error {
@@ -678,14 +678,14 @@ impl<'a> Parser<'a> {
         let Some((body, span_body)) = self.group(Delim::Brace) else {
             return self.error(format!("a kernel is written in its body, and `{name}` has none"));
         };
-        let names_place = names_place(body);
+        let names_grid = names_grid(body);
         let body = block(body, span_body);
         Ok(Fn {
             attrs,
             instances,
             cooperative,
             directives,
-            names_place,
+            names_grid,
             head,
             abi,
             unsafe_fn,

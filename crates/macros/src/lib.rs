@@ -29,7 +29,7 @@
 //!   function of the signature it declares, its body the kernel's `naked_asm!`; constants it
 //!   reads are statics beside it. `LISTINGS` holds each one's listing, by name, for snapshots.
 //!   The module's kernels call each other, themselves among them, as `call(r, gcd, (a, b))`
-//!   does, or at the address `lea(fp, [gcd])` takes; all but a `#[cooperative]` one, which
+//!   does, or at the address `lea(fp, [gcd])` takes; all but one that runs on a grid, which
 //!   its launcher runs. One that never returns, `-> !`, ends each way out in `ud2()` or in a
 //!   call of one that does not.
 //! - An `extern "ptx-kernel" fn` is compiled to PTX, for NVIDIA GPUs. The module's are
@@ -193,7 +193,7 @@
 //! module. An `f16` or an `f128` that the macros do not see as a type keeps Rust's word that it
 //! is unstable: one that a macro writes, `half!()`, or one in an expression of the type, as in an
 //! array's length, `[u8; size_of::<f16>()]`.
-//! A result that a cooperative x86 kernel or a GPU kernel cannot have is kernite's error at the
+//! A result that an x86 kernel that runs on a grid or a GPU kernel cannot have is kernite's error at the
 //! type, and Rust sees the type as it sees a plain kernel's: it says what it says of any function's
 //! result, once, at the type, in the same words. So a pointer whose type has no size,
 //! `-> *const CStr`, a `&` with no lifetime to take, a lifetime not declared and a `_` are Rust's
@@ -207,7 +207,7 @@
 //! kernite refuses, as the plain names are. A keyword written raw is a name too: a pointer to
 //! `r#dyn::Foo` has one word, as Rust has it, where a pointer to `dyn Foo` has two. An error says the
 //! keyword as it is written, `r#dyn`. An attribute kernite reads, written raw, is the attribute:
-//! `#[r#instances(1, 2)]`, `#[r#cooperative]`, a GPU kernel's `#[r#maxnreg(32)]`, and the module's
+//! `#[r#instances(1, 2)]`, a GPU kernel's `#[r#cooperative]` and `#[r#maxnreg(32)]`, and the module's
 //! `#[kernels(r#consts = ..)]`. Rust is given none of them, and an error of one is kernite's alone.
 //!
 //! A helper is compiled where a kernel calls it, and an `extern "ptx-func"` function is a `.func`
@@ -306,21 +306,19 @@
 //! the kernel's launcher is the same, and a launch over a block the directives refuse is an error
 //! that names the directive and the threads of the block.
 //!
-//! An x86 kernel whose threads wait for each other is `#[cooperative]` too, and runs on the
-//! threads of a grid, each given its place there, `grid.thread` of `grid.threads`: it becomes
-//! the function of its name that takes a `kernite_cpu::Grid` and the kernel's parameters, runs
-//! the kernel on every thread at once, and returns when all have ended:
-//! `cpu::normalize(kernite_cpu::Grid::new(1, 4), x.as_mut_ptr(), sums.as_mut_ptr(), n)?`. Its grid is
-//! one block, whose threads spin at `grid.sync()` until the last comes, so it has at most as many as
-//! the process runs at once, `kernite_cpu::most()`: the CPUs the caller's thread may run on, or fewer
-//! where a cgroup limits the process to fewer. More is an error.
-//!
-//! So does an x86 kernel that reads where it is by a GPU's names, `ctaid`, `nctaid`, `tid` or `ntid`, along x, y or z,
-//! itself or by a helper it calls, with no attribute, but its blocks wait for none: its launcher takes a grid of as
-//! many blocks of as many threads, and runs the kernel once for each thread of each:
-//! `cpu::scale(kernite_cpu::Grid::new(blocks, 1), x.as_mut_ptr(), n, s)?`. A crate with a kernel that runs on a grid
-//! needs a dependency named `kernite-cpu` for it, not renamed in `Cargo.toml`, and the error is at the kernel when it
-//! has none.
+//! An x86 kernel that reads where it is by a GPU's names, `ctaid`, `nctaid`, `tid` or `ntid`, along x, y or z, that
+//! waits at `bar.sync(0)` or that has shared memory, `shared<..>`, itself or by a helper it calls, runs on a grid,
+//! with no attribute: it becomes the function of its name that takes a `kernite_cpu::Grid` and the kernel's
+//! parameters, runs the kernel once for each thread of each block, and returns when all have ended:
+//! `cpu::scale(kernite_cpu::Grid::new(blocks, 1), x.as_mut_ptr(), n, s)?`. A block's threads run at once and may wait
+//! for each other, and its shared memory is theirs, `Grid::new(1, 4).with_shared(bytes)` giving its `shared<[f32]>`;
+//! no block waits for another. Unlike a GPU's, a block has the one barrier, `bar.sync(0)`, and it waits for a thread
+//! that has returned too; GUIDE.md says how a kernel writes PTX's other barriers, and what a wait costs. A thread that
+//! waits spins, so a block has at most as many threads as the process runs at once, `kernite_cpu::most()`: the CPUs
+//! the caller's thread may run on, or fewer where a cgroup limits the process to fewer. More is an error. kernite
+//! proves none that waits or shares safe: it is an `unsafe fn`. A crate with a kernel that runs on a grid needs a
+//! dependency named `kernite-cpu` for it, not renamed in `Cargo.toml`, and the error is at the kernel when it has
+//! none.
 //!
 //! `calls!` writes calls of kernels to a graph of `kernite-graph`'s, each as a call of a function is written, after
 //! the place that it is made at:
@@ -385,9 +383,9 @@
 //! module, so a workspace `name` that is not a string is no error at it. No room is counted for the statics, so a crate
 //! with no dependency named `kernite-macros` is not told it needs one for them. What the macro finds in writing the
 //! module for Rust is said, as for any module: the dependency the crate needs, `kernite-cuda` for a GPU item that `cfg`
-//! keeps and `kernite-cpu` for an x86 static or cooperative kernel; a compile-time argument named as a parameter of a
-//! launcher or of a `_blocks` method, `__kernite_grid`, `__kernite_threads` or `__kernite_shared`; and a GPU kernel or
-//! a static named as a cooperative kernel's `_blocks` method.
+//! keeps and `kernite-cpu` for an x86 static or a kernel that runs on a grid; a compile-time argument named as a
+//! parameter of a launcher or of a `_blocks` method, `__kernite_grid`, `__kernite_threads` or `__kernite_shared`;
+//! and a GPU kernel or a static named as a cooperative kernel's `_blocks` method.
 //!
 //! A module kernite cannot read is refused whole as well, and stays with every item kernite can read. A `const` or a
 //! `static` it cannot read ends at its `;`, for its value may hold a `{..}`, as in `= { 1 };`. Any other item ends at

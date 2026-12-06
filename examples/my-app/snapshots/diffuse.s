@@ -9,23 +9,23 @@
 #   vmovss l, [from + i * 4 - 4]: 4 bytes some times round, at an address not followed, as `i` is a number that does not change by one step each time round a loop
 #   vmovss r, [from + i * 4 + 4]: 4 bytes some times round, at an address not followed, as `i` is a number that does not change by one step each time round a loop
 #   vmovss [to + i * 4], v: 4 bytes some times round, at an address not followed, as `i` is a number that does not change by one step each time round a loop
-#   vmovss v, [from + i * 4]: 4 bytes each time round, 4 on, `4096 * grid.threads` bytes on round the loop around it, may cross a line, every byte of each line used
-#   x: vmovss [x + i * 4], v: 4 bytes each time round, 4 on, `4096 * grid.threads` bytes on round the loop around it, every byte of each line used
+#   vmovss v, [from + i * 4]: 4 bytes each time round, 4 on, `4096 * ntid.x` bytes on round the loop around it, may cross a line, every byte of each line used
+#   x: vmovss [x + i * 4], v: 4 bytes each time round, 4 on, `4096 * ntid.x` bytes on round the loop around it, every byte of each line used
 #   x: not told how many times a byte is read, as a load of it may be of another pointer
 #   y: not told how many times a byte is read, as a load of it may be of another pointer
 # frame: 0 bytes aligned to 0, saves [rbx]
 # x=rdi y=rsi n=rdx steps=rcx from=rax to=rsi
 # c=r9 i=r10 end=r11 j=rbx quarter=ymm0 grid=r8
-# v=ymm1 l=ymm2 r=ymm3 barrier=r9 generation=r10 arrived=r11
+# v=ymm1 l=ymm2 r=ymm3 meet=r9 count=r10 line=r11
     .p2align 6
     push rbx
     mov rax, rdi
     vbroadcastss ymm0, dword ptr [rip + {c0}]
     test rcx, rcx
-    jz 16f
+    jz 18f
     .p2align 5
 2:
-    mov r9, qword ptr [r8]
+    mov r9, qword ptr [r8 + 48]
     .p2align 5
 3:
     mov r10, r9
@@ -85,29 +85,32 @@
     inc r10
     jmp 4b
 8:
-    add r9, qword ptr [r8 + 8]
+    add r9, qword ptr [r8 + 72]
     jmp 3b
 9:
-    # grid.sync()
-    mov r9, qword ptr [r8 + 16]
-    mov r10, qword ptr [r9 + 8]
-    mov r11, 1
-    lock xadd qword ptr [r9], r11
-    inc r11
-    cmp r11, qword ptr [r8 + 8]
-    jnz 12f
-    # the last to come lets the others go
-    mov qword ptr [r9], 0
+    # bar.sync(0)
+    mov r9, qword ptr [r8 + 112]
+    mov r10, qword ptr [r9]
     inc r10
-    mov qword ptr [r9 + 8], r10
-    jmp 13f
+    mov qword ptr [r9], r10
+    add r9, 8
     .p2align 5
 12:
-    # the others wait for it
-    pause
-    cmp r10, qword ptr [r9 + 8]
-    jz 12b
+    mov r11, qword ptr [r9]
+    test r11, r11
+    jz 15f
+    mov qword ptr [r11], r10
+    mov r11, qword ptr [r9 + 8]
+    .p2align 5
 13:
+    cmp qword ptr [r11], r10
+    jae 14f
+    pause
+    jmp 13b
+14:
+    add r9, 16
+    jmp 12b
+15:
     mov rbx, rax
     mov rax, rsi
     mov rsi, rbx
@@ -115,28 +118,28 @@
     jnz 2b
     # after an odd number of steps, the thread's chunks back to `x`
     cmp rax, rdi
-    jz 16f
-    mov r9, qword ptr [r8]
+    jz 18f
+    mov r9, qword ptr [r8 + 48]
     .p2align 5
-14:
+16:
     mov r10, r9
     shl r10, 10
     cmp r10, rdx
-    jae 16f
+    jae 18f
     lea r11, [r10 + 1024]
     cmp r11, rdx
-    jbe 15f
+    jbe 17f
     mov r11, rdx
     .p2align 5
-15:
+17:
     vmovss xmm1, dword ptr [rax + r10*4]
     vmovss dword ptr [rdi + r10*4], xmm1
     inc r10
     cmp r10, r11
-    jnz 15b
-    add r9, qword ptr [r8 + 8]
-    jmp 14b
-16:
+    jnz 17b
+    add r9, qword ptr [r8 + 72]
+    jmp 16b
+18:
     pop rbx
     vzeroupper
     ret

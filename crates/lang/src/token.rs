@@ -206,16 +206,23 @@ pub(crate) fn calls_one(trees: &[Tree], helpers: &[String]) -> bool {
     })
 }
 
-/// Whether `trees`, at any depth, name a number of a thread's place in a grid, `ctaid.x` say, as [`place_in_grid`] has
-/// them, each name written raw or plain.
-pub(crate) fn names_place(trees: &[Tree]) -> bool {
+/// Whether `trees`, at any depth, name what only the threads of a grid have: a number of a thread's place, `ctaid.x`
+/// say, as [`place_in_grid`] has them, their block's barrier, `bar.sync`, or its shared memory, a type `shared<..>`.
+/// Each name may be written raw or plain.
+pub(crate) fn names_grid(trees: &[Tree]) -> bool {
+    let punct = |i: usize, c: &[char]| matches!(trees.get(i), Some(Tree::Punct { ch, .. }) if c.contains(ch));
     trees.iter().enumerate().any(|(i, tree)| match tree {
-        Tree::Group { trees, .. } => names_place(trees),
-        Tree::Ident { name, .. } => {
-            matches!(trees.get(i + 1), Some(Tree::Punct { ch: '.', .. }))
-                && matches!(trees.get(i + 2), Some(Tree::Ident { name: axis, .. })
-                    if place_in_grid(unraw(name), unraw(axis)).is_some())
-        }
+        Tree::Group { trees, .. } => names_grid(trees),
+        Tree::Ident { name, .. } => match (unraw(name), trees.get(i + 2)) {
+            // `shared<[T; n]>`, `shared<T>` or `shared<T, a>`, wherever the type is written; no comparison reads so.
+            ("shared", Some(Tree::Group { delim: Delim::Bracket | Delim::None, .. })) => punct(i + 1, &['<']),
+            ("shared", Some(Tree::Ident { .. })) => punct(i + 1, &['<']) && punct(i + 3, &['>', ',']),
+            (name, Some(Tree::Ident { name: field, .. })) => {
+                let field = unraw(field);
+                punct(i + 1, &['.']) && (place_in_grid(name, field).is_some() || (name, field) == ("bar", "sync"))
+            }
+            _ => false,
+        },
         _ => false,
     })
 }

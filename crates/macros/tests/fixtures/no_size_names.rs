@@ -2,7 +2,7 @@
 //! written, and which a clause on the type could not hold: a type with a `&` in it, as
 //! `(&u8, CStr)` and `GTail<[&u8]>` are, and `u8`, which the module takes from the crate, where
 //! it is a name for a slice. Rust says the size cannot be known, at the type, in a kernel of
-//! every kind: plain, of compile-time arguments and cooperative, on x86 and on a GPU. Each is one
+//! every kind: plain and of compile-time arguments, on a grid on x86 and cooperative on a GPU. Each is one
 //! error.
 
 /// A name for a slice, in place of the number's.
@@ -27,8 +27,8 @@ pub mod cpu {
         mov(qword[p], n);
     }
 
-    #[cooperative]
     pub unsafe extern "sysv64" fn tuple_together(p: *const (&u8, core::ffi::CStr), n: usize) {
+        bar.sync(0);
         mov(qword[p], n);
     }
 
@@ -42,8 +42,8 @@ pub mod cpu {
         mov(qword[p], n);
     }
 
-    #[cooperative]
     pub unsafe extern "sysv64" fn tail_together(p: *const crate::GTail<[&u8]>, n: usize) {
+        bar.sync(0);
         mov(qword[p], n);
     }
 }
@@ -62,8 +62,8 @@ pub mod shadowed_cpu {
         mov(qword[p], n);
     }
 
-    #[cooperative]
     pub unsafe extern "sysv64" fn together(p: *const u8, n: usize) {
+        bar.sync(0);
         mov(qword[p], n);
     }
 }

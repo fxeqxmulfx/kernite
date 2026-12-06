@@ -1,5 +1,5 @@
 //! What x86 kernels become in Rust: naked functions and their safety contracts, the launchers
-//! of cooperative ones, stubs for those that do not compile, and the module's statics.
+//! of those that run on a grid, stubs for those that do not compile, and the module's statics.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -137,7 +137,16 @@ pub(crate) fn naked(
                 .iter()
                 .map(|i| (i.args.clone(), requirements_table(&i.naked.requires, "::kernite_cpu")))
                 .collect();
-            let launched = Some((&k.params[..], &arms[..], &requires[..]));
+            // What each instance's blocks need, if the threads of any wait or share.
+            let blocks: Vec<(Vec<Value>, String)> = instances
+                .iter()
+                .map(|i| {
+                    let (own, align) = i.naked.block.unwrap_or((0, 1));
+                    (i.args.clone(), format!("[{own}, {align}]"))
+                })
+                .collect();
+            let blocks = instances.iter().any(|i| i.naked.block.is_some()).then_some(&blocks[..]);
+            let launched = Some((&k.params[..], &arms[..], &requires[..], blocks));
             out.extend(grid_launcher(f, launched, (&features, &needs), named, cfg, top, places));
         } else {
             out.extend(contract(attrs(f, top), named, &needs, safe, end));
@@ -535,18 +544,19 @@ fn chosen(f: &Fn, arms: &Arms, top: &[TokenTree]) -> String {
     }
 }
 
-/// Whether the x86 kernel `f` runs on a grid its launcher starts: its threads wait for each other, `#[cooperative]`,
-/// or it reads where it is, `ctaid.x` say, and its blocks wait for none.
+/// Whether the x86 kernel `f` runs on a grid its launcher starts: it reads where it is, `ctaid.x` say, its block's
+/// threads wait at `bar.sync(0)` or it has shared memory. One that says `#[cooperative]`, which x86 has not, is
+/// launched so too, for the one error to be the kernel's.
 fn runs_on_grid(f: &Fn) -> bool {
-    f.cooperative.is_some() || f.names_place
+    f.cooperative.is_some() || f.names_grid
 }
 
 /// The function that runs `f`, an x86 kernel that [runs on a grid](runs_on_grid), on the threads of a grid, of `f`'s
 /// name and generics: it takes the grid, then `f`'s parameters, and each thread calls the instance for `f`'s
 /// compile-time arguments, given its place in the grid. A pointer or a reference reaches the threads as the address it
 /// is, which each makes a pointer again, as Rust's pointers do not cross threads, and a slice's length goes with it.
-/// `kernels` are the types of `f`'s parameters, its instances, and what a launch of each must hold; without them it
-/// never runs, for a kernel that did not compile.
+/// `kernels` are the types of `f`'s parameters, its instances, what a launch of each must hold, and what each of their
+/// blocks needs, if the threads of any wait or share; without them it never runs, for a kernel that did not compile.
 ///
 /// The launcher of an `unsafe fn` is an `unsafe fn`. Its safety contract says that nothing else touches `named`, the
 /// module's memory, while the threads run, and, after it, what the kernels' code needs, as [`needs`] says: the last
@@ -562,7 +572,7 @@ fn runs_on_grid(f: &Fn) -> bool {
 /// Its body has the `places` of `f`'s code that Rust is told of by a statement, as [`naked`] says.
 fn grid_launcher(
     f: &Fn,
-    kernels: Option<(&[String], &Arms, &Arms)>,
+    kernels: Option<(&[String], &Arms, &Arms, Option<&Arms>)>,
     (features, needs): (&[String], &str),
     named: &[String],
     cfg: &TokenStream,
@@ -604,23 +614,12 @@ fn grid_launcher(
         docs.splice(end..end, parse(&added));
     }
     // The grid's paragraphs come before the heading, so after the contract is added: that does not move it.
-    let (runs, more) = match f.cooperative {
-        Some(_) => (
-            "Every thread of the grid runs at once, as `grid.sync()` needs, each on a core. The grid is one block, \
-             `Grid::new(1, threads)`, of",
-            "More threads are an error, and so are more blocks.",
-        ),
-        None => (
-            "The kernel runs on a grid, as a GPU kernel does: once for each thread of each block, given where it is, \
-             `ctaid` of `nctaid` and `tid` of `ntid`. A block's threads run at once, each on a core, and no block \
-             waits for another. A block has",
-            "More is an error.",
-        ),
-    };
     let mut written = format!(
-        "#[doc = \"\"]\n#[doc = \"{space}{runs} at most as many threads as the process runs at once, \
-         [`kernite_cpu::most`]: the CPUs the caller's thread may run on, or fewer where a cgroup limits the process to \
-         fewer. {more}\"]\n#[doc = \"\"]\n"
+        "#[doc = \"\"]\n#[doc = \"{space}The kernel runs on a grid, as a GPU kernel does: once for each thread of each \
+         block, given where it is, `ctaid` of `nctaid` and `tid` of `ntid`. A block's threads run at once, each on a \
+         core, so that they can wait for each other at `bar.sync(0)`; no block waits for another. A block has at most \
+         as many threads as the process runs at once, [`kernite_cpu::most`]: the CPUs the caller's thread may run on, \
+         or fewer where a cgroup limits the process to fewer. More is an error.\"]\n#[doc = \"\"]\n"
     );
     if !f.unsafe_fn {
         written += &format!(
@@ -653,11 +652,7 @@ fn grid_launcher(
         ),
         false => {
             let name = span_of(name_after(&f.head, top));
-            let what = match f.cooperative {
-                Some(_) => "a cooperative x86 kernel",
-                None => "an x86 kernel that runs on a grid",
-            };
-            let (result, missed) = missing(cfg, name, what, CPU);
+            let (result, missed) = missing(cfg, name, "an x86 kernel that runs on a grid", CPU);
             (parse("impl ::core::marker::Sized"), result, missed)
         }
     };
@@ -669,7 +664,10 @@ fn grid_launcher(
     out.extend(parse("->"));
     out.extend(launcher_result(f, top, result));
     let text = match kernels {
-        Some((_, kernels, requires)) => run_on_grid(f, chosen(f, kernels, top), chosen(f, requires, top), top),
+        Some((_, kernels, requires, blocks)) => {
+            let blocks = blocks.map(|blocks| chosen(f, blocks, top));
+            run_on_grid(f, chosen(f, kernels, top), chosen(f, requires, top), blocks, top)
+        }
         None => format!("{}::core::unreachable!()", never(f, top)),
     };
     let mut body = x86_asks(f, kernels.map_or(&[], |(types, ..)| types), top);
@@ -682,8 +680,9 @@ fn grid_launcher(
 }
 
 /// The statements of the [`grid_launcher`] of `f` that run the instance `kernel` on the threads of `__kernite_grid`:
-/// for a kernel that is no `unsafe fn`, after the check that the launch holds `requires`.
-fn run_on_grid(f: &Fn, kernel: String, requires: String, top: &[TokenTree]) -> String {
+/// for a kernel that is no `unsafe fn`, after the check that the launch holds `requires`. `blocks` is what each of its
+/// blocks needs, if its threads wait or share.
+fn run_on_grid(f: &Fn, kernel: String, requires: String, blocks: Option<String>, top: &[TokenTree]) -> String {
     // What each thread is given of the parameters.
     let (mut lets, mut args) = (String::new(), vec![]);
     // Each parameter's name, the number each is, or how many elements its slice has, and where its memory is, as the
@@ -715,18 +714,6 @@ fn run_on_grid(f: &Fn, kernel: String, requires: String, top: &[TokenTree]) -> S
         }
     }
     args.push("$__kernite_grid".to_string());
-    // A cooperative kernel's threads all wait for each other, so its grid is one block.
-    let one_block = f.cooperative.as_ref().map_or(String::new(), |_| {
-        let said = format!(
-            "`{}` is `#[cooperative]`, whose threads all wait for each other, so its grid is one block",
-            f.name
-        );
-        format!(
-            "if $__kernite_grid.blocks != [1, 1, 1] {{ \
-             let message = ::std::format!(\"{{}}, and this has {{:?}}\", {said:?}, $__kernite_grid.blocks); \
-             return ::core::result::Result::Err(::kernite_cpu::Error {{ message }}); }}\n"
-        )
-    });
     let check = match f.unsafe_fn {
         true => String::new(),
         false => format!(
@@ -737,9 +724,12 @@ fn run_on_grid(f: &Fn, kernel: String, requires: String, top: &[TokenTree]) -> S
             addresses.join(", ")
         ),
     };
+    let launch = match blocks {
+        Some(blocks) => format!("::kernite_cpu::launch_meeting($__kernite_grid, {blocks}, "),
+        None => "::kernite_cpu::launch($__kernite_grid, ".to_string(),
+    };
     format!(
-        "{one_block}{lets}{check}::kernite_cpu::launch($__kernite_grid, \
-         move |$__kernite_grid: &::kernite_cpu::Place| unsafe {{ ({kernel})({}) }})",
+        "{lets}{check}{launch}move |$__kernite_grid: &::kernite_cpu::Place| unsafe {{ ({kernel})({}) }})",
         args.join(", ")
     )
 }

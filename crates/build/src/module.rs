@@ -133,18 +133,8 @@ pub fn module<N: Native, D: Device>(
                     listings.push((kernite_lang::instance(f, &k.args).unwrap_or_default(), k.naked.text.clone()));
                 }
             }
-            let out = NativeOut {
-                not_unsafe,
-                said,
-                params,
-                instances,
-                mentions,
-                written,
-                count,
-                listings,
-                touched: vec![],
-                errors,
-            };
+            let out =
+                NativeOut { said, params, instances, mentions, written, count, listings, touched: vec![], errors };
             items.push(ItemOut::Native(out));
             continue;
         }

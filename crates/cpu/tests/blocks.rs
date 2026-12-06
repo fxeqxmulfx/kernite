@@ -383,7 +383,7 @@ fn launches_of_blocks_from_two_threads_at_once_run_at_once_each_on_threads_of_it
 
 /// A launch of blocks and a launch of threads each can follow the other, on the same kept threads: the second runs on
 /// every thread, each once, when the first has left some of them late or not woken, as a launch of 2 blocks wakes one
-/// thread of 3. Its threads wait for each other, as `grid.sync()` makes them, and each sees all of them come: one that
+/// thread of 3. Its threads wait for each other, as `bar.sync(0)` makes them, and each sees all of them come: one that
 /// was still in the first launch would not.
 #[test]
 fn a_launch_of_threads_follows_a_launch_of_blocks_on_the_same_threads_and_the_reverse() -> Result {

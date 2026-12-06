@@ -3,7 +3,7 @@
 //! the number it reads after them, so that a kernel that read from the wrong place would give a wrong value.
 //! Two x86 kernels take a slice named `_` first, which is two registers, before the numbers they read. Rust
 //! builds the crate without a word, under `#![deny(warnings)]`, and the tests run each kernel: the x86
-//! kernels, plain, of compile-time arguments, cooperative, and cooperative of arguments, and the GPU kernels
+//! kernels, plain, of compile-time arguments, on a grid, and on a grid of arguments, and the GPU kernels
 //! of the same kinds, on the GPU if there is one. Some parameters and compile-time arguments are named as the
 //! macros name a parameter named `_`, `__kernite_0` among them, which the macros then name otherwise. Clippy asks
 //! of each public `unsafe fn` a `# Safety`, which these x86 kernels have not: allowed here.
@@ -36,16 +36,16 @@ pub mod cpu {
     }
 
     /// Every thread writes `a - b` through `p`.
-    #[cooperative]
     pub unsafe extern "sysv64" fn together(_: u64, a: u64, _: *mut u64, p: *mut u64, b: u64) {
+        bar.sync(0);
         sub(a, b);
         mov(qword[p], a);
     }
 
     /// Every thread writes `a - b + N` through `p`.
-    #[cooperative]
     #[instances(10, 20)]
     pub unsafe extern "sysv64" fn together_tiles<const N: u64>(_: u64, a: u64, _: *mut u64, p: *mut u64, b: u64) {
+        bar.sync(0);
         sub(a, b);
         add(a, N);
         mov(qword[p], a);
@@ -69,8 +69,8 @@ pub mod cpu {
     }
 
     /// Every thread writes `a - b` through `p`, with parameters named as above.
-    #[cooperative]
     pub unsafe extern "sysv64" fn named_together(__kernite_0: u64, _: u64, a: u64, _: *mut u64, p: *mut u64) {
+        bar.sync(0);
         sub(a, __kernite_0);
         mov(qword[p], a);
     }
@@ -83,9 +83,9 @@ pub mod cpu {
     }
 
     /// Every thread writes `a + K` through `p`, with a compile-time argument named as above.
-    #[cooperative]
     #[instances(10, 20)]
     pub unsafe extern "sysv64" fn counted_together<const __kernite_0: u64>(_: u64, a: u64, p: *mut u64) {
+        bar.sync(0);
         add(a, __kernite_0);
         mov(qword[p], a);
     }
@@ -186,7 +186,7 @@ fn each_x86_kernel_reads_what_comes_after_the_parameters_named_underscore() -> R
         assert_eq!(cpu::counted::<20>(1, 50), 70);
         assert_eq!(cpu::sliced(&[999, 999], 50, 8), 42);
         assert_eq!(cpu::sliced_tiles::<10>(&[999, 999], 50, 8), 52);
-        // That `$launch`, a cooperative kernel, writes `$want` through `written`.
+        // That `$launch`, a kernel on a grid, writes `$want` through `written`.
         macro_rules! writes {
             ($want:expr, $launch:expr) => {{
                 *written = 0;

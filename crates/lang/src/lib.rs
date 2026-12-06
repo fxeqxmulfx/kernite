@@ -69,10 +69,10 @@
 //!   and an instruction names one as `f::<256>`. A generic is a value: `<T>` is an error, and so is
 //!   `impl` in a parameter's type or the result's, wherever in it, `x: impl Copy`,
 //!   `Option<impl Copy>` or `-> *mut impl Copy`: in a parameter it makes the function generic over
-//!   a type, and in the result it hides one. `#[cooperative]` on a kernel says that its parts wait
-//!   for each other at `grid.sync()`, a GPU kernel's blocks or an x86 kernel's threads, so that it
-//!   is launched with them all running at once. A GPU kernel's directives, `#[maxntid(16, 16)]`
-//!   and the like, give whole numbers known now, which the machine takes before the parameters.
+//!   a type, and in the result it hides one. `#[cooperative]` on a GPU kernel says that its blocks
+//!   wait for each other at `grid.sync()`, so that it is launched with them all running at once. A
+//!   GPU kernel's directives, `#[maxntid(16, 16)]` and the like, give whole numbers known now, which
+//!   the machine takes before the parameters.
 //! - **A `mut`** before a parameter's name, `fn f(mut x: u64)`, is taken and means nothing, in a function of every
 //!   kind: an instruction may write any variable.
 //! - **`for k in 0..n { .. }`** is unrolled, over a range, an array or variables.

@@ -39,10 +39,9 @@ pub mod cpu {
     }
 
     /// `x[t]` is how many times `run` has run, for each thread `t`.
-    #[cooperative]
     pub unsafe extern "sysv64" fn runs(x: *mut u64) {
         let (t, n): (gpr, gpr);
-        mov(t, grid.thread);
+        mov(t, tid.x);
         mov(n, [RUNS]);
         mov([x + t * 8], n);
     }

@@ -31,9 +31,9 @@ pub mod cpu {
     }
 
     #[warn(deprecated)]
-    #[cooperative]
     #[instances(1, 300)]
     pub unsafe extern "sysv64" fn team<const N: u64>(p: *mut u8) {
+        bar.sync(0);
         touch(p);
         mov(byte[p], K);
         mov(byte[p], N);

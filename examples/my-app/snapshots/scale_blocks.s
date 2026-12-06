@@ -12,7 +12,7 @@
     .p2align 6
     vbroadcastss ymm0, xmm0
     # the block's floats, from the first of its chunk to its last, or the last of x
-    mov rax, qword ptr [rdx + 24]
+    mov rax, qword ptr [rdx]
     shl rax, 10
     lea rcx, [rax + 1024]
     cmp rcx, rsi

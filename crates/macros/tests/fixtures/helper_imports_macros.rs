@@ -1,6 +1,6 @@
 //! Helpers that no kernel calls, in modules where the macros find an error in writing the module, and not
-//! kernite in compiling an item: a compile-time argument named as a parameter of a launcher, of a cooperative
-//! x86 kernel's or a GPU kernel's, or of its `_blocks` method; a `_blocks` method that two items have; statics
+//! kernite in compiling an item: a compile-time argument named as a parameter of a launcher, of an x86
+//! kernel on a grid or a GPU kernel, or of its `_blocks` method; a `_blocks` method that two items have; statics
 //! with no room beside each other; and a name that `cfg` leaves out where a kernel that names it is kept. One
 //! helper takes `Ret`, a type of the crate's that the module imports, and the other the language's types,
 //! `gpr`, `ymm`, `local<[u32; 4], 16>` and `r32`. Rust is shown the helpers' types, so it does not call the
@@ -21,9 +21,9 @@ pub mod cpu_grid {
     }
 
     #[instances(1, 2)]
-    #[cooperative]
     #[allow(non_upper_case_globals)]
     pub unsafe extern "sysv64" fn k<const __kernite_grid: u64>(x: *mut u64) {
+        bar.sync(0);
         mov(qword[x], 1);
     }
 }

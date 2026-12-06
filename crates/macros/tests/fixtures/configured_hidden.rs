@@ -1,6 +1,6 @@
 //! Kernels that `big` leaves out with all they name: one of compile-time arguments, which names a static and calls an
-//! x86 kernel, a cooperative one, which names a static, and one that reads where it is in a grid, and a static. With no
-//! feature, the crate says nothing; with `big`, it says nothing, and each kernel runs.
+//! x86 kernel, one that waits at `bar.sync(0)`, which names a static, and one that reads where it is in a grid, and a
+//! static. With no feature, the crate says nothing; with `big`, it says nothing, and each kernel runs.
 #![deny(warnings)]
 
 #[kernite_macros::kernels]
@@ -26,8 +26,8 @@ pub mod cpu {
     }
 
     #[cfg(feature = "big")]
-    #[cooperative]
     pub unsafe extern "sysv64" fn together(p: *mut u64) {
+        bar.sync(0);
         let v: gpr;
         mov(v, qword[COUNT]);
         mov(qword[p], v);

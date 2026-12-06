@@ -6434,9 +6434,8 @@ fn grid_sync_is_where_every_thread_of_the_grid_comes_to_it() -> Result {
 
 #[test]
 fn cooperative_is_said_of_a_kernel_alone() -> Result {
-    let not = "`#[cooperative]` goes on a kernel whose blocks or threads wait for each other, `extern \"ptx-kernel\"` \
-               or `extern \"sysv64\"`";
-    let nothing = "1:3: `#[cooperative]` takes nothing: it says that a kernel's blocks or threads wait for each other";
+    let not = "`#[cooperative]` goes on a GPU kernel whose blocks wait for each other, `extern \"ptx-kernel\"`";
+    let nothing = "1:3: `#[cooperative]` takes nothing: it says that a GPU kernel's blocks wait for each other";
     let cases = [
         (
             "#[cooperative] extern \"ptx-func\" fn f() {}",
@@ -6882,8 +6881,8 @@ fn what_ptx_forbids_and_ptxas_would_cut_or_ignore_is_refused_at_the_directive() 
 #[test]
 fn a_directive_is_said_of_a_gpu_kernel_alone() -> Result {
     let not = |name: &str| format!("`#[{name}(..)]` goes on a GPU kernel, `extern \"ptx-kernel\"`");
-    let cooperative = "`#[cooperative]` goes on a kernel whose blocks or threads wait for each other, \
-                       `extern \"ptx-kernel\"` or `extern \"sysv64\"`";
+    let cooperative = "`#[cooperative]` goes on a GPU kernel whose blocks wait for each other, \
+                       `extern \"ptx-kernel\"`";
     let cases = [
         (
             "#[maxntid(256)] extern \"ptx-func\" fn f() {}",

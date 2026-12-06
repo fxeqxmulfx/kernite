@@ -1,8 +1,8 @@
 //! Kernels that take or give back a pointer to a type that kernite cannot tell has no size by what is written, for a
 //! type alias names it: `Shown`, a trait object, and `Bytes`, a slice. Rust refuses the type and says that a size
-//! cannot be known, once, at the type, in a kernel of every kind: plain, of compile-time arguments, cooperative, and
-//! cooperative of compile-time arguments, on x86 and on a GPU, and in one that returns the pointer. It says nothing of
-//! a plain function's pointer, which has two words. Two pointers to one type that a plain kernel takes have it said
+//! cannot be known, once, at the type, in a kernel of every kind: plain and of compile-time arguments, on a grid on x86
+//! and cooperative on a GPU, either of compile-time arguments too, and in one that returns the pointer. It says nothing
+//! of a plain function's pointer, which has two words. Two pointers to one type that a plain kernel takes have it said
 //! once, at the first; two to two types, at each.
 
 pub type Shown = dyn core::fmt::Debug + Send;
@@ -33,14 +33,14 @@ pub mod cpu {
         mov(qword[x], N);
     }
 
-    #[cooperative]
     pub unsafe extern "sysv64" fn together(x: *const super::Shown) {
+        bar.sync(0);
         ret();
     }
 
-    #[cooperative]
     #[instances(1, 2)]
     pub unsafe extern "sysv64" fn together_tiles<const N: u64>(x: *const super::Shown) {
+        bar.sync(0);
         mov(qword[x], N);
     }
 

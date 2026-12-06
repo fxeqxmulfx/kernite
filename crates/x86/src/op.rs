@@ -45,6 +45,7 @@ ops! {
     Cmp = "cmp",
     Dec = "dec",
     Inc = "inc",
+    Jae = "jae",
     Jmp = "jmp",
     Jne = "jne",
     Jnz = "jnz",

@@ -1,4 +1,4 @@
-//! A cooperative kernel under `a`, x86 in `clash` and the GPU's in `clash_gpu`, whose compile-time arguments are named
+//! A kernel on a grid under `a`, x86 in `clash` and the GPU's in `clash_gpu`, whose compile-time arguments are named
 //! as parameters of its launcher, `__kernite_grid`, and of its `_blocks` method, `__kernite_threads`: errors the macros
 //! find in writing the module. The helpers are under `b`: `h` takes `Ret`, a type of the crate's that each module
 //! imports, and `language` the language's types. Rust is shown their types where `cfg` keeps them and the error is
@@ -21,10 +21,10 @@ pub mod clash {
     }
 
     #[cfg(feature = "a")]
-    #[cooperative]
     #[instances(1)]
     #[allow(non_upper_case_globals)]
     pub unsafe extern "sysv64" fn k<const __kernite_grid: u64>(x: *mut u64) {
+        bar.sync(0);
         mov(qword[x], __kernite_grid);
     }
 

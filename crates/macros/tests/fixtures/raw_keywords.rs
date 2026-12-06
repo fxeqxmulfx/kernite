@@ -69,8 +69,8 @@ pub mod keyword {
     }
 
     /// Every thread writes 1 through `p`.
-    #[cooperative]
     pub unsafe extern "sysv64" fn together(p: *mut r#mut<u32>) {
+        bar.sync(0);
         mov(dword[p], 1);
     }
 }
@@ -106,8 +106,8 @@ pub mod no_keyword {
     }
 
     /// Every thread writes 1 through `p`.
-    #[cooperative]
     pub unsafe extern "sysv64" fn together(p: *mut Mut<u32>) {
+        bar.sync(0);
         mov(dword[p], 1);
     }
 }

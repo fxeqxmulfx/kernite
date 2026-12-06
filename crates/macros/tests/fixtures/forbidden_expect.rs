@@ -1,4 +1,4 @@
-//! A cooperative GPU kernel, an x86 kernel of instances and a cooperative one, whose `#[expect(non_snake_case)]` each
+//! A cooperative GPU kernel, an x86 kernel of instances and one on a grid, whose `#[expect(non_snake_case)]` each
 //! meets, in a crate that forbids that lint: Rust refuses each `expect` where the kernel has it, as `k_blocks` keeps no
 //! lint, and on x86 the `allow` that the function of each instance has for the `expect`, at the same place.
 
@@ -22,9 +22,9 @@ pub mod cpu {
     }
 
     #[expect(non_snake_case)]
-    #[cooperative]
     #[instances(2, 3)]
     pub unsafe extern "sysv64" fn t<const N: usize>(xsPtr: *mut u8) {
+        bar.sync(0);
         mov(byte[xsPtr], N);
     }
 }

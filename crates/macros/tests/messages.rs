@@ -265,14 +265,13 @@ fn outline(docs: &str) -> Vec<String> {
 
 /// `outline`'s lines, with each paragraph that the macros write as what it says, as its first words show: `TRUST`, that
 /// the kernel trusts the pointers it is given, `MEM`, that nothing else touches the module's memory, `CPU`, the
-/// features it needs, `GRID`, that the grid runs at once, `PLACED`, that a kernel that reads where it is runs on
-/// one, and `CHECKED`, that the launch is checked.
+/// features it needs, `GRID`, that the grid's blocks run at once, `PLACED`, that an x86 kernel runs on a grid, and
+/// `CHECKED`, that the launch is checked.
 fn tagged(outline: Vec<String>) -> Vec<String> {
-    const OWN: [(&str, &str); 7] = [
+    const OWN: [(&str, &str); 6] = [
         ("The kernel trusts the pointers", "TRUST"),
         ("Nothing else touches the module", "MEM"),
         ("Needs the CPU", "CPU"),
-        ("Every thread of the grid", "GRID"),
         ("Every block of the grid", "GRID"),
         ("The kernel runs on a grid", "PLACED"),
         ("The launch is checked first", "CHECKED"),
@@ -487,12 +486,12 @@ fn x86_gives(place: &str, kernel: &str, ty: &str) -> String {
     )
 }
 
-/// What kernite says of a pointer a cooperative x86 kernel gives back, at `place` of `src/lib.rs`: that its
-/// threads return nothing; `kernel` begins the message, as it does for [`x86_takes`].
-fn coop_returns(place: &str, kernel: &str) -> String {
+/// What kernite says of a pointer an x86 kernel on a grid gives back, at `place` of `src/lib.rs`: that its threads
+/// return nothing; `kernel` begins the message, as it does for [`x86_takes`].
+fn grid_returns(place: &str, kernel: &str) -> String {
     format!(
-        "src/lib.rs:{place}: error: {kernel}a cooperative kernel's threads return nothing: they write what they \
-         compute to memory"
+        "src/lib.rs:{place}: error: {kernel}the threads of a kernel that runs on a grid return nothing: they write \
+         what they compute to memory"
     )
 }
 
@@ -958,9 +957,9 @@ fn what_a_module_says_when_its_parts_fail() -> Result {
         &[
             "src/lib.rs:6:7: error: `bad` takes no compile-time arguments, so it is compiled once, with no \
              `#[instances(..)]`",
-            "src/lib.rs:10:7: error: `#[cooperative]` goes on a kernel whose blocks or threads wait for each other, \
-             `extern \"ptx-kernel\"` or `extern \"sysv64\"`; `f` is a function the kernels call, which runs as the \
-             kernel that calls it is launched",
+            "src/lib.rs:10:7: error: `#[cooperative]` goes on a GPU kernel whose blocks wait for each other, \
+             `extern \"ptx-kernel\"`; `f` is a function the kernels call, which runs as the kernel that calls it is \
+             launched",
             &format!("src/lib.rs:15:44: error: {BARRIER}"),
             "src/lib.rs:37:12: error: a static is memory of the module's kernels: the GPU's, for PTX kernels, or the \
              process's, for x86 ones; and this module has both, so it is two modules, one of each kind of kernel and \
@@ -1069,11 +1068,10 @@ fn an_integer_of_another_type_is_told_by_its_type_beside_rusts_error() -> Result
     Ok(())
 }
 
-/// A crate that does not depend on `kernite-cpu` is told where it needs the crate, at each static of
-/// a module of x86 kernels and at each cooperative kernel, by kernite and not by Rust, which would
-/// say that `kernite_cpu` is not found, at the attribute. A cooperative kernel's result is said as
-/// it is in a crate that has `kernite-cpu`: kernite's error at the type, and Rust's, after kernite's,
-/// that a pointer's type has no size.
+/// A crate that does not depend on `kernite-cpu` is told where it needs the crate, at each static of a module of x86
+/// kernels and at each kernel that runs on a grid, by kernite and not by Rust, which would say that `kernite_cpu` is
+/// not found, at the attribute. Such a kernel's result is said as it is in a crate that has `kernite-cpu`: kernite's
+/// error at the type, and Rust's, after kernite's, that a pointer's type has no size.
 #[test]
 fn a_crate_without_kernite_cpu_is_told_at_what_needs_it() -> Result {
     let (built, said) = cargo_in(&["build"], &edited("no_cpu", &[("kernite-cpu =", "# kernite-cpu =")])?)?;
@@ -1083,16 +1081,16 @@ fn a_crate_without_kernite_cpu_is_told_at_what_needs_it() -> Result {
         [
             "src/lib.rs:9:16: error: a static of x86 kernels needs a dependency named `kernite-cpu`, \
              which this crate does not have",
-            "src/lib.rs:22:35: error: a cooperative x86 kernel needs a dependency named `kernite-cpu`, \
+            "src/lib.rs:21:35: error: an x86 kernel that runs on a grid needs a dependency named `kernite-cpu`, \
              which this crate does not have",
-            "src/lib.rs:29:35: error: a cooperative x86 kernel needs a dependency named `kernite-cpu`, \
+            "src/lib.rs:27:35: error: an x86 kernel that runs on a grid needs a dependency named `kernite-cpu`, \
              which this crate does not have",
-            "src/lib.rs:35:35: error: a cooperative x86 kernel needs a dependency named `kernite-cpu`, \
+            "src/lib.rs:32:35: error: an x86 kernel that runs on a grid needs a dependency named `kernite-cpu`, \
              which this crate does not have",
-            coop_returns("35:58", "").as_str(),
-            "src/lib.rs:39:35: error: an x86 kernel that runs on a grid needs a dependency named `kernite-cpu`, \
+            grid_returns("32:58", "").as_str(),
+            "src/lib.rs:37:35: error: an x86 kernel that runs on a grid needs a dependency named `kernite-cpu`, \
              which this crate does not have",
-            size_unknown("35:65", "[i8]").as_str(),
+            size_unknown("32:65", "[i8]").as_str(),
             "error: could not compile `no_cpu` (lib) due to 7 previous errors",
         ]
     );
@@ -1153,14 +1151,14 @@ fn a_crate_that_renames_kernite_macros_kernite_cuda_and_kernite_cpu_is_told_it_h
              which this crate does not have",
             "src/lib.rs:19:16: error: a static of x86 kernels needs a dependency named `kernite-cpu`, \
              which this crate does not have",
-            "src/lib.rs:22:35: error: a cooperative x86 kernel needs a dependency named `kernite-cpu`, \
+            "src/lib.rs:21:35: error: an x86 kernel that runs on a grid needs a dependency named `kernite-cpu`, \
              which this crate does not have",
-            "src/lib.rs:63:1: error: a module of kernels given consts needs a dependency named `kernite-macros`, \
+            "src/lib.rs:62:1: error: a module of kernels given consts needs a dependency named `kernite-macros`, \
              which this crate does not have",
-            "src/lib.rs:93:1: error: a module of kernels given consts needs a dependency named `kernite-macros`, \
+            "src/lib.rs:92:1: error: a module of kernels given consts needs a dependency named `kernite-macros`, \
              which this crate does not have",
-            format!("src/lib.rs:111:15: error: {REFUSED}").as_str(),
-            "src/lib.rs:111:1: error: a module of GPU kernels needs a dependency named `kernite-cuda`, which this \
+            format!("src/lib.rs:110:15: error: {REFUSED}").as_str(),
+            "src/lib.rs:110:1: error: a module of GPU kernels needs a dependency named `kernite-cuda`, which this \
              crate does not have",
             "error: could not compile `renamed_deps` (lib) due to 8 previous errors",
         ]
@@ -1171,20 +1169,20 @@ fn a_crate_that_renames_kernite_macros_kernite_cuda_and_kernite_cpu_is_told_it_h
     assert_eq!(
         with[4..],
         [
-            "src/lib.rs:47:1: error: a static of GPU kernels needs a dependency named `kernite-macros`, \
+            "src/lib.rs:46:1: error: a static of GPU kernels needs a dependency named `kernite-macros`, \
              which this crate does not have",
-            "src/lib.rs:47:1: error: a module of GPU kernels needs a dependency named `kernite-cuda`, \
+            "src/lib.rs:46:1: error: a module of GPU kernels needs a dependency named `kernite-cuda`, \
              which this crate does not have",
-            "src/lib.rs:63:1: error: a module of kernels given consts needs a dependency named `kernite-macros`, \
+            "src/lib.rs:62:1: error: a module of kernels given consts needs a dependency named `kernite-macros`, \
              which this crate does not have",
-            "src/lib.rs:83:1: error: a module of kernels given consts needs a dependency named `kernite-macros`, \
+            "src/lib.rs:82:1: error: a module of kernels given consts needs a dependency named `kernite-macros`, \
              which this crate does not have",
-            "src/lib.rs:89:1: error: a module of kernels given consts needs a dependency named `kernite-macros`, \
+            "src/lib.rs:88:1: error: a module of kernels given consts needs a dependency named `kernite-macros`, \
              which this crate does not have",
-            "src/lib.rs:104:1: error: a module of kernels given consts needs a dependency named `kernite-macros`, \
+            "src/lib.rs:103:1: error: a module of kernels given consts needs a dependency named `kernite-macros`, \
              which this crate does not have",
-            format!("src/lib.rs:111:15: error: {REFUSED}").as_str(),
-            "src/lib.rs:111:1: error: a module of GPU kernels needs a dependency named `kernite-cuda`, which this \
+            format!("src/lib.rs:110:15: error: {REFUSED}").as_str(),
+            "src/lib.rs:110:1: error: a module of GPU kernels needs a dependency named `kernite-cuda`, which this \
              crate does not have",
             "error: could not compile `renamed_deps` (lib) due to 12 previous errors",
         ]
@@ -1216,8 +1214,8 @@ fn a_module_of_kernels_refused_at_its_attribute_is_still_there_for_the_code_that
         "refused_attribute",
         &[
             &format!("src/lib.rs:6:27: error: {REFUSED}"),
-            &format!("src/lib.rs:49:27: error: {REFUSED}"),
-            &format!("src/lib.rs:78:27: error: {REFUSED}"),
+            &format!("src/lib.rs:48:27: error: {REFUSED}"),
+            &format!("src/lib.rs:77:27: error: {REFUSED}"),
             "error: could not compile `refused_attribute` (lib) due to 3 previous errors",
         ],
     )?;
@@ -1268,7 +1266,7 @@ fn a_module_refused_at_its_attribute_is_told_what_the_macro_finds_in_writing_it_
         "refused_mistakes",
         &[
             &format!("src/lib.rs:7:60: error: {REFUSED}"),
-            "src/lib.rs:43:50: error: `__kernite_grid` names a parameter of the launcher as well",
+            "src/lib.rs:42:50: error: `__kernite_grid` names a parameter of the launcher as well",
             &format!("src/lib.rs:48:60: error: {REFUSED}"),
             "src/lib.rs:68:54: error: `__kernite_grid` names a parameter of the launcher as well",
             "src/lib.rs:76:54: error: `__kernite_threads` names a parameter of `together_blocks` as well",
@@ -1293,7 +1291,7 @@ fn a_module_refused_at_its_attribute_is_told_what_the_macro_finds_in_writing_it_
              \"ptx-kernel\"` ones, for NVIDIA GPUs, with the `extern \"ptx-func\"` functions they call; `extern \
              \"C\"` is none of these",
             "src/lib.rs:37:23: error: `global<[u32; 0]>` holds nothing",
-            "src/lib.rs:43:50: error: `__kernite_grid` names a parameter of the launcher as well",
+            "src/lib.rs:42:50: error: `__kernite_grid` names a parameter of the launcher as well",
             &format!("src/lib.rs:52:13: error: {BARRIER}"),
             "src/lib.rs:55:7: error: `once` takes no compile-time arguments, so it is compiled once, with no \
              `#[instances(..)]`",
@@ -1503,9 +1501,9 @@ fn a_module_refused_at_its_attribute_needs_kernite_cuda_where_cfg_keeps_a_gpu_it
     Ok(())
 }
 
-/// A module of x86 kernels that `#[kernels]` refuses at its attribute needs `kernite-cpu` for its static and its
-/// cooperative kernel, as a module kernite does not refuse does: each is told, at the static and at the kernel,
-/// beside the attribute. Rust says nothing of the code that names them.
+/// A module of x86 kernels that `#[kernels]` refuses at its attribute needs `kernite-cpu` for its static and its kernel
+/// on a grid, as a module kernite does not refuse does: each is told, at the static and at the kernel, beside the
+/// attribute. Rust says nothing of the code that names them.
 #[test]
 fn a_module_refused_at_its_attribute_needs_kernite_cpu_for_a_static_and_a_cooperative_kernel() -> Result {
     let dir = edited("refused_cpu", &[("kernite-cpu =", "# kernite-cpu =")])?;
@@ -1517,8 +1515,8 @@ fn a_module_refused_at_its_attribute_needs_kernite_cpu_for_a_static_and_a_cooper
             format!("src/lib.rs:5:27: error: {REFUSED}").as_str(),
             "src/lib.rs:7:16: error: a static of x86 kernels needs a dependency named `kernite-cpu`, which this crate \
              does not have",
-            "src/lib.rs:10:35: error: a cooperative x86 kernel needs a dependency named `kernite-cpu`, which this \
-             crate does not have",
+            "src/lib.rs:9:35: error: an x86 kernel that runs on a grid needs a dependency named `kernite-cpu`, which \
+             this crate does not have",
             "error: could not compile `refused_cpu` (lib) due to 3 previous errors",
         ]
     );
@@ -1923,7 +1921,8 @@ fn the_functions_safety_contract_names_the_cpu_features_a_kernel_needs() -> Resu
 /// The macros find a kernel's `# Safety` by its heading, and not by its words: docs that name `# Safety` in a sentence
 /// or in a block of code have none, so the macros write one of their own, at the end of the docs, for each of the three
 /// places that write it: an x86 kernel that names a static of its module, with the pointers it trusts and the memory,
-/// a cooperative x86 kernel's launcher, and the launcher of a GPU kernel that is an `unsafe fn`. Clippy tells of none.
+/// the launcher of an x86 kernel on a grid, and the launcher of a GPU kernel that is an `unsafe fn`. Clippy tells of
+/// none.
 #[test]
 fn the_macros_write_a_safety_for_docs_that_name_it_in_a_sentence_or_a_code_block() -> Result {
     let docs = kernel_docs()?;
@@ -1945,8 +1944,8 @@ fn the_macros_write_a_safety_for_docs_that_name_it_in_a_sentence_or_a_code_block
     assert_eq!(
         tagged(docs("cpu", "joined")?),
         [
-            "A cooperative kernel whose docs say # Safety in a sentence, and have no such heading.",
-            "GRID",
+            "A kernel on a grid whose docs say # Safety in a sentence, and have no such heading.",
+            "PLACED",
             "h2 Safety",
             "TRUST"
         ]
@@ -2041,7 +2040,7 @@ fn the_macros_take_docs_for_having_a_safety_as_clippy_does() -> Result {
 /// What the macros add to the docs' `# Safety`, the sentence on the module's memory and the CPU features, is its last
 /// paragraphs, before the next heading of its level or higher: after a heading of a lower level that it holds, and
 /// before the `# Examples` that follows it, as the Rust API guidelines have the sections. It is so where the docs are
-/// one `#[doc]`, and in the launcher of a cooperative x86 kernel, whose paragraph on the grid is before the `# Safety`.
+/// one `#[doc]`, and in the launcher of an x86 kernel on a grid, whose paragraph on the grid is before the `# Safety`.
 /// It is a paragraph of its own, so an `Examples` right after a block of code, with a line of `=` under it or in a list
 /// that begins at 2, is still a heading; and it ends no list item, so where two `# Safety` are in one, it comes after
 /// the item.
@@ -2129,8 +2128,8 @@ fn what_the_macros_add_to_a_safety_is_its_last_paragraphs() -> Result {
     assert_eq!(
         tagged(docs("cpu", "titled_after_code_together")?),
         [
-            "A cooperative kernel that names WORD; its # Safety ends in code, and a title with = under it follows.",
-            "GRID",
+            "A kernel on a grid that names WORD; its # Safety ends in code, and a title with = under it follows.",
+            "PLACED",
             "h2 Safety",
             reads,
             "Nothing else.",
@@ -2146,8 +2145,8 @@ fn what_the_macros_add_to_a_safety_is_its_last_paragraphs() -> Result {
     assert_eq!(
         tagged(docs("cpu", "ordered_together")?),
         [
-            "A cooperative kernel that names WORD and needs popcnt, with a # Safety and an # Examples after it.",
-            "GRID",
+            "A kernel on a grid that names WORD and needs popcnt, with a # Safety and an # Examples after it.",
+            "PLACED",
             "h2 Safety",
             reads,
             "MEM",
@@ -2162,7 +2161,7 @@ fn what_the_macros_add_to_a_safety_is_its_last_paragraphs() -> Result {
 /// What the macros add to the docs has the indent that the docs' lines share, as rustdoc counts it, a space and a tab
 /// alike, so that rustdoc takes off as much of the docs as it would without those lines. Block docs whose lines have
 /// the eight spaces of the module's code keep their paragraphs, headings and code in each place that adds lines: an
-/// x86 kernel that names a static, a cooperative x86 kernel and the launcher of a GPU kernel. So do docs whose lines
+/// x86 kernel that names a static, an x86 kernel on a grid and the launcher of a GPU kernel. So do docs whose lines
 /// have two tabs, docs whose first line has more indent than the rest, docs with a block of code in their `# Safety`,
 /// and docs whose last block of code is open.
 #[test]
@@ -2230,8 +2229,8 @@ fn what_the_macros_add_to_the_docs_has_the_indent_that_their_lines_share() -> Re
     assert_eq!(
         tagged(docs("cpu", "indented_together")?),
         [
-            "A cooperative kernel that names WORD, in block docs indented as code, with a # Safety and an # Examples.",
-            "GRID",
+            "A kernel on a grid that names WORD, in block docs indented as code, with a # Safety and an # Examples.",
+            "PLACED",
             "h2 Safety",
             reads,
             "MEM",
@@ -2243,8 +2242,8 @@ fn what_the_macros_add_to_the_docs_has_the_indent_that_their_lines_share() -> Re
     assert_eq!(
         tagged(docs("cpu", "indented_together_own")?),
         [
-            "A cooperative kernel that names WORD, in block docs indented as code, with an # Examples alone.",
-            "GRID",
+            "A kernel on a grid that names WORD, in block docs indented as code, with an # Examples alone.",
+            "PLACED",
             "h2 Examples",
             "Run it on two threads.",
             "h2 Safety",
@@ -2275,8 +2274,8 @@ fn what_the_macros_add_to_the_docs_has_the_indent_that_their_lines_share() -> Re
     Ok(())
 }
 
-/// A paragraph of the macros' own that is no part of a `# Safety`, the grid of a cooperative kernel that runs at once
-/// and the launch of a safe GPU kernel that is checked first, comes at the end of the docs' text before their first
+/// A paragraph of the macros' own that is no part of a `# Safety`, the grid an x86 kernel runs on and the launch of a
+/// safe GPU kernel that is checked first, comes at the end of the docs' text before their first
 /// heading, so that no heading of the user's has it: before an `# Examples` that is the docs' first heading, or the
 /// first thing in them, and after a block of code that has a line of `#` in it. It has a blank line after it, so a
 /// title with a line of `=` under it, the first thing in the docs, is still the title; and where the first heading is
@@ -2299,8 +2298,8 @@ fn a_paragraph_of_the_macros_own_comes_before_the_first_heading_of_the_docs() ->
     assert_eq!(
         tagged(docs("cpu", "gathered")?),
         [
-            "A cooperative kernel whose docs end with an example.",
-            "GRID",
+            "A kernel on a grid whose docs end with an example.",
+            "PLACED",
             "h2 Examples",
             "Run it on two threads.",
             "h2 Safety",
@@ -2309,14 +2308,14 @@ fn a_paragraph_of_the_macros_own_comes_before_the_first_heading_of_the_docs() ->
     );
     assert_eq!(
         tagged(docs("cpu", "headed")?),
-        ["GRID", "h2 Examples", "A cooperative kernel whose docs begin with a heading.", "h2 Safety", "TRUST"]
+        ["PLACED", "h2 Examples", "A kernel on a grid whose docs begin with a heading.", "h2 Safety", "TRUST"]
     );
     assert_eq!(
         tagged(docs("cpu", "titled")?),
         [
-            "GRID",
+            "PLACED",
             "h2 Examples",
-            "A cooperative kernel whose docs begin with a title that has a line of = under it.",
+            "A kernel on a grid whose docs begin with a title that has a line of = under it.",
             "h2 Safety",
             "TRUST",
         ]
@@ -2324,8 +2323,8 @@ fn a_paragraph_of_the_macros_own_comes_before_the_first_heading_of_the_docs() ->
     assert_eq!(
         tagged(docs("cpu", "listed")?),
         [
-            "A cooperative kernel that names WORD, whose first heading is a # Safety in a list item.",
-            "GRID",
+            "A kernel on a grid that names WORD, whose first heading is a # Safety in a list item.",
+            "PLACED",
             "Item",
             "h2 Safety",
             "The kernel reads nothing.",
@@ -2335,8 +2334,8 @@ fn a_paragraph_of_the_macros_own_comes_before_the_first_heading_of_the_docs() ->
     assert_eq!(
         tagged(docs("cpu", "listed_title")?),
         [
-            "A cooperative kernel whose first heading is a title with a line of = in a list item.",
-            "GRID",
+            "A kernel on a grid whose first heading is a title with a line of = in a list item.",
+            "PLACED",
             "Item",
             "h2 Title",
             "h2 Safety",
@@ -2346,8 +2345,8 @@ fn a_paragraph_of_the_macros_own_comes_before_the_first_heading_of_the_docs() ->
     assert_eq!(
         tagged(docs("cpu", "quoted")?),
         [
-            "A cooperative kernel whose first heading is a # Safety in a block quote.",
-            "GRID",
+            "A kernel on a grid whose first heading is a # Safety in a block quote.",
+            "PLACED",
             "Quoted.",
             "h2 Safety",
             "The kernel reads nothing.",
@@ -2356,9 +2355,9 @@ fn a_paragraph_of_the_macros_own_comes_before_the_first_heading_of_the_docs() ->
     assert_eq!(
         tagged(docs("cpu", "quoted_code")?),
         [
-            "A cooperative kernel whose first heading is a # Safety in a block quote, after a block quote of code.",
+            "A kernel on a grid whose first heading is a # Safety in a block quote, after a block quote of code.",
             "code",
-            "GRID",
+            "PLACED",
             "h2 Safety",
             "The kernel reads nothing.",
         ]
@@ -2366,9 +2365,9 @@ fn a_paragraph_of_the_macros_own_comes_before_the_first_heading_of_the_docs() ->
     assert_eq!(
         tagged(docs("cpu", "blocked")?),
         [
-            "A cooperative kernel whose docs have a line of # in a code block before their first heading.",
+            "A kernel on a grid whose docs have a line of # in a code block before their first heading.",
             "# Not a heading",
-            "GRID",
+            "PLACED",
             "h2 Examples",
             "Run it on two threads.",
             "h2 Safety",
@@ -2602,7 +2601,7 @@ fn what_cfg_leaves_out_says_nothing() -> Result {
             "src/lib.rs:58:7: error: `plain` takes no compile-time arguments, so it is compiled once, with no \
              `#[instances(..)]`",
             "src/lib.rs:67:23: error: `y` is not defined",
-            "src/lib.rs:75:47: error: `__kernite_grid` names a parameter of the launcher as well",
+            "src/lib.rs:74:47: error: `__kernite_grid` names a parameter of the launcher as well",
             "src/lib.rs:82:9: error: a kernel has no `while`: loops are labels and jumps, and `for` is unrolled",
             "src/lib.rs:87:23: error: `global<[u32; 0]>` holds nothing",
             "src/lib.rs:92:23: error: `y` is not defined",
@@ -2762,8 +2761,8 @@ fn what_cfg_keeps_of_what_a_kernel_names_builds_and_runs() -> Result {
     Ok(())
 }
 
-/// A kernel of compile-time arguments and a cooperative one that a feature leaves out with what they name, a
-/// static and an x86 kernel, say nothing without it. With it, they build without a word, and run.
+/// A kernel of compile-time arguments and one on a grid that a feature leaves out with what they name, a static and an
+/// x86 kernel, say nothing without it. With it, they build without a word, and run.
 #[test]
 fn kernels_of_instances_and_cooperative_ones_that_a_feature_leaves_out_say_nothing() -> Result {
     builds_quietly("configured_hidden")?;
@@ -2892,16 +2891,14 @@ fn x86_kernels_that_cfg_leaves_out_say_nothing_for_another_machine() -> Result {
     Ok(())
 }
 
-/// So do cooperative x86 kernels, a plain one, one whose code holds a constant and one of compile-time
-/// arguments, in a crate that takes `kernite-cpu` on every machine. For x86-64 they run on a grid.
+/// So do x86 kernels that run on a grid, ones that wait at `bar.sync(0)`, a plain one, one whose code holds a constant
+/// and one of compile-time arguments, in a crate that takes `kernite-cpu` on every machine. For x86-64 they run on a
+/// grid.
 #[test]
 fn cooperative_x86_kernels_that_cfg_leaves_out_say_nothing_for_another_machine() -> Result {
-    checks_quietly_for_arm("other_machine_cooperative")?;
-    let printed = runs_quietly(&["test"], "other_machine_cooperative")?;
-    assert!(
-        printed.contains("1 passed"),
-        "fixtures/other_machine_cooperative.rs ran its test, and printed:\n{printed}"
-    );
+    checks_quietly_for_arm("other_machine_grid")?;
+    let printed = runs_quietly(&["test"], "other_machine_grid")?;
+    assert!(printed.contains("1 passed"), "fixtures/other_machine_grid.rs ran its test, and printed:\n{printed}");
     Ok(())
 }
 
@@ -3101,13 +3098,12 @@ fn a_const_or_a_static_in_scope_is_no_matter_to_the_rust_the_macros_write() -> R
     builds_quietly("consts_and_statics_in_scope")
 }
 
-/// A parameter named `_` is a number, a pointer or a slice the kernel is given and does not read, as it
-/// is in any Rust function: in an x86 kernel, plain, of compile-time arguments, cooperative, and
-/// cooperative of arguments, and in a GPU kernel of those kinds. Rust builds the crate without a word,
-/// and the tests the fixture holds run each kernel, the x86 kernels and the GPU kernels on the GPU: each
-/// reads the parameters after the ones named `_` where the ABI puts them. The macros name each such
-/// parameter for Rust themselves, `__kernite_0`, and a parameter or a compile-time argument of that name
-/// is the kernel's own.
+/// A parameter named `_` is a number, a pointer or a slice the kernel is given and does not read, as it is in any Rust
+/// function: in an x86 kernel, plain, of compile-time arguments, on a grid, and on a grid of arguments, and in a GPU
+/// kernel the same, cooperative where x86's is on a grid. Rust builds the crate without a word, and the tests the
+/// fixture holds run each kernel, the x86 kernels and the GPU kernels on the GPU: each reads the parameters after the
+/// ones named `_` where the ABI puts them. The macros name each such parameter for Rust themselves, `__kernite_0`, and
+/// a parameter or a compile-time argument of that name is the kernel's own.
 #[test]
 fn a_parameter_named_underscore_is_passed_and_not_read_in_a_kernel_of_whatever_kind_it_is() -> Result {
     let printed = runs_quietly(&["test"], "underscore")?;
@@ -3118,13 +3114,12 @@ fn a_parameter_named_underscore_is_passed_and_not_read_in_a_kernel_of_whatever_k
     Ok(())
 }
 
-/// A kernel kernite refuses, with a number and a pointer named `_`, is kernite's error alone, where it
-/// is: Rust says nothing at the module's attribute, for the stub the macros leave for the kernel takes
-/// them as the kernel does. So it is for an x86 kernel, plain, of compile-time arguments, cooperative and
-/// cooperative of arguments, one whose `extern` kernite does not know and one that is not `unsafe`;
-/// and for a GPU kernel, plain, of compile-time arguments, cooperative and cooperative of arguments. In a
-/// module that gives a number's name another type, Rust says as well, once, at the type of the number
-/// named `_`: it is not that number.
+/// A kernel kernite refuses, with a number and a pointer named `_`, is kernite's error alone, where it is: Rust says
+/// nothing at the module's attribute, for the stub the macros leave for the kernel takes them as the kernel does. So it
+/// is for an x86 kernel, plain, of compile-time arguments, on a grid and on a grid of arguments, one whose `extern`
+/// kernite does not know and one that is not `unsafe`; and for a GPU kernel, plain, of compile-time arguments,
+/// cooperative and cooperative of arguments. In a module that gives a number's name another type, Rust says as well,
+/// once, at the type of the number named `_`: it is not that number.
 #[test]
 fn a_kernel_kernite_refuses_with_a_parameter_named_underscore_is_kernites_error_alone() -> Result {
     let y = "error: `y` is not defined";
@@ -3132,9 +3127,9 @@ fn a_kernel_kernite_refuses_with_a_parameter_named_underscore_is_kernites_error_
                for NVIDIA GPUs, with the `extern \"ptx-func\"` functions they call; `extern \"C\"` is none of these";
     let safe = format!("error: {}", takes_pointer("*const usize"));
     let kernite = [
-        // The module of x86 kernels: a plain one, one of compile-time arguments, which kernite says
-        // once for each instance, a cooperative one and a cooperative one of arguments; one whose
-        // `extern` it does not know, and one that is not `unsafe`.
+        // The module of x86 kernels: a plain one, one of compile-time arguments, which kernite says once for each
+        // instance, one on a grid and one on a grid of arguments; one whose `extern` it does not know, and one that is
+        // not `unsafe`.
         ("17:13", y),
         ("22:13", "error: in `tiles::<1>`: `y` is not defined"),
         ("22:13", "error: in `tiles::<2>`: `y` is not defined"),
@@ -3171,8 +3166,8 @@ fn a_kernel_kernite_refuses_with_a_parameter_named_underscore_is_kernites_error_
     let numbers = [
         ("72:44", "u64", "i64"),
         ("77:58", "u64", "i64"),
-        ("82:47", "u64", "i64"),
-        ("88:67", "u64", "i64"),
+        ("81:47", "u64", "i64"),
+        ("87:67", "u64", "i64"),
         ("92:43", "u64", "i64"),
         ("96:36", "u64", "i64"),
         ("105:48", "u32", "i32"),
@@ -3187,12 +3182,11 @@ fn a_kernel_kernite_refuses_with_a_parameter_named_underscore_is_kernites_error_
     Ok(())
 }
 
-/// A parameter's type means in every x86 kernel what it means in any function of the module, whether
-/// the kernel is called as it is written, of compile-time arguments, or cooperative: `super::W`,
-/// `crate::W`, `self::W`, a `W` the module takes from beside it or holds, and `super::super::W`
-/// where the module of kernels is nested. A GPU kernel's launcher takes them as before. Rust builds
-/// the crate without a word, and the test the fixture holds runs each x86 kernel, which writes
-/// through its pointer. So does its doc test, from another crate.
+/// A parameter's type means in every x86 kernel what it means in any function of the module, whether the kernel is
+/// called as it is written, of compile-time arguments, or on a grid: `super::W`, `crate::W`, `self::W`, a `W` the
+/// module takes from beside it or holds, and `super::super::W` where the module of kernels is nested. A GPU kernel's
+/// launcher takes them as before. Rust builds the crate without a word, and the test the fixture holds runs each x86
+/// kernel, which writes through its pointer. So does its doc test, from another crate.
 #[test]
 fn a_parameters_type_means_what_it_means_where_the_kernel_is_written() -> Result {
     let printed = runs_quietly(&["test"], "beside")?;
@@ -3201,13 +3195,12 @@ fn a_parameters_type_means_what_it_means_where_the_kernel_is_written() -> Result
     Ok(())
 }
 
-/// A type in a kernel's parameters or return may name the kernel's compile-time arguments, as in any
-/// generic function, in each instance of an x86 kernel: a pointer to an array of the length an
-/// argument gives, alone or in braces, a result, in braces as well, a type of the crate's that takes
-/// it, with one argument, two and a `bool`, in a kernel that is cooperative, and in one that calls an
-/// instance, of any arguments. A GPU kernel's launcher takes it as before. Rust builds the crate
-/// without a word, and the tests the fixture holds run each x86 kernel, which writes through its
-/// pointer. So does its doc test, from another crate.
+/// A type in a kernel's parameters or return may name the kernel's compile-time arguments, as in any generic function,
+/// in each instance of an x86 kernel: a pointer to an array of the length an argument gives, alone or in braces, a
+/// result, in braces as well, a type of the crate's that takes it, with one argument, two and a `bool`, in a kernel on
+/// a grid, and in one that calls an instance, of any arguments. A GPU kernel's launcher takes it as before. Rust builds
+/// the crate without a word, and the tests the fixture holds run each x86 kernel, which writes through its pointer. So
+/// does its doc test, from another crate.
 #[test]
 fn a_type_in_a_kernel_may_name_its_compile_time_arguments() -> Result {
     let printed = runs_quietly(&["test"], "argument_pointers")?;
@@ -3255,16 +3248,16 @@ fn an_error_in_a_type_of_a_kernel_of_instances_is_said_once() -> Result {
     Ok(())
 }
 
-/// So is an error in a type of a cooperative x86 kernel, of instances and not: not again at the
-/// attribute, where its launcher's instances had it.
+/// So is an error in a type of an x86 kernel on a grid, of instances and not: not again at the attribute, where its
+/// launcher's instances had it.
 #[test]
 fn an_error_in_a_type_of_a_cooperative_kernel_is_said_once() -> Result {
     refuses(
-        "type_errors_cooperative",
+        "type_errors_grid",
         &[
-            &not_found("8:68", "Missing"),
-            &not_found("13:49", "Absent"),
-            "error: could not compile `type_errors_cooperative` (lib) due to 2 previous errors",
+            &not_found("7:68", "Missing"),
+            &not_found("12:49", "Absent"),
+            "error: could not compile `type_errors_grid` (lib) due to 2 previous errors",
         ],
     )?;
     Ok(())
@@ -3286,11 +3279,10 @@ fn an_error_in_a_type_of_any_other_kernel_is_said_once() -> Result {
     Ok(())
 }
 
-/// A lint in a type of a kernel of instances, or of a cooperative kernel, is said once, at the type,
-/// at the level the kernel sets: an error where it says `deny` or `forbid`, a warning where it says
-/// `warn`. Where it says `allow`, Rust says nothing, as the kernels of
-/// `a_type_in_a_kernel_may_name_its_compile_time_arguments` show, and it says nothing where the `allow`
-/// is in a `cfg_attr`. Where it says `expect`, Rust says nothing if the lint is in the type, and, if
+/// A lint in a type of a kernel of instances, or of a kernel on a grid, is said once, at the type, at the level the
+/// kernel sets: an error where it says `deny` or `forbid`, a warning where it says `warn`. Where it says `allow`, Rust
+/// says nothing, as the kernels of `a_type_in_a_kernel_may_name_its_compile_time_arguments` show, and it says nothing
+/// where the `allow` is in a `cfg_attr`. Where it says `expect`, Rust says nothing if the lint is in the type, and, if
 /// not, that the expectation is unfulfilled, once, at the `expect`.
 #[test]
 fn a_lint_in_a_type_of_a_kernel_of_instances_is_said_once_at_the_level_the_kernel_sets() -> Result {
@@ -3299,7 +3291,7 @@ fn a_lint_in_a_type_of_a_kernel_of_instances_is_said_once_at_the_level_the_kerne
         "type_lints",
         &[
             &format!("src/lib.rs:10:71: error: {braces}"),
-            &format!("src/lib.rs:17:74: error: {braces}"),
+            &format!("src/lib.rs:16:74: error: {braces}"),
             &format!("src/lib.rs:23:71: warning: {braces}"),
             "src/lib.rs:33:14: warning: this lint expectation is unfulfilled",
             "error: could not compile `type_lints` (lib) due to 2 previous errors; 2 warnings emitted",
@@ -3369,24 +3361,21 @@ fn a_type_that_begins_with_a_binder_is_read_whole() -> Result {
     Ok(())
 }
 
-/// A pointer to a type with no size, which Rust passes in two registers where a kernel's is one, is
-/// one error, at the type, whatever the type is called. kernite tells `[f32]` and `str` by their text,
-/// `str` by its path too, `core::primitive::str`, and says so in its words, on x86 and on a GPU. Rust
-/// tells the others, and says that the size cannot be known: `CStr`, a name for `[f32]`, a struct of
-/// the crate's whose last field is one, and a tuple that ends in `CStr`. It does so in a kernel of
-/// every kind: an x86 kernel, plain, of compile-time arguments, cooperative, and cooperative of
-/// compile-time arguments, and a GPU kernel of each of these kinds; for two such pointers in a kernel,
-/// each, and for a pointer a kernel returns, plain or of compile-time arguments. A kernel kernite
-/// refuses for another reason leaves a stub that asks Rust as well, so that it is two errors,
-/// kernite's and Rust's, each where it is: an x86 kernel, plain, of compile-time arguments or
-/// cooperative, and one that returns a pointer; one that is not `unsafe`; one whose `extern` kernite
-/// does not know; and a GPU kernel, plain or cooperative, and one that returns a pointer, plain or of
-/// compile-time arguments. An array or a tuple that holds a type with no size, `[CStr; 3]`,
-/// `(CStr, u8)` or `(u8, [CStr; 3])`, Rust refuses by itself, at the type, before it asks of the
-/// pointer: it says so once, and nothing asks again, in a kernel of every kind, a pointer that a
-/// kernel returns too, so that the errors Cargo counts are the lines it prints. One case has two, at
-/// two places: a kernel of compile-time arguments casts back a pointer it returns, so for
-/// `(u8, [CStr; 3])` Rust says the array in the signature, and the tuple at the cast.
+/// A pointer to a type with no size, which Rust passes in two registers where a kernel's is one, is one error, at the
+/// type, whatever the type is called. kernite tells `[f32]` and `str` by their text, `str` by its path too,
+/// `core::primitive::str`, and says so in its words, on x86 and on a GPU. Rust tells the others, and says that the size
+/// cannot be known: `CStr`, a name for `[f32]`, a struct of the crate's whose last field is one, and a tuple that ends
+/// in `CStr`. It does so in a kernel of every kind: an x86 kernel, plain, of compile-time arguments, on a grid, and on
+/// a grid of compile-time arguments, and a GPU kernel the same, cooperative where x86's is on a grid; for two such
+/// pointers in a kernel, each, and for a pointer a kernel returns, plain or of compile-time arguments. A kernel kernite
+/// refuses for another reason leaves a stub that asks Rust as well, so that it is two errors, kernite's and Rust's,
+/// each where it is: an x86 kernel, plain, of compile-time arguments or on a grid, and one that returns a pointer; one
+/// that is not `unsafe`; one whose `extern` kernite does not know; and a GPU kernel, plain or cooperative, and one that
+/// returns a pointer, plain or of compile-time arguments. An array or a tuple that holds a type with no size, `[CStr;
+/// 3]`, `(CStr, u8)` or `(u8, [CStr; 3])`, Rust refuses by itself, at the type, before it asks of the pointer: it says
+/// so once, and nothing asks again, in a kernel of every kind, a pointer that a kernel returns too, so that the errors
+/// Cargo counts are the lines it prints. One case has two, at two places: a kernel of compile-time arguments casts back
+/// a pointer it returns, so for `(u8, [CStr; 3])` Rust says the array in the signature, and the tuple at the cast.
 #[test]
 fn a_pointer_to_a_type_with_no_size_is_refused_at_its_type() -> Result {
     // What kernite says, in the order of the kernels: the x86 module's, then the GPU's.
@@ -3409,11 +3398,11 @@ fn a_pointer_to_a_type_with_no_size_is_refused_at_its_type() -> Result {
     let gives_second = "error: in `returns_c_str_tiles::<2>`: a GPU kernel returns nothing, not \
                         `*mut core::ffi::CStr`: it writes what it works out to memory";
     let kernite = [
-        // `str` by its path: a plain kernel, one of compile-time arguments, a cooperative one.
+        // `str` by its path: a plain kernel, one of compile-time arguments, one on a grid.
         ("36:47", told_str),
         ("41:67", told_str_first),
         ("41:67", told_str_second),
-        ("47:56", told_str),
+        ("46:56", told_str),
         ("85:44", told),
         ("111:23", y),
         ("116:23", "error: in `refused_tiles::<1>`: `y` is not defined"),
@@ -3433,20 +3422,20 @@ fn a_pointer_to_a_type_with_no_size_is_refused_at_its_type() -> Result {
     ];
     // Where Rust says it, and of which type: at the pointer's type, in the order Rust says it.
     let sizes = [
-        // An array of `CStr`, a tuple with `CStr` before its last field, and a tuple that ends in an
-        // array of `CStr`: Rust refuses the types, before the pointers. In an x86 kernel: plain, of
-        // compile-time arguments, cooperative, and one that returns a pointer, plain and of arguments.
+        // An array of `CStr`, a tuple with `CStr` before its last field, and a tuple that ends in an array of `CStr`:
+        // Rust refuses the types, before the pointers. In an x86 kernel: plain, of compile-time arguments, on a grid,
+        // and one that returns a pointer, plain and of arguments.
         ("141:60", "[i8]"),
         ("146:80", "[i8]"),
-        ("152:69", "[i8]"),
+        ("151:69", "[i8]"),
         ("156:82", "[i8]"),
         ("163:15", "[i8]"),
         ("168:63", "[i8]"),
         ("173:83", "[i8]"),
-        ("179:72", "[i8]"),
+        ("178:72", "[i8]"),
         ("183:70", "[i8]"),
         ("189:24", "[i8]"),
-        ("197:79", "[i8]"),
+        ("196:79", "[i8]"),
         ("201:92", "[i8]"),
         // The array of a tuple that a kernel of compile-time arguments returns a pointer to, in its
         // signature; the tuple is said below, where the pointer is cast back.
@@ -3460,33 +3449,32 @@ fn a_pointer_to_a_type_with_no_size_is_refused_at_its_type() -> Result {
         ("268:85", "[i8]"),
         ("272:72", "[i8]"),
         ("279:22", "[i8]"),
-        // `CStr`: a plain kernel, one of compile-time arguments, a cooperative one.
+        // `CStr`: a plain kernel, one of compile-time arguments, one on a grid.
         ("21:51", "[i8]"),
         ("26:71", "[i8]"),
-        ("32:60", "[i8]"),
+        ("31:60", "[i8]"),
         // `Floats`, a name for `[f32]`.
         ("51:52", "[f32]"),
         ("56:72", "[f32]"),
-        ("62:61", "[f32]"),
+        ("61:61", "[f32]"),
         // `Tail`, a struct whose last field is `[f32]`.
         ("66:50", "[f32]"),
         ("71:70", "[f32]"),
-        ("77:59", "[f32]"),
+        ("76:59", "[f32]"),
         // Two pointers of one kernel, the second before the first, as Rust says them, and a pointer a
         // kernel returns, plain and of arguments.
         ("81:74", "[f32]"),
         ("81:49", "[i8]"),
         ("89:67", "[i8]"),
         ("94:87", "[i8]"),
-        // A tuple that ends in `CStr`: a plain kernel, and a cooperative one of arguments.
+        // A tuple that ends in `CStr`: a plain kernel, and one on a grid of arguments.
         ("99:51", "[i8]"),
-        ("105:80", "[i8]"),
-        // An x86 kernel kernite refuses: a plain one, one of arguments, a cooperative one, a plain one
-        // and one of arguments that return a pointer, one that is not `unsafe`, and one whose
-        // `extern` kernite does not know.
+        ("104:80", "[i8]"),
+        // An x86 kernel kernite refuses: a plain one, one of arguments, one on a grid, a plain one and one of arguments
+        // that return a pointer, one that is not `unsafe`, and one whose `extern` kernite does not know.
         ("110:53", "[i8]"),
         ("115:73", "[i8]"),
-        ("120:62", "[i8]"),
+        ("119:62", "[i8]"),
         ("124:75", "[i8]"),
         ("129:93", "[f32]"),
         ("133:43", "[i8]"),
@@ -3514,27 +3502,25 @@ fn a_pointer_to_a_type_with_no_size_is_refused_at_its_type() -> Result {
     Ok(())
 }
 
-/// A pointer to a type with no size is Rust's error at the type, whatever the type holds and whatever
-/// it is called, for the macros ask Rust of each pointer, and not of a clause on its type. Two cases
-/// show it: a type with a `&` in it, `(&u8, CStr)` or `GTail<[&u8]>`, which a `where` clause cannot
-/// hold; and `u8` in a module that takes it from the crate, where it is a name for `[u8]` and kernite
-/// reads a number. Each is one error, at the type, in a kernel, plain, of compile-time arguments or
-/// cooperative, on x86 and on a GPU.
+/// A pointer to a type with no size is Rust's error at the type, whatever the type holds and whatever it is called, for
+/// the macros ask Rust of each pointer, and not of a clause on its type. Two cases show it: a type with a `&` in it,
+/// `(&u8, CStr)` or `GTail<[&u8]>`, which a `where` clause cannot hold; and `u8` in a module that takes it from the
+/// crate, where it is a name for `[u8]` and kernite reads a number. Each is one error, at the type, in a kernel, plain,
+/// of compile-time arguments, or on a grid on x86 and cooperative on a GPU.
 #[test]
 fn a_pointer_to_a_type_with_no_size_is_refused_whatever_it_holds_or_is_called() -> Result {
     let sizes = [
-        // `(&u8, CStr)`, and `GTail<[&u8]>`: an x86 kernel, plain, of compile-time arguments,
-        // cooperative.
+        // `(&u8, CStr)`, and `GTail<[&u8]>`: an x86 kernel, plain, of compile-time arguments, on a grid.
         ("20:51", "[i8]"),
         ("25:71", "[i8]"),
-        ("31:60", "[i8]"),
+        ("30:60", "[i8]"),
         ("35:50", "[&u8]"),
         ("40:70", "[&u8]"),
-        ("46:59", "[&u8]"),
+        ("45:59", "[&u8]"),
         // `u8`, which the module takes from the crate.
         ("55:51", "[u8]"),
         ("60:65", "[u8]"),
-        ("66:54", "[u8]"),
+        ("65:54", "[u8]"),
         // The same, in a GPU kernel.
         ("73:53", "[i8]"),
         ("78:73", "[i8]"),
@@ -3555,8 +3541,8 @@ fn a_pointer_to_a_type_with_no_size_is_refused_whatever_it_holds_or_is_called() 
 }
 
 /// A pointer to a type with a part that has no size, `*const (dyn Debug, u8)` or `*const [dyn Debug]`, is Rust's error,
-/// said once, at the type, as it says it of a plain function's: in an x86 kernel, plain, of compile-time arguments,
-/// cooperative, and cooperative of compile-time arguments, in one that returns the pointer, plain and of compile-time
+/// said once, at the type, as it says it of a plain function's: in an x86 kernel, plain, of compile-time arguments, on
+/// a grid, and on a grid of compile-time arguments, in one that returns the pointer, plain and of compile-time
 /// arguments, and in a GPU kernel of each of the four kinds. Rust says it at the whole type, and of a closure's
 /// parameter at the whole parameter, from its name to its type's last token. So a GPU kernel's launcher has a type that
 /// begins and ends with the kernel's own tokens, and the closure that asks Rust of a pointer has a name at the type's
@@ -3573,8 +3559,8 @@ fn a_pointer_to_a_type_with_a_part_that_has_no_size_is_rusts_error_once_at_its_t
     let kernite = [
         ("43:44", "slice"),
         ("48:64", "slice_tiles"),
-        ("53:53", "slice_together"),
-        ("59:73", "slice_together_tiles"),
+        ("52:53", "slice_together"),
+        ("58:73", "slice_together_tiles"),
         ("63:59", "slice_result"),
         ("68:79", "slice_result_tiles"),
         ("95:48", "slice"),
@@ -3595,10 +3581,10 @@ fn a_pointer_to_a_type_with_a_part_that_has_no_size_is_rusts_error_once_at_its_t
         |places: &[&str]| places.iter().map(|at| size_unknown(at, "(dyn Debug + 'static)")).collect::<Vec<_>>();
     // A plain function's: a tuple's pointer and a slice's.
     said.extend(at_type(&["8:24", "10:24"]));
-    // An x86 kernel's tuple, and its slice: plain, of compile-time arguments, cooperative, cooperative of compile-time
+    // An x86 kernel's tuple, and its slice: plain, of compile-time arguments, on a grid, on a grid of compile-time
     // arguments, and one that returns the pointer, plain and of compile-time arguments.
-    said.extend(at_type(&["14:44", "19:64", "24:53", "30:73", "34:59", "39:79"]));
-    said.extend(at_type(&["43:44", "48:64", "53:53", "59:73", "63:59", "68:79"]));
+    said.extend(at_type(&["14:44", "19:64", "23:53", "29:73", "34:59", "39:79"]));
+    said.extend(at_type(&["43:44", "48:64", "52:53", "58:73", "63:59", "68:79"]));
     // A GPU kernel's tuple, and its slice: plain, of compile-time arguments, cooperative, and cooperative of
     // compile-time arguments.
     said.extend(at_type(&["75:48", "80:68", "85:57", "91:77"]));
@@ -3611,16 +3597,16 @@ fn a_pointer_to_a_type_with_a_part_that_has_no_size_is_rusts_error_once_at_its_t
     Ok(())
 }
 
-/// A pointer to a type with no size that kernite cannot tell by what is written, for an alias names it,
-/// `type Shown = dyn Debug + Send;` or `type Bytes = [u8];`, is Rust's error that the size cannot be known, in its own
-/// words, at the type, as it is for any type with no size, and once: in an x86 kernel, plain, of compile-time
-/// arguments, cooperative, and cooperative of compile-time arguments, in a plain one that returns the pointer, and in
-/// two of compile-time arguments that return one to each type; and in a GPU kernel of each of the four kinds. A plain
-/// function's pointer has two words, and Rust says nothing of it. Two pointers to one type that a plain kernel takes
-/// have it said once, at the first, and two to two types, at each. What Rust says in full, built as a person builds it,
-/// has no trait of the macros' in it, no note that an error comes from a macro, and no change of the code suggested, as
-/// a `&` before the type, which Rust's help for an argument of no size gives and a pointer does not need. The error was
-/// Rust's E0308 for a trait object, in words of the macros' trait, and its note named the same trait for a slice.
+/// A pointer to a type with no size that kernite cannot tell by what is written, for an alias names it, `type Shown =
+/// dyn Debug + Send;` or `type Bytes = [u8];`, is Rust's error that the size cannot be known, in its own words, at the
+/// type, as it is for any type with no size, and once: in an x86 kernel, plain, of compile-time arguments, on a grid,
+/// and on a grid of compile-time arguments, in a plain one that returns the pointer, and in two of compile-time
+/// arguments that return one to each type; and in a GPU kernel of each of the four kinds. A plain function's pointer
+/// has two words, and Rust says nothing of it. Two pointers to one type that a plain kernel takes have it said once, at
+/// the first, and two to two types, at each. What Rust says in full, built as a person builds it, has no trait of the
+/// macros' in it, no note that an error comes from a macro, and no change of the code suggested, as a `&` before the
+/// type, which Rust's help for an argument of no size gives and a pointer does not need. The error was Rust's E0308 for
+/// a trait object, in words of the macros' trait, and its note named the same trait for a slice.
 #[test]
 fn a_pointer_to_a_type_with_no_size_that_an_alias_names_is_rusts_error_at_its_type() -> Result {
     let shown = "(dyn Debug + Send + 'static)";
@@ -3633,8 +3619,8 @@ fn a_pointer_to_a_type_with_no_size_that_an_alias_names_is_rusts_error_at_its_ty
         ("23:91", "[u8]"),
         ("27:50", shown),
         ("32:65", shown),
-        ("37:54", shown),
-        ("43:74", shown),
+        ("36:54", shown),
+        ("42:74", shown),
         ("47:60", shown),
         ("52:78", "[u8]"),
         ("57:86", shown),
@@ -3659,14 +3645,13 @@ fn a_pointer_to_a_type_with_no_size_that_an_alias_names_is_rusts_error_at_its_ty
     Ok(())
 }
 
-/// A pointer to a type Rust refuses by itself, `NeedsCopy<String>` where the struct asks for an argument
-/// that is `Copy`, is Rust's error, said once, at the type, as any type's is: in a kernel of every kind,
-/// and not again at the module's attribute, nor once for each instance. So it is in an x86 kernel, plain,
-/// of compile-time arguments, cooperative, and cooperative of compile-time arguments; in one that
-/// returns the pointer, plain or of compile-time arguments; in one with two such pointers, each said at
-/// its own; in an x86 kernel kernite refuses, plain or of compile-time arguments, where kernite's error
-/// comes first; and in a GPU kernel, plain, of compile-time arguments, cooperative, and cooperative of
-/// compile-time arguments, and one kernite refuses.
+/// A pointer to a type Rust refuses by itself, `NeedsCopy<String>` where the struct asks for an argument that is
+/// `Copy`, is Rust's error, said once, at the type, as any type's is: in a kernel of every kind, and not again at the
+/// module's attribute, nor once for each instance. So it is in an x86 kernel, plain, of compile-time arguments, on a
+/// grid, and on a grid of compile-time arguments; in one that returns the pointer, plain or of compile-time arguments;
+/// in one with two such pointers, each said at its own; in an x86 kernel kernite refuses, plain or of compile-time
+/// arguments, where kernite's error comes first; and in a GPU kernel, plain, of compile-time arguments, cooperative,
+/// and cooperative of compile-time arguments, and one kernite refuses.
 #[test]
 fn a_pointer_to_a_type_rust_refuses_by_itself_is_said_once_at_its_type() -> Result {
     let y = "error: `y` is not defined";
@@ -3679,12 +3664,11 @@ fn a_pointer_to_a_type_rust_refuses_by_itself_is_said_once_at_its_type() -> Resu
     ];
     // Where Rust says it, and of which type: at the pointer's type, in the order Rust says it.
     let bounds = [
-        // An x86 kernel: plain, of compile-time arguments, cooperative, and cooperative of
-        // compile-time arguments.
+        // An x86 kernel: plain, of compile-time arguments, on a grid, and on a grid of compile-time arguments.
         ("14:51", "String"),
         ("19:63", "String"),
-        ("25:54", "String"),
-        ("31:72", "String"),
+        ("24:54", "String"),
+        ("30:72", "String"),
         // One that returns the pointer, plain and of compile-time arguments.
         ("36:67", "String"),
         ("41:85", "String"),
@@ -3711,21 +3695,24 @@ fn a_pointer_to_a_type_rust_refuses_by_itself_is_said_once_at_its_type() -> Resu
     Ok(())
 }
 
-/// A pointer to a type with a `_` in it, `*const [_; 3]` or `*mut (u8, _)`, is Rust's error alone: Rust does not
-/// allow a `_` in a signature, and says so once, at the `_`. It does not say as well that it cannot tell the type
-/// the `_` stands for, at the module's attribute or at the result, nor is the pointer asked whether it has a size.
-/// So it is in an x86 kernel, plain, of compile-time arguments, cooperative, and one kernite refuses, where
-/// kernite's error comes first; for a parameter, and for a result, `-> *const _` and `-> *mut (u8, _)`; and in a
-/// GPU kernel, plain, of compile-time arguments, cooperative, and one kernite refuses. A cooperative x86 kernel's
-/// result and a GPU kernel's are kernite's error, and Rust says its own beside it, at the `_`, as it does of a
-/// plain kernel's. So is a `_` in a result that is no pointer, `-> [_; 3]`, beside kernite's error, and a `_` that
-/// is an array's whole length, `*const [u8; _]`, in an x86 kernel's parameter and result.
+/// A pointer to a type with a `_` in it, `*const [_; 3]` or `*mut (u8, _)`, is Rust's error alone: Rust does not allow
+/// a `_` in a signature, and says so once, at the `_`. It does not say as well that it cannot tell the type the `_`
+/// stands for, at the module's attribute or at the result, nor is the pointer asked whether it has a size. So it is in
+/// an x86 kernel, plain, of compile-time arguments, on a grid, and one kernite refuses, where kernite's error comes
+/// first; for a parameter, and for a result, `-> *const _` and `-> *mut (u8, _)`; and in a GPU kernel, plain, of
+/// compile-time arguments, cooperative, and one kernite refuses. The result of an x86 kernel on a grid and a GPU
+/// kernel's are kernite's error, and Rust says its own beside it, at the `_`, as it does of a plain kernel's. So is a
+/// `_` in a result that is no pointer, `-> [_; 3]`, beside kernite's error, and a `_` that is an array's whole length,
+/// `*const [u8; _]`, in an x86 kernel's parameter and result.
 #[test]
 fn a_placeholder_in_a_pointers_type_is_rusts_error_alone_at_the_placeholder() -> Result {
     let y = "error: `y` is not defined";
     // What kernite says, in the order of the kernels: the x86 module's, then the GPU's.
     let kernite = [
-        ("48:69", "error: a cooperative kernel's threads return nothing: they write what they compute to memory"),
+        (
+            "47:69",
+            "error: the threads of a kernel that runs on a grid return nothing: they write what they compute to memory",
+        ),
         ("53:23", y),
         ("57:23", y),
         ("61:23", y),
@@ -3744,8 +3731,8 @@ fn a_placeholder_in_a_pointers_type_is_rusts_error_alone_at_the_placeholder() ->
         ("31:87", "return types"),
         ("37:95", "return types"),
         // Cooperative: a parameter, and a result, where kernite's error is beside Rust's.
-        ("43:55", "functions"),
-        ("48:76", "return types"),
+        ("42:55", "functions"),
+        ("47:76", "return types"),
         // One kernite refuses.
         ("52:54", "functions"),
         ("56:75", "return types"),
@@ -3812,19 +3799,19 @@ fn a_result_whose_type_holds_a_block_is_a_kernel_and_rust_lints_the_braces_alone
     Ok(())
 }
 
-/// A kernel with a result that none of its kind may have, a cooperative kernel or a GPU kernel, which give back
+/// A kernel with a result that none of its kind may have, an x86 kernel on a grid or a GPU kernel, which give back
 /// nothing, plain or of compile-time arguments, or an x86 kernel whose result is no number or pointer, is refused at
 /// the result when its type holds a block, as it is when it holds none, in the words of its kind.
 #[test]
 fn a_result_its_kind_may_not_have_is_refused_at_the_result_when_its_type_holds_a_block() -> Result {
-    let nothing = "a cooperative kernel's threads return nothing: they write what they compute to memory";
+    let nothing = "the threads of a kernel that runs on a grid return nothing: they write what they compute to memory";
     let gpu = "a GPU kernel returns nothing, not `*const crate::Arr<{ 3 }>`: it writes what it works out to memory";
     refuses(
         "block_result_refused",
         &[
-            &format!("src/lib.rs:17:64: error: {nothing}"),
-            &format!("src/lib.rs:23:84: error: in `cooperative_tiles::<1>`: {nothing}"),
-            &format!("src/lib.rs:23:84: error: in `cooperative_tiles::<2>`: {nothing}"),
+            &format!("src/lib.rs:16:64: error: {nothing}"),
+            &format!("src/lib.rs:22:84: error: in `on_the_grid_tiles::<1>`: {nothing}"),
+            &format!("src/lib.rs:22:84: error: in `on_the_grid_tiles::<2>`: {nothing}"),
             "src/lib.rs:28:59: error: a kernel returns a float, an integer or a pointer, or never, `!`; not \
              `crate::Arr<{ 3 }>`",
             &format!("src/lib.rs:36:62: error: {gpu}"),
@@ -3836,20 +3823,20 @@ fn a_result_its_kind_may_not_have_is_refused_at_the_result_when_its_type_holds_a
     Ok(())
 }
 
-/// A kernel with a result that none of its kind may have, a cooperative kernel or a GPU kernel, which give back
+/// A kernel with a result that none of its kind may have, an x86 kernel on a grid or a GPU kernel, which give back
 /// nothing, plain or of compile-time arguments, or an x86 kernel whose result is no number or pointer, is refused at
 /// the result when its type is a macro in braces, `byte!{ _ }`, as it is when it holds a block or no macro, in the
 /// words of its kind.
 #[test]
 fn a_result_its_kind_may_not_have_is_refused_at_the_result_when_its_type_is_a_macro_in_braces() -> Result {
-    let nothing = "a cooperative kernel's threads return nothing: they write what they compute to memory";
+    let nothing = "the threads of a kernel that runs on a grid return nothing: they write what they compute to memory";
     let gpu = "a GPU kernel returns nothing, not `*const byte! { _ }`: it writes what it works out to memory";
     refuses(
         "type_macro_refused",
         &[
-            &format!("src/lib.rs:17:64: error: {nothing}"),
-            &format!("src/lib.rs:23:84: error: in `cooperative_tiles::<1>`: {nothing}"),
-            &format!("src/lib.rs:23:84: error: in `cooperative_tiles::<2>`: {nothing}"),
+            &format!("src/lib.rs:16:64: error: {nothing}"),
+            &format!("src/lib.rs:22:84: error: in `on_the_grid_tiles::<1>`: {nothing}"),
+            &format!("src/lib.rs:22:84: error: in `on_the_grid_tiles::<2>`: {nothing}"),
             "src/lib.rs:28:59: error: a kernel returns a float, an integer or a pointer, or never, `!`; not \
              `byte! { _ }`",
             &format!("src/lib.rs:36:62: error: {gpu}"),
@@ -3878,21 +3865,20 @@ fn a_result_that_is_a_reference_to_never_is_refused_at_the_result_and_its_braces
 
 /// A pointer to a type with no size, a tuple that ends in `CStr` or a struct whose last field is a slice, is Rust's
 /// error at the type, said once, if the type holds a `_` that is no placeholder, as it is if the type holds none: a
-/// pattern in a block, in an array's length, the name of a function pointer's parameter, and an argument of a macro,
-/// as the test of the results says. The macros ask Rust of the pointer, and do not take the `_` for a placeholder,
-/// which Rust refuses alone. So it is in an x86 kernel, plain, of compile-time arguments and cooperative, and in a GPU
-/// kernel.
+/// pattern in a block, in an array's length, the name of a function pointer's parameter, and an argument of a macro, as
+/// the test of the results says. The macros ask Rust of the pointer, and do not take the `_` for a placeholder, which
+/// Rust refuses alone. So it is in an x86 kernel, plain, of compile-time arguments and on a grid, and in a GPU kernel.
 #[test]
 fn a_pointer_with_no_size_and_an_underscore_that_is_no_placeholder_is_rusts_error_at_its_type() -> Result {
     let sizes = [
-        // A pattern in a block, and an argument of a macro, in an array's length: an x86 kernel, plain, of
-        // compile-time arguments and cooperative.
+        // A pattern in a block, and an argument of a macro, in an array's length: an x86 kernel, plain, of compile-time
+        // arguments and on a grid.
         ("32:51", "[i8]"),
         ("38:19", "[i8]"),
-        ("46:60", "[i8]"),
+        ("45:60", "[i8]"),
         ("50:56", "[i8]"),
         ("55:76", "[i8]"),
-        ("61:65", "[i8]"),
+        ("60:65", "[i8]"),
         // A pattern in an array's length, and a function pointer's parameter: a plain x86 kernel.
         ("66:19", "[i8]"),
         ("72:54", "[i8]"),
@@ -3918,8 +3904,8 @@ fn a_pointer_with_no_size_and_an_underscore_that_is_no_placeholder_is_rusts_erro
 /// struct with a lifetime that is written without one, `*const Bar`, which a parameter takes, to `Option<&u8>`, to a
 /// tuple with a reference; of a pointer a kernel returns; of a kernel that never returns; of a kernel deprecated, by
 /// `#[deprecated]` or by `cfg_attr`, or configured out, by `#[cfg]` or by `cfg_attr`. So it does in an x86 kernel,
-/// plain, of compile-time arguments, cooperative, and cooperative of compile-time arguments; and in a GPU kernel,
-/// plain, of compile-time arguments and cooperative.
+/// plain, of compile-time arguments, on a grid, and on a grid of compile-time arguments; and in a GPU kernel, plain, of
+/// compile-time arguments and cooperative.
 #[test]
 fn a_kernel_with_a_pointer_builds_without_a_word_of_whatever_kind_it_is() -> Result {
     builds_quietly("pointer_checks")?;
@@ -3942,8 +3928,8 @@ fn a_generic_that_is_a_type_is_refused_at_its_token() -> Result {
             &generics("8:37"),
             &generics("15:47"),
             &generics("23:63"),
-            &generics("31:47"),
-            &generics("40:63"),
+            &generics("30:47"),
+            &generics("39:63"),
             &generics("47:49"),
             &generics("57:63"),
             &generics("66:48"),
@@ -3970,8 +3956,8 @@ fn impl_in_the_type_of_a_variable_a_const_or_a_static_is_said_as_it_was() -> Res
     refuses(
         "type_impls",
         &[
-            "src/lib.rs:6:16: error: x86 variables are `gpr`, `ymm`, `xmm` and stack memory, \
-             `local<..>`; not `impl Copy`",
+            "src/lib.rs:6:16: error: x86 variables are `gpr`, `ymm`, `xmm` and memory, \
+             `local<..>` or `shared<..>`; not `impl Copy`",
             "src/lib.rs:22:30: error: this is an integer, not impl Copy",
             "src/lib.rs:31:15: error: memory holds `b8` to `b128`, `u8` to `u64`, `s8` to `s64`, `f16`, `f16x2`, \
              `bf16`, `bf16x2`, `tf32`, `f32` and `f64`; not `impl Copy`",
@@ -3983,12 +3969,11 @@ fn impl_in_the_type_of_a_variable_a_const_or_a_static_is_said_as_it_was() -> Res
     Ok(())
 }
 
-/// A number's name that the module gives another type is Rust's error at the type, once: kernite reads
-/// the number the name says, and the macros ask Rust whether the type is that number. The names are
-/// given by a `use` of a `pub type` of the crate's root, and of a module of aliases, to the type of
-/// another number; in each parameter and result of an x86 kernel, plain, of compile-time arguments or
-/// cooperative, and in each parameter of a GPU kernel of those kinds; and in the elements of an array
-/// by reference.
+/// A number's name that the module gives another type is Rust's error at the type, once: kernite reads the number the
+/// name says, and the macros ask Rust whether the type is that number. The names are given by a `use` of a `pub type`
+/// of the crate's root, and of a module of aliases, to the type of another number; in each parameter and result of an
+/// x86 kernel, plain, of compile-time arguments or on a grid, and in each parameter of a GPU kernel the same,
+/// cooperative where x86's is on a grid; and in the elements of an array by reference.
 #[test]
 fn a_number_named_as_another_type_is_refused_at_the_type_whatever_the_kernel_is() -> Result {
     let numbers = [
@@ -4029,15 +4014,15 @@ fn a_number_named_as_another_type_is_refused_at_the_type_whatever_the_kernel_is(
         ("93:74", "f32", "f64"),
         ("95:73", "u8", "i8"),
         ("97:75", "bool", "u8"),
-        // A cooperative x86 kernel, plain and of compile-time arguments.
-        ("106:12", "f32", "f64"),
-        ("107:12", "f64", "f32"),
-        ("108:12", "usize", "isize"),
-        ("109:12", "isize", "usize"),
-        ("110:12", "u64", "i64"),
-        ("111:12", "i64", "u64"),
-        ("118:67", "f32", "f64"),
-        ("118:75", "u64", "i64"),
+        // An x86 kernel on a grid, plain and of compile-time arguments.
+        ("105:12", "f32", "f64"),
+        ("106:12", "f64", "f32"),
+        ("107:12", "usize", "isize"),
+        ("108:12", "isize", "usize"),
+        ("109:12", "u64", "i64"),
+        ("110:12", "i64", "u64"),
+        ("117:67", "f32", "f64"),
+        ("117:75", "u64", "i64"),
         // A GPU kernel, plain: a parameter of each number it takes.
         ("128:12", "u8", "i8"),
         ("129:12", "u16", "i16"),
@@ -4075,9 +4060,8 @@ fn a_number_named_as_another_type_is_refused_at_the_type_whatever_the_kernel_is(
 fn a_number_named_as_another_type_is_refused_at_the_type_in_a_kernel_kernite_refuses() -> Result {
     let pointer = format!("src/lib.rs:50:36: error: {}", takes_pointer("*const u8"));
     let kernite = [
-        // An x86 kernel kernite refuses for a body that names a variable it has not: a plain one, one
-        // of compile-time arguments, which it says once for each instance, a cooperative one, and a
-        // cooperative one of arguments.
+        // An x86 kernel kernite refuses for a body that names a variable it has not: a plain one, one of compile-time
+        // arguments, which it says once for each instance, one on a grid, and one on a grid of arguments.
         "src/lib.rs:23:13: error: `y` is not defined",
         "src/lib.rs:27:13: error: `y` is not defined",
         "src/lib.rs:32:13: error: in `tiles::<1>`: `y` is not defined",
@@ -4108,10 +4092,10 @@ fn a_number_named_as_another_type_is_refused_at_the_type_in_a_kernel_kernite_ref
         ("31:60", "f32", "f64"),
         ("31:68", "u64", "i64"),
         ("31:76", "usize", "isize"),
-        // A cooperative one, and a cooperative one of arguments.
-        ("36:47", "f32", "f64"),
-        ("36:55", "u64", "i64"),
-        ("42:69", "f64", "f32"),
+        // One on a grid, and one on a grid of arguments.
+        ("35:47", "f32", "f64"),
+        ("35:55", "u64", "i64"),
+        ("41:69", "f64", "f32"),
         // One whose `extern` kernite does not know, and one that is not `unsafe`.
         ("46:43", "u64", "i64"),
         ("46:51", "f64", "f32"),
@@ -4131,15 +4115,14 @@ fn a_number_named_as_another_type_is_refused_at_the_type_in_a_kernel_kernite_ref
     Ok(())
 }
 
-/// A number's name that the module gives a type with no size, `u8` a slice, is Rust's error at the
-/// type: that it is not the number, and that its size cannot be known. It is Rust's at the type alone.
-/// The code the macros write for the kernel itself, an instance, a dispatcher or a launcher, takes the
-/// number and not the name, so it makes no value of the type, which Rust would say has no size at the
-/// module's attribute, where nothing can be mended. So it is in an x86 kernel with the number as its
-/// result or its parameter, and in a GPU kernel with it as a parameter: plain, of compile-time
-/// arguments, cooperative, cooperative of compile-time arguments, and one kernite refuses. A type with
-/// a size that is not `Copy`, `String`, is only that it is not the number, in a cooperative x86 kernel
-/// and in a GPU one.
+/// A number's name that the module gives a type with no size, `u8` a slice, is Rust's error at the type: that it is not
+/// the number, and that its size cannot be known. It is Rust's at the type alone. The code the macros write for the
+/// kernel itself, an instance, a dispatcher or a launcher, takes the number and not the name, so it makes no value of
+/// the type, which Rust would say has no size at the module's attribute, where nothing can be mended. So it is in an
+/// x86 kernel with the number as its result or its parameter, and in a GPU kernel with it as a parameter: plain, of
+/// compile-time arguments, on a grid on x86 and cooperative on a GPU, either of compile-time arguments too, and one
+/// kernite refuses. A type with a size that is not `Copy`, `String`, is only that it is not the number, in an x86
+/// kernel on a grid and in a GPU one.
 #[test]
 fn a_number_named_as_a_type_with_no_size_is_refused_at_the_type_and_not_at_the_attribute() -> Result {
     let mut said: Vec<String> =
@@ -4163,12 +4146,12 @@ fn a_number_named_as_a_type_with_no_size_is_refused_at_the_type_and_not_at_the_a
     said.extend(slice("50:62", "u8"));
     said.extend(slice("55:51", "u8"));
     said.extend(slice("59:50", "u8"));
-    // An x86 kernel with the number as its parameter: of compile-time arguments, cooperative, cooperative
-    // of compile-time arguments, and a cooperative one whose number is a `String`.
+    // An x86 kernel with the number as its parameter: of compile-time arguments, on a grid, on a grid of compile-time
+    // arguments, and one on a grid whose number is a `String`.
     said.extend(slice("76:58", "usize"));
-    said.extend(slice("81:47", "usize"));
-    said.extend(slice("87:67", "usize"));
-    said.push(not_the_number("92:44", "f64", "String"));
+    said.extend(slice("80:47", "usize"));
+    said.extend(slice("86:67", "usize"));
+    said.push(not_the_number("91:44", "f64", "String"));
     // A GPU kernel with the number as its parameter: cooperative of compile-time arguments, and one whose
     // number is a `String`.
     said.extend(slice("104:71", "u8"));
@@ -4402,7 +4385,8 @@ fn a_path_that_names_no_type_the_place_takes_is_kernites_error_alone_at_the_type
     };
     let x86_variable = |at: &str, ty: &str| {
         format!(
-            "src/lib.rs:{at}: error: x86 variables are `gpr`, `ymm`, `xmm` and stack memory, `local<..>`; not `{ty}`"
+            "src/lib.rs:{at}: error: x86 variables are `gpr`, `ymm`, `xmm` and memory, `local<..>` or `shared<..>`; \
+             not `{ty}`"
         )
     };
     let gpu_variable = |at: &str, ty: &str| {
@@ -4570,18 +4554,18 @@ fn rust_says_nothing_of_a_helper_or_a_function_typed_by_primitive_paths() -> Res
     Ok(())
 }
 
-/// An x86 kernel takes and gives back no `f16`, which only a GPU has: kernite refuses it at the type, once
-/// for each instance. Rust says no more. It does not say that its `f16` is unstable, as it says wherever
-/// the type is named, though the macros leave a stub for the kernel. Nor does it say, at a call of the
-/// kernel, that the `f16` the kernel gives back is not the number the caller reads. So it is in a parameter
-/// and in a result, of a kernel plain, of compile-time arguments, cooperative, and cooperative of
-/// compile-time arguments, and at a call of each. So it is of a `bf16`, which Rust has not.
+/// An x86 kernel takes and gives back no `f16`, which only a GPU has: kernite refuses it at the type, once for each
+/// instance. Rust says no more. It does not say that its `f16` is unstable, as it says wherever the type is named,
+/// though the macros leave a stub for the kernel. Nor does it say, at a call of the kernel, that the `f16` the kernel
+/// gives back is not the number the caller reads. So it is in a parameter and in a result, of a kernel plain, of
+/// compile-time arguments, on a grid, and on a grid of compile-time arguments, and at a call of each. So it is of a
+/// `bf16`, which Rust has not.
 #[test]
 fn an_x86_kernel_that_takes_or_gives_back_a_half_is_kernites_error_alone() -> Result {
     let mut said = vec![];
     for (ty, [plain, tiles, together, together_tiles, result, tiles_result]) in [
-        ("f16", ["8:44", "13:58", "18:47", "24:67", "28:53", "33:73"]),
-        ("bf16", ["40:44", "45:58", "50:47", "56:67", "60:53", "65:73"]),
+        ("f16", ["8:44", "13:58", "17:47", "23:67", "28:53", "33:73"]),
+        ("bf16", ["40:44", "45:58", "49:47", "55:67", "60:53", "65:73"]),
     ] {
         said.push(x86_takes(plain, "", ty));
         said.extend([1, 2].map(|n| x86_takes(tiles, &instance("tiles", n), ty)));
@@ -4606,8 +4590,8 @@ fn a_pointer_to_an_f16_in_an_x86_kernel_is_rusts_error_alone() -> Result {
         &[
             &unstable("7:49"),
             &unstable("12:63"),
-            &unstable("17:52"),
-            &unstable("23:72"),
+            &unstable("16:52"),
+            &unstable("22:72"),
             &unstable("27:58"),
             &unstable("32:78"),
             "error: could not compile `halves_pointers` (lib) due to 6 previous errors",
@@ -4629,39 +4613,37 @@ fn a_gpu_kernel_takes_the_halves_as_kernite_cuda_has_them() -> Result {
     Ok(())
 }
 
-/// A type an x86 kernel takes or gives back that kernite refuses is kernite's error alone, at the type, once
-/// for each instance: `f128`, an `f16` in an array, a tuple or behind a reference, `!` as a parameter, and a
-/// type with no size, `[u64]`, `str` or `dyn Fn()`. Rust does not say that the type is unstable or has no
-/// size, as it says wherever the type is named, though the macros leave a stub for the kernel. Nor does it
-/// say, at a call of the kernel, that a value is not the type, or that the result is not the type the caller
-/// reads. So it is for a parameter, of a kernel plain, of compile-time arguments, cooperative, and
-/// cooperative of compile-time arguments; for a result, of a kernel plain and of compile-time arguments; and
-/// for several parameters, of which kernite says the first it refuses. A type of the crate's is refused so
-/// too, alone or beside an `f16`, though the module imports it. So is a type with an `f16` and a `!` deep in
-/// it, `Option<fn(Vec<f16>) -> !>`, and one a macro writes, `gone!()`, whose `!` is not the type. So is a type
-/// that holds tokens that are no types, which the macros leave as written: a `!` that is an operator, in an
-/// array's length, `[u8; !0usize & 3]` and `[u8; (1 != 2) as usize]`, or in a block, `Marker<{ !0usize & 3 }>`;
-/// and an `f16` or an `f128` that is a name, among a macro's arguments, `named!(f16)`, as a function pointer's
-/// parameter, `fn(f16: u8)`, or `fn(f16: ::core::primitive::u8)` where its type is a path from the root, as the
-/// first segment of a path, `f128::X` for a module named so, and `f16::X` and `f128::X` where no module so named
-/// is in scope, as a later segment of a path, `core::primitive::f16`, as the name of a macro, `f16!()`, or as
-/// the whole length of an array, a const's name, `[u8; f16]`, which kernite says is not defined; of a kernel
-/// plain and of compile-time arguments. kernite says the parameter's type `::core::primitive::u8` as it says
-/// `u8`, so both `fn` types are `fn(f16: u8)` in its words. So is a type of the crate's named `f16` or `f128`,
-/// which the module imports, taken as `f16`, `f128`, `[f16; 4]` or `self::f16`: Rust finds the type, so it does
-/// not call the import unused.
+/// A type an x86 kernel takes or gives back that kernite refuses is kernite's error alone, at the type, once for each
+/// instance: `f128`, an `f16` in an array, a tuple or behind a reference, `!` as a parameter, and a type with no size,
+/// `[u64]`, `str` or `dyn Fn()`. Rust does not say that the type is unstable or has no size, as it says wherever the
+/// type is named, though the macros leave a stub for the kernel. Nor does it say, at a call of the kernel, that a value
+/// is not the type, or that the result is not the type the caller reads. So it is for a parameter, of a kernel plain,
+/// of compile-time arguments, on a grid, and on a grid of compile-time arguments; for a result, of a kernel plain and
+/// of compile-time arguments; and for several parameters, of which kernite says the first it refuses. A type of the
+/// crate's is refused so too, alone or beside an `f16`, though the module imports it. So is a type with an `f16` and a
+/// `!` deep in it, `Option<fn(Vec<f16>) -> !>`, and one a macro writes, `gone!()`, whose `!` is not the type. So is a
+/// type that holds tokens that are no types, which the macros leave as written: a `!` that is an operator, in an
+/// array's length, `[u8; !0usize & 3]` and `[u8; (1 != 2) as usize]`, or in a block, `Marker<{ !0usize & 3 }>`; and an
+/// `f16` or an `f128` that is a name, among a macro's arguments, `named!(f16)`, as a function pointer's parameter,
+/// `fn(f16: u8)`, or `fn(f16: ::core::primitive::u8)` where its type is a path from the root, as the first segment of a
+/// path, `f128::X` for a module named so, and `f16::X` and `f128::X` where no module so named is in scope, as a later
+/// segment of a path, `core::primitive::f16`, as the name of a macro, `f16!()`, or as the whole length of an array, a
+/// const's name, `[u8; f16]`, which kernite says is not defined; of a kernel plain and of compile-time arguments.
+/// kernite says the parameter's type `::core::primitive::u8` as it says `u8`, so both `fn` types are `fn(f16: u8)` in
+/// its words. So is a type of the crate's named `f16` or `f128`, which the module imports, taken as `f16`, `f128`,
+/// `[f16; 4]` or `self::f16`: Rust finds the type, so it does not call the import unused.
 #[test]
 fn an_x86_kernel_that_takes_or_gives_back_a_type_kernite_refuses_is_kernites_error_alone() -> Result {
     let mut said = vec![];
     for (ty, [plain, tiles, together, together_tiles]) in [
-        ("f128", ["9:44", "14:58", "19:47", "25:67"]),
-        ("[f16; 4]", ["32:44", "37:58", "42:47", "48:67"]),
-        ("(f16, u64)", ["55:44", "60:58", "65:47", "71:67"]),
-        ("&f16", ["78:44", "83:58", "88:47", "94:67"]),
-        ("!", ["101:44", "106:58", "111:47", "117:67"]),
-        ("[u64]", ["124:44", "129:58", "134:47", "140:67"]),
-        ("str", ["147:44", "152:58", "157:47", "163:67"]),
-        ("dyn Fn()", ["170:44", "175:58", "180:47", "186:67"]),
+        ("f128", ["9:44", "14:58", "18:47", "24:67"]),
+        ("[f16; 4]", ["32:44", "37:58", "41:47", "47:67"]),
+        ("(f16, u64)", ["55:44", "60:58", "64:47", "70:67"]),
+        ("&f16", ["78:44", "83:58", "87:47", "93:67"]),
+        ("!", ["101:44", "106:58", "110:47", "116:67"]),
+        ("[u64]", ["124:44", "129:58", "133:47", "139:67"]),
+        ("str", ["147:44", "152:58", "156:47", "162:67"]),
+        ("dyn Fn()", ["170:44", "175:58", "179:47", "185:67"]),
     ] {
         said.push(x86_takes(plain, "", ty));
         said.extend([1, 2].map(|n| x86_takes(tiles, &instance("tiles", n), ty)));
@@ -4713,21 +4695,19 @@ fn an_x86_kernel_that_takes_or_gives_back_a_type_kernite_refuses_is_kernites_err
     Ok(())
 }
 
-/// A type a GPU kernel takes that kernite refuses is kernite's error alone, at the type, once for each
-/// instance: `f128`, an `f16` in an array, `!`, and a type with no size, `[u64]` or `str`. Rust does not say
-/// that the type is unstable or has no size, as it says wherever the type is named, though the macros leave a
-/// launcher for the kernel that never runs. Nor does it say, at a call of the launcher, that a value is not
-/// the type. So it is for a kernel plain, of compile-time arguments, cooperative, and cooperative of
-/// compile-time arguments; and for several parameters, of which kernite says the first it refuses. A type of
-/// the crate's is refused so too, alone or beside an `f16`, though the module imports it. So is a type that
-/// holds tokens that are no types, which the macros leave as written: `[u8; !0usize & 3]`,
-/// `[u8; (1 != 2) as usize]`, `Marker<{ !0usize & 3 }>`, `named!(f16)`, `fn(f128: u8)`,
-/// `fn(f128: ::core::primitive::u8)`, `f16::X` for a module named so, `f16::X` and `f128::X` where no module so
-/// named is in scope, `core::primitive::f128`, `f16!()` for a macro named so, and `[u8; f128]`, whose `f128` is
-/// a const's name, which kernite says is not defined. kernite says the parameter's type `::core::primitive::u8`
-/// as it says `u8`, so both `fn` types are `fn(f128: u8)` in its words. So is a type of the crate's named `f16`
-/// or `f128`, which the module imports, taken as `f128`, `[f16; 4]` or `self::f16`: Rust finds the type, so it
-/// does not call the import unused.
+/// A type a GPU kernel takes that kernite refuses is kernite's error alone, at the type, once for each instance:
+/// `f128`, an `f16` in an array, `!`, and a type with no size, `[u64]` or `str`. Rust does not say that the type is
+/// unstable or has no size, as it says wherever the type is named, though the macros leave a launcher for the kernel
+/// that never runs. Nor does it say, at a call of the launcher, that a value is not the type. So it is for a kernel
+/// plain, of compile-time arguments, on a grid, and on a grid of compile-time arguments; and for several parameters, of
+/// which kernite says the first it refuses. A type of the crate's is refused so too, alone or beside an `f16`, though
+/// the module imports it. So is a type that holds tokens that are no types, which the macros leave as written: `[u8;
+/// !0usize & 3]`, `[u8; (1 != 2) as usize]`, `Marker<{ !0usize & 3 }>`, `named!(f16)`, `fn(f128: u8)`, `fn(f128:
+/// ::core::primitive::u8)`, `f16::X` for a module named so, `f16::X` and `f128::X` where no module so named is in
+/// scope, `core::primitive::f128`, `f16!()` for a macro named so, and `[u8; f128]`, whose `f128` is a const's name,
+/// which kernite says is not defined. kernite says the parameter's type `::core::primitive::u8` as it says `u8`, so
+/// both `fn` types are `fn(f128: u8)` in its words. So is a type of the crate's named `f16` or `f128`, which the module
+/// imports, taken as `f128`, `[f16; 4]` or `self::f16`: Rust finds the type, so it does not call the import unused.
 #[test]
 fn a_gpu_kernel_that_takes_a_type_kernite_refuses_is_kernites_error_alone() -> Result {
     let mut said = vec![];
@@ -4768,12 +4748,12 @@ fn a_gpu_kernel_that_takes_a_type_kernite_refuses_is_kernites_error_alone() -> R
     Ok(())
 }
 
-/// A type kernite refuses, written raw, is kernite's error alone, at the type, once for each instance, as it is
-/// written plain: Rust reads `r#f16` as `f16`, so it says no more of the one than of the other, and kernite quotes
-/// the type as Rust reads it, `f16`. So are `[r#f16; 4]`, `r#f128`, a result `r#f16`, and a pointer to a type with
-/// no size, `*const r#str` and `*mut [r#u64]`, in an x86 kernel and in a GPU kernel, plain, of compile-time
-/// arguments, cooperative, or both. So is a result that a cooperative kernel or a GPU kernel may not have, `r#f16`,
-/// `r#f128` or `r#u64`: the launcher hands the type to Rust, which reads it as it reads the one written plain.
+/// A type kernite refuses, written raw, is kernite's error alone, at the type, once for each instance, as it is written
+/// plain: Rust reads `r#f16` as `f16`, so it says no more of the one than of the other, and kernite quotes the type as
+/// Rust reads it, `f16`. So are `[r#f16; 4]`, `r#f128`, a result `r#f16`, and a pointer to a type with no size, `*const
+/// r#str` and `*mut [r#u64]`, in an x86 kernel and in a GPU kernel, plain, of compile-time arguments, on a grid on x86
+/// and cooperative on a GPU, or both. So is a result that an x86 kernel on a grid or a GPU kernel may not have,
+/// `r#f16`, `r#f128` or `r#u64`: the launcher hands the type to Rust, which reads it as it reads the one written plain.
 #[test]
 fn a_type_kernite_refuses_written_raw_is_kernites_error_alone() -> Result {
     let two = |place: &str, kernel: &str, ty: &str| {
@@ -4784,9 +4764,9 @@ fn a_type_kernite_refuses_written_raw_is_kernites_error_alone() -> Result {
     };
     let mut said = vec![];
     for (ty, [plain, tiles, together, together_tiles]) in [
-        ("f16", ["9:44", "14:58", "19:47", "25:67"]),
-        ("[f16; 4]", ["41:44", "46:58", "51:47", "57:67"]),
-        ("f128", ["64:44", "69:58", "74:47", "80:67"]),
+        ("f16", ["9:44", "14:58", "18:47", "24:67"]),
+        ("[f16; 4]", ["41:44", "46:58", "50:47", "56:67"]),
+        ("f128", ["64:44", "69:58", "73:47", "79:67"]),
     ] {
         said.push(x86_takes(plain, "", ty));
         said.extend([1, 2].map(|n| x86_takes(tiles, &instance("tiles", n), ty)));
@@ -4804,11 +4784,11 @@ fn a_type_kernite_refuses_written_raw_is_kernites_error_alone() -> Result {
     said.push(gpu_takes("109:51", "", "f128"));
     said.extend([1, 2].map(|n| gpu_takes("115:71", &instance("together_tiles", n), "f128")));
     said.extend([gpu_takes("122:48", "", "[f16; 4]"), two("126:47", "", "str")]);
-    said.push(x86_gives("134:55", "", "f16"));
-    said.extend([1, 2].map(|n| x86_gives("140:75", &instance("together_tiles", n), "f128")));
+    said.push(x86_gives("133:55", "", "f16"));
+    said.extend([1, 2].map(|n| x86_gives("139:75", &instance("together_tiles", n), "f128")));
     said.push(gpu_returns("144:67", "", "f16"));
     said.extend([1, 2].map(|n| gpu_returns("149:79", &instance("gpu_tiles", n), "f128")));
-    said.extend([gpu_returns("154:76", "", "u64"), coop_returns("159:62", "")]);
+    said.extend([gpu_returns("154:76", "", "u64"), grid_returns("158:62", "")]);
     said.push(format!("error: could not compile `types_refused_raw` (lib) due to {} previous errors", said.len()));
     refuses("types_refused_raw", &said.iter().map(String::as_str).collect::<Vec<_>>())?;
     Ok(())
@@ -4827,11 +4807,11 @@ fn a_type_named_by_a_keyword_written_raw_that_kernite_refuses_is_kernites_error_
              and a kernel's pointer has one"
         )
     };
-    let variable = "src/lib.rs:51:17: error: x86 variables are `gpr`, `ymm`, `xmm` and stack memory, `local<..>`; \
-                    not `r#mut`";
+    let variable = "src/lib.rs:51:17: error: x86 variables are `gpr`, `ymm`, `xmm` and memory, `local<..>` or \
+                    `shared<..>`; not `r#mut`";
     let mut said = vec![x86_takes("28:43", "", "r#dyn::Foo"), x86_takes("32:43", "", "r#mut")];
     said.extend([1, 2].map(|n| x86_takes("37:58", &instance("tiles", n), "r#for<u8>")));
-    said.extend([x86_takes("42:47", "", "r#mut"), x86_gives("46:53", "", "r#mut"), variable.to_string()]);
+    said.extend([x86_takes("41:47", "", "r#mut"), x86_gives("46:53", "", "r#mut"), variable.to_string()]);
     said.extend([two("59:43", "[r#mut]"), two("63:43", "str"), gpu_takes("72:47", "", "r#dyn::Foo")]);
     said.extend([1, 2].map(|n| gpu_takes("77:62", &instance("tiles", n), "r#mut")));
     said.push(two("81:47", "[r#mut]"));
@@ -4899,42 +4879,41 @@ fn rust_says_of_a_type_kernite_refuses_what_it_says_of_any_signature() -> Result
     Ok(())
 }
 
-/// The result of a kernel that can have none, a cooperative x86 kernel's or a GPU kernel's, is kernite's error at
-/// its type, and Rust sees that type as it sees the result of a plain x86 kernel, beside kernite's error: it says
-/// the same words, once, at the same place. So Rust says that a pointer's type has no size, `*const CStr`, or
-/// lacks what the type it holds needs, `*const NeedsCopy<String>`; that a `&` has no lifetime to take, or that
-/// its lifetime is not declared, `&'a u64`; that a `_` is not allowed; that `core::f16` is a module, and that an
-/// `f128` is unstable. It says nothing of `!` itself, nor of a pointer to it, `*const !`, a type Rust takes, nor
-/// of a pointer to an array of a compile-time argument, `*const [u8; N]`, nor of a type that only an import
-/// names, `Ret`, which counts the import as used, so that Rust does not warn that it is not. A `&` in the
-/// result of a cooperative x86 kernel or a GPU kernel takes a lifetime from what its launcher takes, the grid or
-/// `self`, so Rust has none to ask for. A pointer of two words to a trait that is not dyn compatible,
-/// `*mut dyn Copy`, is the one type Rust says of a plain kernel's result and not of a launcher's: it is kernite's
-/// error alone there. A result of `()` is none, so those kernels are kernels, and their launchers give back the
-/// `Result` of the launch. The functions that call each kernel as Rust calls it, with `?`, `unwrap`, a `match` and
-/// a type for the result, get no word from Rust.
+/// The result of a kernel that can have none, an x86 kernel's on a grid or a GPU kernel's, is kernite's error at its
+/// type, and Rust sees that type as it sees the result of a plain x86 kernel, beside kernite's error: it says the same
+/// words, once, at the same place. So Rust says that a pointer's type has no size, `*const CStr`, or lacks what the
+/// type it holds needs, `*const NeedsCopy<String>`; that a `&` has no lifetime to take, or that its lifetime is not
+/// declared, `&'a u64`; that a `_` is not allowed; that `core::f16` is a module, and that an `f128` is unstable. It
+/// says nothing of `!` itself, nor of a pointer to it, `*const !`, a type Rust takes, nor of a pointer to an array of a
+/// compile-time argument, `*const [u8; N]`, nor of a type that only an import names, `Ret`, which counts the import as
+/// used, so that Rust does not warn that it is not. A `&` in the result of an x86 kernel on a grid or a GPU kernel
+/// takes a lifetime from what its launcher takes, the grid or `self`, so Rust has none to ask for. A pointer of two
+/// words to a trait that is not dyn compatible, `*mut dyn Copy`, is the one type Rust says of a plain kernel's result
+/// and not of a launcher's: it is kernite's error alone there. A result of `()` is none, so those kernels are kernels,
+/// and their launchers give back the `Result` of the launch. The functions that call each kernel as Rust calls it, with
+/// `?`, `unwrap`, a `match` and a type for the result, get no word from Rust.
 #[test]
 fn rust_sees_the_result_a_kernel_cannot_have_as_it_sees_the_result_of_a_plain_kernel() -> Result {
-    // What kernite says, in the order of the kernels: plain x86, cooperative x86, cooperative x86 of compile-time
-    // arguments, then the GPU kernels, plain, of compile-time arguments, and cooperative, and last the kernels with
-    // a pointer to a trait object and with never.
+    // What kernite says, in the order of the kernels: plain x86, x86 on a grid, x86 on a grid of compile-time
+    // arguments, then the GPU kernels, plain, of compile-time arguments, and cooperative, and last the kernels with a
+    // pointer to a trait object and with never.
     let mut said = vec![
         x86_gives("24:62", "", "&u64"),
         x86_gives("28:61", "", "&'a u64"),
         x86_gives("36:59", "", "core::f16"),
         x86_gives("44:59", "", "Ret"),
-        coop_returns("54:57", ""),
-        coop_returns("59:58", ""),
-        x86_gives("64:62", "", "&u64"),
-        x86_gives("69:61", "", "&'a u64"),
-        coop_returns("74:58", ""),
-        x86_gives("79:59", "", "core::f16"),
-        coop_returns("84:57", ""),
-        x86_gives("89:59", "", "Ret"),
+        grid_returns("53:57", ""),
+        grid_returns("58:58", ""),
+        x86_gives("63:62", "", "&u64"),
+        x86_gives("68:61", "", "&'a u64"),
+        grid_returns("73:58", ""),
+        x86_gives("78:59", "", "core::f16"),
+        grid_returns("83:57", ""),
+        x86_gives("88:59", "", "Ret"),
     ];
-    said.extend([1, 2].map(|n| coop_returns("100:71", &instance("size", n))));
-    said.extend([1, 2].map(|n| coop_returns("107:74", &instance("array", n))));
-    said.extend([1, 2].map(|n| x86_gives("113:73", &instance("import", n), "Ret")));
+    said.extend([1, 2].map(|n| grid_returns("99:71", &instance("size", n))));
+    said.extend([1, 2].map(|n| grid_returns("106:74", &instance("array", n))));
+    said.extend([1, 2].map(|n| x86_gives("112:73", &instance("import", n), "Ret")));
     said.extend([
         gpu_returns("123:68", "", "*mut core::ffi::CStr"),
         gpu_returns("127:69", "", "*mut NeedsCopy<String>"),
@@ -4951,10 +4930,10 @@ fn rust_sees_the_result_a_kernel_cannot_have_as_it_sees_the_result_of_a_plain_ke
     said.extend([gpu_returns("181:68", "", "*mut core::ffi::CStr"), gpu_returns("186:70", "", "Ret")]);
     said.extend([
         two_words("212:59", "", "dyn Copy"),
-        two_words("220:59", "", "dyn Copy"),
+        two_words("219:59", "", "dyn Copy"),
         gpu_returns("227:70", "", "*mut dyn Copy"),
-        coop_returns("244:59", ""),
-        coop_returns("249:60", ""),
+        grid_returns("243:59", ""),
+        grid_returns("248:60", ""),
         gpu_returns("256:71", "", "!"),
         gpu_returns("260:71", "", "*mut !"),
     ]);
@@ -4964,22 +4943,22 @@ fn rust_sees_the_result_a_kernel_cannot_have_as_it_sees_the_result_of_a_plain_ke
         no_lifetime("24:62"),
         undeclared("28:62", "'a"),
         unstable("40:64", "f128"),
-        undeclared("69:62", "'a"),
-        unstable("84:64", "f128"),
+        undeclared("68:62", "'a"),
+        unstable("83:64", "f128"),
         undeclared("135:73", "'a"),
         unstable("147:73", "f128"),
         not_a_type("36:59", "core::f16"),
-        not_a_type("79:59", "core::f16"),
+        not_a_type("78:59", "core::f16"),
         not_a_type("143:70", "core::f16"),
         not_copy("20:65", "String"),
         not_allowed("32:65", "return types"),
-        not_allowed("74:65", "return types"),
+        not_allowed("73:65", "return types"),
         not_dyn_compatible("212:64", "Copy"),
         not_allowed("139:74", "return types"),
         size_unknown("16:64", "[i8]"),
-        size_unknown("54:64", "[i8]"),
-        not_copy("59:65", "String"),
-        size_unknown("100:78", "[i8]"),
+        size_unknown("53:64", "[i8]"),
+        not_copy("58:65", "String"),
+        size_unknown("99:78", "[i8]"),
         size_unknown("123:73", "[i8]"),
         not_copy("127:74", "String"),
         size_unknown("161:79", "[i8]"),
@@ -5217,8 +5196,8 @@ fn rust_sees_the_types_a_helper_names_where_the_workspace_is_named_by_what_is_no
 }
 
 /// Rust is shown the types a helper's signature names where a macro finds an error in writing the module, as it is
-/// where kernite says one of an item: a compile-time argument named `__kernite_grid` beside the launcher, of a
-/// cooperative x86 kernel and of a GPU kernel; `__kernite_threads` and `__kernite_shared` beside the parameters of
+/// where kernite says one of an item: a compile-time argument named `__kernite_grid` beside the launcher, of an x86
+/// kernel on a grid and of a GPU kernel; `__kernite_threads` and `__kernite_shared` beside the parameters of
 /// `k_blocks`, the method of a cooperative GPU kernel; a `k_blocks` that a kernel and a static of the module are named
 /// as well; statics with no room beside each other; and a name that `cfg` leaves out where the kernel that names it is
 /// kept. Each module has a helper no kernel calls, whose parameter is `Ret`, a type of the crate's that nothing else
@@ -5235,7 +5214,7 @@ fn rust_sees_the_types_a_helper_names_where_a_macro_finds_an_error_in_writing_th
     refuses(
         "helper_imports_macros",
         &[
-            &error("26:43", &format!("`__kernite_grid` {grid}")),
+            &error("25:43", &format!("`__kernite_grid` {grid}")),
             &error("45:47", &format!("`__kernite_grid` {grid}")),
             &error("65:47", &format!("`__kernite_threads` {blocks}")),
             &error("65:77", &format!("`__kernite_shared` {blocks}")),
@@ -5251,11 +5230,11 @@ fn rust_sees_the_types_a_helper_names_where_a_macro_finds_an_error_in_writing_th
 
 /// Rust is shown the types a helper's signature names where the crate lacks a dependency the Rust the macros write
 /// needs, as it is where kernite says an error of the module as a whole: a static of GPU kernels needs
-/// `kernite-macros`, to count its room, and `kernite-cuda`, for its module; a static of x86 kernels and a cooperative
-/// x86 kernel need `kernite-cpu`; and any other module of GPU kernels needs `kernite-cuda`. The crate names its
+/// `kernite-macros`, to count its room, and `kernite-cuda`, for its module; a static of x86 kernels and an x86 kernel
+/// on a grid need `kernite-cpu`; and any other module of GPU kernels needs `kernite-cuda`. The crate names its
 /// dependencies otherwise, `km`, `cuda` and `cpu`, so it has none of them. Each module has a helper no kernel calls,
-/// whose parameter is `Ret`, a type of the crate's that nothing else names, and another whose types are the
-/// language's, `gpr`, `ymm`, `local<[u32; 4], 16>` and `r32`. kernite's errors are all the words.
+/// whose parameter is `Ret`, a type of the crate's that nothing else names, and another whose types are the language's,
+/// `gpr`, `ymm`, `local<[u32; 4], 16>` and `r32`. kernite's errors are all the words.
 #[test]
 fn rust_sees_the_types_a_helper_names_where_the_crate_lacks_a_dependency_the_macros_write() -> Result {
     let edits = [
@@ -5274,9 +5253,9 @@ fn rust_sees_the_types_a_helper_names_where_the_crate_lacks_a_dependency_the_mac
              crate does not have",
             "src/lib.rs:33:16: error: a static of x86 kernels needs a dependency named `kernite-cpu`, which this \
              crate does not have",
-            "src/lib.rs:61:35: error: a cooperative x86 kernel needs a dependency named `kernite-cpu`, which this \
-             crate does not have",
-            "src/lib.rs:67:1: error: a module of GPU kernels needs a dependency named `kernite-cuda`, which this \
+            "src/lib.rs:60:35: error: an x86 kernel that runs on a grid needs a dependency named `kernite-cpu`, which \
+             this crate does not have",
+            "src/lib.rs:66:1: error: a module of GPU kernels needs a dependency named `kernite-cuda`, which this \
              crate does not have",
             "error: could not compile `helper_imports_deps` (lib) due to 5 previous errors",
         ]
@@ -5351,12 +5330,12 @@ fn rust_sees_the_types_a_helper_names_where_the_statics_have_no_room_and_cfg_kee
     Ok(())
 }
 
-/// A compile-time argument named as the launcher's parameter, `__kernite_grid`, of a cooperative kernel that `cfg`
-/// keeps under `a`, x86 or the GPU's, and one named as its `_blocks` method's, `__kernite_threads`, are errors the
-/// macros find in writing the module, and are not said of a kernel that `cfg` leaves out. The helpers are under `b`:
-/// `h` takes `Ret`, a type of the crate's that nothing else names, and `language` the language's types. Rust is shown
-/// their types where the errors are said and the helpers are kept, so it does not call the import unused, and says
-/// nothing of the types it cannot find; otherwise the import is unused.
+/// A compile-time argument named as the launcher's parameter, `__kernite_grid`, of a kernel on a grid that `cfg` keeps
+/// under `a`, x86 or the GPU's, and one named as its `_blocks` method's, `__kernite_threads`, are errors the macros
+/// find in writing the module, and are not said of a kernel that `cfg` leaves out. The helpers are under `b`: `h` takes
+/// `Ret`, a type of the crate's that nothing else names, and `language` the language's types. Rust is shown their types
+/// where the errors are said and the helpers are kept, so it does not call the import unused, and says nothing of the
+/// types it cannot find; otherwise the import is unused.
 #[test]
 fn rust_sees_the_types_a_helper_names_where_cfg_keeps_the_error_the_macros_find_and_the_helper() -> Result {
     let unused = [
@@ -5364,7 +5343,7 @@ fn rust_sees_the_types_a_helper_names_where_cfg_keeps_the_error_the_macros_find_
         "src/lib.rs:38:9: warning: unused import: `super::Ret`",
     ];
     let errors = [
-        "src/lib.rs:27:43: error: `__kernite_grid` names a parameter of the launcher as well",
+        "src/lib.rs:26:43: error: `__kernite_grid` names a parameter of the launcher as well",
         "src/lib.rs:54:47: error: `__kernite_grid` names a parameter of the launcher as well",
         "src/lib.rs:54:74: error: `__kernite_threads` names a parameter of `g_blocks` as well",
     ];
@@ -5396,13 +5375,13 @@ fn a_pointer_to_a_type_kernite_refuses_by_value_is_said_as_it_was() -> Result {
     // kernite says its errors first, in the order of the kernels, and Rust says its own after them.
     let mut said = vec![two("33:44", "")];
     said.extend([1, 2].map(|n| two("38:58", &instance("tiles", n))));
-    said.extend([two("43:47", ""), two("47:45", "")]);
+    said.extend([two("42:47", ""), two("47:45", "")]);
     said.extend([1, 2].map(|n| two("52:65", &instance("tiles_result", n))));
     said.push(two("76:48", ""));
     said.extend([1, 2].map(|n| two("81:62", &instance("tiles", n))));
     said.push(two("86:51", ""));
     said.extend(
-        ["7:49", "12:63", "17:52", "21:50", "21:64", "26:70", "26:84", "59:53", "64:67", "69:56"]
+        ["7:49", "12:63", "16:52", "21:50", "21:64", "26:70", "26:84", "59:53", "64:67", "69:56"]
             .map(|place| unstable(place, "f128")),
     );
     said.push(format!("error: could not compile `types_pointers` (lib) due to {} previous errors", said.len()));
@@ -5410,23 +5389,21 @@ fn a_pointer_to_a_type_kernite_refuses_by_value_is_said_as_it_was() -> Result {
     Ok(())
 }
 
-/// Asking Rust whether each number is that number costs a crate no word, under `#![deny(warnings)]`:
-/// a parameter of each number, a result of each, of a kernel that never returns, and of parameters
-/// named as the locals the macros write; of a kernel deprecated, by `#[deprecated]` or by `cfg_attr`,
-/// or configured out, by `#[cfg]` or by `cfg_attr`. So it does in an x86 kernel, plain, of
-/// compile-time arguments, cooperative, and cooperative of compile-time arguments; and in a GPU
-/// kernel, plain, of compile-time arguments and cooperative.
+/// Asking Rust whether each number is that number costs a crate no word, under `#![deny(warnings)]`: a parameter of
+/// each number, a result of each, of a kernel that never returns, and of parameters named as the locals the macros
+/// write; of a kernel deprecated, by `#[deprecated]` or by `cfg_attr`, or configured out, by `#[cfg]` or by `cfg_attr`.
+/// So it does in an x86 kernel, plain, of compile-time arguments, on a grid, and on a grid of compile-time arguments;
+/// and in a GPU kernel, plain, of compile-time arguments and cooperative.
 #[test]
 fn a_kernel_with_numbers_builds_without_a_word_of_whatever_kind_it_is() -> Result {
     builds_quietly("number_checks")?;
     Ok(())
 }
 
-/// The closure that the launcher of a cooperative x86 kernel runs is the launcher's first, however many
-/// numbers the kernel takes: Rust numbers the closures of a body in the order they come, and the names
-/// of the symbols hold the numbers, so a question among the launcher's statements would change the
-/// names in the code of a release build. The questions are in an item of their own. Needs `nm`, which
-/// says the symbols of the library, and skips without it.
+/// The closure that the launcher of an x86 kernel on a grid runs is the launcher's first, however many numbers the
+/// kernel takes: Rust numbers the closures of a body in the order they come, and the names of the symbols hold the
+/// numbers, so a question among the launcher's statements would change the names in the code of a release build. The
+/// questions are in an item of their own. Needs `nm`, which says the symbols of the library, and skips without it.
 #[test]
 fn the_launcher_of_a_cooperative_kernel_that_takes_numbers_runs_its_first_closure() -> Result {
     builds_quietly("closure_names")?;
@@ -5468,8 +5445,8 @@ fn a_compile_time_argument_named_as_the_launchers_parameters_is_refused_at_its_n
             "src/lib.rs:27:47: error: `__kernite_grid` names a parameter of the launcher as well",
             "src/lib.rs:38:47: error: `__kernite_threads` names a parameter of `k_blocks` as well",
             "src/lib.rs:49:47: error: `__kernite_shared` names a parameter of `k_blocks` as well",
-            "src/lib.rs:60:43: error: `__kernite_grid` names a parameter of the launcher as well",
-            "src/lib.rs:71:43: error: `__kernite_grid` names a parameter of the launcher as well",
+            "src/lib.rs:59:43: error: `__kernite_grid` names a parameter of the launcher as well",
+            "src/lib.rs:70:43: error: `__kernite_grid` names a parameter of the launcher as well",
             "src/lib.rs:81:43: error: `__kernite_grid` names a parameter of the launcher as well",
             "error: could not compile `arguments` (lib) due to 6 previous errors",
         ],
@@ -5527,9 +5504,9 @@ fn the_launcher_keeps_a_kernels_expect_as_written() -> Result {
 }
 
 /// A crate that forbids a lint a kernel expects is refused at the `expect`, of a cooperative GPU kernel, an x86 kernel
-/// of instances and a cooperative one: the launcher, or the function that picks an instance, keeps the `expect` as
-/// written, and `k_blocks` keeps no lint. The function of each x86 instance has an `allow` for the `expect`, which Rust
-/// refuses too, at the same place.
+/// of instances and one on a grid: the launcher, or the function that picks an instance, keeps the `expect` as written,
+/// and `k_blocks` keeps no lint. The function of each x86 instance has an `allow` for the `expect`, which Rust refuses
+/// too, at the same place.
 #[test]
 fn a_crate_that_forbids_a_lint_a_kernel_expects_is_refused_at_the_expect() -> Result {
     let refused = |at: &str, level: &str| {
@@ -5590,7 +5567,7 @@ fn a_crate_of_kernels_may_not_forbid_clippys_too_many_arguments() -> Result {
             "allow(clippy::too_many_arguments) incompatible with previous forbid: overruled by previous forbid";
         let lines = [
             format!("src/lib.rs:6:1: error[E0453]: {allowed}"),
-            format!("src/lib.rs:15:1: error[E0453]: {allowed}"),
+            format!("src/lib.rs:14:1: error[E0453]: {allowed}"),
             "error: could not compile `many_forbidden` (lib) due to 2 previous errors".to_string(),
         ];
         assert!(!done && said == lines, "fixtures/many_forbidden.rs: Clippy said:\n{}", said.join("\n"));
@@ -5669,11 +5646,10 @@ fn names_written_raw_reach_rust_as_written() -> Result {
     Ok(())
 }
 
-/// A type's name written raw, `r#u64`, is the type Rust reads: Rust builds the crate without a word, an x86 kernel
-/// has the listing of the same kernel written plain, and runs as it does, whether its types are numbers,
-/// floats, pointers, a compile-time argument's, a variable's, or a static's, and the kernel is plain, of
-/// compile-time arguments or cooperative; and a GPU kernel runs with the launcher Rust reads, and its static is
-/// read back as the type Rust reads.
+/// A type's name written raw, `r#u64`, is the type Rust reads: Rust builds the crate without a word, an x86 kernel has
+/// the listing of the same kernel written plain, and runs as it does, whether its types are numbers, floats, pointers,
+/// a compile-time argument's, a variable's, or a static's, and the kernel is plain, of compile-time arguments or on a
+/// grid; and a GPU kernel runs with the launcher Rust reads, and its static is read back as the type Rust reads.
 #[test]
 fn a_type_written_raw_is_the_type_rust_reads() -> Result {
     let printed = runs_quietly(&["test"], "raw_types")?;
@@ -5684,11 +5660,11 @@ fn a_type_written_raw_is_the_type_rust_reads() -> Result {
     Ok(())
 }
 
-/// A type named by a keyword written raw is the type Rust reads: a pointer to `r#dyn::Foo`, a struct of a module
-/// named `dyn`, or to `r#mut<u64>`, a generic struct, has one word, as Rust has it, where a pointer to `dyn Foo` has
-/// two. Rust builds the crate without a word, an x86 kernel has the listing of the kernel that names types of the same
+/// A type named by a keyword written raw is the type Rust reads: a pointer to `r#dyn::Foo`, a struct of a module named
+/// `dyn`, or to `r#mut<u64>`, a generic struct, has one word, as Rust has it, where a pointer to `dyn Foo` has two.
+/// Rust builds the crate without a word, an x86 kernel has the listing of the kernel that names types of the same
 /// layout by words that are no keywords, `dyn_::Foo` say, and runs as it does, whether the kernel is plain, of
-/// compile-time arguments or cooperative, and a GPU kernel runs with the launcher Rust reads.
+/// compile-time arguments or on a grid, and a GPU kernel runs with the launcher Rust reads.
 #[test]
 fn a_type_named_by_a_keyword_written_raw_is_the_type_rust_reads() -> Result {
     let printed = runs_quietly(&["test"], "raw_keywords")?;
@@ -5699,12 +5675,12 @@ fn a_type_named_by_a_keyword_written_raw_is_the_type_rust_reads() -> Result {
     Ok(())
 }
 
-/// An attribute kernite reads, written raw, is the attribute written plain: a kernel's `#[r#instances(..)]` and
-/// `#[r#cooperative]`, a GPU kernel's `#[r#maxntid(..)]`, `#[r#reqntid(..)]`, `#[r#minnctapersm(..)]` and
-/// `#[r#maxnreg(..)]`, and the module's `#[kernels(r#consts = ..)]`. Rust builds the crate without a word. An x86
-/// module written so has the listings of the one written plain, and runs as it does. A GPU module written so is the
-/// PTX of the one written plain, has its launchers, `together_blocks` among them, and the driver holds a launch to
-/// its directives. A module given its consts by `r#consts` reads them as one given them by `consts`.
+/// An attribute kernite reads, written raw, is the attribute written plain: a kernel's `#[r#instances(..)]`, a GPU
+/// kernel's `#[r#cooperative]`, `#[r#maxntid(..)]`, `#[r#reqntid(..)]`, `#[r#minnctapersm(..)]` and `#[r#maxnreg(..)]`,
+/// and the module's `#[kernels(r#consts = ..)]`. Rust builds the crate without a word. An x86 module written so has the
+/// listings of the one written plain, and runs as it does. A GPU module written so is the PTX of the one written plain,
+/// has its launchers, `together_blocks` among them, and the driver holds a launch to its directives. A module given its
+/// consts by `r#consts` reads them as one given them by `consts`.
 #[test]
 fn an_attribute_written_raw_is_the_attribute_written_plain() -> Result {
     let printed = runs_quietly(&["test"], "raw_attributes")?;
@@ -5742,7 +5718,7 @@ fn an_attribute_written_raw_is_wrong_as_the_plain_one_is() -> Result {
     let cases: [(&[u32], u32, &str); 9] = [
         (&[8, 14], 7, "`#[instances(..)]` lists what a function is compiled for, as in `#[instances(4, 8)]`"),
         (&[21, 28, 35], 7, "a function has one `#[instances(..)]`, which lists each instance it is compiled for"),
-        (&[41, 47], 7, "`#[cooperative]` takes nothing: it says that a kernel's blocks or threads wait for each other"),
+        (&[41, 47], 7, "`#[cooperative]` takes nothing: it says that a GPU kernel's blocks wait for each other"),
         (&[54, 61, 68], 7, "a kernel has one `#[cooperative]`"),
         (&[74, 80], 7, "`#[maxnreg(..)]` gives the most registers a thread may use, as in `#[maxnreg(32)]`"),
         (&[87, 94, 101], 7, "a kernel has one `#[maxntid(..)]`"),
@@ -5790,12 +5766,13 @@ fn refused_inline(name: &str) -> Result<Vec<String>> {
 
 /// A function or a static with `#[inline]`, in any form, is kernite's error alone, once, at its `inline`, as the
 /// module's other errors are: for a helper; an `extern "ptx-func"` function; an x86 kernel and a GPU kernel, plain, of
-/// compile-time arguments and cooperative, with the attribute before kernite's own and after; and a static in the
-/// process's memory and one on the GPU, global and constant. Rust says nothing: not that an x86 kernel's `#[inline]`
-/// is incompatible with `#[unsafe(naked)]`, and nothing of a launcher, of the function that picks an instance, or of
-/// a static's method, where the attribute would go if the macros handed it on. Each item has `#[inline(never)]`, which
-/// would win over the `#[inline(always)]` of the function that picks an instance, and an x86 kernel has each other
-/// way to write it: with an argument, as a value, written raw, and inside `cfg_attr(..)`, whatever its condition.
+/// compile-time arguments, and on a grid on x86 and cooperative on a GPU, with the attribute before kernite's own and
+/// after; and a static in the process's memory and one on the GPU, global and constant. Rust says nothing: not that an
+/// x86 kernel's `#[inline]` is incompatible with `#[unsafe(naked)]`, and nothing of a launcher, of the function that
+/// picks an instance, or of a static's method, where the attribute would go if the macros handed it on. Each item has
+/// `#[inline(never)]`, which would win over the `#[inline(always)]` of the function that picks an instance, and an x86
+/// kernel has each other way to write it: with an argument, as a value, written raw, and inside `cfg_attr(..)`,
+/// whatever its condition.
 #[test]
 fn an_inline_attribute_is_kernites_error_alone() -> Result {
     let mut said = refused_inline("inline_refused")?;
@@ -6052,7 +6029,7 @@ fn rust_counts_a_malformed_deprecated_once_for_each_item_with_a_level_that_names
 /// plain Rust, and not at the module's `#[kernite_macros::kernels]`: each of two statics of GPU kernels, which are
 /// methods of `Kernels`; each static of x86 kernels, near `rip` and far from it; and each x86 kernel that the macros
 /// write a function for, plain, giving back a number, a pointer or `()`, and of instances. A static or a kernel with a
-/// doc is not told of, nor is a GPU kernel or a cooperative x86 kernel, whose launcher the macros write with a doc, nor
+/// doc is not told of, nor is a GPU kernel or an x86 kernel on a grid, whose launcher the macros write with a doc, nor
 /// an x86 kernel that names a static of its module, whose safety contract they write as a doc, nor one whose code needs
 /// a CPU feature past x86-64's own, `avx` here, an `unsafe fn` or not, plain or of instances, whose doc they write to
 /// name the features.
@@ -6081,9 +6058,9 @@ fn an_item_of_kernels_with_no_doc_is_told_of_at_the_item() -> Result {
 /// Rust's own: a plain kernel, one that gives back a number, and one of instances. It says nothing of a kernel whose
 /// docs have one, of a kernel that names a static of its module, plain or of instances, whose contract the macros write
 /// as one, of a kernel that needs a CPU feature past x86-64's own, `avx` here, an `unsafe fn` or not, plain or of
-/// instances, whose features the macros write into one, of a cooperative kernel, nor of a GPU kernel, whose launcher
-/// has the macros'. Rust has a kernel that is no `unsafe fn` and needs a feature as unsafe to call where the caller
-/// does not have it, so Clippy asks it for a `# Safety` as well.
+/// instances, whose features the macros write into one, of a kernel on a grid, nor of a GPU kernel, whose launcher has
+/// the macros'. Rust has a kernel that is no `unsafe fn` and needs a feature as unsafe to call where the caller does
+/// not have it, so Clippy asks it for a `# Safety` as well.
 #[test]
 fn clippy_tells_of_a_public_x86_kernel_with_no_safety_doc_at_the_kernel() -> Result {
     if clippy_here() {
@@ -6224,8 +6201,8 @@ fn a_deprecated_static_is_told_of_for_each_instance_and_each_kernel_that_calls_t
 /// A kernel that allows `deprecated` is told of nothing, by Rust, at any place its code names a deprecated item, though
 /// the crate denies the lint: a static at each of its places, a constant, a helper, an x86 kernel and an instance of
 /// one, an x86 kernel of no compile-time arguments, which it calls, and on the GPU a static, a function, a helper and
-/// the address of a kernel. So it is for a kernel of instances, whose code is a function for each, for a cooperative
-/// one, and for a kernel whose `allow` is in a `cfg_attr`.
+/// the address of a kernel. So it is for a kernel of instances, whose code is a function for each, for one on a grid,
+/// and for a kernel whose `allow` is in a `cfg_attr`.
 #[test]
 fn a_kernel_that_allows_a_lint_is_told_of_nothing_at_any_place_it_names_a_deprecated_item() -> Result {
     builds_quietly("levels_allowed")?;
@@ -6286,8 +6263,8 @@ fn a_kernel_that_raises_a_lint_is_told_of_at_each_place_it_names_a_deprecated_it
 /// A kernel that lowers a lint, by `warn`, or expects it, is told of at each place its code names a deprecated item,
 /// where the crate denies the lint: of `warned` as a warning at each place, and of `expected` nothing, as each place
 /// meets its expectation, on x86 and on the GPU. So it is of the first place of the static `BIG` in the x86 kernel of
-/// instances `expected` and in the cooperative `once`, an operand of the function of each instance, which allows the
-/// lint the kernel expects: `once` names `BIG` there alone. Of `unmet`, whose code names none, Rust says that its
+/// instances `expected` and in `once`, on a grid, an operand of the function of each instance, which allows the lint
+/// the kernel expects: `once` names `BIG` there alone. Of `unmet`, whose code names none, Rust says that its
 /// expectation is unfulfilled, once, at the attribute. `crate_level` sets no level, and each place of it is an error.
 #[test]
 fn a_kernel_that_lowers_a_lint_or_expects_it_is_told_of_at_each_place_it_names_a_deprecated_item_at_that_level()
@@ -6575,7 +6552,7 @@ fn a_name_rust_refuses_raw_is_rusts_error_in_a_module_of_kernels() -> Result {
 
 /// A kernel's parameter named by a name Rust refuses raw is Rust's error at each place it is written, in its own words,
 /// "`crate` cannot be a raw identifier", and nothing more, in a kernel of every kind: a GPU kernel, alone, of
-/// compile-time arguments and cooperative; an x86 kernel, plain, of compile-time arguments and cooperative. The macros
+/// compile-time arguments and cooperative; an x86 kernel, plain, of compile-time arguments and on a grid. The macros
 /// name the parameter otherwise in all they write for Rust, so Rust is not told it again at the module's attribute,
 /// where the macros would write it as text, and the parameter is neither bound beside the `&self` of a GPU kernel's
 /// launcher, nor its `Self`.
@@ -6589,11 +6566,11 @@ fn a_parameter_named_by_a_name_rust_refuses_raw_is_rusts_error_alone() -> Result
 }
 
 /// A compile-time argument named by a name Rust refuses raw is Rust's error at each place it is written, and nothing
-/// more, in each kind of kernel that takes one: a GPU kernel, alone and cooperative; an x86 kernel, alone and
-/// cooperative. So is it where a type names the argument, in a parameter and in a result, beside an argument and
-/// parameters named otherwise, `__kernite_0` among them, and beside a parameter named `_`. The macros name the
-/// argument otherwise in all they write for Rust: not again at the module's attribute, where they would write it as
-/// text to pick an instance, and not bound beside the `&self` of a GPU kernel's launcher, nor its `Self`.
+/// more, in each kind of kernel that takes one: a GPU kernel, alone and cooperative; an x86 kernel, alone and on a
+/// grid. So is it where a type names the argument, in a parameter and in a result, beside an argument and parameters
+/// named otherwise, `__kernite_0` among them, and beside a parameter named `_`. The macros name the argument otherwise
+/// in all they write for Rust: not again at the module's attribute, where they would write it as text to pick an
+/// instance, and not bound beside the `&self` of a GPU kernel's launcher, nor its `Self`.
 #[test]
 fn a_compile_time_argument_named_by_a_name_rust_refuses_raw_is_rusts_error_alone() -> Result {
     let mut said = refused_raw("raw_arguments_refused")?;
@@ -6617,16 +6594,13 @@ fn a_kernel_kernite_refuses_with_a_name_rust_refuses_raw_is_kernites_error_and_r
              kernite cannot prove that this is safe, so a kernel that does is an `unsafe fn`"
         )
     };
-    let threads = "the threads of a grid run at once, and kernite cannot prove that they reach memory apart, so a \
-                   `#[cooperative]` kernel is an `unsafe fn`";
     let blocks = "the blocks of a grid run at once and wait for each other, and kernite cannot prove that they reach \
                   memory apart, so a `#[cooperative]` kernel is an `unsafe fn`";
     said.extend([
         format!("src/lib.rs:11:50: error: {}", takes_pointer("*const u64")),
         format!("src/lib.rs:16:69: error: in `of_arguments::<1>`: {}", takes_pointer("*mut u64")),
         format!("src/lib.rs:16:69: error: in `of_arguments::<2>`: {}", takes_pointer("*mut u64")),
-        format!("src/lib.rs:20:7: error: {threads}"),
-        format!("src/lib.rs:21:46: error: {}", takes_pointer("*mut u64")),
+        format!("src/lib.rs:20:46: error: {}", takes_pointer("*mut u64")),
         format!("src/lib.rs:29:12: error: {}", generic("st.u64")),
         format!("src/lib.rs:34:12: error: in `of_arguments::<1>`: {}", generic("st.u32")),
         format!("src/lib.rs:34:12: error: in `of_arguments::<2>`: {}", generic("st.u32")),
@@ -6639,8 +6613,8 @@ fn a_kernel_kernite_refuses_with_a_name_rust_refuses_raw_is_kernites_error_and_r
 
 /// A parameter named `self` or `Self`, written plain, is Rust's error as of a function that is no method, at the name,
 /// once and alone, in a kernel of every kind: a GPU kernel, whose launcher is a method; an x86 kernel of instances,
-/// whose parameter may be of a type that names its generic, and a cooperative one, whose calls the macros write as text
-/// for Rust to lex again; and a plain one, a naked function. Of `self` Rust says it is only allowed in associated
+/// whose parameter may be of a type that names its generic, and one on a grid, whose calls the macros write as text for
+/// Rust to lex again; and a plain one, a naked function. Of `self` Rust says it is only allowed in associated
 /// functions, and of one that is not the first parameter, that it is unexpected; of `Self`, that it is not found in
 /// this scope. A kernel that `cfg` leaves out says nothing. So it is in a helper and in an `extern "ptx-func"`
 /// function, for which the macros write no function, and with `mut` before the name: Rust does not say that patterns
@@ -6664,7 +6638,7 @@ fn a_parameter_named_self_or_upper_self_is_rusts_error_at_the_name() -> Result {
              `f64`, not `f128`",
             &format!("src/lib.rs:6:41: error: {only}"),
             &format!("src/lib.rs:21:51: error: {only}"),
-            &format!("src/lib.rs:30:37: error: {only}"),
+            &format!("src/lib.rs:29:37: error: {only}"),
             &format!("src/lib.rs:37:37: error: {only}"),
             &format!("src/lib.rs:65:53: error: {only}"),
             &format!("src/lib.rs:72:37: error: {only}"),

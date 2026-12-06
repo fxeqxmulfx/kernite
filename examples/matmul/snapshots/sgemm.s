@@ -1,11 +1,11 @@
-# sgemm(gpr, gpr, gpr, gpr, gpr, gpr) -> ()
+# sgemm(gpr, gpr, gpr, gpr, gpr) -> ()
 # needs: avx, avx2, fma
 # A thread moves, in lines of 64 bytes:
 #   shape: mov m, [shape]: 8 bytes
 #   shape: mov n, [shape + 8]: 8 bytes
 #   shape: mov k, [shape + 16]: 8 bytes
 #   shape: mov counters, [shape + 40]: 8 bytes
-#   lock xadd [counters], part: 8 bytes, the same each time round, 256 on round the loop around it, may cross a line, not told whether two threads of a block write one line, as `counters` is a value loaded from memory
+#   lock xadd [counters], part: 8 bytes, the same each time round, 256 on round the loop around it, may cross a line
 #   shape: cmp part, [shape + 24]: 8 bytes, the same each time round, the same round the loop around it
 #   a: mov f, [s]: 4 bytes each time round, 4 on, `24 * k` bytes on round the loop around it, not followed round those further out, as `part` is what `lock xadd` works out, may cross a line, every byte of each line used
 #   packed: mov [q], f: 4 bytes each time round, 24 on, not followed round the loops around it, as `q` is a number that does not change by one step each time round a loop, may cross a line, every byte of each line used
@@ -22,10 +22,10 @@
 #   a: mov g, [from_row]: 4 bytes each time round, 4 on, `4 * k` bytes on round the loop around it, not followed round those further out, as `part` is what `lock xadd` works out, may cross a line, every byte of each line used
 #   packed: mov [d], g: 4 bytes each time round, 24 on, 4 on round the loop around it, not followed round those further out, as `q` is a number that does not change by one step each time round a loop, may cross a line, 1 of every 6 bytes of its lines used
 #   packed: mov [d], 0: 4 bytes each time round, 24 on, 4 on round the loop around it, not followed round those further out, as `q` is a number that does not change by one step each time round a loop, may cross a line, 1 of every 6 bytes of its lines used
-#   lock inc [counters + 64]: 8 bytes, the same each time round, 256 on round the loop around it, may cross a line, not told whether two threads of a block write one line, as `counters` is a value loaded from memory
+#   lock inc [counters + 64]: 8 bytes, the same each time round, 256 on round the loop around it, may cross a line
 #   shape: mov total, [shape + 24]: 8 bytes, the same each time round
 #   cmp [counters + 64], total: 8 bytes, the same each time round, 256 on round the loop around it, may cross a line
-#   lock xadd [counters + 128], piece: 8 bytes, the same each time round, 256 on round the loop around it, may cross a line, not told whether two threads of a block write one line, as `counters` is a value loaded from memory
+#   lock xadd [counters + 128], piece: 8 bytes, the same each time round, 256 on round the loop around it, may cross a line
 #   shape: cmp piece, [shape + 32]: 8 bytes, the same each time round, the same round the loop around it
 #   shape: mov cj, [shape + piece + 48]: 8 bytes each time round, at an address not followed, as `piece` is what `lock xadd` works out
 #   shape: mov nc, [shape + piece + 56]: 8 bytes each time round, at an address not followed, as `piece` is what `lock xadd` works out
@@ -123,7 +123,7 @@
 #   c: vmaskmovps [p + 32], mask1, acc9: 32 bytes some times round, 64 on, `24 * n` bytes on round the loop around it, not followed round those further out, as `ri` is a value loaded from memory, may cross a line
 #   c: vmaskmovps [p], mask0, acc10: 32 bytes some times round, 64 on, `24 * n` bytes on round the loop around it, not followed round those further out, as `ri` is a value loaded from memory, may cross a line
 #   c: vmaskmovps [p + 32], mask1, acc11: 32 bytes some times round, 64 on, `24 * n` bytes on round the loop around it, not followed round those further out, as `ri` is a value loaded from memory, may cross a line
-#   lock inc [counters + 192]: 8 bytes, the same each time round, 256 on round the loop around it, may cross a line, not told whether two threads of a block write one line, as `counters` is a value loaded from memory
+#   lock inc [counters + 192]: 8 bytes, the same each time round, 256 on round the loop around it, may cross a line
 #   shape: mov total, [shape + 32]: 8 bytes, the same each time round
 #   cmp [counters + 192], total: 8 bytes, the same each time round, 256 on round the loop around it, may cross a line
 #   c: not told how many times a byte is read, as its loads start apart or move by what kernite does not compare
@@ -151,8 +151,7 @@
 # ci=rdi pb=r9 ct=r11 wleft=rbx x=r12 acc0=ymm0
 # acc1=ymm1 acc2=ymm2 acc3=ymm3 acc4=ymm4 acc5=ymm5 acc6=ymm6
 # acc7=ymm7 acc8=ymm8 acc9=ymm9 acc10=ymm10 acc11=ymm11 b0=ymm12
-# b1=ymm13 grid=r9 m=rax,rdi ak=rsi,r9,rdx bk=rdx,r10,rsi k=rcx,rdx,r9
-# counters=rdx,rdi,rsi
+# b1=ymm13 m=rax,rdi ak=rsi,r9,rdx bk=rdx,r10,rsi k=rcx,rdx,r9 counters=rdx,rdi,rsi
     .p2align 6
     push rbx
     push r12

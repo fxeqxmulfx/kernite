@@ -28,15 +28,14 @@ pub mod instances {
     }
 }
 
-/// A cooperative x86 kernel's compile-time argument, which picks its instance, and its pointer
+/// The compile-time argument of an x86 kernel on a grid, which picks its instance, and its pointer
 /// and number, which its launcher hands each thread.
 #[kernite_macros::kernels]
-pub mod cooperative {
+pub mod grid {
     #[instances(1, 2)]
-    #[cooperative]
     #[allow(non_upper_case_globals)]
     pub unsafe extern "sysv64" fn together<const r#in: u64>(r#ref: *mut u64, r#type: u64) {
-        grid.sync();
+        bar.sync(0);
         add(r#type, r#in);
         mov(qword[r#ref], r#type);
     }
@@ -71,7 +70,7 @@ pub mod gpu_kernels {
     }
 }
 
-/// x86 kernels: a plain one, one of instances, which the plain one calls, and a cooperative one.
+/// x86 kernels: a plain one, one of instances, which the plain one calls, and one on a grid.
 #[kernite_macros::kernels]
 pub mod cpu_kernels {
     pub unsafe extern "sysv64" fn r#type(x: u64) -> u64 {
@@ -86,9 +85,8 @@ pub mod cpu_kernels {
         ret(x);
     }
 
-    #[cooperative]
     pub unsafe extern "sysv64" fn r#move(p: *mut u64) {
-        grid.sync();
+        bar.sync(0);
         mov(qword[p], 1);
     }
 }

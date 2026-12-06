@@ -1,8 +1,8 @@
 //! A kernel that allows `deprecated` is told of nothing by Rust at any place its code names a deprecated item, as a
 //! function of Rust's that allows it is told of nothing: a static at each of its places, a constant, a helper, an x86
 //! kernel and an instance of one, and on the GPU a static at each of its places, a constant, a function, a helper and
-//! the address of a kernel. So it is of a kernel of instances, whose code is a function for each instance, of a
-//! cooperative one, and of one whose `allow` is in a `cfg_attr(..)`. `deny` makes each place Rust tells of an error.
+//! the address of a kernel. So it is of a kernel of instances, whose code is a function for each instance, of one on a
+//! grid, and of one whose `allow` is in a `cfg_attr(..)`. `deny` makes each place Rust tells of an error.
 #![deny(deprecated)]
 
 #[kernite_macros::kernels]
@@ -58,11 +58,11 @@ pub mod cpu {
         call(leaf, out);
     }
 
-    /// Names them, as a cooperative kernel of two instances.
+    /// Names them, as a kernel on a grid of two instances.
     #[allow(deprecated)]
-    #[cooperative]
     #[instances(2, 3)]
     pub unsafe extern "sysv64" fn team<const N: u64>(last: u64, out: *mut u64) {
+        bar.sync(0);
         let p: gpr;
         lea(p, [BIG]);
         mov(byte[p + last], N);

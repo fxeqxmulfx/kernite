@@ -2,7 +2,7 @@
 //! `#![deny(warnings)]`: a pointer to a struct with a lifetime, which Rust takes without one in a parameter,
 //! `Option<&u8>`, and a tuple with a reference; a pointer a kernel returns, and a kernel that never returns; kernels
 //! deprecated, by `#[deprecated]` and by `cfg_attr`, and kernels configured out, by `#[cfg]` and by `cfg_attr`. Each is
-//! plain, of compile-time arguments and cooperative, on x86, and a GPU kernel too.
+//! plain, of compile-time arguments and on a grid, on x86, and a GPU kernel too.
 //! Clippy asks of each public x86 kernel a `# Safety`, as of any `unsafe fn`, which these have not: allowed here.
 
 #![deny(warnings)]
@@ -48,14 +48,14 @@ pub mod cpu {
         ret(p);
     }
 
-    #[cooperative]
     pub unsafe extern "sysv64" fn together(p: *const Option<&u8>, n: usize) {
+        bar.sync(0);
         mov(qword[p], n);
     }
 
-    #[cooperative]
     #[instances(1, 2)]
     pub unsafe extern "sysv64" fn together_tiles<const N: u64>(p: *const (&u8, u8), n: usize) {
+        bar.sync(0);
         add(n, N);
         mov(qword[p], n);
     }
@@ -86,15 +86,15 @@ pub mod cpu {
     }
 
     #[deprecated]
-    #[cooperative]
     pub unsafe extern "sysv64" fn old_together(p: *const crate::Bar, n: usize) {
+        bar.sync(0);
         mov(qword[p], n);
     }
 
     #[cfg_attr(all(), deprecated)]
-    #[cooperative]
     #[instances(1, 2)]
     pub unsafe extern "sysv64" fn older_together<const N: u64>(p: *const Option<&u8>, n: usize) {
+        bar.sync(0);
         add(n, N);
         mov(qword[p], n);
     }
@@ -125,15 +125,15 @@ pub mod cpu {
     }
 
     #[cfg(any())]
-    #[cooperative]
     pub unsafe extern "sysv64" fn gone_together(p: *const crate::Bar, n: usize) {
+        bar.sync(0);
         mov(qword[p], n);
     }
 
     #[cfg_attr(all(), cfg(any()))]
-    #[cooperative]
     #[instances(1, 2)]
     pub unsafe extern "sysv64" fn gone_too_together<const N: u64>(p: *const Option<&u8>, n: usize) {
+        bar.sync(0);
         add(n, N);
         mov(qword[p], n);
     }

@@ -1,7 +1,7 @@
 //! A build that asks for ThreadSanitizer, `KERNITE_SANITIZE=thread`, linked with LLVM's runtime, reports two threads
 //! that reach one word, one writing it, with nothing that orders them, both accesses with their kernel in frame #0; and
 //! nothing of threads that write their own parts, count by locked instructions, hand over by one, wait at
-//! `grid.sync()`, run one launch after another, or run the calls of a graph one after another.
+//! `bar.sync(0)`, run one launch after another, or run the calls of a graph one after another.
 
 #![deny(warnings)]
 
@@ -150,33 +150,31 @@ pub mod kernels {
         ret(x);
     }
 
-    /// Stores 1 at the thread's word of two, then, past `grid.sync()`, copies the other thread's to its word of two
+    /// Stores 1 at the thread's word of two, then, past `bar.sync(0)`, copies the other thread's to its word of two
     /// more, `rounds` times.
-    #[cooperative]
     pub unsafe extern "sysv64" fn exchange(words: *mut u64, rounds: u64) {
         let (t, other, v): (gpr, gpr, gpr);
-        mov(t, grid.thread);
+        mov(t, tid.x);
         mov(other, 1);
         sub(other, t);
         label(again);
         mov(qword[words + t * 8], 1);
-        grid.sync();
+        bar.sync(0);
         mov(v, [words + other * 8]);
         mov([words + t * 8 + 16], v);
-        grid.sync();
+        bar.sync(0);
         dec(rounds);
         jnz(again);
     }
 
-    /// Waits at `grid.sync()`, then stores 1 at the thread's word of two and copies the other thread's, which nothing
+    /// Waits at `bar.sync(0)`, then stores 1 at the thread's word of two and copies the other thread's, which nothing
     /// orders, to its word of two more.
-    #[cooperative]
     pub unsafe extern "sysv64" fn late(words: *mut u64) {
         let (t, other, v): (gpr, gpr, gpr);
-        mov(t, grid.thread);
+        mov(t, tid.x);
         mov(other, 1);
         sub(other, t);
-        grid.sync();
+        bar.sync(0);
         mov(qword[words + t * 8], 1);
         mov(v, [words + other * 8]);
         mov([words + t * 8 + 16], v);
@@ -443,7 +441,7 @@ mod tests {
         Ok(())
     }
 
-    /// Threads that read after `grid.sync()` what each wrote before it, over and over.
+    /// Threads that read after `bar.sync(0)` what each wrote before it, over and over.
     fn syncs() -> Result {
         let mut words = vec![0u64; 4];
         // SAFETY: each thread stores at its own words, and loads the other's once both have stored theirs.

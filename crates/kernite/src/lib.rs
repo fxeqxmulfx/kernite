@@ -15,7 +15,7 @@
 //! | delivery | `kernite-macros` | kernels as functions, `#[unsafe(naked)]`, or launched on a grid |
 //! | runtime | `kernite-launch` | what a launch of a safe kernel must hold, and the check of it; it depends on no other crate |
 //! | runtime | `kernite-cuda` | the CUDA driver a GPU kernel's launcher calls; it depends on `kernite-launch` |
-//! | runtime | `kernite-cpu` | the threads a cooperative x86 kernel runs on, the CPUs they run on and the parts of slices they have, and the memory of a module of x86 kernels; it depends on `kernite-launch` |
+//! | runtime | `kernite-cpu` | the threads an x86 kernel on a grid runs on, the CPUs they run on and the parts of slices they have, and the memory of a module of x86 kernels; it depends on `kernite-launch` |
 //! | runtime | `kernite-graph` | a graph of calls: which waits for which, and the places they are made at; it depends on `kernite-cuda` and `kernite-cpu` |
 //! | runtime | `kernite-graph-engine` | a machine's NUMA nodes, a graph's places on them, memory near each, and what the graph's runs take; it depends on `kernite-graph`, and on the two that that does |
 //!
@@ -58,15 +58,15 @@ use kernite_x86::X86;
 use kernite_x86::intel::Listing;
 use kernite_x86::lang::Static as X86Static;
 
-/// Kernel `f` of `module`, for x86-64 under SysV, for the compile-time arguments `args`:
-/// those of one of its [`instances`](kernite_lang::instances), none for a kernel that takes none.
+/// Kernel `f` of `module`, for x86-64 under SysV, for the compile-time arguments `args`: those
+/// of one of its [`instances`](kernite_lang::instances), none for a kernel that takes none.
 /// What goes wrong is placed where it can be mended: an instruction where it is called, a
 /// register that ran out where its variable is declared. For an instance, it says which. A
-/// kernel that is [`cooperative`] runs on the threads of a grid, and may wait for them,
-/// `grid.sync()`. It may call the module's functions `extern "sysv64"`, and each instance of
-/// one, but the cooperative, which its listing names in [`Listing::funcs`]. It names the
-/// module's memory, its statics, as [`x86_statics`] has them, which its listing names in
-/// [`Listing::statics`].
+/// kernel that reads where it is, `ctaid.x` say, waits at `bar.sync(0)` or has shared memory
+/// runs on the threads of a grid. It may call the module's functions `extern "sysv64"`, and
+/// each instance of one, but one that runs on a grid, which its listing names in
+/// [`Listing::funcs`]. It names the module's memory, its statics, as [`x86_statics`] has them,
+/// which its listing names in [`Listing::statics`].
 pub fn x86(module: &Module, f: &Fn, args: &[Value]) -> Result<Compiled<Listing>, kernite_lang::Error> {
     let machine = X86::default();
     compile(module, &prepare(module, &machine), &machine, f, args, &mut vec![])

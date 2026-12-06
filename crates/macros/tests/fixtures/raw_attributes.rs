@@ -1,4 +1,4 @@
-//! Attributes kernite reads, written raw: a kernel's `#[r#instances(..)]` and `#[r#cooperative]`, a GPU kernel's
+//! Attributes kernite reads, written raw: a kernel's `#[r#instances(..)]`, a GPU kernel's `#[r#cooperative]`,
 //! `#[r#maxntid(..)]`, `#[r#reqntid(..)]`, `#[r#minnctapersm(..)]` and `#[r#maxnreg(..)]`, and the module's own,
 //! `#[kernels(r#consts = ..)]`. Rust reads `r#instances` as `instances`, so each is the attribute written plain. Rust
 //! builds the crate without a word, and the tests find: each x86 module written raw has the `LISTINGS` of the one
@@ -7,7 +7,7 @@
 //! its directives; and the module that takes its consts as `r#consts = crate::sizes` reads them as the one that takes
 //! them as `consts = crate::sizes` does. The tests that need a GPU skip where there is none.
 
-/// x86 kernels: one of instances, one cooperative, and one that is both.
+/// x86 kernels: one of instances, one on a grid, and one that is both.
 #[kernite_macros::kernels]
 pub mod plain {
     /// `x` and `N` added.
@@ -18,17 +18,15 @@ pub mod plain {
     }
 
     /// Every thread writes 1 through `p`.
-    #[cooperative]
     pub unsafe extern "sysv64" fn together(p: *mut u64) {
-        grid.sync();
+        bar.sync(0);
         mov(qword[p], 1);
     }
 
     /// Every thread writes `N` through `p`.
     #[instances(1, 2)]
-    #[cooperative]
     pub unsafe extern "sysv64" fn together_tiles<const N: u64>(p: *mut u64) {
-        grid.sync();
+        bar.sync(0);
         mov(qword[p], N);
     }
 }
@@ -44,17 +42,15 @@ pub mod raw {
     }
 
     /// Every thread writes 1 through `p`.
-    #[r#cooperative]
     pub unsafe extern "sysv64" fn together(p: *mut u64) {
-        grid.sync();
+        bar.sync(0);
         mov(qword[p], 1);
     }
 
     /// Every thread writes `N` through `p`.
     #[r#instances(1, 2)]
-    #[r#cooperative]
     pub unsafe extern "sysv64" fn together_tiles<const N: u64>(p: *mut u64) {
-        grid.sync();
+        bar.sync(0);
         mov(qword[p], N);
     }
 }

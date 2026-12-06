@@ -2,7 +2,7 @@
 //! Rust's own: of a plain one, one that gives back a number, and one of instances. It does not tell of a kernel whose
 //! docs have one, nor of a kernel that names a static of its module, plain or of instances, whose contract the macros
 //! write as one, nor of a kernel that needs a CPU feature past x86-64's own, `avx` here, an `unsafe fn` or not, plain
-//! or of instances, whose features the macros write into one, nor of a cooperative kernel, whose launcher has the
+//! or of instances, whose features the macros write into one, nor of a kernel on a grid, whose launcher has the
 //! macros'. A GPU kernel is not told of either: its launcher has the macros' `# Safety`.
 
 /// x86 kernels, in each form, and a static that one names.
@@ -57,9 +57,8 @@ pub mod cpu {
         lea(p, [NEAR]);
     }
 
-    /// A cooperative kernel.
-    #[cooperative]
-    pub unsafe extern "sysv64" fn together() {}
+    /// A kernel on a grid.
+    pub unsafe extern "sysv64" fn together() { bar.sync(0); }
 
     /// A kernel that needs `avx`, with no `# Safety`.
     pub unsafe extern "sysv64" fn needs(p: *mut f32) {

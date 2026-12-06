@@ -62,7 +62,7 @@ pub fn on_the_gpu_too(
 }
 
 /// x86 kernels. `points` is called as it is written; `tiles` is of instances, which pass the
-/// parameters on as their types are written; `together` is cooperative, and its launcher passes
+/// parameters on as their types are written; `together` runs on a grid, and its launcher passes
 /// each address on as the number it is.
 #[kernite_macros::kernels]
 pub mod cpu {
@@ -91,12 +91,12 @@ pub mod cpu {
         mov(qword[cell], table);
     }
 
-    #[cooperative]
     pub unsafe extern "sysv64" fn together(
         out: *mut *const f32,
         table: *const crate::Pair<fn() -> u8, 2>,
         cell: *mut crate::Pair<u8, 2>,
     ) {
+        bar.sync(0);
         mov(qword[cell], out);
         mov(qword[cell], table);
     }

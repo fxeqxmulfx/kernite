@@ -67,10 +67,10 @@ pub mod gpu {
     }
 }
 
-/// x86 kernels. `indexed` is of instances, with an `index`; `together` is cooperative, and its
+/// x86 kernels. `indexed` is of instances, with an `index`; `together` runs on a grid, and its
 /// launcher passes each parameter on, the pointer `__kernite_grid`, named as the launcher's own grid, as the address it
 /// is, which the thread makes a pointer again; `gridded` has a compile-time argument `grid`, and so has `pooled`, which
-/// is cooperative, for its launcher binds no `grid`.
+/// runs on a grid, for its launcher binds no `grid`.
 #[kernite_macros::kernels]
 pub mod cpu {
     #[instances(1, 2)]
@@ -79,17 +79,17 @@ pub mod cpu {
         ret(index);
     }
 
-    #[cooperative]
     pub unsafe extern "sysv64" fn together(__kernite_grid: *mut u64, threads: u64, shared: u64, index: u64) {
+        bar.sync(0);
         add(threads, shared);
         add(threads, index);
         mov(qword[__kernite_grid], threads);
     }
 
-    #[cooperative]
     #[instances(3)]
     #[allow(non_upper_case_globals)]
     pub unsafe extern "sysv64" fn pooled<const grid: u64>(x: *mut u64) {
+        bar.sync(0);
         mov(qword[x], grid);
     }
 

@@ -1,5 +1,5 @@
-//! Kernels with a result that none of their kind may have, whose type is a macro in braces, `byte!{ _ }`: a
-//! cooperative kernel and a GPU kernel, which give back nothing, each plain and of compile-time arguments, and an
+//! Kernels with a result that none of their kind may have, whose type is a macro in braces, `byte!{ _ }`: an x86
+//! kernel on a grid and a GPU kernel, which give back nothing, each plain and of compile-time arguments, and an
 //! x86 kernel whose result is no number or pointer. kernite refuses each at the result, in the words it has for
 //! that kind of kernel, as it refuses a result with no macro in it.
 
@@ -13,14 +13,14 @@ macro_rules! byte {
 /// x86 kernels.
 #[kernite_macros::kernels]
 pub mod cpu {
-    #[cooperative]
-    pub unsafe extern "sysv64" fn cooperative(p: *const u8) -> *const byte!{ _ } {
+    pub unsafe extern "sysv64" fn on_the_grid(p: *const u8) -> *const byte!{ _ } {
+        bar.sync(0);
         ret(p);
     }
 
-    #[cooperative]
     #[instances(1, 2)]
-    pub unsafe extern "sysv64" fn cooperative_tiles<const N: u64>(p: *const u8) -> *const byte!{ _ } {
+    pub unsafe extern "sysv64" fn on_the_grid_tiles<const N: u64>(p: *const u8) -> *const byte!{ _ } {
+        bar.sync(0);
         add(p, N);
         ret(p);
     }

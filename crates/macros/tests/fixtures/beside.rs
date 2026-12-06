@@ -1,12 +1,12 @@
 //! Kernels whose parameters name a type beside their module, by each path Rust has for it, in each kind of x86 kernel:
-//! one that is called as it is written, one of compile-time arguments, one that is cooperative and, in one module, one
-//! that reads where it is in a grid. A parameter's type means in all of them what it means in any function of the
-//! module. Rust builds the crate without a word, and the test runs each x86 kernel, which writes through its pointer:
-//! what it wrote is what the test finds. The doc test of `W` is a crate of its own, which calls two of them from
-//! outside.
+//! one that is called as it is written, one of compile-time arguments, one that waits at `bar.sync(0)` and, in one
+//! module, one that reads where it is in a grid. A parameter's type means in all of them what it means in any function
+//! of the module. Rust builds the crate without a word, and the test runs each x86 kernel, which writes through its
+//! pointer: what it wrote is what the test finds. The doc test of `W` is a crate of its own, which calls two of them
+//! from outside.
 
 /// A type beside the modules of kernels: a word, which a kernel writes. A doc test is another
-/// crate, which calls a kernel of compile-time arguments and a cooperative one as one would:
+/// crate, which calls a kernel of compile-time arguments and one on a grid as one would:
 ///
 /// ```
 /// let mut w = beside::W::default();
@@ -34,8 +34,8 @@ pub mod by_super {
         ret(p);
     }
 
-    #[cooperative]
     pub unsafe extern "sysv64" fn together(p: *mut super::W) {
+        bar.sync(0);
         mov(qword[p], 4);
     }
 
@@ -61,8 +61,8 @@ pub mod by_crate {
         ret(p);
     }
 
-    #[cooperative]
     pub unsafe extern "sysv64" fn together(p: *mut crate::W) {
+        bar.sync(0);
         mov(qword[p], 4);
     }
 }
@@ -82,8 +82,8 @@ pub mod by_use {
         ret(p);
     }
 
-    #[cooperative]
     pub unsafe extern "sysv64" fn together(p: *mut W) {
+        bar.sync(0);
         mov(qword[p], 4);
     }
 }
@@ -105,8 +105,8 @@ pub mod by_self {
         ret(p);
     }
 
-    #[cooperative]
     pub unsafe extern "sysv64" fn together(p: *mut self::W) {
+        bar.sync(0);
         mov(qword[p], 4);
     }
 }
@@ -128,8 +128,8 @@ pub mod by_name {
         ret(p);
     }
 
-    #[cooperative]
     pub unsafe extern "sysv64" fn together(p: *mut W) {
+        bar.sync(0);
         mov(qword[p], 4);
     }
 }
@@ -153,8 +153,8 @@ pub mod outer {
             ret(p);
         }
 
-        #[cooperative]
         pub unsafe extern "sysv64" fn together(p: *mut super::V) {
+            bar.sync(0);
             mov(qword[p], 4);
         }
     }
@@ -172,8 +172,8 @@ pub mod outer {
             ret(p);
         }
 
-        #[cooperative]
         pub unsafe extern "sysv64" fn together(p: *mut super::super::W) {
+            bar.sync(0);
             mov(qword[p], 4);
         }
     }

@@ -14,14 +14,14 @@ pub mod halves {
         ret();
     }
 
-    #[cooperative]
     pub unsafe extern "sysv64" fn together(x: f16) {
+        bar.sync(0);
         ret();
     }
 
-    #[cooperative]
     #[instances(1, 2)]
     pub unsafe extern "sysv64" fn together_tiles<const N: u64>(x: f16) {
+        bar.sync(0);
         ret();
     }
 
@@ -46,14 +46,14 @@ pub mod brains {
         ret();
     }
 
-    #[cooperative]
     pub unsafe extern "sysv64" fn together(x: bf16) {
+        bar.sync(0);
         ret();
     }
 
-    #[cooperative]
     #[instances(1, 2)]
     pub unsafe extern "sysv64" fn together_tiles<const N: u64>(x: bf16) {
+        bar.sync(0);
         ret();
     }
 

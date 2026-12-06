@@ -8,10 +8,10 @@
 /// `sum8`, `sum16`, `scale`, `saxpy`, `stride_saxpy`, `gcd` and `gcds` are safe functions: they reach no memory but the
 /// arrays and slices they are given and their own frames, each element of a slice below its length by a compare of the
 /// kernel's own, and `saxpy` and `stride_saxpy`, which run on a grid, each element of a slice they write by one thread
-/// alone. Each other kernel reads what its pointers point at, or names the module's memory, or is `#[cooperative]`, so
-/// it is `unsafe`; all but `histogram`, `add_pairs`, `product_by_mulx` and `product_by_mul`, which take integers, need
-/// AVX, `dot` FMA as well, and `count_bytes`, `normalize`, `scale`, `scale_counted` and `scale_blocks` AVX2.
-/// `add_pairs` needs ADX, which x86-64-v3 has not, and `product_by_mulx` BMI2.
+/// alone. Each other kernel reads what its pointers point at, or names the module's memory, or waits or shares with the
+/// rest of its block, so it is `unsafe`; all but `histogram`, `add_pairs`, `product_by_mulx` and `product_by_mul`,
+/// which take integers, need AVX, `dot` FMA as well, and `count_bytes`, `normalize`, `scale`, `scale_counted` and
+/// `scale_blocks` AVX2. `add_pairs` needs ADX, which x86-64-v3 has not, and `product_by_mulx` BMI2.
 #[kernite_macros::kernels]
 mod kernels {
     /// The sum of the eight floats at `xs`.
@@ -189,17 +189,17 @@ mod kernels {
         jnz(sum);
     }
 
-    /// `x[i] /= s` for each `i < n`, `s` the sum of `x`, in one launch on the threads of a grid,
-    /// bit for bit as `pascal::normalize` computes it on a GPU. The floats are in chunks of
-    /// 1024, as the GPU's are in blocks of 256 threads of four, and the threads take the chunks
-    /// in turn, each its index's and every `grid.threads`th after. A chunk's sum is its
+    /// `x[i] /= s` for each `i < n`, `s` the sum of `x`, in one launch of a grid of one block,
+    /// `Grid::new(1, threads)`, bit for bit as `pascal::normalize` computes it on a GPU. The floats
+    /// are in chunks of 1024, as the GPU's are in blocks of 256 threads of four, and the threads
+    /// take the chunks in turn, each its `tid.x`th and every `ntid.x`th after. A chunk's sum is its
     /// block's: a lane of 32 vectors for each GPU thread, whose four floats, 256 apart, are
     /// added in order; then the vectors in the block's tree, the upper half added to the lower
     /// down to one, whose lanes are added as `sum8` adds them, which is the tree's order too.
     /// The last chunk, if it is partial, is summed in the kernel's stack memory, with zeros
-    /// after its floats. The sums go to `sums`, a float a chunk; the grid waits; then each
-    /// thread adds them in order, and divides its floats by that, rounded once.
-    #[cooperative]
+    /// after its floats. The sums go to `sums`, a float a chunk; the threads wait for each other
+    /// at `bar.sync(0)`; then each adds the sums in order, and divides its floats by that,
+    /// rounded once.
     pub unsafe extern "sysv64" fn normalize(x: *mut f32, sums: *mut f32, n: usize) {
         let tail: local<[f32; 1024], 32>;
         let (whole, rest, c, p, i): (gpr, gpr, gpr, gpr, gpr);
@@ -209,7 +209,7 @@ mod kernels {
         and(rest, 1023);
 
         note("each of the thread's chunks summed");
-        mov(c, grid.thread);
+        mov(c, tid.x);
         label(chunk);
         mov(p, c);
         shl(p, 12);
@@ -264,11 +264,11 @@ mod kernels {
         let s: ymm;
         add_lanes(s, tree[0]);
         vmovss([sums + c * 4], s.xmm);
-        add(c, grid.threads);
+        add(c, ntid.x);
         jmp(chunk);
 
         label(summed);
-        grid.sync();
+        bar.sync(0);
 
         note("the chunks' sums, in order");
         let all: gpr;
@@ -287,7 +287,7 @@ mod kernels {
         note("the thread's floats over the sum");
         let d: ymm;
         vbroadcastss(d, s.xmm);
-        mov(c, grid.thread);
+        mov(c, tid.x);
         label(over);
         mov(p, c);
         shl(p, 12);
@@ -305,7 +305,7 @@ mod kernels {
         add(i, 128);
         cmp(i, 4096);
         jnz(each);
-        add(c, grid.threads);
+        add(c, ntid.x);
         jmp(over);
 
         label(part);
@@ -323,15 +323,15 @@ mod kernels {
         label(done);
     }
 
-    /// `steps` steps of heat spreading along the `n` floats of `x`, in one launch on the threads
-    /// of a grid, bit for bit as `pascal::diffuse` computes them on a GPU: in each, each float
-    /// becomes `x[i] + (x[i - 1] - x[i]) / 4 + (x[i + 1] - x[i]) / 4` of the floats before,
-    /// each operation rounded once, an end's missing neighbour as warm as the end. The threads
-    /// take chunks of 1024 floats in turn, as in `normalize`, eight floats at once where their
-    /// neighbours are all there, else one. A step reads `x` and writes `y`, the next the other
-    /// way, and the grid waits between them; after an odd number, each thread copies its chunks
-    /// back to `x`. `y` is as long as `x`.
-    #[cooperative]
+    /// `steps` steps of heat spreading along the `n` floats of `x`, in one launch of a grid of one
+    /// block, `Grid::new(1, threads)`, bit for bit as `pascal::diffuse` computes them on a GPU: in
+    /// each, each float becomes `x[i] + (x[i - 1] - x[i]) / 4 + (x[i + 1] - x[i]) / 4` of the
+    /// floats before, each operation rounded once, an end's missing neighbour as warm as the end.
+    /// The threads take chunks of 1024 floats in turn, as in `normalize`, eight floats at once
+    /// where their neighbours are all there, else one. A step reads `x` and writes `y`, the next
+    /// the other way, and the threads wait for each other at `bar.sync(0)` between them; after an
+    /// odd number, each thread copies its chunks back to `x`.
+    /// `y` is as long as `x`.
     pub unsafe extern "sysv64" fn diffuse(x: *mut f32, y: *mut f32, n: usize, steps: usize) {
         let (from, to, c, i, end, j): (gpr, gpr, gpr, gpr, gpr, gpr);
         mov(from, x);
@@ -342,7 +342,7 @@ mod kernels {
         jz(done);
 
         label(step);
-        mov(c, grid.thread);
+        mov(c, tid.x);
         label(chunk);
         mov(i, c);
         shl(i, 10);
@@ -403,11 +403,11 @@ mod kernels {
         jmp(each);
 
         label(chunked);
-        add(c, grid.threads);
+        add(c, ntid.x);
         jmp(chunk);
 
         label(stepped);
-        grid.sync();
+        bar.sync(0);
         mov(j, from);
         mov(from, to);
         mov(to, j);
@@ -417,7 +417,7 @@ mod kernels {
         note("after an odd number of steps, the thread's chunks back to `x`");
         cmp(from, x);
         jz(done);
-        mov(c, grid.thread);
+        mov(c, tid.x);
         label(back);
         mov(i, c);
         shl(i, 10);
@@ -433,7 +433,7 @@ mod kernels {
         inc(i);
         cmp(i, end);
         jnz(copy);
-        add(c, grid.threads);
+        add(c, ntid.x);
         jmp(back);
         label(done);
     }
@@ -566,6 +566,244 @@ mod kernels {
         add(i, step);
         jmp(top);
         label(done);
+    }
+
+    /// For each block of 1024 floats of `x`, `n` of them, the sum of its floats in `sums[b]`, `b` its block's place:
+    /// the block's threads each add every `ntid.x`th of its floats from their own, into `parts[b * ntid.x + tid.x]`,
+    /// wait for each other at `bar.sync(0)`, and thread 0 adds the parts in order. A grid of `n.div_ceil(1024)`
+    /// blocks; `parts` has a float for each thread of each, and `sums` a float a block.
+    pub unsafe extern "sysv64" fn sum_blocks(x: *const f32, parts: *mut f32, sums: *mut f32, n: usize) {
+        let (b, i, end, part): (gpr, gpr, gpr, gpr);
+        let s: xmm;
+        mov(b, ctaid.x);
+        mov(i, b);
+        shl(i, 10);
+        lea(end, [i + 1024]);
+        cmp(end, n);
+        cmova(end, n);
+        add(i, tid.x);
+        zero(s);
+        label(each);
+        cmp(i, end);
+        jae(added);
+        vaddss(s, s, [x + i * 4]);
+        add(i, ntid.x);
+        jmp(each);
+        label(added);
+        mov(part, b);
+        imul(part, ntid.x);
+        add(part, tid.x);
+        vmovss([parts + part * 4], s);
+        bar.sync(0);
+        cmp(tid.x, 0);
+        jnz(done);
+        zero(s);
+        zero(i);
+        label(sum);
+        vaddss(s, s, [parts + part * 4]);
+        inc(part);
+        inc(i);
+        cmp(i, ntid.x);
+        jb(sum);
+        vmovss([sums + b * 4], s);
+        label(done);
+    }
+
+    /// `sums[b]`, the sum of the `N` floats of `x` from `N b`, as `gpu::block_sums` adds them on a GPU: in a tree in
+    /// the block's shared memory, half as many additions each level, which the block's threads take in turn, waiting
+    /// for each other between levels. `N` is a power of two.
+    #[instances(256, 1024)]
+    pub unsafe extern "sysv64" fn block_sums<const N: usize>(x: *const f32, sums: *mut f32) {
+        let tile: shared<[f32; N], 64>;
+        let (from, i, at, half): (gpr, gpr, gpr, gpr);
+        let v: xmm;
+        imul(from, ctaid.x, N);
+        mov(i, tid.x);
+        label(load);
+        cmp(i, N);
+        jae(loaded);
+        lea(at, [from + i]);
+        vmovss(v, [x + at * 4]);
+        vmovss([tile + i * 4], v);
+        add(i, ntid.x);
+        jmp(load);
+        label(loaded);
+        mov(half, N / 2);
+        label(level);
+        bar.sync(0);
+        mov(i, tid.x);
+        label(each);
+        cmp(i, half);
+        jae(halved);
+        lea(at, [i + half]);
+        vmovss(v, [tile + i * 4]);
+        vaddss(v, v, [tile + at * 4]);
+        vmovss([tile + i * 4], v);
+        add(i, ntid.x);
+        jmp(each);
+        label(halved);
+        shr(half, 1);
+        jnz(level);
+        note("the last level is thread 0's, which has the sum");
+        cmp(tid.x, 0);
+        jnz(done);
+        mov(i, ctaid.x);
+        vmovss(v, [tile]);
+        vmovss([sums + i * 4], v);
+        label(done);
+    }
+
+    /// Each block's run of floats of `x`, a thread each, reversed in place through the shared memory the launch gives,
+    /// 4 bytes a thread, as `gpu::reverse_runs` does on a GPU.
+    pub unsafe extern "sysv64" fn reverse_runs(x: *mut f32) {
+        let run: shared<[f32]>;
+        let (i, j, t): (gpr, gpr, gpr);
+        let v: xmm;
+        mov(i, ctaid.x);
+        imul(i, ntid.x);
+        add(i, tid.x);
+        mov(t, tid.x);
+        vmovss(v, [x + i * 4]);
+        vmovss([run + t * 4], v);
+        bar.sync(0);
+        mov(j, ntid.x);
+        sub(j, t);
+        dec(j);
+        vmovss(v, [run + j * 4]);
+        vmovss([x + i * 4], v);
+    }
+
+    /// Counts the thread in at the barrier at `b`, of `2^LOG` threads: a line of how many have come since the launch
+    /// began, and a line of how many times they were enough, which the last of them to come ends. `t` is the round it
+    /// came in.
+    fn arrive<const LOG: u32>(b: gpr, t: gpr) {
+        mov(t, 1);
+        lock.xadd([b], t);
+        let next: gpr;
+        lea(next, [t + 1]);
+        shr(t, LOG);
+        test(next, (1 << LOG) - 1);
+        jnz(going);
+        lock.add(qword[b + 64], 1);
+        label(going);
+    }
+
+    /// Waits until the barrier at `b` of [`arrive`] has ended round `t`.
+    fn wait_for(b: gpr, t: gpr) {
+        label(wait);
+        cmp([b + 64], t);
+        ja(done);
+        pause();
+        jmp(wait);
+        label(done);
+    }
+
+    /// Comes to the barrier at `b`, of `2^LOG` threads, with the predicate `p`, 0 or 1, waits for the rest of its
+    /// round, and gives in `d` how many of them said 1. The word at `b` holds how many have come in its lower half and
+    /// what they said in its upper half: the last of them to come stores the sum beside the rounds, zeroes the word
+    /// for the next round, which no thread comes to before the round has ended, and ends the round, so that the word
+    /// never holds more than the threads of one round, however many rounds there are.
+    fn popc<const LOG: u32>(b: gpr, p: gpr, d: gpr) {
+        let (t, next): (gpr, gpr);
+        mov(d, [b + 64]);
+        mov(t, p);
+        shl(t, 32);
+        inc(t);
+        mov(next, t);
+        lock.xadd([b], t);
+        add(next, t);
+        test(next.r32, (1 << LOG) - 1);
+        jnz(wait);
+        shr(next, 32);
+        mov([b + 72], next);
+        mov(qword[b], 0);
+        inc(d);
+        mov([b + 64], d);
+        mov(d, next);
+        jmp(done);
+        label(wait);
+        pause();
+        cmp([b + 64], d);
+        jz(wait);
+        mov(d, [b + 72]);
+        label(done);
+    }
+
+    /// `rounds` times, a block of `2^LOG` threads goes through barriers it makes of shared memory, as GUIDE.md shows:
+    /// each thread writes its round and its index in its word, comes to a barrier of a count and waits at it, and
+    /// counts in `wrong` a word of the others' that is not what its thread wrote; comes to that barrier again, works,
+    /// and then waits; and says whether bit 2 of `(tid.x + 1) * (round + 1)` is set to a `popc`. The sum of the counts
+    /// it is given, each times its round and one, goes to `out[ctaid.x * ntid.x + tid.x]`.
+    #[instances(1, 2, 3)]
+    pub unsafe extern "sysv64" fn own_barriers<const LOG: u32>(out: *mut u64, wrong: *mut u64, rounds: usize) {
+        let words: shared<[u64; 16]>;
+        let bars: shared<[u64; 32], 64>;
+        let (round, first, j, at, w, b, t, p, d, sum): (gpr, gpr, gpr, gpr, gpr, gpr, gpr, gpr, gpr, gpr);
+        note("two barriers: the one of arrive's at bars, from 0, popc's two lines past it, its count 16 short of 2^32");
+        cmp(tid.x, 0);
+        jnz(zeroed);
+        for line in [0, 64, 72, 192, 200] {
+            mov(qword[bars + line], 0);
+        }
+        mov(t, 4294967280);
+        mov([bars + 128], t);
+        label(zeroed);
+        bar.sync(0);
+        zero(sum);
+        zero(round);
+        cmp(round, rounds);
+        jae(done);
+        label(next);
+        note("the words of this round's parity, so that no thread writes one that another has still to read");
+        mov(first, round);
+        and(first, 1);
+        shl(first, 3);
+        mov(at, first);
+        add(at, tid.x);
+        mov(w, round);
+        add(w, tid.x);
+        mov([words + at * 8], w);
+        lea(b, [bars]);
+        arrive::<LOG>(b, t);
+        wait_for(b, t);
+        zero(j);
+        label(check);
+        mov(w, round);
+        add(w, j);
+        lea(at, [first + j]);
+        cmp([words + at * 8], w);
+        jz(right);
+        lock.inc(qword[wrong]);
+        label(right);
+        inc(j);
+        cmp(j, ntid.x);
+        jb(check);
+        arrive::<LOG>(b, t);
+        mov(p, tid.x);
+        inc(p);
+        mov(w, round);
+        inc(w);
+        imul(p, w);
+        shr(p, 2);
+        and(p, 1);
+        wait_for(b, t);
+        lea(b, [bars + 128]);
+        popc::<LOG>(b, p, d);
+        imul(d, w);
+        add(sum, d);
+        inc(round);
+        cmp(round, rounds);
+        jb(next);
+        label(done);
+        note("popc's count of arrivals is 0 again after each round, so it was short of 2^32 in the first alone");
+        cmp(qword[bars + 128], 0);
+        jz(clean);
+        lock.inc(qword[wrong]);
+        label(clean);
+        mov(at, ctaid.x);
+        imul(at, ntid.x);
+        add(at, tid.x);
+        mov([out + at * 8], sum);
     }
 
     /// `g[i]`, the greatest common divisor of `a[i]` and `b[i]`, for each `i` below the shortest of the three lengths,
@@ -1070,6 +1308,64 @@ fn scale_on_blocks(x: &mut [f32], s: f32, on: Option<&[usize]>) -> Run {
     Ok(())
 }
 
+/// The sum of each block of 1024 floats of `x` on blocks of `threads` threads of the cpu, whose parts a block's first
+/// thread adds in order. The grid runs where `on` says, if anywhere: each of the CPUs it names runs one thread.
+fn sum_on_blocks(x: &[f32], threads: usize, on: Option<&[usize]>) -> Run<Vec<f32>> {
+    supported()?;
+    let blocks = x.len().div_ceil(1024);
+    let (mut parts, mut sums) = (vec![0.0; blocks * threads], vec![0.0; blocks]);
+    let grid = kernite_cpu::Grid::new(blocks, threads);
+    let grid = match on {
+        Some(cpus) => grid.on(cpus),
+        None => grid,
+    };
+    // SAFETY: `x.len()` floats behind `x`, a float for each thread of each block behind `parts` and one a block behind
+    // `sums`, which nothing else touches while the threads run, and the cpu has what the kernel needs.
+    unsafe { kernels::sum_blocks(grid, x.as_ptr(), parts.as_mut_ptr(), sums.as_mut_ptr(), x.len()) }?;
+    Ok(sums)
+}
+
+/// The sum of each run of `N` floats of `x` on blocks of `threads` threads of the cpu, added in a tree in their shared
+/// memory, bit for bit as `block_sums` does on a GPU; `x` must be a whole number of runs, and `N` 256 or 1024.
+fn tree_on_blocks<const N: usize>(x: &[f32], threads: usize) -> Run<Vec<f32>> {
+    supported()?;
+    if !x.len().is_multiple_of(N) {
+        return Err(format!("{} floats are no whole number of runs of {N}", x.len()).into());
+    }
+    let mut sums = vec![0.0; x.len() / N];
+    let grid = kernite_cpu::Grid::new(sums.len(), threads);
+    // SAFETY: `N` floats a block behind `x` and a float a block behind `sums`, which nothing else touches while the
+    // threads run, and the cpu has what the kernel needs.
+    unsafe { kernels::block_sums::<N>(grid, x.as_ptr(), sums.as_mut_ptr()) }?;
+    Ok(sums)
+}
+
+/// Each run of `run` floats of `x` reversed, a thread of the cpu's for each of its floats, through their shared memory;
+/// `x` must be a whole number of runs, or it is an error.
+fn reverse_on_blocks(x: &mut [f32], run: usize) -> Run {
+    supported()?;
+    if run == 0 || !x.len().is_multiple_of(run) {
+        return Err(format!("{} floats are no whole number of runs of {run}", x.len()).into());
+    }
+    let grid = kernite_cpu::Grid::new(x.len() / run, run).with_shared(4 * run);
+    // SAFETY: `run` floats a block behind `x`, which nothing else touches while the threads run, 4 bytes of shared
+    // memory a thread, and the cpu has what the kernel needs.
+    unsafe { kernels::reverse_runs(grid, x.as_mut_ptr()) }?;
+    Ok(())
+}
+
+/// What each thread of `blocks` blocks of `2^LOG` threads of the cpu is given in `rounds` rounds of barriers it makes
+/// itself, as `kernels::own_barriers` says, or how many words they read that were not what their thread wrote.
+fn on_own_barriers<const LOG: u32>(blocks: usize, rounds: usize) -> Run<Result<Vec<u64>, u64>> {
+    supported()?;
+    let (mut out, mut wrong) = (vec![0; blocks << LOG], 0);
+    let grid = kernite_cpu::Grid::new(blocks, 1 << LOG);
+    // SAFETY: a word a thread behind `out` and one behind `wrong`, which the threads reach by locked instructions, and
+    // nothing else touches while they run; and the cpu has what the kernel needs.
+    unsafe { kernels::own_barriers::<LOG>(grid, out.as_mut_ptr(), &raw mut wrong, rounds) }?;
+    Ok(if wrong == 0 { Ok(out) } else { Err(wrong) })
+}
+
 /// How many looks at an ack `hand_off::ask` makes before it gives up: about 50 s on page-locked memory. That is the
 /// kernel's way out where no host answers it, which a host that answers never needs.
 const LOOKS: u64 = 1 << 26;
@@ -1489,7 +1785,24 @@ fn main() -> Run {
     let mut x = [1.0; 6];
     weigh_on_cpu(&mut x)?;
     println!("six ones weighed on the cpu by the weights in the module's constant memory: {x:?}");
-    let cooperative = || -> Run<_> {
+    let blocks = || -> Run<_> {
+        let threads = kernite_cpu::most()?.min(4);
+        let x = vec![0.5; 2048];
+        let mut run: Vec<f32> = Vec::from_fn(2 * threads, |i| i as f32);
+        reverse_on_blocks(&mut run, threads)?;
+        let given = on_own_barriers::<1>(1, 100)?.map_err(|wrong| format!("{wrong} words read wrong"))?;
+        Ok((threads, sum_on_blocks(&x, threads, None)?, tree_on_blocks::<1024>(&x, threads)?, run, given))
+    };
+    match blocks() {
+        Ok((threads, parts, tree, run, given)) => {
+            println!("2048 halves summed on blocks of {threads} threads of the cpu, in parts: {parts:?}");
+            println!("and in a tree in their shared memory: {tree:?}");
+            println!("0..{} reversed in runs of {threads}, in shared memory the launch gives: {run:?}", run.len());
+            println!("what two threads are given by barriers they make of shared memory: {given:?}");
+        }
+        Err(e) => println!("the cpu's kernels of blocks that wait and share failed: {e}"),
+    }
+    let waiting = || -> Run<_> {
         let threads = kernite_cpu::most()?.min(4);
         let mut x = [1.0, 2.0, 3.0, 4.0];
         normalize_on_threads(&mut x, threads)?;
@@ -1497,12 +1810,12 @@ fn main() -> Run {
         diffuse_on_threads(&mut heat, 2, threads)?;
         Ok((threads, x, heat))
     };
-    match cooperative() {
+    match waiting() {
         Ok((threads, x, heat)) => {
             println!("1 to 4 over their sum, on {threads} threads of the cpu that wait for each other: {x:?}");
             println!("16 among cold floats, after two steps of heat spreading on {threads} threads: {heat:?}");
         }
-        Err(e) => println!("the cpu's cooperative kernels failed: {e}"),
+        Err(e) => println!("the cpu's kernels whose threads wait failed: {e}"),
     }
     let mut x: Vec<f32> = Vec::from_fn(3000, |i| i as f32);
     match scale_on_blocks(&mut x, 0.5, None) {
@@ -2016,22 +2329,197 @@ mod tests {
         }
     }
 
-    /// A cooperative kernel for the tests alone.
+    /// Kernels for the tests alone, of blocks whose threads wait for each other or share memory.
+    #[kernite_macros::kernels]
+    mod blocks {
+        /// `rounds` times, each thread writes the round plus its index in its word of that round's parity, waits at
+        /// `bar.sync(0)`, and counts in `wrong` its neighbour's word, the next thread's, round to the first, that is
+        /// not the round plus the neighbour's index. `words` has two words for each thread of each block.
+        pub unsafe extern "sysv64" fn neighbours(words: *mut u64, wrong: *mut u64, rounds: usize) {
+            let (r, at, n, w, base): (gpr, gpr, gpr, gpr, gpr);
+            mov(base, ctaid.x);
+            imul(base, ntid.x);
+            shl(base, 1);
+            zero(r);
+            cmp(r, rounds);
+            jae(done);
+            label(next);
+            note("the words of this round's parity, after the block's before them");
+            mov(at, r);
+            and(at, 1);
+            imul(at, ntid.x);
+            add(at, base);
+            mov(n, tid.x);
+            add(n, at);
+            mov(w, r);
+            add(w, tid.x);
+            mov([words + n * 8], w);
+            bar.sync(0);
+            mov(n, tid.x);
+            inc(n);
+            cmp(n, ntid.x);
+            jb(neighbour);
+            zero(n);
+            label(neighbour);
+            mov(w, r);
+            add(w, n);
+            add(n, at);
+            cmp([words + n * 8], w);
+            jz(right);
+            lock.inc(qword[wrong]);
+            label(right);
+            inc(r);
+            cmp(r, rounds);
+            jb(next);
+            label(done);
+        }
+
+        /// Names the block's barrier alone, and runs on a grid as it does: each thread counts itself in `came`, waits,
+        /// and adds what it then finds there to `seen`.
+        pub unsafe extern "sysv64" fn waits(came: *mut u64, seen: *mut u64) {
+            let t: gpr;
+            lock.inc(qword[came]);
+            bar.sync(0);
+            mov(t, [came]);
+            lock.add([seen], t);
+        }
+
+        /// Names shared memory alone, and runs on a grid as it does: writes `v` to its block's, reads it back and adds
+        /// it to `out`.
+        pub unsafe extern "sysv64" fn shares(out: *mut u64, v: u64) {
+            let own: shared<[u64; 1]>;
+            mov([own], v);
+            mov(v, [own]);
+            lock.add([out], v);
+        }
+
+        /// Records the addresses of its block's two variables of shared memory, two words a thread, in `out`.
+        pub unsafe extern "sysv64" fn addresses(out: *mut usize) {
+            let page: shared<[u8; 100], 4096>;
+            let small: shared<[u32; 3]>;
+            let (at, p): (gpr, gpr);
+            mov(at, ctaid.x);
+            imul(at, ntid.x);
+            add(at, tid.x);
+            shl(at, 1);
+            lea(p, [page]);
+            mov([out + at * 8], p);
+            lea(p, [small]);
+            mov([out + at * 8 + 8], p);
+        }
+    }
+
+    /// `neighbours` on a grid of `blocks` blocks of `threads` threads, `rounds` times: every thread reads the word that
+    /// its neighbour wrote that round, each time.
+    fn neighbours(blocks: usize, threads: usize, rounds: usize) -> Result {
+        let (mut words, mut wrong) = (vec![0u64; 2 * blocks * threads], 0u64);
+        let grid = kernite_cpu::Grid::new(blocks, threads);
+        // SAFETY: two words a thread behind `words` and one behind `wrong`, which the threads reach by locked
+        // instructions, and nothing else touches while they run; and the kernel needs nothing of the cpu.
+        unsafe { blocks::neighbours(grid, words.as_mut_ptr(), &raw mut wrong, rounds) }?;
+        assert_eq!(wrong, 0, "{blocks} blocks of {threads}");
+        if let Some(round) = rounds.checked_sub(1) {
+            let last = |b: usize, t: usize| words.get((2 * b + round % 2) * threads + t).copied();
+            let wrote = (0..blocks).all(|b| (0..threads).all(|t| last(b, t) == Some((round + t) as u64)));
+            assert!(wrote, "{blocks} blocks of {threads}: {words:?}");
+        }
+        Ok(())
+    }
+
+    /// `bar.sync(0)` holds each thread until every thread of its block has come: on blocks of 1 to 12 threads, and of
+    /// as many as the process runs at once, each thread reads its neighbour's word of every round. Launches of blocks
+    /// of 3, 12, 5 and 8 threads one after another run on the same threads, as do grids of many blocks, whose threads
+    /// take them. A kernel that names its barrier alone, and one that names shared memory alone, runs on a grid.
+    #[test]
+    fn bar_sync_waits_for_every_thread_of_the_block() -> Result {
+        let most = kernite_cpu::most()?;
+        let fits = |threads: &usize| *threads <= most;
+        for threads in (1..=12).chain([most]).filter(fits) {
+            neighbours(1, threads, 1000)?;
+        }
+        for threads in [3, 12, 5, 8].into_iter().filter(fits) {
+            neighbours(1, threads, 100)?;
+        }
+        for (blocks, threads) in [(100, 1), (50, 3), (20, 4), (3, 5)] {
+            if fits(&threads) {
+                neighbours(blocks, threads, 20)?;
+            }
+        }
+        neighbours(1, 2.min(most), 0)?;
+        let threads = most.min(4);
+        let (mut came, mut seen) = (0u64, 0u64);
+        // SAFETY: a word behind each pointer, which the threads reach by locked instructions and loads, and nothing
+        // else touches while they run.
+        unsafe { blocks::waits(kernite_cpu::Grid::new(1, threads), &raw mut came, &raw mut seen) }?;
+        assert_eq!((came, seen), (threads as u64, (threads * threads) as u64));
+        let mut out = 0u64;
+        // SAFETY: a word behind `out`, which the threads reach by locked instructions.
+        unsafe { blocks::shares(kernite_cpu::Grid::new(100, 1), &raw mut out, 3) }?;
+        assert_eq!(out, 300);
+        Ok(())
+    }
+
+    /// Every thread of a block finds each variable of shared memory at the same address, a multiple of what it says;
+    /// blocks that run at once have memory apart, no line of 64 bytes in two blocks'; and a block that runs later on
+    /// the same threads has the same memory, so a launch has as much as its blocks that run at once need. A launch
+    /// that asks for more than the system gives is an error that says so, before any block runs.
+    #[test]
+    fn blocks_have_shared_memory_apart() -> Result {
+        let most = kernite_cpu::most()?;
+        for (blocks, threads) in [(1, 1), (1, 4), (2, 2), (3, 4), (100, 2), (100, 1)] {
+            if threads > most {
+                continue;
+            }
+            let mut out = vec![0usize; 2 * blocks * threads];
+            // SAFETY: two words a thread behind `out`, which nothing else touches while the threads run.
+            unsafe { blocks::addresses(kernite_cpu::Grid::new(blocks, threads), out.as_mut_ptr()) }?;
+            let mut memory = std::collections::BTreeSet::new();
+            for block in out.chunks(2 * threads) {
+                let [page, small] = <[usize; 2]>::try_from(block.get(..2).ok_or("no block")?)?;
+                assert!(block.chunks(2).all(|t| t == [page, small]), "{blocks} blocks of {threads}: {block:?}");
+                assert!(page % 4096 == 0 && small % 4 == 0, "{page:#x} {small:#x}");
+                assert!(small >= page + 100 || small + 12 <= page, "{page:#x} {small:#x}");
+                memory.insert((page.min(small), (page + 100).max(small + 12)));
+            }
+            assert!(memory.len() <= (most / threads).max(1), "{blocks} blocks of {threads}: {memory:?}");
+            if blocks * threads <= most {
+                assert_eq!(memory.len(), blocks, "{blocks} blocks of {threads}: {memory:?}");
+            }
+            let lines: Vec<(usize, usize)> = memory.iter().map(|&(from, to)| (from / 64, (to - 1) / 64)).collect();
+            assert!(lines.windows(2).all(|w| w[0].1 < w[1].0), "{blocks} blocks of {threads}: {lines:?}");
+        }
+        let mut out = [0usize; 2];
+        let grid = kernite_cpu::Grid::new(1, 1).with_shared(usize::MAX / 2);
+        // SAFETY: two words behind `out`; the launch refuses the grid, so no thread runs.
+        let refused = unsafe { blocks::addresses(grid, out.as_mut_ptr()) };
+        let given = usize::MAX / 2;
+        assert_eq!(
+            refused.err().ok_or("addresses gave Ok")?.message,
+            format!(
+                "each block has {} bytes of shared memory, the kernel's 4096 and the launch's {given}, and 1 run at \
+                 once: more than the system gives",
+                4096 + given
+            )
+        );
+        assert_eq!(out, [0, 0]);
+        Ok(())
+    }
+
+    /// A kernel for the tests alone, whose threads wait for each other.
     #[kernite_macros::kernels]
     mod framed {
         /// Each thread writes `t + 1` to the first word of a frame of 192 KB, and `t + 2` to the
         /// last; waits for the others; and stores the sum of the two words it reads back in
-        /// `out[t]`, `t` its index in the grid.
-        #[cooperative]
+        /// `out[t]`, `t` its index in the grid, of one block.
         pub unsafe extern "sysv64" fn framed(out: *mut u64) {
             let words: local<[u64; 24576]>;
             let (t, v): (gpr, gpr);
-            mov(t, grid.thread);
+            mov(t, tid.x);
             lea(v, [t + 1]);
             mov([words], v);
             lea(v, [t + 2]);
             mov([words + 8 * 24575], v);
-            grid.sync();
+            bar.sync(0);
             mov(v, [words]);
             add(v, [words + 8 * 24575]);
             mov([out + t * 8], v);
@@ -2074,17 +2562,16 @@ mod tests {
             label(done);
         }
 
-        /// `y[t] = x[t]` for thread `t` of the grid, below `y.len`.
-        #[cooperative]
+        /// `y[t] = x[t]` for thread `t` of a block, below `y.len`, then waits for the rest of the block.
         pub unsafe extern "sysv64" fn copy(x: &[u64], y: &mut [u64]) {
             let (t, v): (gpr, gpr);
-            mov(t, grid.thread);
+            mov(t, tid.x);
             cmp(t, y.len);
             jae(done);
             mov(v, [x + t * 8]);
             mov([y + t * 8], v);
             label(done);
-            grid.sync();
+            bar.sync(0);
         }
     }
 
@@ -2863,12 +3350,90 @@ mod tests {
         Ok(())
     }
 
+    /// The numbers of threads in `counts` that the process runs at once.
+    fn at_most(counts: &[usize]) -> Result<Vec<usize>> {
+        let most = kernite_cpu::most()?;
+        Ok(counts.iter().copied().filter(|&threads| threads <= most).collect())
+    }
+
+    /// The cpu's `sum_blocks` against a scalar loop that adds in its order, bit for bit, on blocks of 1, 2, 4 and 8
+    /// threads: of no float, of one, of a block's floats and one more, and of a million, on a grid the system places
+    /// and on one placed on the first CPUs the caller's thread may run on.
+    #[test]
+    fn sum_on_blocks_is_its_reference_bit_for_bit() -> Result {
+        super::supported()?;
+        let cpus = kernite_cpu::cpus()?;
+        for threads in at_most(&[1, 2, 4, 8])? {
+            for n in [0, 1, 1024, 1025, 1_000_000] {
+                let x = floats(n, n as u32 + 23);
+                let part = |block: &[f32], t| block.iter().skip(t).step_by(threads).fold(0.0, |s, v| s + v);
+                let sum = |block| (0..threads).fold(0.0, |s, t| s + part(block, t));
+                let want: Vec<f32> = x.chunks(1024).map(sum).collect();
+                for on in [None, cpus.get(..threads)] {
+                    let got = super::sum_on_blocks(&x, threads, on)?;
+                    assert_eq!(bits(&got), bits(&want), "{n} floats, {threads} threads, on {on:?}");
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The cpu's `block_sums` against [`tree`], the GPU's reference, and `reverse_runs` against Rust's `reverse`, bit
+    /// for bit, on blocks of 1, 2, 4 and 8 threads, and of none, one, five and 10 000 of them.
+    #[test]
+    fn shared_memory_gives_the_gpus_results_bit_for_bit() -> Result {
+        super::supported()?;
+        for threads in at_most(&[1, 2, 4, 8])? {
+            for blocks in [0, 1, 5, 10_000] {
+                let x = floats(256 * blocks, blocks as u32 + 29);
+                let want: Vec<f32> = x.chunks(256).map(tree).collect();
+                let got = super::tree_on_blocks::<256>(&x, threads)?;
+                assert_eq!(bits(&got), bits(&want), "{blocks} blocks of {threads}");
+                if blocks < 10 {
+                    let x = floats(1024 * blocks, blocks as u32 + 31);
+                    let want: Vec<f32> = x.chunks(1024).map(tree).collect();
+                    let got = super::tree_on_blocks::<1024>(&x, threads)?;
+                    assert_eq!(bits(&got), bits(&want), "{blocks} blocks of {threads}, 1024 floats each");
+                }
+                let mut got = floats(threads * blocks, blocks as u32 + 37);
+                let want: Vec<f32> = got.chunks(threads).flat_map(|run| run.iter().rev().copied()).collect();
+                super::reverse_on_blocks(&mut got, threads)?;
+                assert_eq!(bits(&got), bits(&want), "{blocks} blocks of {threads}");
+            }
+        }
+        Ok(())
+    }
+
+    /// Barriers that a kernel makes of shared memory and `lock.xadd`, of a count, one it arrives at before it waits,
+    /// and a `popc` of predicates, on blocks of 2, 4 and 8 threads: no thread reads a word that its thread has not
+    /// written, and each count is the one that a scalar loop makes.
+    #[test]
+    fn a_kernel_makes_other_barriers_of_shared_memory() -> Result {
+        super::supported()?;
+        let rounds = 1000;
+        let want = |blocks: usize, threads: usize| -> Vec<u64> {
+            let count = |r: usize| (0..threads).filter(|t| ((t + 1) * (r + 1)) >> 2 & 1 == 1).count();
+            vec![(0..rounds).map(|r| ((r + 1) * count(r)) as u64).sum(); blocks * threads]
+        };
+        let most = kernite_cpu::most()?;
+        if most >= 2 {
+            assert_eq!(super::on_own_barriers::<1>(3, rounds)?, Ok(want(3, 2)));
+        }
+        if most >= 4 {
+            assert_eq!(super::on_own_barriers::<2>(2, rounds)?, Ok(want(2, 4)));
+        }
+        if most >= 8 {
+            assert_eq!(super::on_own_barriers::<3>(1, rounds)?, Ok(want(1, 8)));
+        }
+        Ok(())
+    }
+
     /// The cpu's `normalize` against [`normalized`], the GPU's reference, bit for bit, on one
     /// thread to four, each time of ten: of no float and of one, of a chunk and a float less and
     /// more, and of chunks enough that each thread has several, the last partial, so that a
     /// thread that went on before the others had written their sums would show; and a grid of
-    /// more threads than the process runs at once is an error, as is one of no block or of two,
-    /// for a cooperative kernel's grid is one block: no thread runs then.
+    /// more threads than the process runs at once is an error, and a grid of no block runs
+    /// nothing.
     #[test]
     fn normalize_on_threads_is_the_gpus_reference_bit_for_bit() -> Result {
         super::supported()?;
@@ -2893,20 +3458,11 @@ mod tests {
                 .err()
                 .ok_or("normalize_on_threads gave Ok")?,
         )?;
-        for blocks in [0, 2] {
-            let (mut x, mut sums, grid) = ([1.0f32], [0.0], kernite_cpu::Grid::new(blocks, 1));
-            // SAFETY: a float behind `x` and one behind `sums`, which nothing else touches; the launcher refuses the
-            // grid, so no thread runs.
-            let refused = unsafe { super::kernels::normalize(grid, x.as_mut_ptr(), sums.as_mut_ptr(), 1) };
-            assert_eq!(
-                refused.err().ok_or("normalize gave Ok")?.message,
-                format!(
-                    "`normalize` is `#[cooperative]`, whose threads all wait for each other, so its grid is one block, \
-                     and this has [{blocks}, 1, 1]"
-                )
-            );
-            assert_eq!((x, sums), ([1.0], [0.0]));
-        }
+        let (mut x, mut sums, grid) = ([1.0f32], [0.0], kernite_cpu::Grid::new(0, 1));
+        // SAFETY: a float behind `x` and one behind `sums`, which nothing else touches; a grid of no block runs no
+        // thread.
+        unsafe { super::kernels::normalize(grid, x.as_mut_ptr(), sums.as_mut_ptr(), 1) }?;
+        assert_eq!((x, sums), ([1.0], [0.0]));
         Ok(())
     }
 
@@ -2936,12 +3492,12 @@ mod tests {
         Ok(())
     }
 
-    /// A cooperative launch and a launch of blocks each can follow the other on the same kept threads. The cpu's
-    /// `normalize`, whose threads wait for each other at `grid.sync()`, is the GPU's reference bit for bit only if
-    /// every thread comes to it, and does so after a launch of 0, 1, 2, 3 and 100 blocks, which leaves a thread late
-    /// or not woken, and before one; each block of each launch runs once.
+    /// A launch of one block whose threads wait and a launch of blocks each can follow the other on the same kept
+    /// threads. The cpu's `normalize`, whose threads wait for each other at `bar.sync(0)`, is the GPU's reference bit
+    /// for bit only if every thread comes to it, and does so after a launch of 0, 1, 2, 3 and 100 blocks, which leaves
+    /// a thread late or not woken, and before one; each block of each launch runs once.
     #[test]
-    fn a_cooperative_launch_follows_a_launch_of_blocks_on_the_same_threads_and_the_reverse() -> Result {
+    fn a_launch_that_waits_follows_a_launch_of_blocks_on_the_same_threads_and_the_reverse() -> Result {
         super::supported()?;
         let threads = threads()?;
         // In [0.5, 1.5), so that the sum is far from 0.

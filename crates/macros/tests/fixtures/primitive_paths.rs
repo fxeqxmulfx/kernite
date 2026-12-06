@@ -42,9 +42,9 @@ pub mod plain_x86 {
         ret(b);
     }
 
-    /// A cooperative kernel: one at `x`, from each thread.
-    #[cooperative]
+    /// A kernel on a grid: one at `x`, from each thread.
     pub unsafe extern "sysv64" fn together(x: *mut u32, n: usize) {
+        bar.sync(0);
         let at: gpr;
         lea(at, [COUNTS]);
         mov(dword[x], 1);
@@ -93,9 +93,9 @@ pub mod paths_x86 {
         ret(b);
     }
 
-    /// A cooperative kernel: one at `x`, from each thread.
-    #[cooperative]
+    /// A kernel on a grid: one at `x`, from each thread.
     pub unsafe extern "sysv64" fn together(x: *mut std::primitive::u32, n: ::std::primitive::usize) {
+        bar.sync(0);
         let at: gpr;
         lea(at, [COUNTS]);
         mov(dword[x], 1);

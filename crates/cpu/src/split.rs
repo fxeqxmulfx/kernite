@@ -103,11 +103,13 @@ tuples! {
 /// ```
 pub fn launch_parts<S: Split>(grid: Grid<'_>, of: S, kernel: impl Fn(&Place, S::Part) + Sync) -> Result<(), Error> {
     launch(grid, |place| {
-        let ([x, y, z], [bx, by, bz]) = (place.ctaid(), place.nctaid());
-        let (block, blocks) = (x + bx * (y + by * z), bx * by * bz);
+        let number = |[x, y, z]: [usize; 3], [nx, ny, _]: [usize; 3]| x + nx * (y + ny * z);
+        let (nctaid, ntid) = (place.nctaid(), place.ntid());
+        let [blocks, threads] = [nctaid, ntid].map(|[x, y, z]| x * y * z);
+        let (block, thread) = (number(place.ctaid(), nctaid), number(place.tid(), ntid));
         // SAFETY: the launch, which alone has the split, runs this once on each thread of each block, whose numbers are
         // less than how many they are, and which the launch counts in a `usize`.
-        let part = unsafe { of.part(block * place.threads + place.thread, blocks * place.threads) };
+        let part = unsafe { of.part(block * threads + thread, blocks * threads) };
         kernel(place, part);
     })
 }

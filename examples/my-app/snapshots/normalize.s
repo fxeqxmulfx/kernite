@@ -5,7 +5,7 @@
 #   tail: vmovaps [tail + i + 32], f: 32 bytes each time round, 128 on, the same round the loop around it, every byte of each line used
 #   tail: vmovaps [tail + i + 64], f: 32 bytes each time round, 128 on, the same round the loop around it, every byte of each line used
 #   tail: vmovaps [tail + i + 96], f: 32 bytes each time round, 128 on, the same round the loop around it, every byte of each line used
-#   x: vmovss f, [p + i * 4]: 4 bytes each time round, 4 on, `4096 * grid.threads` bytes on round the loop around it, every byte of each line used
+#   x: vmovss f, [p + i * 4]: 4 bytes each time round, 4 on, `4096 * ntid.x` bytes on round the loop around it, every byte of each line used
 #   tail: vmovss [tail + i * 4], f: 4 bytes each time round, 4 on, the same round the loop around it, every byte of each line used
 #   vmovups v0, [p]: 32 bytes each time round, at an address not followed, as `p` is a number that depends on the way a thread came
 #   vaddps v0, v0, [p + 1024]: 32 bytes each time round, at an address not followed, as `p` is a number that depends on the way a thread came
@@ -135,16 +135,16 @@
 #   vaddps v3, v3, [p + 2016]: 32 bytes each time round, at an address not followed, as `p` is a number that depends on the way a thread came
 #   vaddps v3, v3, [p + 3040]: 32 bytes each time round, at an address not followed, as `p` is a number that depends on the way a thread came
 #   vaddps v3, v3, [p + 4064]: 32 bytes each time round, at an address not followed, as `p` is a number that depends on the way a thread came
-#   sums: vmovss [sums + c * 4], s: 4 bytes each time round, `4 * grid.threads` bytes on, 16 threads of a block may write one line
+#   sums: vmovss [sums + c * 4], s: 4 bytes each time round, `4 * ntid.x` bytes on, 16 threads of a block may write one line
 #   sums: vaddss s, s, [sums + c * 4]: 4 bytes each time round, 4 on, every byte of each line used
-#   x: vmovups v, [p + i]: 32 bytes each time round, 128 on, `4096 * grid.threads` bytes on round the loop around it, may cross a line, every byte of each line used
-#   x: vmovups [p + i], v: 32 bytes each time round, 128 on, `4096 * grid.threads` bytes on round the loop around it, may cross a line, every byte of each line used
-#   x: vmovups v, [p + i + 32]: 32 bytes each time round, 128 on, `4096 * grid.threads` bytes on round the loop around it, may cross a line, every byte of each line used
-#   x: vmovups [p + i + 32], v: 32 bytes each time round, 128 on, `4096 * grid.threads` bytes on round the loop around it, may cross a line, every byte of each line used
-#   x: vmovups v, [p + i + 64]: 32 bytes each time round, 128 on, `4096 * grid.threads` bytes on round the loop around it, may cross a line, every byte of each line used
-#   x: vmovups [p + i + 64], v: 32 bytes each time round, 128 on, `4096 * grid.threads` bytes on round the loop around it, may cross a line, every byte of each line used
-#   x: vmovups v, [p + i + 96]: 32 bytes each time round, 128 on, `4096 * grid.threads` bytes on round the loop around it, may cross a line, every byte of each line used
-#   x: vmovups [p + i + 96], v: 32 bytes each time round, 128 on, `4096 * grid.threads` bytes on round the loop around it, may cross a line, every byte of each line used
+#   x: vmovups v, [p + i]: 32 bytes each time round, 128 on, `4096 * ntid.x` bytes on round the loop around it, may cross a line, every byte of each line used
+#   x: vmovups [p + i], v: 32 bytes each time round, 128 on, `4096 * ntid.x` bytes on round the loop around it, may cross a line, every byte of each line used
+#   x: vmovups v, [p + i + 32]: 32 bytes each time round, 128 on, `4096 * ntid.x` bytes on round the loop around it, may cross a line, every byte of each line used
+#   x: vmovups [p + i + 32], v: 32 bytes each time round, 128 on, `4096 * ntid.x` bytes on round the loop around it, may cross a line, every byte of each line used
+#   x: vmovups v, [p + i + 64]: 32 bytes each time round, 128 on, `4096 * ntid.x` bytes on round the loop around it, may cross a line, every byte of each line used
+#   x: vmovups [p + i + 64], v: 32 bytes each time round, 128 on, `4096 * ntid.x` bytes on round the loop around it, may cross a line, every byte of each line used
+#   x: vmovups v, [p + i + 96]: 32 bytes each time round, 128 on, `4096 * ntid.x` bytes on round the loop around it, may cross a line, every byte of each line used
+#   x: vmovups [p + i + 96], v: 32 bytes each time round, 128 on, `4096 * ntid.x` bytes on round the loop around it, may cross a line, every byte of each line used
 #   x: vmovss f, [p + i * 4]: 4 bytes each time round, 4 on, every byte of each line used
 #   x: vmovss [p + i * 4], f: 4 bytes each time round, 4 on, every byte of each line used, not told whether two threads of a block write one line, as it goes on from where a loop before it left off
 #   x: not told how many times a byte is read, as a load of it may be of another pointer
@@ -155,7 +155,7 @@
 # p=r10 i=r11 grid=rcx f=ymm0 tree0=ymm0 tree1=ymm1
 # tree2=ymm2 tree3=ymm3 tree4=ymm4 tree5=ymm5 tree6=ymm6 tree7=ymm7
 # v0=ymm0,ymm1,ymm2,ymm3,ymm4,ymm5,ymm6,ymm7 v1=ymm1,ymm2,ymm3,ymm4,ymm5,ymm6,ymm7,ymm8 v2=ymm2,ymm3,ymm4,ymm5,ymm6,ymm7,ymm8,ymm9 v3=ymm3,ymm4,ymm5,ymm6,ymm7,ymm8,ymm9,ymm10 s=ymm1 high=ymm1
-# pair=ymm0 barrier=r9 generation=r10 arrived=r11 all=rdx d=ymm0
+# pair=ymm0 meet=r9 count=r10 line=r11 all=rdx d=ymm0
 # v=ymm2
     .p2align 6
     push rbp
@@ -169,7 +169,7 @@
     mov r8, rdx
     and r8, 1023
     # each of the thread's chunks summed
-    mov r9, qword ptr [rcx]
+    mov r9, qword ptr [rcx + 48]
     .p2align 5
 2:
     mov r10, r9
@@ -371,55 +371,58 @@
     vmovshdup xmm0, xmm1
     vaddss xmm1, xmm1, xmm0
     vmovss dword ptr [rsi + r9*4], xmm1
-    add r9, qword ptr [rcx + 8]
+    add r9, qword ptr [rcx + 72]
     jmp 2b
 6:
-    # grid.sync()
-    mov r9, qword ptr [rcx + 16]
-    mov r10, qword ptr [r9 + 8]
-    mov r11, 1
-    lock xadd qword ptr [r9], r11
-    inc r11
-    cmp r11, qword ptr [rcx + 8]
-    jnz 7f
-    # the last to come lets the others go
-    mov qword ptr [r9], 0
+    # bar.sync(0)
+    mov r9, qword ptr [rcx + 112]
+    mov r10, qword ptr [r9]
     inc r10
-    mov qword ptr [r9 + 8], r10
-    jmp 8f
+    mov qword ptr [r9], r10
+    add r9, 8
     .p2align 5
 7:
-    # the others wait for it
-    pause
-    cmp r10, qword ptr [r9 + 8]
-    jz 7b
+    mov r11, qword ptr [r9]
+    test r11, r11
+    jz 12f
+    mov qword ptr [r11], r10
+    mov r11, qword ptr [r9 + 8]
+    .p2align 5
 8:
+    cmp qword ptr [r11], r10
+    jae 9f
+    pause
+    jmp 8b
+9:
+    add r9, 16
+    jmp 7b
+12:
     # the chunks' sums, in order
     lea rdx, [rdx + 1023]
     shr rdx, 10
     vxorps xmm1, xmm1, xmm1
     xor r9d, r9d
     .p2align 5
-9:
+13:
     cmp r9, rdx
-    jz 12f
+    jz 14f
     vaddss xmm1, xmm1, dword ptr [rsi + r9*4]
     inc r9
-    jmp 9b
-12:
+    jmp 13b
+14:
     # the thread's floats over the sum
     vbroadcastss ymm0, xmm1
-    mov r9, qword ptr [rcx]
+    mov r9, qword ptr [rcx + 48]
     .p2align 5
-13:
+15:
     mov r10, r9
     shl r10, 12
     add r10, rdi
     cmp r9, rax
-    jae 15f
+    jae 17f
     xor r11d, r11d
     .p2align 5
-14:
+16:
     vmovups ymm2, ymmword ptr [r10 + r11*1]
     vdivps ymm2, ymm2, ymm0
     vmovups ymmword ptr [r10 + r11*1], ymm2
@@ -434,23 +437,23 @@
     vmovups ymmword ptr [r10 + r11*1 + 96], ymm2
     add r11, 128
     cmp r11, 4096
-    jnz 14b
-    add r9, qword ptr [rcx + 8]
-    jmp 13b
-15:
-    jnz 17f
+    jnz 16b
+    add r9, qword ptr [rcx + 72]
+    jmp 15b
+17:
+    jnz 19f
     test r8, r8
-    jz 17f
+    jz 19f
     xor r11d, r11d
     .p2align 5
-16:
+18:
     vmovss xmm0, dword ptr [r10 + r11*4]
     vdivss xmm0, xmm0, xmm1
     vmovss dword ptr [r10 + r11*4], xmm0
     inc r11
     cmp r11, r8
-    jnz 16b
-17:
+    jnz 18b
+19:
     mov rsp, rbp
     pop rbp
     vzeroupper

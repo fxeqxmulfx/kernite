@@ -9,14 +9,14 @@
 # frame: 0 bytes aligned to 0, saves []
 # x=rdi x.len=rsi y=rdx y.len=rcx cols=r8 i=rsi
 # col=rax v=ymm0 grid=r9
-    mov rax, qword ptr [r9 + 24]
-    imul rax, qword ptr [r9 + 96]
-    add rax, qword ptr [r9 + 72]
+    mov rax, qword ptr [r9]
+    imul rax, qword ptr [r9 + 72]
+    add rax, qword ptr [r9 + 48]
     cmp rax, r8
     jae 2f
-    mov rsi, qword ptr [r9 + 32]
-    imul rsi, qword ptr [r9 + 104]
-    add rsi, qword ptr [r9 + 80]
+    mov rsi, qword ptr [r9 + 8]
+    imul rsi, qword ptr [r9 + 80]
+    add rsi, qword ptr [r9 + 56]
     imul rsi, r8
     add rsi, rax
     cmp rsi, rcx

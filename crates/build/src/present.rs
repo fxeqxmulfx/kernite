@@ -34,8 +34,6 @@ pub(crate) enum Refusal<'a> {
     Directive { directive: &'a str, name: &'a str, of: Of },
     /// A function of ABI `abi`, which kernite compiles nothing for.
     UnknownAbi { abi: &'a str },
-    /// An x86 kernel on the threads of a grid that is not an `unsafe fn`.
-    Grid,
     /// A GPU kernel on the blocks of a grid, which wait for each other, that is not an `unsafe fn`.
     Blocks,
     /// An item of the module's own named `name`, as a const it takes from module `from` is.
@@ -51,9 +49,13 @@ pub(crate) fn said(r: Refusal<'_>, span: Span) -> Error {
              the statics they name"
                 .to_string()
         }
+        Refusal::Cooperative { of: Of::Native, .. } => "`#[cooperative]` is a GPU kernel's: the threads of an x86 \
+            kernel's block wait for each other at `bar.sync(0)`, so a kernel whose threads all wait says no attribute, \
+            and runs on a grid of one block, `Grid::new(1, threads)`"
+            .to_string(),
         Refusal::Cooperative { name, of } => format!(
-            "`#[cooperative]` goes on a kernel whose blocks or threads wait for each other, `extern \"ptx-kernel\"` \
-             or `extern \"sysv64\"`; `{name}` is {}",
+            "`#[cooperative]` goes on a GPU kernel whose blocks wait for each other, `extern \"ptx-kernel\"`; `{name}` \
+             is {}",
             of.is()
         ),
         Refusal::Directive { directive, name, of } => {
@@ -63,11 +65,6 @@ pub(crate) fn said(r: Refusal<'_>, span: Span) -> Error {
             "kernite compiles `extern \"sysv64\"` kernels, for x86-64, and `extern \"ptx-kernel\"` ones, for NVIDIA \
              GPUs, with the `extern \"ptx-func\"` functions they call; `extern \"{abi}\"` is none of these"
         ),
-        Refusal::Grid => {
-            "the threads of a grid run at once, and kernite cannot prove that they reach memory apart, so a \
-             `#[cooperative]` kernel is an `unsafe fn`"
-                .to_string()
-        }
         Refusal::Blocks => {
             "the blocks of a grid run at once and wait for each other, and kernite cannot prove that they reach memory \
              apart, so a `#[cooperative]` kernel is an `unsafe fn`"

@@ -1,10 +1,9 @@
 //! What x86 kernels need of the process beyond their code, for what `#[kernite_macros::kernels]`
-//! writes: the threads of the grid of a kernel that waits, `#[cooperative]`, or reads where it is,
-//! `ctaid.x` say, the CPUs they run on, and the memory of a module's.
+//! writes: the threads of the grid of a kernel that reads where it is, `tid.x` say, waits at
+//! `bar.sync(0)` or has shared memory, the CPUs they run on, and the memory of a module's.
 //!
-//! - [`launch`] runs a kernel on each thread of each block of a [`Grid`], given its [`Place`] there,
-//!   which holds the barrier its `grid.sync()` waits at. The threads of a block run at once, and no
-//!   block waits for another.
+//! - [`launch`] runs a kernel on each thread of each block of a [`Grid`], given its [`Place`] there.
+//!   The threads of a block run at once, and no block waits for another.
 //! - [`launch_parts`] runs a kernel on each thread of a [`Grid`], given its own part of some slices
 //!   in [`Rows`], which it writes, and [`Items`] are parts that the threads of a launch take.
 //! - [`Global`] is a static of the module's, which its kernels name and the host reads and
@@ -13,11 +12,10 @@
 //! ```ignore
 //! #[kernite_macros::kernels]
 //! mod cpu {
-//!     /// `x[t] = t` for each thread `t` of the grid.
-//!     #[cooperative]
+//!     /// `x[t] = t` for each thread `t` of a block.
 //!     pub unsafe extern "sysv64" fn fill(x: *mut u64) {
 //!         let t: gpr;
-//!         mov(t, grid.thread);
+//!         mov(t, tid.x);
 //!         mov([x + t * 8], t);
 //!     }
 //! }
@@ -26,10 +24,11 @@
 //! unsafe { cpu::fill(kernite_cpu::Grid::new(1, x.len()), x.as_mut_ptr())? };
 //! ```
 //!
-//! A thread that waits at `grid.sync()` spins until the last comes, so each needs a core of
-//! its own while it waits, as each block of a cooperative GPU kernel needs room on the GPU: a
-//! grid has at most as many threads as the process runs at once, [`most`]. That is the CPUs
-//! [`cpus`] lists, or fewer where a cgroup limits the process to fewer.
+//! The threads of a block of an x86 kernel that waits at `bar.sync(0)` spin until the last comes, so each needs a
+//! core of its own while it waits, as a block of a GPU has its warps: a block has at most as many threads as the
+//! process runs at once, [`most`]. That is the CPUs [`cpus`] lists, or fewer where a cgroup limits the process to
+//! fewer. Unlike a GPU's, a block has that one barrier, and it waits for a thread that has returned too. The threads of
+//! a block share its memory, `shared<..>`; GUIDE.md says what a wait and that memory cost.
 //!
 //! The threads a launch needs besides the caller's are kept for the caller's launches after it:
 //! the first starts them, and each next hands the kernel to threads that run already. A kept
@@ -81,8 +80,9 @@
 //! ```
 //!
 //! The crate depends on kernite-launch alone. kernite-x86 writes the kernels, which read a place as [`Place`] lays it
-//! out, and the macro writes the launchers, which call [`launch`] and, in each thread, the kernel, and the statics. The
-//! only `unsafe` here is in `affinity`, which reads and sets the CPUs a thread may run on through the C library, as
+//! out, wait at the barrier it says and reach the shared memory it does, and the macro writes the launchers, which call
+//! [`launch`], or what is its own for a kernel that waits or shares, and, in each thread, the kernel, and the statics.
+//! The only `unsafe` here is in `affinity`, which reads and sets the CPUs a thread may run on through the C library, as
 //! Rust has no call for that, in `post`, which lends a kernel that borrows from its caller to threads that outlast it,
 //! as Rust has no type for that, in `split`, which lends the threads of a launch parts of a slice that Rust does not
 //! see are apart, and in the one function of `Global` that reads its elements, which Rust does not check one at a time,
@@ -141,13 +141,15 @@ pub struct Grid<'a> {
     cpus: Option<&'a [usize]>,
     /// How long a thread of the grid that waits spins before it sleeps.
     spin: Duration,
+    /// The bytes of shared memory the launch gives each block, beside what its kernel declares.
+    shared: usize,
 }
 
 impl Grid<'static> {
     /// `blocks` blocks of `threads` threads, along x, which the system runs on any CPU the caller's thread may run
     /// on, and moves from one to another as it likes, on as many threads as the grid has use for, [`most`] at most.
     pub fn new(blocks: usize, threads: usize) -> Grid<'static> {
-        Grid { blocks: [blocks, 1, 1], threads: [threads, 1, 1], cpus: None, spin: SPIN }
+        Grid { blocks: [blocks, 1, 1], threads: [threads, 1, 1], cpus: None, spin: SPIN, shared: 0 }
     }
 }
 
@@ -163,7 +165,7 @@ impl<'a> Grid<'a> {
     /// the CPUs it could run on. A thread it starts meanwhile starts on that one CPU, as a thread
     /// starts on the CPUs of its creator. [`launch`] says the rest.
     pub fn on<'b>(self, cpus: &'b [usize]) -> Grid<'b> {
-        Grid { blocks: self.blocks, threads: self.threads, cpus: Some(cpus), spin: self.spin }
+        Grid { blocks: self.blocks, threads: self.threads, cpus: Some(cpus), spin: self.spin, shared: self.shared }
     }
 
     /// The grid with its threads waiting spinning for `spin` before they sleep, not for [`SPIN`]: a
@@ -182,26 +184,32 @@ impl<'a> Grid<'a> {
     pub fn spin(self, spin: Duration) -> Grid<'a> {
         Grid { spin, ..self }
     }
+
+    /// The grid with `bytes` of shared memory for each block of an x86 kernel, beside what the kernel declares: what
+    /// its `shared<[f32]>` is, as `kernite_cuda::Grid::with_shared` gives a GPU's blocks. A closure that [`launch`]
+    /// runs has none.
+    pub fn with_shared(self, bytes: usize) -> Grid<'a> {
+        Grid { shared: bytes, ..self }
+    }
 }
 
 /// Where a thread of a launch is: which block of how many, and which thread of how many in it, along x, y and z,
 /// as a GPU kernel reads `ctaid`, `nctaid`, `tid` and `ntid`, and an x86 kernel that reads where it is does too.
 ///
 /// An x86 kernel is given its address in the register after its parameters, and reads these words as kernite-x86
-/// says, 8 bytes each, in this order: the thread's number in its block and how many threads the block has, which a
-/// cooperative kernel reads as `grid.thread` and `grid.threads`; the address of the barrier its `grid.sync()` waits
-/// at, two words, how many threads have come to it since all last did and how many times all have; then `ctaid`,
-/// `nctaid`, `tid` and `ntid`.
+/// says, 8 bytes each, in this order: `ctaid`, `nctaid`, `tid` and `ntid`, then, of a kernel that waits at
+/// `bar.sync(0)` or has shared memory, the address of its block's shared memory of the kernel's own, that of what the
+/// launch gives the block after it, and that of its thread's barrier.
 #[repr(C)]
 #[derive(Debug)]
 pub struct Place {
-    thread: usize,
-    threads: usize,
-    barrier: *const Barrier,
     ctaid: [usize; 3],
     nctaid: [usize; 3],
     tid: [usize; 3],
     ntid: [usize; 3],
+    shared: usize,
+    launched: usize,
+    meet: usize,
 }
 
 impl Place {
@@ -236,16 +244,54 @@ fn along(i: usize, dims: [usize; 3]) -> [usize; 3] {
     [x, y, z]
 }
 
-/// What `grid.sync()` waits at: how many threads have come to it since all last did, and how
-/// many times all have, its generation, which a thread that has come waits to see change. A
-/// thread counts itself in with `lock xadd`, and the last to come puts the count back to 0,
-/// then moves the generation on. It has a cache line of its own, which only the grid's threads
-/// touch.
+/// A line a thread of a block tells another in that it has come to the block's barrier, how many times it now has: a
+/// cache line of its own, which one thread writes and one reads at a time.
+#[repr(align(64))]
+#[derive(Default)]
+struct Line {
+    /// The kernels write and read it, by its address.
+    _count: AtomicU64,
+}
+
+/// A page of the lines of the barriers, which have pages of their own: no core's prefetchers, which go past no page,
+/// then take one with what else the process keeps. With lines among its other data, a wait of 2 threads took a fifth
+/// longer on a Ryzen 5 5600H.
+#[repr(align(4096))]
+struct Page([Line; LINES]);
+
+/// The lines of a page.
+const LINES: usize = 4096 / size_of::<Line>();
+
+impl Default for Page {
+    fn default() -> Page {
+        Page(std::array::from_fn(|_| Line::default()))
+    }
+}
+
+/// How many lines each thread of a block of `n` waits on, one a step of its barrier: the steps, of 1, 2, 4 and so on
+/// threads, below `n`.
+fn steps(n: usize) -> usize {
+    n.next_power_of_two().trailing_zeros() as usize
+}
+
+/// What a thread of a block waits at `bar.sync(0)` with, which a kernel finds at its [`Place`]: a dissemination
+/// barrier of the block's `n` threads. At step `s`, of `2^s` below `n`, thread `t` stores how many times it has come
+/// in the line that thread `t + 2^s`, round the end to the first, waits on at that step, and waits until its own line
+/// holds as much, which thread `t - 2^s` stores. After the last step it has heard of every thread, through others.
+/// Nothing is reset: the count goes on from block to block and from launch to launch, and no line holds more than the
+/// most times that a thread has come. Each starts a line, so that no two threads write one.
 #[repr(C, align(64))]
-#[derive(Debug, Default)]
-struct Barrier {
-    arrived: AtomicU64,
-    generation: AtomicU64,
+struct Meet {
+    /// How many times the thread has come.
+    count: AtomicU64,
+    /// At each step, the line it tells and the line it waits on; the line it tells is 0 after the last.
+    steps: [[usize; 2]; usize::BITS as usize],
+}
+
+impl Default for Meet {
+    fn default() -> Meet {
+        Meet { count: AtomicU64::new(0), steps: [[0; 2]; usize::BITS as usize] }
+    }
 }
 
 /// Why a grid did not run, or why memory of a module's was not read or written.
@@ -281,7 +327,7 @@ pub fn holds(
 
 /// How many threads a grid has at most: as many as the process runs at once, as
 /// [`std::thread::available_parallelism`] says the first time it is asked, since a thread that
-/// waits at `grid.sync()` spins, and needs a core while it does. That is the CPUs [`cpus`]
+/// waits for the others of its block spins, and needs a core while it does. That is the CPUs [`cpus`]
 /// lists, or fewer where a cgroup limits the process to fewer.
 pub fn most() -> Result<usize, Error> {
     static MOST: LazyLock<Result<usize, Error>> = LazyLock::new(|| {
@@ -412,50 +458,222 @@ pub const SPIN: Duration = Duration::from_micros(200);
 /// the threads are kept as they are. Where more than one panics and each has a block of its own, it is the panic of the
 /// first thread of those; where the blocks are taken, of the first to panic.
 pub fn launch(grid: Grid<'_>, kernel: impl Fn(&Place) + Sync) -> Result<(), Error> {
+    on_places(&grid, &At::NONE, move |_, _, place, _| kernel(&place))
+}
+
+/// [`on_grid`], with the [`Place`] of a thread that waits and shares nothing in place of its numbers, which of the
+/// blocks that run at once its block is one of, and which of the threads of those it is, from 0. Each is given `at`
+/// too.
+fn on_places(grid: &Grid<'_>, at: &At, thread: impl Fn(usize, usize, Place, &At) + Sync) -> Result<(), Error> {
     let (nctaid, ntid) = (grid.blocks, grid.threads);
-    // A grid along x alone, as most are, holds nothing but the kernel for its threads: what else is in a place along
-    // x comes to each thread with its part. Any other holds its shape as well.
+    // A grid along x alone, as most are, holds nothing but `thread` for its threads: what else is in a place along x
+    // comes to each thread with its part. Any other holds its shape as well.
     if nctaid[1..] == [1, 1] && ntid[1..] == [1, 1] {
-        on_grid(&grid, [nctaid[0], ntid[0]], move |block, blocks, t, threads, barrier: &Barrier| {
+        let part = move |group: usize, block: usize, blocks: usize, t: usize, threads: usize, at: &At| {
             let (ctaid, nctaid, tid, ntid) = ([block, 0, 0], [blocks, 1, 1], [t, 0, 0], [threads, 1, 1]);
-            kernel(&Place { thread: t, threads, barrier, ctaid, nctaid, tid, ntid });
-        })
+            let place = Place { ctaid, nctaid, tid, ntid, shared: 0, launched: 0, meet: 0 };
+            thread(group, group * threads + t, place, at);
+        };
+        on_grid(grid, [nctaid[0], ntid[0]], at, part)
     } else {
-        launch_shaped(grid, kernel)
+        on_shaped(grid, at, thread)
     }
 }
 
-/// [`launch`] of a grid along more axes than x: out of line, so that one along x, as most are, makes no frame for it.
+/// [`on_places`] of a grid along more axes than x: out of line, so that one along x, as most are, makes no frame for
+/// it.
 #[inline(never)]
-fn launch_shaped(grid: Grid<'_>, kernel: impl Fn(&Place) + Sync) -> Result<(), Error> {
+fn on_shaped(grid: &Grid<'_>, at: &At, thread: impl Fn(usize, usize, Place, &At) + Sync) -> Result<(), Error> {
     let (nctaid, ntid) = (grid.blocks, grid.threads);
-    // A count past a `usize`'s is its most, which is past every limit, and one of a 0 along any axis is 0.
-    let counts = [nctaid, ntid].map(|dims| dims.into_iter().fold(1, usize::saturating_mul));
-    on_grid(&grid, counts, move |block, _, t, threads, barrier: &Barrier| {
+    let part = move |group: usize, block: usize, _: usize, t: usize, threads: usize, at: &At| {
         let (ctaid, tid) = (along(block, nctaid), along(t, ntid));
-        kernel(&Place { thread: t, threads, barrier, ctaid, nctaid, tid, ntid });
-    })
+        let place = Place { ctaid, nctaid, tid, ntid, shared: 0, launched: 0, meet: 0 };
+        thread(group, group * threads + t, place, at);
+    };
+    on_grid(grid, counts(grid), at, part)
+}
+
+/// How many blocks `grid` has, and how many threads each of them: a count past a `usize`'s is its most, which is past
+/// every limit, and one of a 0 along any axis is 0.
+fn counts(grid: &Grid<'_>) -> [usize; 2] {
+    [grid.blocks, grid.threads].map(|dims| dims.into_iter().fold(1, usize::saturating_mul))
+}
+
+/// [`launch`] of an x86 kernel whose threads wait at `bar.sync(0)` or that has shared memory, for what the macros
+/// write: each block of the threads that runs at once has `own` bytes of shared memory of the kernel's, and what the
+/// grid gives after them, from a multiple of `align` and of a line, and its threads a barrier. The thread's place
+/// says where.
+#[doc(hidden)]
+pub fn launch_meeting(grid: Grid<'_>, [own, align]: [usize; 2], kernel: impl Fn(&Place) + Sync) -> Result<(), Error> {
+    // A launch from this thread's own part finds none, and makes its own. One that fails drops the memory, which the
+    // next makes anew: so a launch gives back `Ok(())` made in place, not a copy of its `Result`, whose bytes the copy
+    // would wait for.
+    let mut memory = MEMORY.take().unwrap_or_default();
+    memory.launch(&grid, [own, align], kernel)?;
+    MEMORY.set(Some(memory));
+    Ok(())
+}
+
+/// The memory of the blocks of this thread's launches of kernels that wait or share: kept, so that a launch allocates
+/// none that one before it did, and one like the last lays out nothing.
+#[derive(Default)]
+struct Memory {
+    /// The lines of the barriers of the blocks that run at once, [`steps`] of them for each thread of each.
+    lines: Vec<Page>,
+    /// What each of those threads waits with, thread `t` of the `group`th block's at `group * threads + t`.
+    meets: Vec<Meet>,
+    /// The threads of the blocks that `meets` was last laid out for, and how many of its threads were.
+    laid: [usize; 2],
+    /// Their shared memory, none of it initialized: a block finds in it what the last that had it left there.
+    shared: Vec<u8>,
+    /// What the memory is laid out for, the last launch's that was ready: none since one that was not.
+    of: Option<Of>,
+    /// Where it is, laid out so, which the threads of each launch read here, unchanged.
+    at: At,
+}
+
+/// What a launch of a kernel that waits or shares has that its memory depends on. It is compared field by field, as
+/// each launch makes it anew, which a comparison of its bytes at once would wait for.
+#[derive(Clone, Copy, PartialEq)]
+struct Of {
+    blocks: usize,
+    threads: usize,
+    /// How many CPUs the grid is placed on, [`usize::MAX`] if on none.
+    cpus: usize,
+    /// The kernel's bytes of shared memory, and what they are aligned to.
+    own: usize,
+    align: usize,
+    /// The launch's bytes of shared memory.
+    given: usize,
+}
+
+/// Where the memory of a launch is.
+#[derive(Clone, Copy, Default)]
+struct At {
+    /// The shared memory of the first block at once, how far past it the next one's is, and how far into a block's the
+    /// launch's is.
+    shared: usize,
+    stride: usize,
+    launched: usize,
+    /// What the first thread of the blocks at once waits with, whose address the others are counted from.
+    meets: usize,
+}
+
+impl At {
+    /// Of a kernel that neither waits nor shares, which reads none of it.
+    const NONE: At = At { shared: 0, stride: 0, launched: 0, meets: 0 };
+}
+
+impl Memory {
+    /// [`launch_meeting`] of `grid`.
+    fn launch(
+        &mut self,
+        grid: &Grid<'_>,
+        [own, align]: [usize; 2],
+        kernel: impl Fn(&Place) + Sync,
+    ) -> Result<(), Error> {
+        let [blocks, threads] = counts(grid);
+        let cpus = grid.cpus.map_or(usize::MAX, <[usize]>::len);
+        let of = Of { blocks, threads, cpus, own, align, given: grid.shared };
+        if self.of != Some(of) {
+            self.ready(grid, of)?;
+        }
+        on_places(grid, &self.at, move |group, i, place, at| {
+            let At { shared, stride, launched, meets } = *at;
+            let shared = shared + group * stride;
+            let meet = meets + i * size_of::<Meet>();
+            kernel(&Place { shared, launched: shared + launched, meet, ..place });
+        })
+    }
+
+    /// Checks that a launch of `grid`, which is `of`, runs, and lays out its memory, or says why it does not run.
+    #[inline(never)]
+    fn ready(&mut self, grid: &Grid<'_>, of: Of) -> Result<(), Error> {
+        self.of = None;
+        let Of { blocks, threads, own, align, given, .. } = of;
+        // Before any memory is laid out: why the launch does not run, if it does not.
+        let at_once = at_once(grid, blocks, threads)?;
+        // As many as the threads of the blocks at once, which are no more than the CPUs.
+        self.lay(threads, at_once * threads);
+        let align = align.max(align_of::<Line>());
+        // Each block's memory is the kernel's own, then the launch's, then what is left of a line.
+        let launched = own.checked_next_multiple_of(align);
+        let stride = launched.and_then(|at| at.checked_add(given)?.checked_next_multiple_of(align));
+        let all = stride.and_then(|stride| stride.checked_mul(at_once)?.checked_add(align));
+        let too_much = || Error {
+            message: format!(
+                "each block has {} bytes of shared memory, the kernel's {own} and the launch's {given}, and {at_once} \
+                 run at once: more than the system gives",
+                own.saturating_add(given)
+            ),
+        };
+        let (Some(launched), Some(stride), Some(all)) = (launched, stride, all) else { return Err(too_much()) };
+        if all > self.shared.capacity() {
+            self.shared = Vec::new();
+            self.shared.try_reserve_exact(all).map_err(|_| too_much())?;
+        }
+        // Its address at a multiple of `align`, as the first of the blocks has it.
+        let shared = self.shared.spare_capacity_mut().as_mut_ptr().expose_provenance().next_multiple_of(align);
+        self.at = At { shared, stride, launched, meets: self.meets.as_ptr().expose_provenance() };
+        self.of = Some(of);
+        Ok(())
+    }
+
+    /// Lays out what the `n` threads of the blocks at once, of `threads` each, wait with, unless they are laid out so.
+    fn lay(&mut self, threads: usize, n: usize) {
+        let [of, laid] = self.laid;
+        if of == threads && n <= laid {
+            return;
+        }
+        let steps = steps(threads);
+        // No line holds more than the most times that a thread has come: those laid out now count on from there.
+        let count = self.meets.iter_mut().map(|meet| *meet.count.get_mut()).max().unwrap_or(0);
+        let pages = (n * steps).div_ceil(LINES);
+        if pages > self.lines.len() {
+            self.lines.resize_with(pages, Page::default);
+        }
+        if n > self.meets.len() {
+            self.meets.resize_with(n, Meet::default);
+        }
+        let lines = &self.lines;
+        for (at, meet) in self.meets.iter_mut().take(n).enumerate() {
+            // The block's lines are `steps` for each of its threads, from `first`.
+            let (first, t) = (at / threads * threads * steps, at % threads);
+            let line = |l: usize| {
+                let line = lines.get((first + l) / LINES).and_then(|page| page.0.get((first + l) % LINES));
+                line.map_or(0, |line| std::ptr::from_ref(line).expose_provenance())
+            };
+            *meet.count.get_mut() = count;
+            for (s, pair) in meet.steps.iter_mut().enumerate() {
+                *pair = match s < steps {
+                    true => [line((t + (1 << s)) % threads * steps + s), line(t * steps + s)],
+                    false => [0; 2],
+                };
+            }
+        }
+        self.laid = [threads, n];
+    }
 }
 
 /// Runs `thread` for each thread of each block of a launch of `grid`, which has `blocks` blocks of `threads` threads.
-/// `thread` is given the block's number, how many blocks there are, the thread's number in its block, how many threads
-/// the block has and what they meet at.
+/// `thread` is given which of the blocks that run at once its own is one of, from 0, its block's number, how many
+/// blocks there are, the thread's number in its block and how many threads the block has.
 ///
 /// This is generic over the kernel, and is compiled with it. What the kernel has no part in is in [`on_team`] and what
 /// it calls, which are not: they are compiled in this crate, in one another.
 fn on_grid(
     grid: &Grid<'_>,
     [blocks, threads]: [usize; 2],
-    thread: impl Fn(usize, usize, usize, usize, &Barrier) + Sync,
+    at: &At,
+    thread: impl Fn(usize, usize, usize, usize, usize, &At) + Sync,
 ) -> Result<(), Error> {
     // Each part holds `thread` itself, not by reference: a thread that comes reads it where the part is.
     if blocks == 1 {
         // The number of the block and how many there are, known here.
-        let part = move |t: usize, threads: usize, barrier: &Barrier| thread(0, 1, t, threads, barrier);
-        let barrier = Barrier::default();
-        return on_team(grid, 1, post::Launch { part: &part, threads, barrier: &barrier, spin: grid.spin }, false);
+        let part = move |t: usize, threads: usize, at: &At| thread(0, 0, 1, t, threads, at);
+        return on_team(grid, 1, post::Launch { part: &part, threads, at, spin: grid.spin }, false);
     }
-    of_blocks(grid, [blocks, threads], thread)
+    of_blocks(grid, [blocks, threads], at, thread)
 }
 
 /// [`on_grid`] of several blocks, or of none: out of line, so that a launch of one block, as most are, makes no frame
@@ -464,18 +682,18 @@ fn on_grid(
 fn of_blocks(
     grid: &Grid<'_>,
     [blocks, threads]: [usize; 2],
-    thread: impl Fn(usize, usize, usize, usize, &Barrier) + Sync,
+    at: &At,
+    thread: impl Fn(usize, usize, usize, usize, usize, &At) + Sync,
 ) -> Result<(), Error> {
-    let barrier = Barrier::default();
-    let run = |part: &(dyn Fn(usize, usize, &Barrier) + Sync), open| {
-        on_team(grid, blocks, post::Launch { part, threads, barrier: &barrier, spin: grid.spin }, open)
+    let run = |part: &(dyn Fn(usize, usize, &At) + Sync), open| {
+        on_team(grid, blocks, post::Launch { part, threads, at, spin: grid.spin }, open)
     };
     // How many blocks of several threads run at once, which the parts below are chosen by.
     let at_once = if threads > 1 { at_once(grid, blocks, threads)? } else { 0 };
     if blocks == at_once && threads > 1 && blocks != 0 {
         // Each block has threads of its own, which take none from a count, and the same each launch.
-        let part = move |t: usize, threads: usize, barrier: &Barrier| {
-            thread(t / threads, blocks, t % threads, threads, barrier);
+        let part = move |t: usize, threads: usize, at: &At| {
+            thread(t / threads, t / threads, blocks, t % threads, threads, at);
         };
         return run(&part, false);
     }
@@ -483,11 +701,11 @@ fn of_blocks(
     // Each part takes it by value, and so a thread that comes reads it where the part is.
     let taken = Taken { next: AtomicUsize::new(0), blocks, panicked: &panicked };
     if threads <= 1 {
-        let part = move |_: usize, _: usize, barrier: &Barrier| {
+        let part = move |t: usize, _: usize, at: &At| {
             let mut block = taken.take();
             let blocks = taken.blocks;
             while block < blocks {
-                taken.run(|| thread(block, blocks, 0, 1, barrier));
+                taken.run(|| thread(t, block, blocks, 0, 1, at));
                 block = taken.take();
             }
         };
@@ -500,13 +718,13 @@ fn of_blocks(
         rounds.resize_with(at_once, Round::default);
         let ran = {
             let rounds = rounds.as_slice();
-            let part = move |t: usize, threads: usize, barrier: &Barrier| {
+            let part = move |t: usize, threads: usize, at: &At| {
                 // A launch of no block has no round, and its caller waits for none.
                 let Some(round) = rounds.get(t / threads) else { return };
                 let blocks = taken.blocks;
                 for number in 0.. {
                     let Some(block) = round.meet(number, threads, &taken, blocks) else { return };
-                    taken.run(|| thread(block, blocks, t % threads, threads, barrier));
+                    taken.run(|| thread(t / threads, block, blocks, t % threads, threads, at));
                 }
             };
             run(&part, true)
@@ -649,18 +867,25 @@ impl Round {
     fn meet(&self, number: u32, threads: usize, taken: &Taken, blocks: usize) -> Option<usize> {
         let round = |state: u64| (state >> 32) as u32;
         let come = |state: u64| state as u32 as usize;
+        // What a thread did in the block before happens before what any does in the next, which reuses its shared
+        // memory: ThreadSanitizer is told, which sees nothing of the round's atomics.
+        release(self);
+        let met = |block: usize| {
+            acquire(self);
+            Some(block).filter(|&block| block < blocks)
+        };
         let state = self.state.fetch_add(1, AcqRel) + 1;
         if come(state) == threads {
             let block = taken.take();
             self.block.store(block, Relaxed);
             self.state.store(u64::from(number.wrapping_add(1)) << 32, Release);
-            return Some(block).filter(|&block| block < blocks);
+            return met(block);
         }
         let mut turns = 0;
         loop {
             let state = self.state.load(Acquire);
             if round(state) != number {
-                return Some(self.block.load(Relaxed)).filter(|&block| block < blocks);
+                return met(self.block.load(Relaxed));
             }
             // One that has come goes only while not all have, so that none that is counted is gone.
             if come(state) < threads
@@ -861,6 +1086,9 @@ thread_local! {
     /// Where the blocks of this thread's launches meet to be taken, kept so that a launch allocates none that one
     /// before it did.
     static ROUNDS: Cell<Vec<Round>> = const { Cell::new(Vec::new()) };
+    /// The barriers and the shared memory of the blocks of this thread's launches of kernels that wait or share, boxed
+    /// so that a launch moves one word to take them and to put them back.
+    static MEMORY: Cell<Option<Box<Memory>>> = const { Cell::new(None) };
 }
 
 /// What a kept thread does as thread `t`, until its `Worker` is dropped: runs its part of each launch left at its post.
@@ -891,8 +1119,8 @@ mod tests {
     use std::time::Duration;
 
     use super::{
-        Barrier, Cpus, Grid, Place, Quantity, Requirement, SPIN, Why, Worker, checked, cpus, holds, launch, most, post,
-        put_on, rest,
+        Cpus, Grid, LINES, Line, Meet, Memory, Page, Place, Quantity, Requirement, SPIN, Why, Worker, checked, cpus,
+        holds, launch, most, post, put_on, rest, steps,
     };
     use crate::waits::{HANG, Result, asleep, me, spun, until};
 
@@ -1430,15 +1658,48 @@ mod tests {
         Ok(())
     }
 
-    /// The words of a place and of the barrier where kernite-x86 reads them, the barrier a cache
-    /// line of its own.
+    /// The words of a place and of a thread's barrier where kernite-x86 reads them, and each line of a barrier a
+    /// cache line of its own.
     #[test]
     fn a_place_is_laid_out_as_a_kernel_reads_it() {
-        assert_eq!((offset_of!(Place, thread), offset_of!(Place, threads), offset_of!(Place, barrier)), (0, 8, 16));
-        assert_eq!((offset_of!(Place, ctaid), offset_of!(Place, nctaid)), (24, 48));
-        assert_eq!((offset_of!(Place, tid), offset_of!(Place, ntid), size_of::<Place>()), (72, 96, 120));
-        assert_eq!((offset_of!(Barrier, arrived), offset_of!(Barrier, generation)), (0, 8));
-        assert_eq!((size_of::<Barrier>(), align_of::<Barrier>()), (64, 64));
+        assert_eq!((offset_of!(Place, ctaid), offset_of!(Place, nctaid)), (0, 24));
+        assert_eq!((offset_of!(Place, tid), offset_of!(Place, ntid)), (48, 72));
+        assert_eq!((offset_of!(Place, shared), offset_of!(Place, launched)), (96, 104));
+        assert_eq!((offset_of!(Place, meet), size_of::<Place>()), (112, 120));
+        assert_eq!((offset_of!(Meet, count), offset_of!(Meet, steps), size_of::<[usize; 2]>()), (0, 8, 16));
+        assert_eq!((size_of::<Line>(), align_of::<Line>()), (64, 64));
+        assert_eq!((size_of::<Page>(), align_of::<Page>(), LINES), (4096, 4096, 64));
+    }
+
+    /// The lines of the barriers of two blocks: each thread waits on a line of its own at each step, and tells at step
+    /// `s` the line that the thread of its block `2^s` past it waits on, round the end to the first. No line is told
+    /// by two, and each step doubles how far a thread has heard, so after the last it has heard of all of its block.
+    /// Blocks of another shape, laid out over the same lines, count on from the most times a thread has come.
+    #[test]
+    fn a_block_has_a_line_for_each_thread_at_each_step_of_its_barrier() {
+        for n in [1, 2, 3, 4, 5, 16, 17, 128, 256, 1024] {
+            let mut memory = Memory::default();
+            memory.lay(n, 2 * n);
+            let steps = steps(n);
+            assert!(1 << steps >= n && (steps == 0 || 1 << (steps - 1) < n), "{n}: {steps} steps");
+            let mut told = std::collections::BTreeSet::new();
+            let mut waited = std::collections::BTreeSet::new();
+            for (at, meet) in memory.meets.iter().enumerate() {
+                assert_eq!((meet.count.load(Relaxed), meet.steps[steps]), (0, [0; 2]), "{n} {at}");
+                for (s, &[tell, wait]) in meet.steps.iter().take(steps).enumerate() {
+                    let to = at / n * n + (at % n + (1 << s)) % n;
+                    assert_eq!(tell, memory.meets[to].steps[s][1], "{n} {at} {s}");
+                    assert!(told.insert(tell), "{n} {at} {s}: told twice");
+                    assert!(waited.insert(wait), "{n} {at} {s}: waited on twice");
+                }
+            }
+            // Every line, each waited on by one thread and told by one.
+            assert_eq!((told.len(), told == waited), (2 * n * steps, true), "{n}");
+            memory.meets[n].count.store(9, Relaxed);
+            memory.lay(n + 1, n + 1);
+            let counts: Vec<u64> = memory.meets.iter().take(n + 1).map(|meet| meet.count.load(Relaxed)).collect();
+            assert_eq!(counts, vec![9; n + 1], "{n}");
+        }
     }
 
     /// Where a number of a box is along its axes.

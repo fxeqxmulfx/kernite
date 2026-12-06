@@ -83,6 +83,7 @@ fn x86_compiles_a_kernel_through_the_port() -> Result {
         statics: vec!["COUNTS".into()],
         aligned: vec![],
         requires: vec![],
+        block: None,
     };
     assert_eq!(X86.naked(&code), want);
     let want =
@@ -297,32 +298,10 @@ fn a_static_named_as_a_listing_names_a_constant_is_refused() -> Result {
     Ok(())
 }
 
-/// A kernel calls no function that is `#[cooperative]`, whose threads run on a grid its
-/// launcher starts. The port sees one as such, and the kernel that calls it is refused where it
-/// names it.
+/// A kernel calls no function that runs on a grid, whose threads its launcher starts: one that reads where it is, say.
+/// The port sees one as such, and the kernel that calls it is refused where it names it.
 #[test]
-fn a_call_to_a_cooperative_function_is_refused() -> Result {
-    let src = "#[cooperative]\n\
-               unsafe extern \"sysv64\" fn together(x: *mut u64) {}\n\
-               unsafe extern \"sysv64\" fn k(x: *mut u64) {\n\
-               call(together, x);\n\
-               }";
-    let module = parse(src)?;
-    let k = function(&module, "k").ok_or("function gave None")?;
-    assert_eq!(callee_of(&module, "together")?, Some(Callee::Cooperative));
-    let callees =
-        [Called { name: "together".into(), function: "together".into(), args: vec![], callee: Callee::Cooperative }];
-    let mut kernel = X86.kernel(k, "k", &[], false, &[], &callees);
-    let e = kernite_lang::kernel(&module, k, &[], &mut kernel).err().ok_or("kernel gave Ok")?;
-    let want = "4:6: `together` is `#[cooperative]`: its threads run on a grid, which its launcher starts, so no kernel \
-                calls it";
-    assert_eq!(e.at(src), want);
-    Ok(())
-}
-
-/// Nor does it call one that reads where it is in a grid, whose threads its launcher starts as well.
-#[test]
-fn a_call_to_a_function_that_reads_where_it_is_is_refused() -> Result {
+fn a_call_to_a_function_that_runs_on_a_grid_is_refused() -> Result {
     let src = "unsafe extern \"sysv64\" fn split(x: *mut u64) { mov(qword[x], ctaid.x); }\n\
                unsafe extern \"sysv64\" fn k(x: *mut u64) {\n\
                call(split, x);\n\
@@ -333,7 +312,7 @@ fn a_call_to_a_function_that_reads_where_it_is_is_refused() -> Result {
     let callees = [Called { name: "split".into(), function: "split".into(), args: vec![], callee: Callee::Placed }];
     let mut kernel = X86.kernel(k, "k", &[], false, &[], &callees);
     let e = kernite_lang::kernel(&module, k, &[], &mut kernel).err().ok_or("kernel gave Ok")?;
-    let want = "3:6: `split` reads where it is in a grid, which its launcher starts, so no kernel calls it";
+    let want = "3:6: `split` runs on a grid, which its launcher starts, so no kernel calls it";
     assert_eq!(e.at(src), want);
     Ok(())
 }

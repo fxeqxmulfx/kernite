@@ -21,8 +21,8 @@ use crate::op::Op;
 /// The bytes of a line, which memory moves whole.
 const LINE: i128 = 64;
 
-/// What an address is worked out from: a parameter, by its variable, memory of the stack or of the module's, or a
-/// word of the thread's place in the grid, by where it is there.
+/// What an address is worked out from: a parameter or shared memory, by its variable, memory of the stack or of the
+/// module's, or a word of the thread's place in the grid, by where it is there.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Origin {
     Var(u32),
@@ -38,9 +38,11 @@ pub(crate) struct Known<'a> {
     pub p: &'a Program<Op>,
     /// Each pointer, array and slice it takes, by its variable, with what its address is a multiple of.
     pub pointers: BTreeMap<u32, u64>,
+    /// The variable that stands for the address of each of its shared memory, with what that is a multiple of.
+    pub shared: BTreeMap<u32, u64>,
     /// What the address of each static it names is a multiple of.
     pub statics: Vec<u64>,
-    /// The items of the body that are code of kernite's own, `grid.sync()`'s.
+    /// The items of the body that are code of kernite's own, `bar.sync(0)`'s.
     pub own: &'a [Range<usize>],
     /// The variable a thread's place in the grid arrives in: its memory is kernite's own.
     pub grid: Option<VReg>,
@@ -63,6 +65,8 @@ struct Writers {
     of: &'static str,
     /// What the names begin with of the numbers of the grid, but theirs, that two of them may not have the same.
     differ: &'static [&'static str],
+    /// Whether each has shared memory of its own, as a block does.
+    shares: bool,
 }
 
 /// Where a load or a store is, and why kernite does not know a number that its address has, but for what moves it round
@@ -149,8 +153,9 @@ fn uses(k: &Known) -> Option<Result<Vec<Use>, String>> {
     if !k.p.body.iter().enumerate().any(|(i, item)| matches!(item, Item::Inst(inst) if reaches(i, inst))) {
         return Some(Ok(vec![]));
     }
-    let params = k.p.params.iter().filter(|(v, _)| v.class == Class::Gpr);
-    let start: Vars<Origin> = params.map(|&(v, _)| (v.id, Poly::atom(Term::Its(Origin::Var(v.id))))).collect();
+    let params = k.p.params.iter().filter(|(v, _)| v.class == Class::Gpr).map(|&(v, _)| v.id);
+    let held = params.chain(k.shared.keys().copied());
+    let start: Vars<Origin> = held.map(|v| (v, Poly::atom(Term::Its(Origin::Var(v))))).collect();
     // A word of the thread's place in the grid, which `k.grid` has the address of, is a number the kernel does not
     // change.
     let grid = |m: &Mem<VReg>| match m.base {
@@ -223,10 +228,12 @@ fn uses(k: &Known) -> Option<Result<Vec<Use>, String>> {
     Some(Ok(uses))
 }
 
-/// What each variable's value is worked out from before each item of the body: each parameter that is a pointer, and
-/// memory whose address was taken. A value loaded from memory is worked out from none, as GUIDE.md says it is taken.
+/// What each variable's value is worked out from before each item of the body: each parameter that is a pointer, shared
+/// memory, and memory whose address was taken. A value loaded from memory is worked out from none, as GUIDE.md says it
+/// is taken.
 fn worked_out(k: &Known) -> Option<Vec<Option<Sources<Origin>>>> {
-    let start = k.pointers.keys().map(|&v| (v, BTreeSet::from([Origin::Var(v)]))).collect();
+    let memory = k.pointers.keys().chain(k.shared.keys());
+    let start = memory.map(|&v| (v, BTreeSet::from([Origin::Var(v)]))).collect();
     derived(k.p, start, |_, inst, before| {
         let mut from = BTreeSet::new();
         let add = |from: &mut BTreeSet<Origin>, r: VReg| from.extend(before.get(&r.id).into_iter().flatten());
@@ -285,7 +292,7 @@ impl Known<'_> {
     /// What `atom`'s value is known to be a multiple of, 64 at most.
     fn multiple(&self, atom: &Term<Origin>) -> u64 {
         let align = match *atom {
-            Term::Its(Origin::Var(v)) => self.pointers.get(&v).copied().unwrap_or(1),
+            Term::Its(Origin::Var(v)) => self.pointers.get(&v).or_else(|| self.shared.get(&v)).copied().unwrap_or(1),
             Term::Its(Origin::Slot(s)) => self.p.slots.get(s as usize).map_or(1, |s| s.align.into()),
             Term::Its(Origin::Static(s)) => self.statics.get(s as usize).copied().unwrap_or(1),
             _ => 1,
@@ -329,8 +336,8 @@ fn says(k: &Known, uses: &[Use], u: &Use) -> String {
     let step = inner.filter(|&s| s != 0);
     said.extend(step.filter(|_| u.every).and_then(|step| usage(uses, u, at, step)));
     let writers = [
-        Writers { number: k.thread, one: "thread", of: " of a block", differ: &["tid."] },
-        Writers { number: k.block, one: "block", of: "", differ: &["ctaid.", "tid."] },
+        Writers { number: k.thread, one: "thread", of: " of a block", differ: &["tid."], shares: false },
+        Writers { number: k.block, one: "block", of: "", differ: &["ctaid.", "tid."], shares: true },
     ];
     said.extend(writers.iter().filter_map(|w| shared(k, uses, u, at, w)));
     said.join(", ")
@@ -341,8 +348,14 @@ fn says(k: &Known, uses: &[Use], u: &Use) -> String {
 /// one are taken to stay between its own first byte and the next one's.
 fn shared(k: &Known, uses: &[Use], u: &Use, at: &At, w: &Writers) -> Option<String> {
     let index = Term::Its(Origin::Grid(w.number?));
-    let &Writers { one, of, differ, .. } = w;
-    let own = !u.of.is_empty() && u.of.iter().all(|o| matches!(o, Origin::Slot(_)));
+    let &Writers { one, of, differ, shares, .. } = w;
+    // Memory of one's own: the stack, and for a block its shared memory, of which no line is in two blocks'.
+    let mine = |o: &Origin| match *o {
+        Origin::Slot(_) => true,
+        Origin::Var(v) => shares && k.shared.contains_key(&v),
+        _ => false,
+    };
+    let own = !u.of.is_empty() && u.of.iter().all(mine);
     // What kernite does not follow round a loop, the line says already.
     if !u.write || own || at.place.loops.iter().any(|(_, stride)| stride.is_err()) {
         return None;

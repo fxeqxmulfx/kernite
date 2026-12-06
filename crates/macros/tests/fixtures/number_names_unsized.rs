@@ -2,9 +2,9 @@
 //! number a kernel takes or gives back, at the type, that it is not the number and that its size
 //! cannot be known, and nothing at the module's attribute, where nothing can be mended. So it does
 //! of an x86 kernel with the number as its result or its parameter, and of a GPU kernel with it as
-//! a parameter: plain, of compile-time arguments, cooperative, cooperative of compile-time
+//! a parameter: plain, of compile-time arguments, on a grid or cooperative, either of compile-time
 //! arguments, and one kernite refuses. A name given a type with a size that is no number, a
-//! `String`, is Rust's one error that it is not the number, in a cooperative x86 kernel, which
+//! `String`, is Rust's one error that it is not the number, in an x86 kernel on a grid, which
 //! copies its arguments to each thread, and in a GPU kernel, which packs them for the driver.
 
 #![allow(non_camel_case_types)]
@@ -77,19 +77,19 @@ pub mod cpu_kinds {
         ret();
     }
 
-    #[cooperative]
     pub unsafe extern "sysv64" fn together(x: usize) {
+        bar.sync(0);
         ret();
     }
 
-    #[cooperative]
     #[instances(1, 2)]
     pub unsafe extern "sysv64" fn together_tiles<const N: u64>(x: usize) {
+        bar.sync(0);
         ret();
     }
 
-    #[cooperative]
     pub unsafe extern "sysv64" fn owned(x: f64) {
+        bar.sync(0);
         ret();
     }
 }

@@ -445,7 +445,7 @@ mod tests {
 
     /// A frame that touches more than `UNROLLED` pages touches them in a loop, at a label of its
     /// own, placed first so that it takes the first number: the least value no label of the body
-    /// has, 2 beside the body's 1, 0 and `grid.sync()`'s `u32::MAX`, which come out of order.
+    /// has, 2 beside the body's 1, 0 and `bar.sync(0)`'s `u32::MAX`, which come out of order.
     #[test]
     fn the_probe_loops_label_is_one_no_label_of_the_body_has() -> Result {
         let frame = Frame {

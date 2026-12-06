@@ -254,12 +254,12 @@ a type so compiles to the listing, or the PTX, of one that names types of the sa
 `dyn_::Foo` say. An error says the keyword as it is written, `r#dyn::Foo` and `r#mut`: without its `r#` the word is the
 keyword, and not the name.
 
-An attribute of kernite's written raw is the attribute: a kernel's `#[r#instances(1, 2)]` and `#[r#cooperative]`, a
-GPU kernel's `#[r#maxntid(..)]`, `#[r#reqntid(..)]`, `#[r#minnctapersm(..)]` and `#[r#maxnreg(..)]`, and a module's
-`#[kernite_macros::kernels(r#consts = crate::model::sizes)]`. A kernel written so compiles to the listing, or the
-PTX, of the one written plain. An attribute written raw is wrong as the plain one is: the same error, in the same
-words, at its name, which starts at the same `line:column`, and Rust adds none of its own. So `#[r#maxnctapersm(..)]`
-is refused as `#[maxnctapersm(..)]` is.
+An attribute of kernite's written raw is the attribute: a kernel's `#[r#instances(1, 2)]`, a GPU kernel's
+`#[r#cooperative]`, `#[r#maxntid(..)]`, `#[r#reqntid(..)]`, `#[r#minnctapersm(..)]` and `#[r#maxnreg(..)]`, and a
+module's `#[kernite_macros::kernels(r#consts = crate::model::sizes)]`. A kernel written so compiles to the listing, or
+the PTX, of the one written plain. An attribute written raw is wrong as the plain one is: the same error, in the same
+words, at its name, which starts at the same `line:column`, and Rust adds none of its own. So `#[r#maxnctapersm(..)]` is
+refused as `#[maxnctapersm(..)]` is.
 
 Five names cannot be written raw, as in Rust: `self`, `Self`, `super`, `crate` and `_`. In a module of kernels Rust
 refuses one written so at each place, in its own words, "`self` cannot be a raw identifier", and an `r#` that no name
@@ -353,22 +353,21 @@ and holds `pub` consts of what kernels read, numbers, floats, `bool`s, arrays of
 module that takes them may not have a const, a function or a static of its own of one of their names. Each const,
 function and static of a module has a name of its own.
 
-kernite refuses a module of kernels whole, at its attribute, for an argument of `#[kernels]` that is not
-`consts = path`, such as `consts = 5`, and for consts given in a crate with no dependency named `kernite-macros`. It
-says so once, there, and the module stays. Each of its kernels is a stub, as one that does not compile is. Each of its
-statics is a static of its type, holding zeros, if kernite works its type out and takes its name and its type, and one
-whose elements are of any type if not. So Rust says nothing of the code that names the module's items, wherever it is,
-but for two kinds of use, beside the refusal. A use that the type of the first kind of static does not fit is Rust's
-error, as it is for a static that compiles. A use of the second kind that says no type for its elements has Rust ask for
-it. The module is given no consts, so a type that reads one is of the second kind. kernite checks none of the items, so
-it says nothing it would find in them, such as a kernel that must be `unsafe` and is not, an ABI it does not know, what
-a static holds, or what compiling a kernel finds. It compiles nothing of the module, so a workspace `name` that is not a
-string is no error at it. No room is counted for the statics, so a crate with no dependency named `kernite-macros` is
-not told it needs one for them. What the macro finds in writing the module for Rust is said, as for any module: the
-dependency the crate needs, `kernite-cuda` for a GPU item that `cfg` keeps and `kernite-cpu` for an x86 static or
-cooperative kernel; a compile-time argument named as a parameter of a launcher or of a `_blocks` method,
-`__kernite_grid`, `__kernite_threads` or `__kernite_shared`; and a GPU kernel or a static named as a cooperative
-kernel's `_blocks` method.
+kernite refuses a module of kernels whole, at its attribute, for an argument of `#[kernels]` that is not `consts =
+path`, such as `consts = 5`, and for consts given in a crate with no dependency named `kernite-macros`. It says so once,
+there, and the module stays. Each of its kernels is a stub, as one that does not compile is. Each of its statics is a
+static of its type, holding zeros, if kernite works its type out and takes its name and its type, and one whose elements
+are of any type if not. So Rust says nothing of the code that names the module's items, wherever it is, but for two
+kinds of use, beside the refusal. A use that the type of the first kind of static does not fit is Rust's error, as it is
+for a static that compiles. A use of the second kind that says no type for its elements has Rust ask for it. The module
+is given no consts, so a type that reads one is of the second kind. kernite checks none of the items, so it says nothing
+it would find in them, such as a kernel that must be `unsafe` and is not, an ABI it does not know, what a static holds,
+or what compiling a kernel finds. It compiles nothing of the module, so a workspace `name` that is not a string is no
+error at it. No room is counted for the statics, so a crate with no dependency named `kernite-macros` is not told it
+needs one for them. What the macro finds in writing the module for Rust is said, as for any module: the dependency the
+crate needs, `kernite-cuda` for a GPU item that `cfg` keeps and `kernite-cpu` for an x86 static or kernel on a grid; a
+compile-time argument named as a parameter of a launcher or of a `_blocks` method, `__kernite_grid`, `__kernite_threads`
+or `__kernite_shared`; and a GPU kernel or a static named as a cooperative kernel's `_blocks` method.
 
 A module kernite cannot read is refused whole as well, and stays with every item kernite can read. A `const` or a
 `static` it cannot read ends at its `;`, for its value may hold a `{..}`, as in `= { 1 };`. Any other item ends at its
@@ -437,24 +436,24 @@ the one they have.
 
 The macros take a heading of the word Safety alone for the docs' `# Safety`: `Safety` or `SAFETY`, in emphasis or not,
 of any level, written as Markdown has a heading, with `#`s or with a line of `=` or `-` under it, in a block quote or a
-list item or not, as rustdoc reads the docs. The words in a sentence are no heading, nor is a title that says more,
-`# Safety notes`, nor is a line of a code block, fenced or indented, or of a block of HTML. Clippy takes more for a
-`# Safety`: a title that has the word among other text, `# Safety *now*`, a title of two lines, one of them the word,
-and a title in a footnote or right after the definition of a link. Where it takes one that the macros do not, the docs
-have a `# Safety` of the macros' own as well. What the macros add to the docs' `# Safety`, the sentence on the module's
-memory and the CPU features, is its last paragraphs, before the next heading of its level or higher; where the docs have
-none, the macros write a `# Safety` of their own at the end of the docs. A paragraph of theirs that is no part of a
-`# Safety`, the grid of a cooperative kernel that runs at once and the launch of a safe GPU kernel that is checked
-first, comes at the end of the text before the docs' first heading, so that no heading of the user's has it. Each
-paragraph of theirs has a blank line after it, as before it, so that a title with a line of `=` under it, or a list,
-that comes next is not a line of it. Each line of theirs has as many spaces before its text as the docs' lines of text
-share, as rustdoc counts them, a space and a tab alike. rustdoc takes that much off each line of text, so docs indented
-as a module's code, as a `/** */` in a module is, are not read as a block of code. None goes in a block quote or a list
-item, which it would end: a heading in one is where its block begins, and what the macros add to a `# Safety` in one
-comes after the block, even where the block has a heading after it. Where the docs end in a code block or a block of
-HTML that they leave open, what the macros add comes after it. A doc of a macro's text, `#[doc = include_str!("..")]`
-say, the macros cannot read: they take it for a line of text with no space before it. Where it holds more, a heading or
-a block that it leaves open, they may read the docs otherwise than rustdoc does, and Clippy may tell of the kernel.
+list item or not, as rustdoc reads the docs. The words in a sentence are no heading, nor is a title that says more, `#
+Safety notes`, nor is a line of a code block, fenced or indented, or of a block of HTML. Clippy takes more for a `#
+Safety`: a title that has the word among other text, `# Safety *now*`, a title of two lines, one of them the word, and a
+title in a footnote or right after the definition of a link. Where it takes one that the macros do not, the docs have a
+`# Safety` of the macros' own as well. What the macros add to the docs' `# Safety`, the sentence on the module's memory
+and the CPU features, is its last paragraphs, before the next heading of its level or higher; where the docs have none,
+the macros write a `# Safety` of their own at the end of the docs. A paragraph of theirs that is no part of a `#
+Safety`, the grid an x86 kernel runs on and the launch of a safe GPU kernel that is checked first, comes at the end of
+the text before the docs' first heading, so that no heading of the user's has it. Each paragraph of theirs has a blank
+line after it, as before it, so that a title with a line of `=` under it, or a list, that comes next is not a line of
+it. Each line of theirs has as many spaces before its text as the docs' lines of text share, as rustdoc counts them, a
+space and a tab alike. rustdoc takes that much off each line of text, so docs indented as a module's code, as a `/** */`
+in a module is, are not read as a block of code. None goes in a block quote or a list item, which it would end: a
+heading in one is where its block begins, and what the macros add to a `# Safety` in one comes after the block, even
+where the block has a heading after it. Where the docs end in a code block or a block of HTML that they leave open, what
+the macros add comes after it. A doc of a macro's text, `#[doc = include_str!("..")]` say, the macros cannot read: they
+take it for a line of text with no space before it. Where it holds more, a heading or a block that it leaves open, they
+may read the docs otherwise than rustdoc does, and Clippy may tell of the kernel.
 
 A deprecated item that a kernel names is told of by Rust at the name, once for each place the kernel writes it.
 `lea(p, [COUNTS]);` of a deprecated static is a warning at `COUNTS`, with the note of the attribute, `call(v, old, ());`
@@ -734,10 +733,11 @@ instruction names more variables than there are registers, is it an error, which
 of the one that found none.
 
 A kernel that reads where it is by a GPU's names, `ctaid` of `nctaid`, its block's place among the blocks, and `tid`
-of `ntid`, its thread's among its block's, along `x`, `y` or `z`, runs on a grid as a GPU kernel does, and says so by
-nothing else. Each is 8 bytes of memory, as in `mov(b, ctaid.x)` or `cmp(i, ntid.x)`. It becomes the function that
-launches it, which takes a [`kernite_cpu::Grid`](crates/cpu/src/lib.rs) and the kernel's parameters, runs the kernel
-once for each thread of each block, and returns when all have ended:
+of `ntid`, its thread's among its block's, along `x`, `y` or `z`, runs on a grid as a GPU kernel does, and so does one
+whose threads wait for each other at `bar.sync(0)` or that has shared memory, `shared<..>`: each says so by nothing
+else. Where a thread is is memory, 8 bytes each, as in `mov(b, ctaid.x)` or `cmp(i, ntid.x)`. Such a kernel becomes
+the function that launches it, which takes a [`kernite_cpu::Grid`](crates/cpu/src/lib.rs) and the kernel's
+parameters, runs the kernel once for each thread of each block, and returns when all have ended:
 
 ```rust
 #[kernite_macros::kernels]
@@ -755,30 +755,26 @@ let blocks = x.len().div_ceil(1024);
 unsafe { kernels::scale(kernite_cpu::Grid::new(blocks, 1), x.as_mut_ptr(), x.len(), 2.0)? };
 ```
 
-A block's threads run at once, and no block waits for another, so such a kernel has no `grid.sync()`, `grid.thread` or
-`grid.threads`. A kernel that calls a helper that reads one reads it, as a GPU's does, for a helper is compiled where it
-is called; no kernel calls a kernel that does. Its place takes the last integer register, so it takes five integers at
-most, a slice being two of them, and it returns nothing. One that is no `unsafe fn` is proved safe, as [A safe kernel
-on a grid](#a-safe-kernel-on-a-grid) says.
+A block's threads run at once, and no block waits for another. A kernel that calls a helper that names the grid names
+it, as a GPU's does, for a helper is compiled where it is called; no kernel calls a kernel that does. Its place takes
+the last integer register, so it takes five integers at most, a slice being two of them, and it returns nothing. One
+that is no `unsafe fn` is proved safe, as [A safe kernel on a grid](#a-safe-kernel-on-a-grid) says; one whose threads
+wait or share is an `unsafe fn`. A thread that waits spins, so it needs a core: a block of more threads than the process
+runs at once, `kernite_cpu::most()`, is an error, as a GPU's grid of more blocks than it runs at once is.
 
-A kernel whose threads wait for each other is `#[cooperative]`, and runs on the threads of a grid, as a GPU kernel runs
-on its blocks: each thread runs all of it, and reads where it is as memory, `grid.thread` of `grid.threads`, as in
-`mov(t, grid.thread)`. Its `grid.sync()` waits until every thread has come to it, so that what each wrote before, every
-one reads after. It is code of the kernel's own, which calls nothing: a thread counts itself in with `lock xadd`, and
-the last to come lets the others go, who spin with `pause` until it does. kernite refuses one under an `if`, where a
-thread might not come to it.
+`bar.sync(0)` waits until every thread of the block has come to it, so that what each wrote before, every one of the
+block reads after, as on a GPU:
 
 ```rust
 #[kernite_macros::kernels]
 mod kernels {
-    /// `x[i] /= s` for each `i < n`, `s` the sum of `x`, on the threads of a grid.
-    #[cooperative]
+    /// `x[i] /= s` for each `i < n`, `s` the sum of `x`, on a grid of one block.
     pub unsafe extern "sysv64" fn normalize(x: *mut f32, sums: *mut f32, n: usize) {
         let c: gpr;
-        mov(c, grid.thread);
-        ..
-        grid.sync();
-        ..
+        mov(c, tid.x);
+        .. // the sum of each chunk of the thread's into `sums`, a chunk every `ntid.x`
+        bar.sync(0);
+        .. // each thread adds the chunks' sums and divides its chunks by that
     }
 }
 
@@ -786,11 +782,100 @@ let mut sums = vec![0.0; x.len().div_ceil(1024)];
 unsafe { kernels::normalize(kernite_cpu::Grid::new(1, 4), x.as_mut_ptr(), sums.as_mut_ptr(), x.len())? };
 ```
 
-`normalize` becomes the function that launches it, which takes a [`kernite_cpu::Grid`](crates/cpu/src/lib.rs) and the
-kernel's parameters, runs the kernel on a thread for each thread of its one block, the caller's the first, and returns
-when all have ended. A cooperative kernel's grid is one block, as its threads all wait for each other, and more blocks
-are an error. A thread that waits spins, so it needs a core: a block of more threads than the process runs at once,
-`kernite_cpu::most()`, is an error, as a GPU's grid of more blocks than it runs at once is.
+A CPU's block differs from a GPU's in two ways. It has one barrier, `bar.sync(0)`, of all its threads; and a thread
+that has returned is waited for still, where PTX's `bar.sync` waits for the threads that have not exited, so a thread
+that returns while others wait for it leaves them waiting for ever. kernite refuses `bar.sync(0)` under an `if`, where a
+thread might not come to it; a jump around it is the kernel's to see to: every thread of the block takes it, or none
+does. It is code of the kernel's own, which calls nothing, a dissemination barrier: at each step, of 1, 2, 4 and so on
+threads below the block's, a thread stores how many times it has come in a cache line that the thread so many past it,
+round to the first, waits on, and then waits until its own line for the step holds as much, spinning with `pause`. So a
+block of 6 threads waits in 3 steps and one of 12 in 4, and each line goes from one core to another once a wait. On a
+Ryzen 5 5600H, of 6 cores of 2 CPUs each, its clock held at 3.3 GHz, a wait of a block placed one thread on each core
+takes 33 ns on 2 threads, 112 on 3, 119 on 4 and 185 on 6; on 8 threads, two cores of which run two, it takes 181, and
+on 12, two on each core, 284. Two threads of one core wait for each other in 23 ns. These are means of ten hot runs of
+about 10 s, each within 5% of the same barrier written by hand as a kernel's helper.
+
+A kernel whose threads all wait for each other runs on a grid of one block, `Grid::new(1, threads)`. `#[cooperative]`
+is a GPU kernel's, whose blocks wait for each other, and an x86 kernel that says it is an error. So are `grid.sync()`,
+`grid.thread` and `grid.threads`: each says what to write, `bar.sync(0)`, `tid.x` and `ntid.x`.
+
+A block has shared memory, as a GPU's does: `let tile: shared<[f32; 256], 64>;` is 256 floats at a multiple of 64, and
+`let run: shared<[f32]>;` is as many as the launch gives, `Grid::new(blocks, threads).with_shared(bytes)`. A kernel
+reaches it by its name, `vmovss(v, [tile + i * 4])`, as stack memory, and every thread of its block reaches the same.
+Blocks that run at once have memory apart, each variable at its alignment, and no cache line is in two blocks'. A block
+finds there what the last that had it left, which PTX leaves undefined: a thread of the block writes it before any
+reads it, with a `bar.sync(0)` between. An address past the end of a variable whose size kernite knows is refused, and
+so is `vmovaps` at an address that kernite can tell is no multiple of 32, as for stack memory. The variables of a kernel
+hold at most 2147483647 bytes together, the most an address reaches past their start, and a launch that asks for more
+than the system gives is an error that says how much it asked for, with no block run. The memory is kept for the
+caller's next launch, so a launch allocates none that one before it did. It costs what memory of the program's own
+does: on the machine above, a thread fills 32 KB of shared memory and reads it back in 2.6 microseconds, and 32 KB that
+it is given a pointer to in 2.7.
+
+A block of x86 threads has the one barrier. PTX's others, of a count of threads, `bar.arrive` and `bar.red`, are the
+GPU's hardware, and a CPU has them as instructions on memory that threads share, which a kernel writes for itself: they
+are no part of kernite's. These are a barrier of `2^LOG` threads, whose two lines the block's thread 0 zeroes before a
+`bar.sync(0)`, and its `popc`:
+
+```rust
+/// Counts the thread in at the barrier at `b`, of `2^LOG` threads: a line of how many have come, and a line of how many
+/// times they were enough, which the last of them to come ends. `t` is the round it came in.
+fn arrive<const LOG: u32>(b: gpr, t: gpr) {
+    mov(t, 1);
+    lock.xadd([b], t);
+    let next: gpr;
+    lea(next, [t + 1]);
+    shr(t, LOG);
+    test(next, (1 << LOG) - 1);
+    jnz(going);
+    lock.add(qword[b + 64], 1);
+    label(going);
+}
+
+/// Waits until the barrier at `b` of `arrive` has ended round `t`.
+fn wait_for(b: gpr, t: gpr) {
+    label(wait);
+    cmp([b + 64], t);
+    ja(done);
+    pause();
+    jmp(wait);
+    label(done);
+}
+
+/// Comes to the barrier at `b`, of `2^LOG` threads, with the predicate `p`, 0 or 1, waits for the rest of its round,
+/// and gives in `d` how many of them said 1. The word at `b` holds how many have come in its lower half and what they
+/// said in its upper half: the last of them to come stores the sum beside the rounds, zeroes the word for the next
+/// round, which no thread comes to before the round has ended, and ends the round, so that the word never holds more
+/// than the threads of one round, however many rounds there are.
+fn popc<const LOG: u32>(b: gpr, p: gpr, d: gpr) {
+    let (t, next): (gpr, gpr);
+    mov(d, [b + 64]);
+    mov(t, p);
+    shl(t, 32);
+    inc(t);
+    mov(next, t);
+    lock.xadd([b], t);
+    add(next, t);
+    test(next.r32, (1 << LOG) - 1);
+    jnz(wait);
+    shr(next, 32);
+    mov([b + 72], next);
+    mov(qword[b], 0);
+    inc(d);
+    mov([b + 64], d);
+    mov(d, next);
+    jmp(done);
+    label(wait);
+    pause();
+    cmp([b + 64], d);
+    jz(wait);
+    mov(d, [b + 72]);
+    label(done);
+}
+```
+
+`arrive` then `wait_for` is a barrier of a count; a thread that `arrive`s may work before it waits. A barrier of a part
+of a block's threads is one of a count, `1 << LOG` of them, which those threads come to.
 
 A `kernite_cpu::Grid` is kernite-cuda's: `Grid::new(blocks, threads)`, or its `blocks` and `threads` along x, y and z.
 `kernite_cpu::launch(grid, kernel)` runs a Rust closure once for each thread of each block, given its place, which says
@@ -817,11 +902,14 @@ and the launches after it from that thread hand them the kernel and start none. 
 each, its clock held at 3.3 GHz, a launch of a kernel that returns at once costs 32 ns on one thread, which makes no
 system call, and 0.16 microseconds on two and 0.24 on 6, placed one on each core, and 0.37 on 12, as the mean of ten hot
 runs of 20 000 launches, the middle one of three. A grid whose threads the system places costs 0.18 microseconds on two,
-0.23 on 6 and 0.44 on 12. A kept thread with no kernel to run spins for 200 microseconds, `kernite_cpu::SPIN`, for the
-next to come, and then sleeps, using no CPU, and the caller spins as long for each of the others to end. A launch that
-comes 0.4 milliseconds after the last, and finds the threads asleep, costs 6.5 microseconds on two threads, 10 on 6 and
-19 on 12, and 76, 90 and 410 when the machine has been idle for 2.4 milliseconds, as the system wakes its cores; these
-are medians of 400 launches. The threads end when the thread that launched does.
+0.23 on 6 and 0.44 on 12. A launch of a kernel whose block waits once at `bar.sync(0)`, placed one thread on each core
+as far as there are cores, costs 0.19 microseconds on two threads, 0.32 on 3, 0.36 on 4, 0.46 on 6, 0.56 on 8 and 0.84
+on 12, as the mean of ten hot runs of about 10 s. A kept thread with no kernel to run spins for 200 microseconds,
+`kernite_cpu::SPIN`, for the next to come, and then sleeps, using no CPU, and the caller spins as long for each of the
+others to end. A launch that comes 0.4 milliseconds after the last, and finds the threads asleep, costs 6.5
+microseconds on two threads, 10 on 6 and 19 on 12, and 76, 90 and 410 when the machine has been idle for 2.4
+milliseconds, as the system wakes its cores; these are medians of 400 launches. The threads end when the thread that
+launched does.
 
 A grid whose launches come further apart than 200 microseconds finds its threads asleep each time.
 `kernite_cpu::Grid::new(1, cpus.len()).on(&cpus).spin(Duration::from_millis(10))` has its threads, the caller's too,
@@ -847,7 +935,7 @@ waiting thread has it back at once: on 12 threads, a launch of nothing that come
 comes while another thread has a CPU of the grid waits for the system to give it back, some milliseconds, but a launch
 whose blocks are taken does not, as the other threads take them: on 6 threads, one of whose CPUs another thread has, 600
 blocks of a thread of 10 microseconds each, 1 millisecond apart, end in 1.2 milliseconds, what they take on the other 5,
-and one block of 6 threads that wait for each other in 2. A kernel's own wait at `grid.sync()` only pauses: it gives no
+and one block of 6 threads that wait for each other in 2. A kernel's own wait at `bar.sync(0)` only pauses: it gives no
 CPU away.
 
 On 6 threads placed one on each core of the same machine, a launch of 6 blocks of a thread that do nothing, taken one at
@@ -924,8 +1012,8 @@ to it.
 kernite places no memory and sets no policy: to spread a buffer over the nodes, or keep it on one, run the process under
 `numactl --interleave=all` or `--membind=1`. The system says which CPUs are on a node, and which are the threads of one
 core, in `/sys/devices/system/node/node0/cpulist` and `/sys/devices/system/cpu/cpu0/topology/thread_siblings_list`, for
-a program to read and give to `on`. The grid's barrier is one cache line for the whole grid, whichever nodes its
-threads are on, so a `grid.sync()` over threads on two nodes passes that line between them.
+a program to read and give to `on`. At `bar.sync(0)` each thread waits on lines of its own, one for each step, so a
+block whose threads are on two nodes passes a line between them at the steps whose threads are on both.
 
 The kernel's parameters keep the names they are written with, but `_`, which the macros name for Rust. The launcher
 names its grid `__kernite_grid`, and a compile-time argument may not be named so, for Rust cannot keep a const apart
@@ -1195,7 +1283,7 @@ an `unsafe fn` when it:
 - names a static of the module's, which every kernel and the host reach;
 - calls a kernel that is an `unsafe fn`, or calls at an address, which reaches a function kernite cannot name;
 - gives a `bool` back, which must be 0 or 1, and kernite cannot prove that it is;
-- runs on a grid of threads, `#[cooperative]`, whose threads reach one memory at once;
+- waits at `bar.sync(0)` or has shared memory, whose threads reach one memory at once;
 - reads where it is in a grid and reaches a slice where its threads would race, or takes an array it writes, as
   [A safe kernel on a grid](#a-safe-kernel-on-a-grid) says.
 
@@ -1284,7 +1372,9 @@ above.
 What kernite cannot prove it refuses, at the instruction or the operand, and the error says that the kernel is then an
 `unsafe fn`, as the GPU's does: `` `vmovss` writes at an address that is not only its thread's, and kernite cannot prove
 that this is safe, so a kernel that does is an `unsafe fn` ``. `kernite_cpu::launch_parts`, above, is for what the proof
-does not follow, as parts of rows and tiles of a slice, or items the threads take as they come.
+does not follow, as parts of rows and tiles of a slice, or items the threads take as they come. Nor does it prove safe
+what the threads of a block do between them: a kernel that waits at `bar.sync(0)` or has shared memory is an
+`unsafe fn`, and one that is not is refused at the barrier or the variable.
 
 ## AddressSanitizer
 
@@ -1372,11 +1462,11 @@ one writing it, with nothing that orders them, each access with its kernel by it
 kernite tells the runtime of each access of memory of every x86 kernel, the safe ones too, but of the stack: of a
 pointer, a slice, an array or the module's memory. A load of 8 bytes or fewer at a multiple of them, which x86 makes
 atomic, a locked instruction and an `xchg` with memory are atomics to it, which order what threads do as x86 does: in
-such a build `grid.sync()` stores to its barrier by `xchg`. kernite-cpu tells it that a launch's threads go after what
-the caller did, and the caller after what they did; kernite-graph, that a call goes after those it waits for, and a
-run's calls between what the caller does before it and after. So it reports nothing of threads that write each its own
-part, count by `lock.xadd` or `lock.cmpxchg`, wait by loads for what another says by a locked instruction, wait at
-`grid.sync()`, or run one launch after another, or the calls of a graph.
+such a build `bar.sync(0)` stores to its barrier's lines by `xchg`. kernite-cpu tells it that a launch's threads go
+after what the caller did, and the caller after what they did; kernite-graph, that a call goes after those it waits for,
+and a run's calls between what the caller does before it and after. So it reports nothing of threads that write each its
+own part, count by `lock.xadd` or `lock.cmpxchg`, wait by loads for what another says by a locked instruction, wait at
+`bar.sync(0)`, or run one launch after another, or the calls of a graph.
 
 What it sees no part of it cannot order, so it may report what is no race:
 
@@ -1414,7 +1504,7 @@ call into a kernel, and may say that the kernel's load is at the call. A GPU ker
 which sees nothing of what runs on the GPU: NVIDIA's Compute Sanitizer does.
 
 helgrind and DRD see the order that pthread's calls make, not an atomic's: not that of kernite-cpu's launches, of
-`grid.sync()`, or of a kernel's own atomics. So on a grid each reports accesses of `launch` itself, whether or not its
+`bar.sync(0)`, or of a kernel's own atomics. So on a grid each reports accesses of `launch` itself, whether or not its
 kernels race, and may report two accesses of a kernel's that one of these orders. What they report of two accesses that
 none orders is a race.
 
@@ -1449,18 +1539,19 @@ kernel that reaches no memory has no report. Not a byte of its code changes: the
 ```
 
 The line of an access begins with the memory the access is of, as the kernel names it, `x: `: a pointer, an array, a
-slice, stack memory or a static, where kernite knows the one. It begins with the instruction where it knows none. Then
-it says the bytes the instruction reaches. In a loop, it says them each time round the innermost loop it is in, and how
-far on the address moves then: `32 on`, `4 back`, `` `4 * ld` bytes on `` where a register holds a step that is the same
-each time round, or `the same each time round`. For each loop around that one it says how far the address moves each
-time round it: `4096 on round the loop around it`, then `round the next`. An access that a jump may skip moves its bytes
-`some times round`. `lea`, which takes an address, a prefetch and `clflush`, which move no value, have no line, and
-neither have the reads of the grid, of `ctaid.x` say, and the code of `grid.sync()`, which are kernite's own. An
-instruction that stores at an address it does not write out, `vmaskmovdqu`, has its line with that address.
+slice, stack memory, shared memory or a static, where kernite knows the one. It begins with the instruction where it
+knows none. Then it says the bytes the instruction reaches. In a loop, it says them each time round the innermost loop
+it is in, and how far on the address moves then: `32 on`, `4 back`, `` `4 * ld` bytes on `` where a register holds a
+step that is the same each time round, or `the same each time round`. For each loop around that one it says how far the
+address moves each time round it: `4096 on round the loop around it`, then `round the next`. An access that a jump may
+skip moves its bytes `some times round`. `lea`, which takes an address, a prefetch and `clflush`, which move no value,
+have no line, and neither have the reads of the grid, of `ctaid.x` say, and the code of `bar.sync(0)`, which are
+kernite's own. An instruction that stores at an address it does not write out, `vmaskmovdqu`, has its line with that
+address.
 
 kernite follows the whole numbers a kernel works out in registers of 32 and 64 bits by `mov`, `movsxd`, `lea`, `add`,
 `sub`, `inc`, `dec`, `neg`, `shl` by a number, `imul` and the idioms that zero a register, round the loops that add the
-same to one each time round. A number of the grid, `ctaid.x` or `grid.threads` say, it follows as one that the kernel
+same to one each time round. A number of the grid, `ctaid.x` or `ntid.x` say, it follows as one that the kernel
 does not change. Where it does not follow an address, the line says why:
 ``4 bytes each time round, at an address not followed, as `b` is a value loaded from memory``. It does not follow a
 value loaded from memory, what a function returns, or what another instruction works out, ``what `shr` works out``;
@@ -1486,14 +1577,14 @@ through it uses, with the accesses of the same memory that move alike: `every by
 `1 of every 6 bytes of its lines used`. It says nothing of that for an access a jump may skip, nor where one that moves
 alike may be skipped and the rest do not use every byte.
 
-In a kernel whose block's threads may write one line, a `#[cooperative]` one or one that reads `tid.x`, a write says
-whether two of them may, for such a line moves from core to core at each write. kernite tells it by how far apart the
-addresses of two threads are whose numbers, `grid.thread` or `tid.x`, are one apart, with each write of the same memory
-that moves as it does. Numbers of 4 bytes at `out + t * 4`, for a thread `t`, are `16 threads of a block may write one
-line`, and 32 bytes at `out + t * 32` are `2 threads of a block may write one line`. Where each thread writes lines of
-its own, as 64 bytes at `out + t * 64` or a part of 4 096, it says nothing. An address that does not move with the
-thread, a counter's say, is `every thread of a block may write one line`, and where the distance is not known now it
-says `` threads of a block may write one line, `n` bytes apart ``. Where kernite cannot tell, the line says why,
+In a kernel that reads `tid.x` or waits at `bar.sync(0)`, a write says whether two threads of its block may write one
+line, for such a line moves from core to core at each write. kernite tells it by how far apart the addresses of two
+threads are whose numbers, `tid.x`, are one apart, with each write of the same memory that moves as it does. Numbers of
+4 bytes at `out + t * 4`, for a thread `t`, are `16 threads of a block may write one line`, and 32 bytes at
+`out + t * 32` are `2 threads of a block may write one line`. Where each thread writes lines of its own, as 64 bytes
+at `out + t * 64` or a part of 4 096, it says nothing. An address that does not move with the thread, a counter's say,
+is `every thread of a block may write one line`, and where the distance is not known now it says
+`` threads of a block may write one line, `n` bytes apart ``. Where kernite cannot tell, the line says why,
 `` not told whether two threads of a block write one line, as `counters` is a value loaded from memory ``: a number it
 does not know, one that moves with `tid.y` or `tid.z`, a step that differs from thread to thread, an address that
 moves with the thread's number times itself, or one that goes on from where a loop before the write left off, as a store
@@ -1504,11 +1595,11 @@ In a kernel that reads `ctaid.x`, a write also says whether two blocks may write
 blocks at once, those next to each other too. kernite tells it as for two threads of a block, by how far apart the
 addresses of two blocks are whose `ctaid.x` are one apart, and says it after what it says of threads. Numbers of 4 bytes
 at `out + b * 4`, for a block `b`, are `16 blocks may write one line`, and where each block writes lines of its own, as
-64 bytes at `out + b * 64`, it says nothing. The rest it says with a block where it says a thread:
-`every block may write one line`, `` blocks may write one line, `n` bytes apart `` and, say,
-`` not told whether two blocks write one line, as it moves with `ctaid.y` ``. A block's threads are other numbers of it,
-as its `ctaid.y` is: where the address, or a step round a loop, moves with `tid.x`, say, kernite does not tell, for it
-does not know how many threads the launch gives a block.
+64 bytes at `out + b * 64`, it says nothing. The rest it says with a block where it says a thread: `every block may
+write one line`, `` blocks may write one line, `n` bytes apart `` and, say, `` not told whether two blocks write one
+line, as it moves with `ctaid.y` ``. A block's threads are other numbers of it, as its `ctaid.y` is: where the address,
+or a step round a loop, moves with `tid.x`, say, kernite does not tell, for it does not know how many threads the launch
+gives a block. Shared memory is each block's own, no line of it in two blocks', so a write of it says nothing of blocks.
 
 After them, for each pointer, array and slice the kernel loads from, a line says how many times at most a thread reads
 a byte of it: `x: each byte is read at most once`, `twice` or `3 times`. kernite counts it where the loads are in one
@@ -1520,12 +1611,12 @@ known now; or it is read in a loop in a loop.
 What the report counts is what kernite takes as given:
 
 - It counts what the addresses of one thread say, not what a cache holds, and not what another thread reads.
-- Whether two threads of a block write one line, it tells by `tid.x`, or `grid.thread`, alone, and whether two blocks
-  do, by `ctaid.x`. A thread's loops are taken to stay between where it starts and where the next thread does, a block's
-  between where it starts and where the next block does, and memory to start at a line.
+- Whether two threads of a block write one line, it tells by `tid.x` alone, and whether two blocks do, by `ctaid.x`. A
+  thread's loops are taken to stay between where it starts and where the next thread does, a block's between where it
+  starts and where the next block does, and memory to start at a line.
 - A pointer is at a multiple of the bytes of what it points to, where that is a number, of 8 where it is a pointer, and
-  else at any address; an array or a slice of its element's alignment; stack memory and a static as they say. A value
-  kernite does not follow, one loaded from memory say, is any number.
+  else at any address; an array or a slice of its element's alignment; stack memory, shared memory and a static as they
+  say. A value kernite does not follow, one loaded from memory say, is any number.
 - How much of its lines a loop uses is counted as though the memory started at a line. Where it does not, the first and
   the last line of what the loop reads are used in part.
 - Each pointer, array and slice is to memory of its own, which no other is to, and which the kernel reaches by no other

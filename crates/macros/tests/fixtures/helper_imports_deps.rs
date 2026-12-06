@@ -1,6 +1,6 @@
 //! Helpers that no kernel calls, in a module where the crate lacks a dependency the Rust the macros write needs:
-//! a static of GPU kernels needs `kernite-macros` and `kernite-cuda`; a static of x86 kernels and a cooperative x86
-//! kernel need `kernite-cpu`; and GPU kernels need `kernite-cuda`. One helper takes `Ret`, a type of the crate's
+//! a static of GPU kernels needs `kernite-macros` and `kernite-cuda`; a static of x86 kernels and an x86 kernel on a
+//! grid need `kernite-cpu`; and GPU kernels need `kernite-cuda`. One helper takes `Ret`, a type of the crate's
 //! that the module imports, and the other the language's types, `gpr`, `ymm`, `local<[u32; 4], 16>` and `r32`.
 //! Rust is shown the helpers' types, so it does not call the import unused, and says nothing of a name it cannot
 //! find.
@@ -46,7 +46,7 @@ pub mod x86_static {
 }
 
 #[km::kernels]
-pub mod x86_cooperative {
+pub mod x86_grid {
     use super::Ret;
 
     fn h(x: Ret) {
@@ -57,9 +57,8 @@ pub mod x86_cooperative {
         nop();
     }
 
-    #[cooperative]
     pub unsafe extern "sysv64" fn together(x: *mut u32) {
-        grid.sync();
+        bar.sync(0);
         mov(dword[x], 1);
     }
 }

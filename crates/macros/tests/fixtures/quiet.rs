@@ -47,9 +47,8 @@ mod cpu {
         ret(x);
     }
 
-    #[cooperative]
     pub unsafe extern "sysv64" fn together(x: *mut u32) {
-        grid.sync();
+        bar.sync(0);
         let counts: gpr;
         lea(counts, [COUNTS]);
         mov(dword[x], 1);

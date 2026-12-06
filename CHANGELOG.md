@@ -7,6 +7,13 @@ release gives it its version.
 
 ## Unreleased
 
+- The threads of an x86 kernel's block wait for each other at `bar.sync(0)` and share the block's memory, as a GPU's
+  do: `let tile: shared<[f32; 256], 64>;`, or `shared<[f32]>` of the bytes `Grid::with_shared` gives. A kernel whose
+  threads wait or share is an `unsafe fn`. A block has one barrier: a kernel makes PTX's others of shared memory and
+  `lock.xadd`, as GUIDE.md shows.
+- Breaks: `#[cooperative]`, `grid.sync()`, `grid.thread` and `grid.threads` are a GPU kernel's alone. An x86 kernel
+  whose threads all wait for each other is one block, `tid.x` of `ntid.x` at `bar.sync(0)`, launched on
+  `Grid::new(1, threads)`.
 - A PTX module that ptxas 13.5 crashes on, a segfault, is refused at the name that does it: a kernel or a function named
   as a parameter of the function that ptxas makes of `shfl.sync`, `vote.sync`, `match.any.sync`, `match.all.sync`,
   `bar.warp.sync`, some `barrier` and some `mma`, `mask` or `arg0` say, where the first kernel that runs the
@@ -34,7 +41,7 @@ release gives it its version.
   to be woken by the system for every launch.
 - An x86 kernel's listing says, of each write of a kernel whose threads of a block, or whose blocks, may write one line
   of 64 bytes, how many may, or why kernite cannot tell, and follows the numbers of the grid, `ctaid.x` or
-  `grid.threads` say.
+  `ntid.x` say.
 - A GPU kernel that is no `unsafe fn` may loop and branch: kernite proves each load and store along every way, through
   the numbers kernite-compile follows round the loops, so that a grid-stride loop or a loop over a row is safe. A jump
   it cannot follow, `brx.idx`, a loop that a jump enters in its middle, and a number that a loop may wrap are refused.
@@ -47,7 +54,7 @@ release gives it its version.
   free is reported with the kernel's name. `kernite_x86::X86` has a field `sanitize`, of kernite-build's new
   `Sanitizer`, which kernite gives out too and `kernite::module` takes.
 - A build with `KERNITE_SANITIZE=thread`, linked by clang with `-fsanitize=thread`, has ThreadSanitizer report two
-  threads of x86 kernels that nothing orders, on a stable toolchain: kernite-cpu's launches, `grid.sync()`, locked
+  threads of x86 kernels that nothing orders, on a stable toolchain: kernite-cpu's launches, `bar.sync(0)`, locked
   instructions and kernite-graph's calls order them.
 - x86 kernels run under Valgrind on a stable toolchain: memcheck reports a kernel's access past a heap block or after a
   free, and a branch on memory never written, with the kernel's name; helgrind and DRD report two threads of a grid that

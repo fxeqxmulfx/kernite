@@ -2,7 +2,7 @@
 //! kernel of every kind: kernite reads the number the name says and Rust passes what the type is, so
 //! the macros ask Rust whether each number a kernel takes or gives back is that number. It is not,
 //! and Rust says so, once, at the type: in each parameter and result of an x86 kernel, plain, of
-//! compile-time arguments and cooperative, and in each parameter of a GPU kernel of those kinds; and
+//! compile-time arguments and on a grid, and in each parameter of a GPU kernel, cooperative too; and
 //! in the elements of an array by reference.
 
 #![allow(non_camel_case_types)]
@@ -101,7 +101,6 @@ pub mod cpu_tiles {
 pub mod cpu_together {
     use crate::alias::*;
 
-    #[cooperative]
     pub unsafe extern "sysv64" fn params(
         a: f32,
         b: f64,
@@ -110,12 +109,13 @@ pub mod cpu_together {
         e: u64,
         f: i64,
     ) {
+        bar.sync(0);
         ret();
     }
 
-    #[cooperative]
     #[instances(1, 2)]
     pub unsafe extern "sysv64" fn params_tiles<const N: usize>(a: f32, b: u64) {
+        bar.sync(0);
         ret();
     }
 }

@@ -1,7 +1,7 @@
 //! Kernels that take a pointer to a type Rust refuses by itself: `NeedsCopy<String>`, a struct whose
 //! argument must be `Copy`, which `String` is not. It is Rust's error, said once, at the type, in a
 //! kernel of every kind, and not again at the module's attribute: an x86 kernel, plain, of
-//! compile-time arguments, cooperative, and cooperative of compile-time arguments, one that returns
+//! compile-time arguments, on a grid, and on a grid of compile-time arguments, one that returns
 //! the pointer, plain or of compile-time arguments, one with two such pointers, and one kernite
 //! refuses for another reason; and a GPU kernel, plain, of compile-time arguments, cooperative, and
 //! cooperative of compile-time arguments, and one kernite refuses.
@@ -21,14 +21,14 @@ pub mod cpu {
         mov(qword[p], n);
     }
 
-    #[cooperative]
     pub unsafe extern "sysv64" fn together(p: *const crate::NeedsCopy<String>, n: usize) {
+        bar.sync(0);
         mov(qword[p], n);
     }
 
-    #[cooperative]
     #[instances(1, 2)]
     pub unsafe extern "sysv64" fn together_tiles<const N: u64>(p: *mut crate::NeedsCopy<String>, n: usize) {
+        bar.sync(0);
         add(n, N);
         mov(qword[p], n);
     }

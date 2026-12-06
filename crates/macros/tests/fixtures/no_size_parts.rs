@@ -1,9 +1,9 @@
 //! Kernels that take or give back a pointer to a type with a part that has no size: a tuple whose first part has none,
 //! `(dyn Debug, u8)`, and a slice of parts that have none, `[dyn Debug]`. Rust refuses the type by itself and says that
 //! a size cannot be known, once, at the type from its first token to its last, as it says it of a plain function's, in
-//! a kernel of every kind: plain, of compile-time arguments, cooperative, and cooperative of compile-time arguments, on
-//! x86 and on a GPU, and in one that returns the pointer. kernite says too of a slice's pointer that it has two words,
-//! where it is.
+//! a kernel of every kind: plain and of compile-time arguments, on a grid on x86 and cooperative on a GPU, either of
+//! compile-time arguments too, and in one that returns the pointer. kernite says too of a slice's pointer that it has
+//! two words, where it is.
 
 pub fn plain_tuple(_x: *const (dyn core::fmt::Debug, u8)) {}
 
@@ -20,14 +20,14 @@ pub mod cpu {
         mov(qword[x], N);
     }
 
-    #[cooperative]
     pub unsafe extern "sysv64" fn tuple_together(x: *const (dyn core::fmt::Debug, u8)) {
+        bar.sync(0);
         ret();
     }
 
-    #[cooperative]
     #[instances(1, 2)]
     pub unsafe extern "sysv64" fn tuple_together_tiles<const N: u64>(x: *const (dyn core::fmt::Debug, u8)) {
+        bar.sync(0);
         mov(qword[x], N);
     }
 
@@ -49,14 +49,14 @@ pub mod cpu {
         mov(qword[x], N);
     }
 
-    #[cooperative]
     pub unsafe extern "sysv64" fn slice_together(x: *const [dyn core::fmt::Debug]) {
+        bar.sync(0);
         ret();
     }
 
-    #[cooperative]
     #[instances(1, 2)]
     pub unsafe extern "sysv64" fn slice_together_tiles<const N: u64>(x: *const [dyn core::fmt::Debug]) {
+        bar.sync(0);
         mov(qword[x], N);
     }
 

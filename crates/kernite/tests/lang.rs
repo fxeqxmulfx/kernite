@@ -770,8 +770,7 @@ fn a_mut_before_a_parameters_name_is_taken_and_means_nothing_in_a_function_of_ev
         ),
         (
             r#"
-            #[cooperative]
-            pub unsafe extern "sysv64" fn k(MUTx: u64, p: *mut u64) { grid.sync(); mov(qword[p], x); }
+            pub unsafe extern "sysv64" fn k(MUTx: u64, p: *mut u64) { bar.sync(0); mov(qword[p], x); }
             "#,
             "k",
         ),
@@ -953,8 +952,8 @@ fn a_type_written_raw_is_the_type_written_plain() -> Result {
 fn an_error_quotes_a_type_written_raw_as_rust_reads_it() -> Result {
     let takes = "a kernel takes pointers, 64-bit integers and floats, not `f16`";
     let returns = "a kernel returns a float, an integer or a pointer, or never, `!`; not `f16`";
-    let nothing = "a cooperative kernel's threads return nothing: they write what they compute to memory";
-    let variable = "x86 variables are `gpr`, `ymm`, `xmm` and stack memory, `local<..>`; not `f16`";
+    let nothing = "the threads of a kernel that runs on a grid return nothing: they write what they compute to memory";
+    let variable = "x86 variables are `gpr`, `ymm`, `xmm` and memory, `local<..>` or `shared<..>`; not `f16`";
     let words = "a pointer to `str` has two words, an address and a length or a table, and a kernel's pointer has one";
     let gpu_takes =
         "a GPU kernel takes pointers, integers and the floats `f16`, `bf16`, `f32` and `f64`, not `[u32; 2]`";
@@ -964,7 +963,7 @@ fn an_error_quotes_a_type_written_raw_as_rust_reads_it() -> Result {
     for (plain, name, at, said) in [
         (r#"unsafe extern "sysv64" fn k(x: f16) {}"#, "f16", "1:32", takes),
         (r#"unsafe extern "sysv64" fn k() -> f16 {}"#, "f16", "1:34", returns),
-        ("#[cooperative]\nunsafe extern \"sysv64\" fn k() -> u64 {}", "u64", "2:34", nothing),
+        ("unsafe extern \"sysv64\" fn k() -> u64 { bar.sync(0); }", "u64", "1:34", nothing),
         (r#"unsafe extern "sysv64" fn k() { let v: [f16; 2]; }"#, "f16", "1:41", variable),
         (r#"unsafe extern "sysv64" fn k(p: *const str) {}"#, "str", "1:32", words),
         (r#"unsafe extern "ptx-kernel" fn k(x: [u32; 2]) {}"#, "u32", "1:36", gpu_takes),
@@ -1049,7 +1048,7 @@ fn an_error_quotes_a_keyword_written_raw_as_written() -> Result {
     let takes = |ty: &str| format!("a kernel takes pointers, 64-bit integers and floats, not `{ty}`");
     let returns = |ty: &str| format!("a kernel returns a float, an integer or a pointer, or never, `!`; not `{ty}`");
     let variable =
-        |ty: &str| format!("x86 variables are `gpr`, `ymm`, `xmm` and stack memory, `local<..>`; not `{ty}`");
+        |ty: &str| format!("x86 variables are `gpr`, `ymm`, `xmm` and memory, `local<..>` or `shared<..>`; not `{ty}`");
     let words = |ty: &str| {
         format!("a pointer to `{ty}` has two words, an address and a length or a table, and a kernel's pointer has one")
     };
@@ -1128,8 +1127,8 @@ const ATTRIBUTES: [&str; 7] =
     ["instances", "cooperative", "maxntid", "reqntid", "minnctapersm", "maxnreg", "maxnctapersm"];
 
 /// An attribute of kernite's written raw is the attribute, as Rust reads `r#cfg` as `cfg`: an x86 kernel with
-/// `#[r#instances(..)]` or `#[r#cooperative]` compiles to the listing of the one written plain, and a GPU kernel with
-/// those and with each directive to its PTX.
+/// `#[r#instances(..)]` compiles to the listing of the one written plain, and a GPU kernel with that,
+/// `#[r#cooperative]` and each directive to its PTX.
 #[test]
 fn an_attribute_written_raw_is_the_attribute() -> Result {
     let tile = r#"
@@ -1139,20 +1138,12 @@ fn an_attribute_written_raw_is_the_attribute() -> Result {
             ret(x);
         }
     "#;
-    let together = r#"
-        #[cooperative]
-        pub unsafe extern "sysv64" fn k(p: *mut u64) {
-            grid.sync();
-            mov(qword[p], 1);
-        }
-    "#;
-    for (src, kernel) in [(tile, "k::<1>"), (tile, "k::<2>"), (together, "k")] {
+    for (src, kernel) in [(tile, "k::<1>"), (tile, "k::<2>")] {
         let written = raw(src, &ATTRIBUTES);
         assert_ne!(written, src);
         assert_eq!(x86(&written, kernel)?, x86(src, kernel)?, "{written}");
     }
     assert_ne!(x86(tile, "k::<1>")?, x86(tile, "k::<2>")?);
-    assert!(x86(together, "k")?.contains("lock xadd"));
     let gpu = r#"
         #[instances(1, 2)]
         #[maxntid(256)]
@@ -1203,13 +1194,13 @@ fn an_attribute_written_raw_is_wrong_as_the_plain_one_is() -> Result {
         ),
         (
             format!("#[cooperative(1)]\n{kernel}"),
-            "1:3: `#[cooperative]` takes nothing: it says that a kernel's blocks or threads wait for each other".into(),
+            "1:3: `#[cooperative]` takes nothing: it says that a GPU kernel's blocks wait for each other".into(),
         ),
         (format!("#[cooperative]\n#[cooperative]\n{kernel}"), "2:3: a kernel has one `#[cooperative]`".into()),
         (
             "#[cooperative]\nfn h() {}".into(),
-            "1:3: `#[cooperative]` goes on a kernel whose blocks or threads wait for each other, `extern \
-             \"ptx-kernel\"` or `extern \"sysv64\"`; `h` is a helper, inlined where it is called"
+            "1:3: `#[cooperative]` goes on a GPU kernel whose blocks wait for each other, `extern \"ptx-kernel\"`; `h` \
+             is a helper, inlined where it is called"
                 .into(),
         ),
         (
@@ -1275,10 +1266,11 @@ const INLINES: [(&str, &str); 14] = [
 ];
 
 /// Each item that refuses `#[inline]`, with `ATTR` where it goes, on a line of its own, and the kernel to ask of the
-/// source: a helper; an `extern "ptx-func"` function; a kernel for x86-64, plain, of `#[instances(..)]` and
-/// `#[cooperative]`, the attribute before kernite's own and after; a GPU kernel the same; and a static of each machine.
+/// source: a helper; an `extern "ptx-func"` function; a kernel for x86-64, plain, of `#[instances(..)]`, the attribute
+/// before kernite's own and after, and on a grid; a GPU kernel of `#[instances(..)]` and `#[cooperative]`, the same;
+/// and a static of each machine.
 /// Each compiles without the attribute.
-const INLINED_ITEMS: [(&str, &str); 18] = [
+const INLINED_ITEMS: [(&str, &str); 17] = [
     ("unsafe extern \"sysv64\" fn k() { h(); }\nATTR\nfn h() {}", "k"),
     ("unsafe extern \"sysv64\" fn k() { h(); }\nATTR\nconst fn h() {}", "k"),
     ("unsafe extern \"ptx-kernel\" fn k() { h(); }\nATTR\nfn h() {}", "k"),
@@ -1286,8 +1278,7 @@ const INLINED_ITEMS: [(&str, &str); 18] = [
     ("ATTR\npub unsafe extern \"sysv64\" fn k() {}", "k"),
     ("ATTR\n#[instances(1, 2)]\nunsafe extern \"sysv64\" fn k<const N: u64>() {}", "k::<1>"),
     ("#[instances(1, 2)]\nATTR\nunsafe extern \"sysv64\" fn k<const N: u64>() {}", "k::<2>"),
-    ("ATTR\n#[cooperative]\nunsafe extern \"sysv64\" fn k(p: *mut u64) { grid.sync(); mov(qword[p], 1); }", "k"),
-    ("#[cooperative]\nATTR\nunsafe extern \"sysv64\" fn k(p: *mut u64) { grid.sync(); mov(qword[p], 1); }", "k"),
+    ("ATTR\nunsafe extern \"sysv64\" fn k(p: *mut u64) { bar.sync(0); mov(qword[p], 1); }", "k"),
     ("ATTR\npub unsafe extern \"ptx-kernel\" fn k() {}", "k"),
     ("ATTR\n#[instances(1, 2)]\nunsafe extern \"ptx-kernel\" fn k<const N: u32>() {}", "k"),
     ("#[instances(1, 2)]\nATTR\nunsafe extern \"ptx-kernel\" fn k<const N: u32>() {}", "k"),
@@ -1443,15 +1434,15 @@ fn a_generic_is_a_value_and_a_type_is_refused_at_its_token() -> Result {
         // In a pointer's type.
         (r#"pub unsafe extern "sysv64" fn k(p: *const impl Copy, n: usize) { mov(qword[p], n); }"#, "1:43"),
         (r#"pub unsafe extern "sysv64" fn k(p: *mut impl Copy, n: usize) { mov(qword[p], n); }"#, "1:41"),
-        // A kernel of instances, a cooperative kernel, and a helper, whose types are read as a kernel's are.
+        // A kernel of instances, a kernel on a grid, and a helper, whose types are read as a kernel's are.
         (
             "#[instances(1, 2)]\npub unsafe extern \"sysv64\" fn k<const N: usize>(p: *const impl Copy, n: usize) {}",
             "2:59",
         ),
         ("#[instances(1, 2)]\npub unsafe extern \"sysv64\" fn k<const N: usize>(x: impl Copy) {}", "2:52"),
         ("#[instances(1, 2)]\npub unsafe extern \"sysv64\" fn k<const N: usize>(x: Option<impl Copy>) {}", "2:59"),
-        ("#[cooperative]\npub unsafe extern \"sysv64\" fn k(p: *const impl Copy, n: usize) {}", "2:43"),
-        ("#[cooperative]\npub unsafe extern \"sysv64\" fn k(x: impl Copy) {}", "2:36"),
+        ("pub unsafe extern \"sysv64\" fn k(p: *const impl Copy, n: usize) { bar.sync(0); }", "1:43"),
+        ("pub unsafe extern \"sysv64\" fn k(x: impl Copy) { bar.sync(0); }", "1:36"),
         ("pub unsafe extern \"sysv64\" fn k() { h(); }\nfn h(p: *const impl Copy) {}", "2:16"),
         ("pub unsafe extern \"sysv64\" fn k() { h(); }\nfn h(x: impl Copy) {}", "2:9"),
         ("pub unsafe extern \"sysv64\" fn k() { h(); }\nfn h() -> impl Copy {}", "2:11"),
@@ -1542,7 +1533,7 @@ fn a_primitive_written_by_its_path_is_the_primitive_written_by_its_name() -> Res
         ),
         (r#"pub unsafe extern "sysv64" fn k(p: *const [usize; 3]) -> *mut [u8; 4] { ret(p); }"#, &["k"]),
         (r#"pub unsafe extern "sysv64" fn k(p: *const (u8, u32)) -> *const (f32, *const u64) { ret(p); }"#, &["k"]),
-        (r#"#[cooperative] pub unsafe extern "sysv64" fn k(p: *mut u32, n: u64) { mov(dword[p], 1); }"#, &["k"]),
+        (r#"pub unsafe extern "sysv64" fn k(p: *mut u32, n: u64) { bar.sync(0); mov(dword[p], 1); }"#, &["k"]),
         // The compile-time arguments of a kernel, of two, and of a helper.
         (
             "#[instances(1, 2)] pub unsafe extern \"sysv64\" fn k<const N: u64>(x: u64) -> u64 { add(x, N); ret(x); }",
@@ -2025,7 +2016,7 @@ const X86_PLACES: [(&str, &str); 14] = [
     (r#"unsafe extern "sysv64" fn k(x: {ty}) {}"#, "k"),
     (r#"unsafe extern "sysv64" fn k(p: *const {ty}) {}"#, "k"),
     (r#"unsafe extern "sysv64" fn k() -> {ty} {}"#, "k"),
-    ("#[cooperative]\nunsafe extern \"sysv64\" fn k() -> {ty} {}", "k"),
+    ("unsafe extern \"sysv64\" fn k() -> {ty} { bar.sync(0); }", "k"),
     (r#"unsafe extern "sysv64" fn k() { let v: [{ty}; 2]; }"#, "k"),
     (r#"unsafe extern "sysv64" fn k() { let v: local<{ty}>; }"#, "k"),
     ("#[instances(1)]\nunsafe extern \"sysv64\" fn k<const M: {ty}>() {}", "k::<1>"),
@@ -2120,7 +2111,7 @@ fn an_error_names_a_primitive_by_its_name_and_any_other_path_as_written() -> Res
     let returns = "a kernel returns a float, an integer or a pointer, or never, `!`; not";
     let compile_time = "a function that names an ABI takes integers and `bool`s at compile time, as Rust's const \
                         generics are; ";
-    let variables = "x86 variables are `gpr`, `ymm`, `xmm` and stack memory, `local<..>`; not";
+    let variables = "x86 variables are `gpr`, `ymm`, `xmm` and memory, `local<..>` or `shared<..>`; not";
     let statics = "a static holds Rust's numbers, `u8` to `u64`, `i8` to `i64`, `usize`, `isize`, `f32` and `f64`; not";
     for (src, kernel, error) in [
         // A parameter, a pointer to a type, a result, a compile-time argument, and a variable.
@@ -2311,13 +2302,13 @@ fn a_result_that_holds_a_block_is_read_whole_up_to_its_body() -> Result {
     assert_eq!(code(src, "k::<1>")?, ["add rdi, 1", "mov rax, rdi", "ret"]);
     assert_eq!(code(src, "k::<2>")?, ["add rdi, 2", "mov rax, rdi", "ret"]);
     // Every error is at the result, and the x86 kernel's and the GPU kernel's quote the type whole: a kernel
-    // returns a pointer or a number, a cooperative kernel's threads return nothing, and so does a GPU kernel.
+    // returns a pointer or a number, the threads of a kernel on a grid return nothing, and so does a GPU kernel.
     let src = "unsafe extern \"sysv64\" fn k() -> Arr<{ 3 }> {}";
     let returns = "a kernel returns a float, an integer or a pointer, or never, `!`; not `Arr<{ 3 }>`";
     assert_eq!(kernite::x86_str(src, "k").err().ok_or("x86_str gave Ok")?, format!("1:34: {returns}"));
-    let src = "#[cooperative]\nunsafe extern \"sysv64\" fn k() -> *const Arr<{ 3 }> {}";
-    let nothing = "a cooperative kernel's threads return nothing: they write what they compute to memory";
-    assert_eq!(kernite::x86_str(src, "k").err().ok_or("x86_str gave Ok")?, format!("2:34: {nothing}"));
+    let src = "unsafe extern \"sysv64\" fn k() -> *const Arr<{ 3 }> { bar.sync(0); }";
+    let nothing = "the threads of a kernel that runs on a grid return nothing: they write what they compute to memory";
+    assert_eq!(kernite::x86_str(src, "k").err().ok_or("x86_str gave Ok")?, format!("1:34: {nothing}"));
     let src = "unsafe extern \"ptx-kernel\" fn k() -> *const Arr<{ 3 }> {}";
     let nothing = "a GPU kernel returns nothing, not `*const Arr<{ 3 }>`: it writes what it works out to memory";
     assert_eq!(kernite::ptx_str(src).err().ok_or("ptx_str gave Ok")?, format!("1:38: {nothing}"));
@@ -2373,9 +2364,9 @@ fn a_result_that_holds_a_macro_in_braces_is_read_whole_up_to_its_body() -> Resul
     let src = "unsafe extern \"sysv64\" fn k() -> byte!{ _ } {}";
     let returns = "a kernel returns a float, an integer or a pointer, or never, `!`; not `byte! { _ }`";
     assert_eq!(kernite::x86_str(src, "k").err().ok_or("x86_str gave Ok")?, format!("1:34: {returns}"));
-    let src = "#[cooperative]\nunsafe extern \"sysv64\" fn k() -> *const byte!{ _ } {}";
-    let nothing = "a cooperative kernel's threads return nothing: they write what they compute to memory";
-    assert_eq!(kernite::x86_str(src, "k").err().ok_or("x86_str gave Ok")?, format!("2:34: {nothing}"));
+    let src = "unsafe extern \"sysv64\" fn k() -> *const byte!{ _ } { bar.sync(0); }";
+    let nothing = "the threads of a kernel that runs on a grid return nothing: they write what they compute to memory";
+    assert_eq!(kernite::x86_str(src, "k").err().ok_or("x86_str gave Ok")?, format!("1:34: {nothing}"));
     let src = "unsafe extern \"ptx-kernel\" fn k() -> *const byte!{ _ } {}";
     let nothing = "a GPU kernel returns nothing, not `*const byte! { _ }`: it writes what it works out to memory";
     assert_eq!(kernite::ptx_str(src).err().ok_or("ptx_str gave Ok")?, format!("1:38: {nothing}"));
@@ -2830,8 +2821,8 @@ fn errors_point_where_the_trouble_is() -> Result {
         ("let v: ymm; vmovups(v, [v, 4]);", "1:24: memory is one address in brackets, as in `[x + 4]`"),
         ("let g: gpr; mov(g, 1.5f16);", "1:20: x86 takes floats from memory: `[1.5f16]`"),
         (
-            "const K: usize = 4; let t: shared<[f32; 2 * K], 16>;",
-            "1:28: `shared<..>` is a GPU's memory; an x86 kernel has stack memory, `local<[f32; 8], 16>`",
+            "const K: usize = 4; let t: shared<[f32; 2 * K], 16>; let v: ymm; vmovups(v, [t + 4]);",
+            "1:77: `vmovups` reads 32 bytes at `[t + 4]`, past the end of `t`, 32 bytes",
         ),
         ("let t: [f32];", "1:8: variables are declared so many at once: `let t: [u32; 4];`"),
         // The machine is given a name as it writes it, not as Rust must.
