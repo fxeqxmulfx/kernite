@@ -7,6 +7,12 @@ release gives it its version.
 
 ## Unreleased
 
+- What kernite writes assembles for each GPU that ptxas 13.5 knows, `sm_87` to `sm_121` too, where the driver
+  compiles a module of an older target. So kernite refuses a special register among the coordinates of `tex.grad`
+  that compares depth or takes four gradients, and in an `mma` or `wmma` of integers of 4 bits, of bits, and in some
+  of 8 bits, where ptxas does for `sm_90` and newer; and a global address of 32 bits beside `.L2::cache_hint` in
+  `cp.async`, which ptxas crashes on there.
+
 ## 0.9.0 (2026-12-06)
 
 - my-app's kernels that kernite proves safe are safe kernels: `add_pairs`, `product_by_mulx` and `product_by_mul`

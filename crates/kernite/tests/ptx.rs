@@ -4502,7 +4502,7 @@ impl Making {
                 value(t, spec)
             } else if style == Style::Specials
                 && spec.role == Role::Src
-                && spec.sreg
+                && (spec.sreg || (spec.lead_sreg && k == 0))
                 && (spec.count != Count::Vec || lanes > 1)
             {
                 ["tid.x", "clock64"]
@@ -4928,6 +4928,26 @@ fn differ(ptxas: &Path, entries: &[Entry], gpu: u32) -> Result<Vec<String>> {
     })
 }
 
+/// Every GPU that `ptxas` 13.5 assembles for, in order. The driver compiles a module for the GPU it runs on, which may be
+/// newer than the module's `.target`, so a test hands `ptxas` what kernite writes for each of them.
+const ASSEMBLED: [u32; 13] = [75, 80, 86, 87, 88, 89, 90, 100, 103, 107, 110, 120, 121];
+
+/// `ptxas` assembles for each GPU of [`ASSEMBLED`] and no other, as `--list-arch` says. It fails the day `ptxas` takes
+/// another, for [`ASSEMBLED`] to have it.
+#[test]
+fn ptxas_assembles_for_the_gpus_of_assembled_and_no_other() -> Result {
+    let Some(ptxas) = ptxas() else {
+        eprintln!("no ptxas here: skipped; set PTXAS to run it");
+        return Ok(());
+    };
+    let run = Command::new(ptxas).arg("--list-arch").output()?;
+    let mut listed: Vec<u32> =
+        String::from_utf8(run.stdout)?.split_whitespace().map(str::parse).collect::<Result<_, _>>()?;
+    listed.sort_unstable();
+    assert_eq!(listed, ASSEMBLED);
+    Ok(())
+}
+
 /// The GPU `ptxas` assembles `text` for, but where another is said: the one it is for, or
 /// Turing, `sm_75`, the oldest that ptxas 13.5 assembles for.
 fn gpu_of(text: &str) -> Result<u32> {
@@ -5257,7 +5277,7 @@ fn ptxas_takes_every_form_kernite_knows_where_kernite_says() -> Result {
             modules.push(at(exact, Expect::Takes)?);
         }
         let target = gpu_of(&text)?;
-        for &(g, _) in kernite_ptx::GPUS.iter().filter(|&&(g, _)| g > target) {
+        for &g in ASSEMBLED.iter().filter(|&&g| g > target) {
             modules.push((text.clone(), g, Expect::Takes));
         }
         modules.push(at(text.clone(), Expect::Takes)?);

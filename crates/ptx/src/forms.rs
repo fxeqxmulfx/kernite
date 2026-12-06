@@ -35,7 +35,8 @@ use crate::{GPUS, Kind, Needs, Ty};
 /// `$` for one a special register may be, `~` for one that takes no `f16x2` for an integer,
 /// which ptxas 13.5 takes for most, and `&` for memory the kernel declares, which stands
 /// for its address; and after it `*2` for so many taken together, `u32+T*3` for four
-/// of which the first is a `u32` that takes no `f16x2`, and `~` is of the other three,
+/// of which the first is a `u32` that takes no `f16x2`, and `~` is of the other three, `u32$+T*3` four of which
+/// the first alone may be a special register,
 /// `*v` for as many as `.v2` or `.v4` say, of which `_`
 /// stands, and a special register is, only a register of a vector, and `{.bh}` for one that
 /// may be a part of a variable, as a video instruction selects it: `.bh` a byte or a half,
@@ -495,20 +496,25 @@ tex.level.3d(.v4|.v2)$tdt(.s32|.f32) : $texd, [%u64,$U*4], U, $~s32*4[-8,7]@4.3@
 tex.level.cube(.v4|.v2)$tdt.f32 : $texd, [%u64,$U*4], U, f32@4.3@sm30? @3.1 +tex
 tex.level.acube(.v4|.v2)$tdt.f32 : $texd, [%u64,$u32+U*3], U, f32@4.3@sm30? @3.1 +tex
 tex.grad.1d(.v4|.v2)$tdt.s32 : $texd, [%u64,$U*1], f32*1, f32*1, $~s32*1[-8,7]@4.3@sm30? @3.1 +tex
-tex.grad.1d(.v4|.v2)$tdt.f32 : $texd, [%u64,$U*1], f32*1, f32*1, $~s32*1[-8,7]@4.3@sm30?, f32@4.3@sm30? @3.1 +tex
-tex.grad.1d(.v4|.v2)$tdt.f32 : $texd, [%u64,$U*1], f32*1, f32*1, f32@4.3@sm30 @3.1 +tex
+# ptxas 13.5 refuses a special register among the coordinates of `tex.grad` for `sm_90` and newer, "Special register
+# argument not allowed for instruction 'mov'", where it compares depth or takes gradients of four, though it takes it
+# for older GPUs and in the other forms: `tex.grad.2d.v4.f32.f32 {%a, %b, %c, %d}, [%t, {%tid.x, %f}], {%g, %h}, {%i,
+# %j}, {%s, %s}, %k;` say. The driver compiles a module for the GPU it runs on, so kernite refuses it there for every
+# GPU.
+tex.grad.1d(.v4|.v2)$tdt.f32 : $texd, [%u64,U*1], f32*1, f32*1, $~s32*1[-8,7]@4.3@sm30?, f32@4.3@sm30? @3.1 +tex
+tex.grad.1d(.v4|.v2)$tdt.f32 : $texd, [%u64,U*1], f32*1, f32*1, f32@4.3@sm30 @3.1 +tex
 tex.grad.2d(.v4|.v2)$tdt.s32 : $texd, [%u64,$U*2], f32*2, f32*2, $~s32*2[-8,7]@4.3@sm30? @3.1 +tex
-tex.grad.2d(.v4|.v2)$tdt.f32 : $texd, [%u64,$U*2], f32*2, f32*2, $~s32*2[-8,7]@4.3@sm30?, f32@4.3@sm30? @3.1 +tex
-tex.grad.2d(.v4|.v2)$tdt.f32 : $texd, [%u64,$U*2], f32*2, f32*2, f32@4.3@sm30 @3.1 +tex
+tex.grad.2d(.v4|.v2)$tdt.f32 : $texd, [%u64,U*2], f32*2, f32*2, $~s32*2[-8,7]@4.3@sm30?, f32@4.3@sm30? @3.1 +tex
+tex.grad.2d(.v4|.v2)$tdt.f32 : $texd, [%u64,U*2], f32*2, f32*2, f32@4.3@sm30 @3.1 +tex
 tex.grad.a1d(.v4|.v2)$tdt.s32 : $texd, [%u64,$u32+U*1], f32*1, f32*1, $~s32*1[-8,7]@4.3@sm30? @3.1 +tex
-tex.grad.a1d(.v4|.v2)$tdt.f32 : $texd, [%u64,$u32+U*1], f32*1, f32*1, $~s32*1[-8,7]@4.3@sm30?, f32@4.3@sm30? @3.1 +tex
-tex.grad.a1d(.v4|.v2)$tdt.f32 : $texd, [%u64,$u32+U*1], f32*1, f32*1, f32@4.3@sm30 @3.1 +tex
+tex.grad.a1d(.v4|.v2)$tdt.f32 : $texd, [%u64,u32$+U*1], f32*1, f32*1, $~s32*1[-8,7]@4.3@sm30?, f32@4.3@sm30? @3.1 +tex
+tex.grad.a1d(.v4|.v2)$tdt.f32 : $texd, [%u64,u32$+U*1], f32*1, f32*1, f32@4.3@sm30 @3.1 +tex
 tex.grad.a2d(.v4|.v2)$tdt.s32 : $texd, [%u64,$u32+U*3], f32*2, f32*2, $~s32*2[-8,7]@4.3@sm30? @3.1 +tex
-tex.grad.a2d(.v4|.v2)$tdt.f32 : $texd, [%u64,$u32+U*3], f32*2, f32*2, $~s32*2[-8,7]@4.3@sm30?, f32@4.3@sm30? @3.1 +tex
-tex.grad.a2d(.v4|.v2)$tdt.f32 : $texd, [%u64,$u32+U*3], f32*2, f32*2, f32@4.3@sm30 @3.1 +tex
-tex.grad.3d(.v4|.v2)$tdt(.s32|.f32) : $texd, [%u64,$U*4], f32*4, f32*4, $~s32*4[-8,7]@4.3@sm30? @3.1 +tex
-tex.grad.cube(.v4|.v2)$tdt.f32 : $texd, [%u64,$U*4], f32*4, f32*4, f32@4.3@sm30? @4.3 +tex
-tex.grad.acube(.v4|.v2)$tdt.f32 : $texd, [%u64,$u32+U*3], f32*4, f32*4, f32@4.3@sm30? @4.3 +tex
+tex.grad.a2d(.v4|.v2)$tdt.f32 : $texd, [%u64,u32$+U*3], f32*2, f32*2, $~s32*2[-8,7]@4.3@sm30?, f32@4.3@sm30? @3.1 +tex
+tex.grad.a2d(.v4|.v2)$tdt.f32 : $texd, [%u64,u32$+U*3], f32*2, f32*2, f32@4.3@sm30 @3.1 +tex
+tex.grad.3d(.v4|.v2)$tdt(.s32|.f32) : $texd, [%u64,U*4], f32*4, f32*4, $~s32*4[-8,7]@4.3@sm30? @3.1 +tex
+tex.grad.cube(.v4|.v2)$tdt.f32 : $texd, [%u64,U*4], f32*4, f32*4, f32@4.3@sm30? @4.3 +tex
+tex.grad.acube(.v4|.v2)$tdt.f32 : $texd, [%u64,u32$+U*3], f32*4, f32*4, f32@4.3@sm30? @4.3 +tex
 tld4(.r|.g|.b|.a).2d.v4(.u32|.s32|.f32).f32 : =_T*4[|=pred@7.1@sm60], [%u64,$U*2], $~s32*2[-8,7]@4.3@sm30?, f32@4.3@sm30? @3.1
 tld4(.r|.g|.b|.a).2d.v4(.u32|.s32|.f32).f32 : =_T*4[|=pred@7.1@sm60], [%u64,$U*2], f32@4.3@sm30 @3.1
 tld4(.r|.g|.b|.a).a2d.v4(.u32|.s32|.f32).f32 : =_T*4[|=pred@7.1@sm60], [%u64,$u32+U*3], $~s32*2[-8,7]@4.3@sm30?, f32@4.3@sm30? @4.3 @sm30
@@ -637,14 +643,26 @@ red$rsem$ascope$shared.add.noftz.f16x2 : [X], T @6.2 @sm60
 # ptxas 13.5 takes more, and waits till 63 are, as its SASS holds no more. An `mbarrier`'s
 # count is 1 to 2^20 - 1, as the ISA has it: ptxas checks it for `init` alone, and adds a
 # bigger one for `arrive` past the 20 bits it is counted in.
-cp.async.ca(.shared|.shared::cta).global$hint$size : [W], [R], #=4|8|16, {L2::cache_hint}b64 @7.0 @sm80 +addr32
-cp.async.ca(.shared|.shared::cta).global$hint$size : [W], [R], #=4, ~u32[0,4], {L2::cache_hint}b64 @7.0 @sm80 +addr32
-cp.async.ca(.shared|.shared::cta).global$hint$size : [W], [R], #=8, ~u32[0,8], {L2::cache_hint}b64 @7.0 @sm80 +addr32
-cp.async.ca(.shared|.shared::cta).global$hint$size : [W], [R], #=16, ~u32[0,16], {L2::cache_hint}b64 @7.0 @sm80 +addr32
-cp.async.ca(.shared|.shared::cta).global$hint$size : [W], [R], #=4|8|16, %!pred, {L2::cache_hint}b64 @7.5 @sm80 +addr32
-cp.async.cg(.shared|.shared::cta).global$hint$size : [W], [R], #=16, {L2::cache_hint}b64 @7.0 @sm80 +addr32
-cp.async.cg(.shared|.shared::cta).global$hint$size : [W], [R], #=16, ~u32[0,16], {L2::cache_hint}b64 @7.0 @sm80 +addr32
-cp.async.cg(.shared|.shared::cta).global$hint$size : [W], [R], #=16, %!pred, {L2::cache_hint}b64 @7.5 @sm80 +addr32
+# ptxas 13.5 crashes, "Internal compiler error", on `cp.async` with `.L2::cache_hint` whose global address is in a
+# 32-bit variable, for `sm_90` and newer: `cp.async.ca.shared.global.L2::cache_hint [%a], [%n], 4, %h;` with `%n` a
+# `u32`. It takes it for older GPUs, and the address in 64 bits, or the 32 bits without the hint, for every GPU. The
+# driver compiles a module for the GPU it runs on, so kernite takes no global address of 32 bits beside the hint.
+cp.async.ca(.shared|.shared::cta).global$size : [W], [R], #=4|8|16 @7.0 @sm80 +addr32
+cp.async.ca(.shared|.shared::cta).global.L2::cache_hint@7.4@sm80$size : [W], [R], #=4|8|16, b64 @7.0 @sm80
+cp.async.ca(.shared|.shared::cta).global$size : [W], [R], #=4, ~u32[0,4] @7.0 @sm80 +addr32
+cp.async.ca(.shared|.shared::cta).global.L2::cache_hint@7.4@sm80$size : [W], [R], #=4, ~u32[0,4], b64 @7.0 @sm80
+cp.async.ca(.shared|.shared::cta).global$size : [W], [R], #=8, ~u32[0,8] @7.0 @sm80 +addr32
+cp.async.ca(.shared|.shared::cta).global.L2::cache_hint@7.4@sm80$size : [W], [R], #=8, ~u32[0,8], b64 @7.0 @sm80
+cp.async.ca(.shared|.shared::cta).global$size : [W], [R], #=16, ~u32[0,16] @7.0 @sm80 +addr32
+cp.async.ca(.shared|.shared::cta).global.L2::cache_hint@7.4@sm80$size : [W], [R], #=16, ~u32[0,16], b64 @7.0 @sm80
+cp.async.ca(.shared|.shared::cta).global$size : [W], [R], #=4|8|16, %!pred @7.5 @sm80 +addr32
+cp.async.ca(.shared|.shared::cta).global.L2::cache_hint@7.4@sm80$size : [W], [R], #=4|8|16, %!pred, b64 @7.5 @sm80
+cp.async.cg(.shared|.shared::cta).global$size : [W], [R], #=16 @7.0 @sm80 +addr32
+cp.async.cg(.shared|.shared::cta).global.L2::cache_hint@7.4@sm80$size : [W], [R], #=16, b64 @7.0 @sm80
+cp.async.cg(.shared|.shared::cta).global$size : [W], [R], #=16, ~u32[0,16] @7.0 @sm80 +addr32
+cp.async.cg(.shared|.shared::cta).global.L2::cache_hint@7.4@sm80$size : [W], [R], #=16, ~u32[0,16], b64 @7.0 @sm80
+cp.async.cg(.shared|.shared::cta).global$size : [W], [R], #=16, %!pred @7.5 @sm80 +addr32
+cp.async.cg(.shared|.shared::cta).global.L2::cache_hint@7.4@sm80$size : [W], [R], #=16, %!pred, b64 @7.5 @sm80
 cp.async.commit_group @7.0 @sm80
 cp.async.wait_group : #6 @7.0 @sm80
 cp.async.wait_all @7.0 @sm80
@@ -704,15 +722,23 @@ mma.sync.aligned.m16n8k8.row.col.f32.tf32.tf32.f32 : =_f32*4, %tf32*4, %tf32*2, 
 mma.sync.aligned.m16n8k8.row.col.f32.bf16.bf16.f32 : =_f32*4, %bf16x2*2, %bf16x2*1, f32*4 @7.0 @sm80
 mma.sync.aligned.m16n8k16.row.col.f32.bf16.bf16.f32 : =_f32*4, %bf16x2*4, %bf16x2*2, f32*4 @7.0 @sm80
 mma.sync.aligned.m8n8k4.row.col{.rn|.rz|.rm|.rp}.f64.f64.f64.f64 : =_f64*2, f64*1, f64*1, f64*2 @7.0 @sm80
-mma.sync.aligned.m8n8k16.row.col{.satfinite}.s32(.u8|.s8)(.u8|.s8).s32 : =_~s32*2, %$~u32*1, %$~u32*1, $~s32*2 @6.5 @sm75
-mma.sync.aligned.m8n8k32.row.col{.satfinite}.s32(.u4|.s4)(.u4|.s4).s32 : =_~s32*2, %$u32*1, %$u32*1, $~s32*2 @6.5 @sm75 +params=c0,c1,mma_dst
+# ptxas 13.5 makes a function of its own of an `mma` or a `wmma` of 4-bit integers, and of one of bits by `.xor`, for
+# `sm_90` and newer, and of one of bits by `.and` for `sm_100` and newer, which have no tensor cores for them, and fails
+# to read a special register as an operand there: "Parsing error near '.x'" of
+# `mma.sync.aligned.m8n8k32.row.col.s32.s4.s4.s32 {%d, %e}, {%tid.x}, {%b}, {%c, %c};`, and "Call argument '%laneid'
+# has illegal state space". For `sm_100` and newer it refuses one as `a` or `c` of the `mma` of 8-bit integers
+# `m8n8k16`, "Argument 1 of instruction 'mma': must be register or constant", and makes a function of its own of an
+# `mma.sp` of 8-bit integers, which fails to read one as `a`; `mma.sp::ordered_metadata` it takes. It takes them for
+# older GPUs. The driver compiles a module for the GPU it runs on, so kernite refuses them in these for every GPU.
+mma.sync.aligned.m8n8k16.row.col{.satfinite}.s32(.u8|.s8)(.u8|.s8).s32 : =_~s32*2, %~u32*1, %$~u32*1, ~s32*2 @6.5 @sm75
+mma.sync.aligned.m8n8k32.row.col{.satfinite}.s32(.u4|.s4)(.u4|.s4).s32 : =_~s32*2, %u32*1, %u32*1, ~s32*2 @6.5 @sm75 +params=c0,c1,mma_dst
 mma.sync.aligned.m16n8k16.row.col{.satfinite}.s32(.u8|.s8)(.u8|.s8).s32 : =_~s32*4, ^$u32*2, %$u32*1, $~s32*4 @7.0 @sm80
 mma.sync.aligned.m16n8k32.row.col{.satfinite}.s32(.u8|.s8)(.u8|.s8).s32 : =_~s32*4, ^$u32*4, ^$u32*2, $~s32*4 @7.0 @sm80
-mma.sync.aligned.m16n8k32.row.col{.satfinite}.s32(.u4|.s4)(.u4|.s4).s32 : =_~s32*4, ^$u32*2, %$u32*1, $~s32*4 @7.0 @sm80 +params=mma_dst
-mma.sync.aligned.m16n8k64.row.col{.satfinite}.s32(.u4|.s4)(.u4|.s4).s32 : =_~s32*4, ^$u32*4, ^$u32*2, $~s32*4 @7.0 @sm80 +params=mma_dst
-mma.sync.aligned.m8n8k128.row.col.s32.b1.b1.s32(.xor|.and@7.1@sm80).popc : =_~s32*2, %$b32*1, %$b32*1, $~s32*2 @7.0 @sm75 +params=a0,b0,c0:no-and,c1:no-and,dst0,dst1,dst2,dst3,mma_dst
-mma.sync.aligned.m16n8k128.row.col.s32.b1.b1.s32(.xor|.and@7.1).popc : =_~s32*4, ^$b32*2, %$b32*1, $~s32*4 @7.0 @sm80 +params=a0,a1,b0,c0:no-and,c1:no-and,c2:no-and,c3:no-and,dst0,dst1,dst2,dst3,mma_dst
-mma.sync.aligned.m16n8k256.row.col.s32.b1.b1.s32(.xor|.and@7.1).popc : =_~s32*4, ^$b32*4, ^$b32*2, $~s32*4 @7.0 @sm80 +params=a0,a1,a2,a3,b0,b1,c0:no-and,c1:no-and,c2:no-and,c3:no-and,dst0,dst1,dst2,dst3,mma_dst
+mma.sync.aligned.m16n8k32.row.col{.satfinite}.s32(.u4|.s4)(.u4|.s4).s32 : =_~s32*4, ^u32*2, %u32*1, ~s32*4 @7.0 @sm80 +params=mma_dst
+mma.sync.aligned.m16n8k64.row.col{.satfinite}.s32(.u4|.s4)(.u4|.s4).s32 : =_~s32*4, ^u32*4, ^u32*2, ~s32*4 @7.0 @sm80 +params=mma_dst
+mma.sync.aligned.m8n8k128.row.col.s32.b1.b1.s32(.xor|.and@7.1@sm80).popc : =_~s32*2, %b32*1, %b32*1, ~s32*2 @7.0 @sm75 +params=a0,b0,c0:no-and,c1:no-and,dst0,dst1,dst2,dst3,mma_dst
+mma.sync.aligned.m16n8k128.row.col.s32.b1.b1.s32(.xor|.and@7.1).popc : =_~s32*4, ^b32*2, %b32*1, ~s32*4 @7.0 @sm80 +params=a0,a1,b0,c0:no-and,c1:no-and,c2:no-and,c3:no-and,dst0,dst1,dst2,dst3,mma_dst
+mma.sync.aligned.m16n8k256.row.col.s32.b1.b1.s32(.xor|.and@7.1).popc : =_~s32*4, ^b32*4, ^b32*2, ~s32*4 @7.0 @sm80 +params=a0,a1,a2,a3,b0,b1,c0:no-and,c1:no-and,c2:no-and,c3:no-and,dst0,dst1,dst2,dst3,mma_dst
 mma(.sp|.sp::ordered_metadata@8.5).sync.aligned.m16n8k16.row.col.f16.f16.f16.f16 : =_f16x2*2, %f16x2*2, %f16x2*2, %f16x2*2, %b32, #=0|1|2|3 @7.1 @sm80 +params=a0:with-sp,a1:with-sp,ret_dst:with-sp
 mma(.sp|.sp::ordered_metadata@8.5).sync.aligned.m16n8k16.row.col.f32.f16.f16.f32 : =_f32*4, %f16x2*2, %f16x2*2, f32*4, %b32, #=0|1|2|3 @7.1 @sm80 +params=a0:with-sp,a1:with-sp,ret_dst:with-sp
 mma(.sp|.sp::ordered_metadata@8.5).sync.aligned.m16n8k32.row.col.f16.f16.f16.f16 : =_f16x2*2, %f16x2*4, %f16x2*4, %f16x2*2, %b32, #=0|1 @7.1 @sm80 +params=a0:with-sp,a1:with-sp,a2:with-sp,a3:with-sp,ret_dst:with-sp
@@ -721,10 +747,12 @@ mma(.sp|.sp::ordered_metadata@8.5).sync.aligned.m16n8k16.row.col.f32.bf16.bf16.f
 mma(.sp|.sp::ordered_metadata@8.5).sync.aligned.m16n8k32.row.col.f32.bf16.bf16.f32 : =_f32*4, %bf16x2*4, %bf16x2*4, f32*4, %b32, #=0|1 @7.1 @sm80
 mma(.sp|.sp::ordered_metadata@8.5).sync.aligned.m16n8k8.row.col.f32.tf32.tf32.f32 : =_f32*4, %tf32*2, %tf32*2, f32*4, %b32, #=0|1|2|3 @7.1 @sm80
 mma(.sp|.sp::ordered_metadata@8.5).sync.aligned.m16n8k16.row.col.f32.tf32.tf32.f32 : =_f32*4, %tf32*4, %tf32*4, f32*4, %b32, #=0|1 @7.1 @sm80
-mma(.sp|.sp::ordered_metadata@8.5).sync.aligned.m16n8k32.row.col{.satfinite}.s32(.u8|.s8)(.u8|.s8).s32 : =_~s32*4, ^$u32*2, ^$u32*2, $~s32*4, %b32, #=0|1 @7.1 @sm80 +params=a0:with-sp,a1:with-sp,ret_dst:with-sp
-mma(.sp|.sp::ordered_metadata@8.5).sync.aligned.m16n8k64.row.col{.satfinite}.s32(.u8|.s8)(.u8|.s8).s32 : =_~s32*4, ^$u32*4, ^$u32*4, $~s32*4, %b32, #=0 @7.1 @sm80 +params=a0:with-sp,a1:with-sp,a2:with-sp,a3:with-sp,ret_dst:with-sp
-mma(.sp|.sp::ordered_metadata@8.5).sync.aligned.m16n8k64.row.col{.satfinite}.s32(.u4|.s4)(.u4|.s4).s32 : =_~s32*4, ^$u32*2, ^$u32*2, $~s32*4, %b32, #=0|1 @7.1 @sm80 +params=a0,a1,c0,c1,c2,c3,e,mma_dst,ret_dst
-mma(.sp|.sp::ordered_metadata@8.5).sync.aligned.m16n8k128.row.col{.satfinite}.s32(.u4|.s4)(.u4|.s4).s32 : =_~s32*4, ^$u32*4, ^$u32*4, $~s32*4, %b32, #=0 @7.1 @sm80 +params=a0,a1,a2,a3,c0,c1,c2,c3,e,mma_dst,ret_dst
+mma.sp.sync.aligned.m16n8k32.row.col{.satfinite}.s32(.u8|.s8)(.u8|.s8).s32 : =_~s32*4, ^u32*2, ^$u32*2, $~s32*4, %b32, #=0|1 @7.1 @sm80 +params=a0:with-sp,a1:with-sp,ret_dst:with-sp
+mma.sp::ordered_metadata@8.5.sync.aligned.m16n8k32.row.col{.satfinite}.s32(.u8|.s8)(.u8|.s8).s32 : =_~s32*4, ^$u32*2, ^$u32*2, $~s32*4, %b32, #=0|1 @7.1 @sm80 +params=a0:with-sp,a1:with-sp,ret_dst:with-sp
+mma.sp.sync.aligned.m16n8k64.row.col{.satfinite}.s32(.u8|.s8)(.u8|.s8).s32 : =_~s32*4, ^u32*4, ^$u32*4, $~s32*4, %b32, #=0 @7.1 @sm80 +params=a0:with-sp,a1:with-sp,a2:with-sp,a3:with-sp,ret_dst:with-sp
+mma.sp::ordered_metadata@8.5.sync.aligned.m16n8k64.row.col{.satfinite}.s32(.u8|.s8)(.u8|.s8).s32 : =_~s32*4, ^$u32*4, ^$u32*4, $~s32*4, %b32, #=0 @7.1 @sm80 +params=a0:with-sp,a1:with-sp,a2:with-sp,a3:with-sp,ret_dst:with-sp
+mma(.sp|.sp::ordered_metadata@8.5).sync.aligned.m16n8k64.row.col{.satfinite}.s32(.u4|.s4)(.u4|.s4).s32 : =_~s32*4, ^u32*2, ^u32*2, ~s32*4, %b32, #=0|1 @7.1 @sm80 +params=a0,a1,c0,c1,c2,c3,e,mma_dst,ret_dst
+mma(.sp|.sp::ordered_metadata@8.5).sync.aligned.m16n8k128.row.col{.satfinite}.s32(.u4|.s4)(.u4|.s4).s32 : =_~s32*4, ^u32*4, ^u32*4, ~s32*4, %b32, #=0 @7.1 @sm80 +params=a0,a1,a2,a3,c0,c1,c2,c3,e,mma_dst,ret_dst
 
 # The same, each fragment loaded and stored by the warp together, its stride in elements.
 # ptxas requires `.aligned` from PTX 6.3 and refuses it before, so kernite, which writes it,
@@ -769,8 +797,8 @@ wmma.mma.sync.aligned$lay$lay$fshape.f32.f32 : =f32*8, %f16x2*8, %f16x2*8, f32*8
 wmma.mma.sync.aligned$lay$lay.m16n16k16.s32(.u8.u8|.s8.s8).s32{.satfinite} : =_~s32*8, %~u32*2, %~u32*2, $~s32*8 @6.3 @sm72
 wmma.mma.sync.aligned$lay$lay.m8n32k16.s32(.u8.u8|.s8.s8).s32{.satfinite} : =_~s32*8, %~u32*1, %~u32*4, $~s32*8 @6.3 @sm72
 wmma.mma.sync.aligned$lay$lay.m32n8k16.s32(.u8.u8|.s8.s8).s32{.satfinite} : =_~s32*8, %~u32*4, %~u32*1, $~s32*8 @6.3 @sm72
-wmma.mma.sync.aligned.row.col.m8n8k32.s32(.u4.u4|.s4.s4).s32{.satfinite} : =_~s32*2, %~u32*1, %~u32*1, $~s32*2 @6.3 @sm75 +params=c0,c1,mma_dst
-wmma.mma(.xor|.and@7.1@sm80).popc.sync.aligned.row.col.m8n8k128.s32.b1.b1.s32 : =_~s32*2, %~u32*1, %~u32*1, $~s32*2 @6.3 @sm75 +params=a0,b0,c0:no-and,c1:no-and,dst0,dst1,dst2,dst3,mma_dst
+wmma.mma.sync.aligned.row.col.m8n8k32.s32(.u4.u4|.s4.s4).s32{.satfinite} : =_~s32*2, %~u32*1, %~u32*1, ~s32*2 @6.3 @sm75 +params=c0,c1,mma_dst
+wmma.mma(.xor|.and@7.1@sm80).popc.sync.aligned.row.col.m8n8k128.s32.b1.b1.s32 : =_~s32*2, %~u32*1, %~u32*1, ~s32*2 @6.3 @sm75 +params=a0,b0,c0:no-and,c1:no-and,dst0,dst1,dst2,dst3,mma_dst
 wmma.mma.sync.aligned$lay$lay.m16n16k16.f32.bf16.bf16.f32 : =_f32*8, %bf16x2*4, %bf16x2*4, f32*8 @7.0 @sm80
 wmma.mma.sync.aligned$lay$lay.m8n32k16.f32.bf16.bf16.f32 : =_f32*8, %bf16x2*2, %bf16x2*8, f32*8 @7.0 @sm80
 wmma.mma.sync.aligned$lay$lay.m32n8k16.f32.bf16.bf16.f32 : =_f32*8, %bf16x2*8, %bf16x2*2, f32*8 @7.0 @sm80
@@ -1037,6 +1065,8 @@ pub struct Spec {
     pub exact: bool,
     /// Whether it may be a special register, `tid.x`.
     pub sreg: bool,
+    /// Whether its lead may be a special register, where the rest may not.
+    pub lead_sreg: bool,
     /// Whether it is memory the kernel declares, which stands for its address there.
     pub memory: bool,
     /// What a value known now is from and to, if anything: 0 to 15 for a barrier.
@@ -2031,6 +2061,7 @@ fn one(s: &'static str, line: &str) -> Result<Spec, String> {
         neg: false,
         exact: false,
         sreg: false,
+        lead_sreg: false,
         memory: false,
         range: None,
         step: None,
@@ -2095,6 +2126,13 @@ fn one(s: &'static str, line: &str) -> Result<Spec, String> {
                 t = t.strip_prefix(c).unwrap_or_default();
             }
             if let Some((lead, r)) = t.split_once('+') {
+                let lead = match lead.strip_suffix('$') {
+                    Some(l) => {
+                        spec.lead_sreg = true;
+                        l
+                    }
+                    None => lead,
+                };
                 spec.lead = Some(Ty::parse(lead).ok_or_else(|| format!("`{line}`: `{lead}` is no type"))?);
                 t = r;
             }

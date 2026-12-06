@@ -729,7 +729,12 @@ impl Kernel {
             let slot = spec.lead.filter(|_| k == 0).unwrap_or(lane);
             texts.push(match spec.lead {
                 Some(t) if k == 0 => {
-                    let index = Spec { ty: Some(TyRef::Fixed(t)), exact: true, ..spec.clone() };
+                    let index = Spec {
+                        ty: Some(TyRef::Fixed(t)),
+                        exact: true,
+                        sreg: spec.sreg || spec.lead_sreg,
+                        ..spec.clone()
+                    };
                     self.one(b, &index, part, name, w)?
                 }
                 _ => self.one(b, spec, part, name, w)?,

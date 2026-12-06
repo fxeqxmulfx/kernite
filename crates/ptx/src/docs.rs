@@ -802,7 +802,8 @@ fn element(spec: &Spec, ty: &str, notes: &mut Notes) -> String {
 fn registers(b: &Bound, spec: &Spec, notes: &mut Notes) -> String {
     let ty = spec.ty.and_then(|t| b.ty(t)).map_or("", Ty::name);
     let rest = element(spec, ty, notes);
-    let mut parts: Vec<String> = spec.lead.map(|t| element(spec, t.name(), notes)).into_iter().collect();
+    let lead = Spec { sreg: spec.sreg || spec.lead_sreg, ..spec.clone() };
+    let mut parts: Vec<String> = spec.lead.map(|t| element(&lead, t.name(), notes)).into_iter().collect();
     parts.extend(std::iter::repeat_n(rest, b.count(spec)));
     let [first, others @ ..] = parts.as_slice() else { return String::new() };
     if others.is_empty() {
