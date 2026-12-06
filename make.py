@@ -6,7 +6,7 @@
 
     ./make.py check                 formatting, clippy, every test, the docs, the Lean proofs and certificates
     ./make.py fmt                   formats every crate
-    ./make.py sanitize              the GPU's tests under each tool of Compute Sanitizer
+    ./make.py sanitize              the tests under the host's sanitizers, and the GPU's under Compute Sanitizer's
     ./make.py publish               publishes each crate crates.io lacks at its version, one at a time
 
 An argument NAME=VALUE sets a variable in the environment of everything the targets run.
@@ -66,6 +66,23 @@ SCOPE = ["systemd-run", "--user", "--scope", "--quiet", "-p", "MemoryMax=8G", "-
 # How many frames of the host's stack a suppression looks through for a test's: the deepest seen here are 24.
 DEPTH = 40
 
+# The host's sanitizers that clang links into each test as LLVM's runtime, by `-fsanitize=` the name: the runtime's name in
+# LLVM, the variable that gives it its options, those it takes, and what `KERNITE_SANITIZE` is where kernite writes the
+# checks. Each also leaves to a test the faults it is to be stopped by, as GUIDE.md says.
+HOST = {
+    # It guards the addresses that the CUDA driver needs, and reports as the test ends each block it leaked on purpose.
+    "address": ("asan", "ASAN_OPTIONS", "protect_shadow_gap=0:detect_leaks=0", "address"),
+    # It reports what std copies between threads, whose order it does not see.
+    "thread": ("tsan", "TSAN_OPTIONS", "ignore_interceptors_accesses=1", "thread"),
+    # It reports the blocks that Nsight's libraries keep to the end of a program they are put in, which `LSAN` leaves out.
+    "leak": ("lsan", "LSAN_OPTIONS", f"suppressions={ROOT}/target/lsan.supp", None),
+}
+LSAN = ["leak:libToolsInjection", "leak:libcupti", "leak:libcuda-injection"]
+TRIPLE = "x86_64-unknown-linux-gnu"
+
+# The tools of Valgrind, which it runs a test under as its runner.
+VALGRIND = ["memcheck", "helgrind", "drd"]
+
 # The tests that a tool cannot hold: `sanitize` leaves them out of those tools' runs, and says why.
 LEFT_OUT = [
     (list(TOOLS), "a wait of one stream's under a tool takes in the kernel that another stream's holds", [
@@ -92,6 +109,29 @@ LEFT_OUT = [
         "leaksanitizer_reports_a_leak_of_the_programs_and_none_of_kernites"]),
     (["racecheck"], "racecheck takes more than 8 GiB for it, 27 GB seen", [
         "a_kernel_of_nothing_past_sm_20_starts_every_grid_the_gpu_takes"]),
+    (["address", "thread"], "Nsight Compute does not end on a program built so", ["nsight", "ncu_counts"]),
+    (["address", "thread"], "their listings say the checks that the build asks for", [
+        "listings_match_their_snapshots", "scale_is_scale_counted_with_a_pointer_and_a_count"]),
+    (["thread"], "its kernel hands over by a flag that it writes by `mov`, which ThreadSanitizer takes for a plain store", [
+        "a_kernel_makes_other_barriers_of_shared_memory"]),
+    (["leak"], "they lend or register a slice for good, which they leak, and a test of kernite-x86's leaks what `parse` names", [
+        "a_copy_of_64_mib_to_and_from_each_kind_of_memory_is_queued_and_bit_for_bit",
+        "a_copy_of_a_part_to_a_part_is_queued_and_copies_the_elements_of_the_parts_alone",
+        "a_copy_runs_after_the_kernel_before_it_and_before_the_kernel_after_it_for_each_kind_of_memory",
+        "a_slice_that_lend_lent_is_not_copied_from_or_to_and_the_error_says_what_to_do",
+        "a_zeroing_in_a_run_runs_after_the_kernel_there_that_writes_it_and_returns_before_it_is_done",
+        "a_slice_lent_is_handed_over_as_page_locked_memory_is",
+        "a_slice_registered_is_handed_over_as_page_locked_memory_is",
+        "a_kernel_reads_and_writes_a_part_of_each_kind_of_unified_memory_and_no_other_element_changes",
+        "a_part_past_the_end_is_none_and_one_at_the_end_is_not",
+        "the_driver_refuses_memory_that_is_registered_already_or_that_it_made",
+        "a_slice_that_lend_lent_is_not_copied_from_or_to_and_one_that_register_locked_is",
+        "managed_and_page_locked_memory_are_copied_and_managed_memory_is_zeroed_by_the_driver",
+        "unified_memory_of_another_gpu_is_neither_copied_from_or_to_nor_lent_to_a_kernel",
+        "work_on_buffers_goes_on_beside_a_slice_of_managed_memory_where_there_can_be_one_and_where_not",
+        "a_launch_of_four_floats_at_once_is_refused_for_memory_not_at_a_multiple_of_16_bytes",
+        "a_table_that_is_no_table_says_which_line_and_why",
+        "the_table_parses_and_names_each_instruction_once_per_form"]),
 ]
 
 # The tests of kernite-cuda's that memcheck runs apart, with no leak check, as no suppression takes out what they leave
@@ -278,13 +318,17 @@ def fmt():
 
 @target("sanitize")
 def sanitize():
-    """the GPU's tests under each tool of Compute Sanitizer, and a fault that each must report
+    """the tests under the host's sanitizers, and the GPU's under each tool of Compute Sanitizer, with no report
 
-    A report fails it, but one of an error of the driver's that a test makes on purpose, and so does a run that grows
-    past 8 GiB of memory. The tests that a tool cannot hold are left out of its runs by name."""
+    The host's are AddressSanitizer, ThreadSanitizer and LeakSanitizer, which clang links in as LLVM's runtime, and each
+    tool of Valgrind: every test of the workspace runs under each, but those that it cannot hold, which are left out of
+    its run by name. A tool that this machine lacks is said, and its run skipped. Compute Sanitizer's tools run what runs
+    on the GPU. A report fails it, but one of an error of the driver's that a test makes on purpose, and so does a run
+    that grows past 8 GiB of memory."""
+    start = time.monotonic()
+    host()
     tool = compute_sanitizer()
     sh([tool, "--version"])
-    start = time.monotonic()
     # Each tool reports the fault it watches for in a kernel that kernite compiles: fixtures/tools.rs, which says so
     # once all four have.
     said = sh([*SCOPE, "cargo", "test", "-q", "-p", "kernite-macros", "--test", "messages", "the_tools_that_watch",
@@ -300,11 +344,7 @@ def sanitize():
     suppressions.write_text(on_purpose())
     for name, flags in TOOLS.items():
         flags = ["--tool", name, *flags, "--suppressions", str(suppressions)]
-        left = []
-        for tools, why, tests in LEFT_OUT:
-            if name in tools:
-                print(f"{name} leaves out {', '.join(tests)}: {why}")
-                left += tests
+        left = left_out(name)
         apart = APART if name == "memcheck" else []
         for _, test, _, why in apart:
             print(f"{name} runs {test} apart, with no leak check: {why}")
@@ -315,6 +355,58 @@ def sanitize():
         for file, test, fault, _ in apart:
             under(tool, flags, ["-p", "kernite-cuda", "--test", file], ["--exact", test], fault)
     print(f"sanitize: no report, {time.monotonic() - start:.0f} s")
+
+
+def left_out(name: str) -> list[str]:
+    """The tests that the run under `name` leaves out, after a line that says each and why."""
+    left = []
+    for tools, why, tests in LEFT_OUT:
+        if name in tools:
+            print(f"{name} leaves out {', '.join(tests)}: {why}")
+            left += tests
+    return left
+
+
+def host() -> None:
+    """Runs every test of the workspace under each of the host's sanitizers, and under each tool of Valgrind where this
+    machine has it, as GUIDE.md says to build and run them. A report ends the run, and prints."""
+    (ROOT / "target").mkdir(exist_ok=True)
+    (ROOT / "target/lsan.supp").write_text("".join(f"{line}\n" for line in LSAN))
+    triple = TRIPLE.upper().replace("-", "_")
+    for name, (runtime, variable, options, asks) in HOST.items():
+        if (clang := clang_with(runtime)) is None:
+            print(f"{name}: no clang here has LLVM's runtime for it: skipped; set CLANG to run it")
+            continue
+        flags = f"-Clink-arg=-fsanitize={name}"
+        env = {f"CARGO_TARGET_{triple}_LINKER": clang, "RUSTFLAGS": flags, "RUSTDOCFLAGS": flags,
+               variable: f"{options}:handle_segv=0:handle_sigfpe=0"}
+        if asks:
+            env["KERNITE_SANITIZE"] = asks
+        every_test(name, env)
+    valgrind = os.environ.get("VALGRIND") or shutil.which("valgrind")
+    if valgrind is None:
+        print("valgrind: no Valgrind here: skipped; set VALGRIND to run it")
+    for tool in VALGRIND if valgrind else []:
+        runner = f"{valgrind} --tool={tool} --error-exitcode=99 --vex-guest-chase=no"
+        every_test(f"valgrind {tool}", {f"CARGO_TARGET_{triple}_RUNNER": runner})
+
+
+def every_test(name: str, env: dict) -> None:
+    """`cargo test` over the workspace, built for the host's triple in a target directory of its own, with the tests that
+    the run under `name` leaves out skipped, in a SCOPE; its environment is `env`."""
+    skips = [arg for test in left_out(name) for arg in ("--skip", test)]
+    sh([*SCOPE, "cargo", "test", "-q", "--target", TRIPLE, "--target-dir", f"target/{name.split()[0]}", "--workspace",
+        "--", *skips], env=env)
+
+
+def clang_with(runtime: str) -> str | None:
+    """`$CLANG`; or the clang of the newest LLVM in /usr/lib that has `runtime`'s library; or `None`."""
+    if given := os.environ.get("CLANG"):
+        return given
+    library = f"lib/clang/*/lib/linux/libclang_rt.{runtime}-x86_64.a"
+    have = [(int(llvm.name.removeprefix("llvm-")), llvm) for llvm in Path("/usr/lib").glob("llvm-[0-9]*")
+            if next(llvm.glob(library), None)]
+    return str(max(have)[1] / "bin/clang") if have else None
 
 
 def under(tool: str, flags: list, cargo: list, tests: list, fault: str | None = None) -> None:
