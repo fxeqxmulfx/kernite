@@ -3,7 +3,7 @@
 //! at the version and for the GPU kernite says it needs, and not at one older, and the names of
 //! them kernite refuses, which `ptxas` refuses too.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -4301,7 +4301,7 @@ fn ptxas_bug(form: &Form, place: &str) -> bool {
 }
 
 /// The names of `form` the test writes, and the words of each: each word of each element with
-/// each of every other element, the others as they are first; and for one of `+cvt`, every
+/// each of every other element, the others as they are first; and for one of `+cvt` or `+params`, every
 /// name.
 fn names(form: &Form) -> Vec<(String, Vec<Option<usize>>)> {
     let options: Vec<Vec<Option<usize>>> = form
@@ -4312,7 +4312,7 @@ fn names(form: &Form) -> Vec<(String, Vec<Option<usize>>)> {
     // Each element's first choice: none for one that is optional, and its first word for any other, which has one.
     let first: Vec<Option<usize>> = options.iter().map(|o| o.first().copied().flatten()).collect();
     let mut choices = vec![first.clone()];
-    if form.checks.contains(&Check::Cvt) {
+    if form.checks.contains(&Check::Cvt) || !form.params.is_empty() {
         choices = vec![vec![]];
         for o in &options {
             choices = choices
@@ -4779,11 +4779,22 @@ fn callee() -> Result<Entry> {
 /// The module of `entries`, with the function they name and the memory they reach,
 /// [`statics`].
 fn module(entries: &[Entry]) -> Result<String> {
+    match written(entries)? {
+        (text, None) => Ok(text),
+        (_, Some(why)) => Err(why.into()),
+    }
+}
+
+/// The module of `entries` as [`module`] has it, and why kernite refuses it, if it does: its text is of the parts kept
+/// whole.
+fn written(entries: &[Entry]) -> Result<(String, Option<String>)> {
     let mut all = entries.to_vec();
     if entries.iter().any(|e| e.calls.iter().any(|c| c == "f")) {
         all.insert(0, callee()?);
     }
-    Ok(kernite_ptx::module(&all, &statics()?).whole()?)
+    let module = kernite_ptx::module(&all, &statics()?);
+    let text = module.parts.iter().filter(|(when, _)| when.holds(&|_| true)).map(|(_, text)| text.as_str()).collect();
+    Ok((text, module.refusal(&|_| true).map(|r| r.why.clone())))
 }
 
 /// The kernels `ptxas` refuses of each module, assembling it for the GPU given with it, by
@@ -4828,7 +4839,10 @@ fn refused(ptxas: &Path, text: &str, gpu: u32, path: &Path) -> Result<(BTreeMap<
     let (mut text, mut out) = (text.to_string(), BTreeMap::new());
     loop {
         std::fs::write(&src, &text)?;
-        let run = Command::new(ptxas)
+        // Without a core dump, which a crash of `ptxas` would take long to write.
+        let run = Command::new("sh")
+            .args(["-c", "ulimit -c 0; exec \"$0\" \"$@\""])
+            .arg(ptxas)
             .args(["--gpu-name", &format!("sm_{gpu}"), "--warning-as-error", "--suppress-stack-size-warning"])
             .arg(&src)
             .arg("-o")
@@ -4856,8 +4870,12 @@ fn refused(ptxas: &Path, text: &str, gpu: u32, path: &Path) -> Result<(BTreeMap<
             out.entry(k).or_insert_with(|| message.to_string());
         }
         if wrong.is_empty() || wrong.iter().any(|k| k == "?") {
-            // A crash says nothing.
-            let why = if stderr.trim().is_empty() { format!("ptxas: {}", run.status) } else { stderr.trim().into() };
+            // A crash says nothing, or what it said before.
+            let why = match run.status.code() {
+                None => format!("ptxas: {}", run.status),
+                Some(_) if stderr.trim().is_empty() => format!("ptxas: {}", run.status),
+                Some(_) => stderr.trim().into(),
+            };
             out.entry("?".into()).or_insert(why);
             return Ok((out, 0));
         }
@@ -7039,4 +7057,341 @@ fn ptxas_refuses_cuts_or_ignores_what_kernite_refuses_of_the_directives() -> Res
         assert_eq!(said("sm_86", lines, before + 2 * i + 1)?, (true, String::new()), "{lines}");
     }
     Ok(())
+}
+
+/// The GPUs `ptxas` 13.5 is run for, for a module of `sm_86` or older to run on: one of each kind that crashes
+/// differently, as Ampere, Hopper and Blackwell do.
+const GPUS_THAT_DIFFER: [u32; 3] = [86, 90, 100];
+
+/// A kernel of the name `name` that does nothing.
+fn named(name: &str) -> Result<Entry> {
+    let mut k = Kernel::new(name, name);
+    k.end()?;
+    Ok(k.finish().map_err(|e| e.message)?)
+}
+
+/// Whether `ptxas` crashes, a segfault, on each of the modules `texts`, for some of `gpus`: the first that it does, as
+/// the GPUs after are tried for those it takes alone. It refuses none of them: that is an error.
+fn crashes(ptxas: &Path, dir: &str, gpus: &[u32], texts: &[String]) -> Result<Vec<bool>> {
+    let mut crashed = vec![false; texts.len()];
+    for &gpu in gpus {
+        let todo: Vec<(&mut bool, &String)> = crashed.iter_mut().zip(texts).filter(|(crashed, _)| !**crashed).collect();
+        let modules: Vec<(String, u32)> = todo.iter().map(|(_, text)| ((*text).clone(), gpu)).collect();
+        for ((crashed, text), (said, _)) in todo.into_iter().zip(assemble(ptxas, dir, &modules)?) {
+            match said.get("?") {
+                Some(m) if m.contains("SIGSEGV") => *crashed = true,
+                _ => {
+                    if let Some(m) = said.values().next() {
+                        return Err(format!("ptxas refuses a module of the test for sm_{gpu}: {m}\n{text}").into());
+                    }
+                }
+            }
+        }
+    }
+    Ok(crashed)
+}
+
+/// `ptxas` 13.5 makes a function of some instructions and names its parameters, and crashes on a kernel named as one of
+/// them, in a module where a kernel before it has the instruction; and kernite refuses that module, and no other. Of
+/// each instruction of each form that `+params=` marks, in each way its operands go: the kernel that has it, then one
+/// of the names that kernite says are of its parameters, each name for some instruction, which `ptxas` crashes on and
+/// kernite refuses; and then the kernels that have instructions that say the same, and after them the names that are
+/// of no parameter of theirs, which both take.
+#[test]
+fn ptxas_crashes_on_a_kernel_named_as_a_parameter_where_kernite_refuses_it() -> Result {
+    let Some(ptxas) = ptxas() else {
+        eprintln!("no ptxas here: skipped; set PTXAS to run it");
+        return Ok(());
+    };
+    let every: BTreeSet<&str> = forms::forms().iter().flat_map(|f| f.params.iter().map(|&(name, _)| name)).collect();
+    // Each module, the names of which ptxas crashes on one, and an instruction of it.
+    let mut modules: Vec<(Vec<Entry>, Vec<&str>, String)> = vec![];
+    // The kernels that name the same, by what they name.
+    let mut same: BTreeMap<Vec<&str>, Vec<Entry>> = BTreeMap::new();
+    let mut seen = BTreeSet::new();
+    let mut n = 0;
+    for form in forms::forms().iter().filter(|f| !f.params.is_empty()) {
+        for (name, _) in names(form) {
+            let Some(b) = forms::find(&name)?.into_iter().find(|b| std::ptr::eq(b.form, form)) else { continue };
+            for style in [Style::Vars, Style::Values, Style::Short] {
+                n += 1;
+                let Some(made) = instance(n, &name, &b, style, false)? else { continue };
+                let (kernel, _) = made?;
+                let claimed: Vec<&str> = kernel.helpers.iter().map(|&(name, _)| name).collect();
+                if !seen.insert(format!("{name} {claimed:?} {:?}", kernel.program.body)) {
+                    continue;
+                }
+                if !claimed.is_empty() {
+                    let one = claimed[seen.len() % claimed.len()];
+                    modules.push((vec![kernel.clone(), named(one)?], vec![one], name.clone()));
+                }
+                same.entry(claimed).or_default().push(kernel);
+            }
+        }
+    }
+    for (claimed, kernels) in same {
+        let rest = every.iter().filter(|c| !claimed.contains(c)).map(|c| named(c));
+        let all = kernels.into_iter().map(Ok).chain(rest).collect::<Result<Vec<_>>>()?;
+        modules.push((all, vec![], format!("{claimed:?}")));
+    }
+    let written: Vec<(String, Option<String>)> =
+        modules.iter().map(|(entries, ..)| written(entries)).collect::<Result<_>>()?;
+    let crashed =
+        crashes(&ptxas, "names", &GPUS_THAT_DIFFER, &written.iter().map(|(text, _)| text.clone()).collect::<Vec<_>>())?;
+    eprintln!("{} modules of {} instructions", modules.len(), seen.len());
+    let mut failures = vec![];
+    for (((_, names, op), (text, why)), crashed) in modules.iter().zip(&written).zip(crashed) {
+        let says = |why: &String| names.iter().any(|n| why.contains(&format!("`{n}`"))) && why.contains(op.as_str());
+        match (names.is_empty(), crashed, why) {
+            (false, true, Some(why)) if says(why) => {}
+            (false, true, why) => failures.push(format!("`{op}` before {names:?}: kernite says {why:?}")),
+            (false, false, _) => failures.push(format!("ptxas takes `{op}` before {names:?}")),
+            (true, false, None) => {}
+            (true, true, _) => {
+                failures.push(format!("ptxas crashes on kernels that name {op}, and other names:\n{text}"))
+            }
+            (true, false, Some(why)) => {
+                failures.push(format!("kernels that name {op}, and others: kernite says {why}"))
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{} failures:\n{}", failures.len(), failures.join("\n"));
+    Ok(())
+}
+
+/// A definition of a module for [`ptxas_crashes_where_the_order_of_the_module_says_and_kernite_refuses_it`]: a kernel
+/// or a function, whether it has `bar.warp.sync`, whom it calls, and whose address it takes.
+#[derive(Clone)]
+struct Def {
+    kernel: bool,
+    sync: bool,
+    calls: Vec<usize>,
+    takes: Option<usize>,
+}
+
+/// Each module of `n` definitions that has a kernel, calls and takes only functions, and calls none in a loop; with
+/// definitions that take an address, if `takers`.
+fn shapes(n: usize, takers: bool) -> Vec<Vec<Def>> {
+    let ways = |i: usize| -> Vec<Def> {
+        let mut ways = vec![];
+        for (kernel, sync, calls) in [true, false]
+            .into_iter()
+            .flat_map(|k| [false, true].into_iter().flat_map(move |s| (0..1 << n).map(move |c| (k, s, c))))
+        {
+            for takes in std::iter::once(None).chain((0..n).map(Some).filter(|_| takers)) {
+                let calls: Vec<usize> = (0..n).filter(|j| calls >> j & 1 == 1).collect();
+                if !calls.contains(&i) && takes != Some(i) {
+                    ways.push(Def { kernel, sync, calls, takes });
+                }
+            }
+        }
+        ways
+    };
+    let mut all: Vec<Vec<Def>> = vec![vec![]];
+    for i in 0..n {
+        all = all.iter().flat_map(|some| ways(i).into_iter().map(|d| [some.clone(), vec![d]].concat())).collect();
+    }
+    // Whether definition `i` reaches itself, by calls.
+    let loops = |defs: &[Def], i: usize| {
+        let (mut seen, mut todo) = (BTreeSet::new(), defs.get(i).map(|d| d.calls.clone()).unwrap_or_default());
+        while let Some(j) = todo.pop() {
+            if seen.insert(j) {
+                todo.extend(defs.get(j).into_iter().flat_map(|d| d.calls.iter().copied()));
+            }
+        }
+        seen.contains(&i)
+    };
+    all.retain(|defs| {
+        defs.iter().any(|d| d.kernel)
+            && defs.iter().all(|d| d.calls.iter().chain(&d.takes).all(|&j| defs.get(j).is_some_and(|d| !d.kernel)))
+            && (0..n).all(|i| !loops(defs, i))
+    });
+    all
+}
+
+/// The module of `defs`, one on a line, as source, the definition `named` being called `name` and the others `zq0`,
+/// `zq1`, and so on.
+fn source(defs: &[Def], named: Option<usize>, name: &str) -> String {
+    let call = |j: usize| if named == Some(j) { name.to_string() } else { format!("zq{j}") };
+    let mut out = String::new();
+    for (i, d) in defs.iter().enumerate() {
+        let head = if d.kernel { "pub unsafe extern \"ptx-kernel\"" } else { "extern \"ptx-func\"" };
+        let mut body = String::new();
+        if d.sync {
+            body += " bar.warp.sync(0xffffffff);";
+        }
+        for &j in &d.calls {
+            body += &format!(" call({});", call(j));
+        }
+        if let Some(j) = d.takes {
+            body += &format!(" let at: u64; mov.u64(at, {});", call(j));
+        }
+        out += &format!("{head} fn {}() {{{body} }}\n", call(i));
+    }
+    out
+}
+
+/// A module of [`shapes`] for the test of the order of its kernels: its source, with the definition named `mask`, if
+/// any is; whether it takes an address; what kernite says of it; and its PTX, the same with the names the macros write,
+/// for `ptxas` to crash on or take.
+struct Tried {
+    source: String,
+    named: Option<usize>,
+    takers: bool,
+    said: Result<String, String>,
+    ptx: String,
+}
+
+/// `ptxas` 13.5 crashes on a kernel or a function named `mask`, a parameter of the function it makes of
+/// `bar.warp.sync`, where the first kernel that runs the instruction, itself or by a call, is not the last, and the
+/// name is that kernel's, or one after it, or of a function that one of them calls; and kernite refuses that module, at
+/// the name, and no other. Each module of one or two definitions that call each other, and a seventh of those of three,
+/// are tried; and those of two that take the address of a function, which `ptxas` compiles in an order that kernite
+/// does not know: kernite refuses each that `ptxas` crashes on.
+#[test]
+fn ptxas_crashes_where_the_order_of_the_module_says_and_kernite_refuses_it() -> Result {
+    let Some(ptxas) = ptxas() else {
+        eprintln!("no ptxas here: skipped; set PTXAS to run it");
+        return Ok(());
+    };
+    let mut modules: Vec<Tried> = vec![];
+    let mut three = 0;
+    for (n, takers) in [(1, false), (2, false), (3, false), (2, true)] {
+        for defs in shapes(n, takers) {
+            // A seventh of the modules of three.
+            three += usize::from(n == 3);
+            if n == 3 && three % 7 != 0 {
+                continue;
+            }
+            for named in std::iter::once(None).chain((0..n).map(Some)) {
+                let safe = kernite::ptx_str(&source(&defs, None, ""))?;
+                let text = match named {
+                    Some(i) => safe.replace(&format!("zq{i}"), "mask"),
+                    None => safe,
+                };
+                let source = source(&defs, named, "mask");
+                modules.push(Tried { said: kernite::ptx_str(&source), source, named, takers, ptx: text });
+            }
+        }
+    }
+    let crashed = crashes(&ptxas, "order", &[86], &modules.iter().map(|m| m.ptx.clone()).collect::<Vec<_>>())?;
+    eprintln!(
+        "{} modules, {} crash, {} refused",
+        modules.len(),
+        crashed.iter().filter(|c| **c).count(),
+        modules.iter().filter(|m| m.said.is_err()).count()
+    );
+    let mut failures = vec![];
+    for (Tried { source, named, takers, said, .. }, crashed) in modules.iter().zip(crashed) {
+        let at = |i: usize| source.lines().nth(i).and_then(|l| Some(format!("{}:{}: ", i + 1, l.find("fn mask")? + 4)));
+        match (crashed, said, named.and_then(at)) {
+            (true, Err(m), Some(at)) if m.starts_with(&at) => {}
+            (false, Ok(_), _) => {}
+            // Kernite may refuse more of the modules that take an address, and not of any other.
+            (false, Err(_), _) if *takers => {}
+            (crashed, said, at) => failures.push(format!(
+                "ptxas {}, kernite says {said:?}, at {at:?}:\n{source}",
+                if crashed { "crashes" } else { "takes it" }
+            )),
+        }
+    }
+    assert!(failures.is_empty(), "{} failures:\n{}", failures.len(), failures.join("\n"));
+    Ok(())
+}
+
+/// A kernel `mask` at `bar.warp.sync`, before another kernel, is taken by `ptxas` 13.5 where the macros write it, named
+/// in its workspace's namespace, `_ZN7project5named3gpu4maskE`, and refused by kernite in no scope, where it is `mask`,
+/// which crashes `ptxas`: the rule refuses a name, and not a symbol that the macros mangle.
+#[test]
+fn ptxas_takes_the_name_the_macros_give_a_kernel_named_mask_where_the_plain_name_is_refused() -> Result {
+    let src = r#"
+        pub unsafe extern "ptx-kernel" fn mask() { bar.warp.sync(0xffffffff); }
+        pub unsafe extern "ptx-kernel" fn k(x: *mut u32) { st.global.u32([x], 1); }
+    "#;
+    let scope = kernite::ptx_scope(&["project", "named", "gpu"]);
+    let made = kernite::module(kernite::lang::parse(src)?, None, false, &scope, vec![], None);
+    let ptx = made.device.ok_or("no module for the GPU")?.assembly.text(&|_| true)?;
+    for name in ["_ZN7project5named3gpu4maskE", "_ZN7project5named3gpu1kE"] {
+        assert!(ptx.contains(&format!(".entry {name}(")), "{ptx}");
+    }
+    let said = kernite::ptx_str(src).err().ok_or("kernite took `mask` in no scope")?;
+    assert!(said.starts_with("2:") && said.ends_with("rename `mask`"), "{said}");
+    let Some(ptxas) = ptxas() else {
+        eprintln!("no ptxas here: skipped; set PTXAS to run it");
+        return Ok(());
+    };
+    for gpu in ["sm_75", "sm_86"] {
+        let run = assembled(&ptxas, &ptx, gpu, &format!("mangled_mask_{gpu}"), &["--warning-as-error"])?;
+        assert!(run.status.success(), "{gpu}: {:?} {}", run.status, String::from_utf8_lossy(&run.stderr));
+    }
+    Ok(())
+}
+
+/// A kernel or a function named as a parameter of the function that `ptxas` 13.5 makes of an instruction is refused,
+/// at its name, where `ptxas` crashes on the module, and taken where it does not: what `ptxas` does is for the other
+/// tests, and this holds what kernite says, and where.
+#[test]
+fn a_name_that_ptxas_crashes_on_is_refused_at_the_name_and_says_why() -> Result {
+    let says = |name: &str, who: &str, op: &str| {
+        format!(
+            "`{name}` is `{name}` in PTX, the name of a parameter of the function that ptxas 13.5 makes of `{op}`, \
+             which `{who}` runs, and ptxas crashes, a segfault, on this module for it: rename `{name}`"
+        )
+    };
+    let sync = "bar.warp.sync(0xffffffff);";
+    let kernel = |name: &str, body: &str| format!("unsafe extern \"ptx-kernel\" fn {name}() {{ {body} }}\n");
+    let func = |name: &str, body: &str| format!("extern \"ptx-func\" fn {name}() {{ {body} }}\n");
+    let (a, b, mask) = (kernel("a", sync), kernel("b", ""), kernel("mask", sync));
+    let cases = [
+        // The kernel that runs it has the name, and a kernel comes after it.
+        (mask.clone() + &b, format!("1:31: {}", says("mask", "mask", "bar.warp.sync"))),
+        // The kernels come after it, or it is the last.
+        (a.clone() + &kernel("mask", "") + &b, format!("2:31: {}", says("mask", "a", "bar.warp.sync"))),
+        (a.clone() + &b + &kernel("mask", ""), format!("3:31: {}", says("mask", "a", "bar.warp.sync"))),
+        (b.clone() + &mask, "taken".into()),
+        (kernel("mask", "") + &a + &b, "taken".into()),
+        // A function a kernel calls that has the name, or has the instruction.
+        (func("mask", "") + &kernel("c", "call(mask);") + &a + &b, "taken".into()),
+        (
+            func("mask", sync) + &kernel("a", "call(mask);") + &b,
+            format!("1:22: {}", says("mask", "a", "bar.warp.sync")),
+        ),
+        (
+            func("f", sync) + &kernel("mask", "call(f);") + &b,
+            format!("2:31: {}", says("mask", "mask", "bar.warp.sync")),
+        ),
+        // A module that takes the address of a function, which `ptxas` compiles in an order that kernite does not know,
+        // is refused where it has a name, an instruction that has it, and a second kernel.
+        (
+            func("mask", "") + &kernel("c", "let at: u64; mov.u64(at, mask);") + &a + &b,
+            "1:22: `mask` is `mask` in PTX, the name of a parameter of the function that ptxas 13.5 makes of \
+             `bar.warp.sync`, and ptxas compiles a module that takes the address of a function or a kernel in an \
+             order that kernite does not know, so it may crash, a segfault: rename `mask`"
+                .into(),
+        ),
+        (func("mask", "") + &kernel("a", &format!("let at: u64; mov.u64(at, mask); {sync}")), "taken".into()),
+        // `barrier` has a function of its own where its id is a variable, or it has a count of threads, if it has no
+        // `.aligned`; `shfl.sync` has one named `mask` for its lanes, and `arg0` and the rest for its operands.
+        (kernel("cnt", "barrier.sync(0, 64);") + &b, format!("1:31: {}", says("cnt", "cnt", "barrier.sync"))),
+        (kernel("cnt", "barrier.sync(0);") + &b, "taken".into()),
+        (kernel("cnt", "barrier.sync.aligned(0, 64);") + &b, "taken".into()),
+        (kernel("arg0", "barrier.sync(0, 64);") + &b, "taken".into()),
+        (
+            "unsafe extern \"ptx-kernel\" fn a(n: u32) { barrier.sync(n); }\n".to_string() + &kernel("arg0", ""),
+            format!("2:31: {}", says("arg0", "a", "barrier.sync")),
+        ),
+        (
+            kernel("mask", "let (v, s): (u32, u32); mov.u32(s, 1); shfl.sync.idx.b32(v, s, 0, 31, 0xffffffff);") + &b,
+            format!("1:31: {}", says("mask", "mask", "shfl.sync.idx.b32")),
+        ),
+    ];
+    for (source, want) in cases {
+        assert_eq!(said(&source), want, "{source}");
+    }
+    Ok(())
+}
+
+/// What `kernite::ptx_str` says of `source`, or that it takes it.
+fn said(source: &str) -> String {
+    kernite::ptx_str(source).err().unwrap_or_else(|| "taken".into())
 }

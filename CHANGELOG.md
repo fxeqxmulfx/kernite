@@ -7,6 +7,10 @@ release gives it its version.
 
 ## Unreleased
 
+- A PTX module that ptxas 13.5 crashes on, a segfault, is refused at the name that does it: a kernel or a function named
+  as a parameter of the function that ptxas makes of `shfl.sync`, `vote.sync`, `match.any.sync`, `match.all.sync`,
+  `bar.warp.sync`, some `barrier` and some `mma`, `mask` or `arg0` say, where the first kernel that runs the
+  instruction is not the last. A kernel of the macros is named in the workspace's namespace, and never has such a name.
 - A launch of a safe kernel is refused only where no bound kernite proved an access by holds: one proved inside by
   the compares or by the grid's shape asks either, of the first 16 it finds, and the error says each. kernite-launch's
   `Requirement` has `sums`, one of which must hold, in place of `terms`.

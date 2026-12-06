@@ -4,7 +4,7 @@
 use kernite_lang::{Error, ItemKind, Module};
 
 use crate::classify::{abi_or_error, attributes, helper, must_be_unsafe, named};
-use crate::{Abi, Compiled, Device, Native, abi, compile, instance, owner, prepare};
+use crate::{Abi, Compiled, Device, Native, Refusal, abi, compile, instance, owner, prepare};
 
 /// Why a name names no instance of a function the process runs, for [`one`] to compile.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -77,7 +77,11 @@ pub fn all<D: Device>(module: &Module, device: &D) -> Result<Result<String, Stri
             codes.push(compile(module, &prepared, device, f, &args, &mut vec![])?.code);
         }
     }
-    let made = device.module(&codes, &prepared.made).whole();
+    let assembly = device.module(&codes, &prepared.made);
+    if let Some(Refusal { at: Some(span), why, .. }) = assembly.refusal(&|_| true) {
+        return Err(Error { span: *span, message: why.clone() });
+    }
+    let made = assembly.whole();
     if made.is_ok() {
         rules(module)?;
     }

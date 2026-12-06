@@ -20,7 +20,7 @@ mod module;
 mod port;
 mod present;
 
-pub use assembly::{Assembly, Kept, When};
+pub use assembly::{Assembly, Kept, Refusal, When};
 pub use classify::{Abi, Owner, abi, cooperative, function, instance, owner};
 pub use docs::texts;
 pub use dto::{
