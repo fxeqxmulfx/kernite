@@ -1934,8 +1934,12 @@ number by `st.release.sys`, and looks for the ack by `ld.acquire.sys`, with a `n
 looks at most, so that a host which does not answer does not hold it for ever. The host waits for the number by
 `atomics()`, reads the job by them, runs it with `kernite_cpu::launch_parts` on a grid whose threads spin for the next
 job, as [A kernel](#a-kernel) says of `.spin()`, writes the answer by `host_now_mut()`, and stores the ack by `Release`,
-after which the kernel reads the answer. While it waits for a job it asks an event of the kernel's now and then, so that
-it does not wait for a job that a kernel which has ended will never ask. The example's kernel asks 1 000 jobs, one at a
+after which the kernel reads the answer. The thread that answers calls the driver for nothing from the kernel's launch
+until the kernel has ended: a call of it may wait for the kernel, which waits for the answer, till its looks run out.
+Another thread's `cuMemFree` does, for it waits for every kernel of the GPU, this one too, and holds a lock of the
+driver's that the other calls wait for, `cuEventRecord` among them. So a thread of its own waits for the kernel to end,
+by `sync` of a `Cuda::on` of its own, and says so in a flag that the answering thread reads now and then, so that it
+does not wait for a job that a kernel which has ended will never ask. The example's kernel asks 1 000 jobs, one at a
 time, each for the dots of 12 rows of a matrix of 256 floats a row, and each sum of a job's dots is the scalar
 reference's, bit for bit, in a test of the example's. On a Ryzen 5 5600H, its clock held at 3.3 GHz, and an RTX 3050,
 such a job takes 8 microseconds from the store of its number until the kernel sees the ack, where each is asked at once
