@@ -50,13 +50,13 @@ const REFUSED: &[(&str, &str)] = &[
         "wmma",
         "loads, stores and multiplies matrices as the threads of a warp together, at addresses kernite does not follow",
     ),
-    ("atom red cp sured", "reaches memory that other threads reach at once"),
+    ("atom red cp sured multimem", "reaches memory that other threads reach at once"),
     ("tex tld4 txq istypep suld sust suq", "reaches a texture or a surface"),
     ("brx", "jumps through a table of labels"),
     ("call", "calls a function"),
     (
         "cvta mapa getctarank ldu prefetch prefetchu applypriority discard createpolicy stacksave stackrestore alloca \
-         tensormap",
+         tensormap clusterlaunchcontrol",
         "reaches memory in a way kernite does not follow",
     ),
 ];

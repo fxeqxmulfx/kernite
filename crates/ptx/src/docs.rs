@@ -173,6 +173,9 @@ prmt : Picks four bytes of the eight that the second operand and the third make,
 ld : Reads memory at the address in the second operand, and writes it to the first.
 ldu : Reads memory at a global address that is the same in every thread of the warp, and writes it to the first.
 st : Writes the second operand to memory at the address in the first.
+st.async : Writes the second operand to memory at the address in the first while the thread goes on: to the shared
+    memory of a CTA of the cluster, counting its bytes at the mbarrier at the last address when it has written them; or
+    to global memory, as a release at the scope the name says.
 st.bulk : Writes zeros to as many bytes of shared memory as the second operand says, a multiple of 8, from the address in
     the first, a multiple of 8. The third operand is 0.
 prefetch : Hints that the line of memory at the address will be read soon, and brings it to the cache that the word
@@ -253,6 +256,20 @@ atom : Reads the memory at the address in the second operand, changes it as the 
     address, and writes the value it read to the first operand, all as one step that no other thread's access splits.
 red : Changes the memory at the address in the first operand as the word says with the operands after the address, as
     one step that no other thread's access splits. It writes no register.
+red.async : Changes the memory at the address in the first operand as the word says with the second, as one step that
+    no other thread's access splits, while the thread goes on: in the shared memory of a CTA of the cluster, counting
+    its bytes at the mbarrier at the last address; or in global memory, as a release at the scope the name says.
+multimem.ld_reduce : Reads each copy of the memory that the multimem address in the second operand stands for, one on
+    each GPU bound to it, combines them as the word says, and writes the result to the first.
+multimem.st : Writes the second operand to each copy of the memory that the multimem address in the first stands for.
+multimem.red : Changes each copy of the memory that the multimem address in the first operand stands for as the word
+    says with the second, each as one step that no other thread's access splits.
+clusterlaunchcontrol.try_cancel : Asks to cancel the launch of a cluster of the grid that has not started, and writes
+    the answer, 16 bytes, to shared memory at the first address while the thread goes on, counting its bytes at the
+    mbarrier at the second when it has written them.
+clusterlaunchcontrol.query_cancel : Writes to the first operand what the word asks of the answer of
+    `clusterlaunchcontrol.try_cancel` in the last.
+mbarrier.check_layout : Writes to the first operand whether the mbarrier at the address is laid out as the word says.
 cp.async : Copies 4, 8 or 16 bytes, as the third operand says, from the global address in the second operand to the
     shared address in the first, while the thread goes on. A fourth operand, a count of bytes to read, fills the rest
     with zeros; a predicate there, when true, reads none, and fills all with zeros.
@@ -371,6 +388,33 @@ trap : Ends the kernel with an error, which the host sees as one of the launch.
 const PHRASES: &str = r#"
 1d : of one dimension, with one coordinate
 4d : of four dimensions, with four coordinates
+proxy::readonly : by the read-only proxy, which sees no write to the memory while the kernel runs; PTX leaves it
+    undefined if one is made
+acc::f32 : adds in floats of 32 bits, and rounds the sum to the type
+multimem.add : adds the copies together, or the operand to each
+multimem.min : keeps the least of the copies, or of each and the operand
+multimem.max : keeps the greatest of the copies, or of each and the operand
+multimem.and : ANDs the copies together, or the operand into each
+multimem.or : ORs the copies together, or the operand into each
+multimem.xor : XORs the copies together, or the operand into each
+multimem.v2 : two values at once, in registers taken together
+multimem.v4 : four values at once, in registers taken together
+multimem.v8 : eight values at once, in registers taken together
+clusterlaunchcontrol.v4 : into four registers taken together, of which the fourth is `_` or left as it was
+phase_type::primary : waits for the primary phase; with a second predicate, writes to it whether the mbarrier, of
+    layout v1, reports, and to the byte after it what
+phase_type::conditional : waits for the conditional phase, of the parity the operand says
+generic::fabric : orders the thread's accesses by the generic proxy before those by the fabric proxy after it
+fabric::generic : orders the accesses by the fabric proxy before the thread's by the generic proxy after it
+fabric::fabric : orders the accesses by the fabric proxy before those by it after it
+is_canceled : whether the cluster was canceled
+get_first_ctaid : the ctaid of the first CTA of the cluster canceled, x, y and z, in the first three of four
+get_first_ctaid::x : the x of the ctaid of the first CTA of the cluster canceled
+get_first_ctaid::y : the y of the ctaid of the first CTA of the cluster canceled
+get_first_ctaid::z : the z of the ctaid of the first CTA of the cluster canceled
+multicast::cluster::all : writes the answer to the shared memory of each CTA of the cluster at the same address, and
+    counts its bytes at the mbarrier of each
+clusterlaunchcontrol.async : goes on while the thread does
 5d : of five dimensions, with five coordinates
 tile : copies the box as it lies in the tensor, which a copy does by default
 im2col : copies the columns of a window of the tensor, as a convolution reads them, at the offsets after the mbarrier,
@@ -480,6 +524,10 @@ acquire.cta : an acquire for the threads of the CTA
 release.cta : a release for the threads of the CTA
 acquire.cluster : an acquire for the threads of the cluster
 release.cluster : a release for the threads of the cluster
+acquire.gpu : an acquire for the threads of the GPU
+release.gpu : a release for the threads of the GPU
+acquire.sys : an acquire for the threads of the whole system
+release.sys : a release for the threads of the whole system
 relaxed.cta : relaxed, for the threads of the CTA
 relaxed.cluster : relaxed, for the threads of the cluster
 relaxed.gpu : relaxed, for the threads of the GPU
@@ -1108,14 +1156,26 @@ fn chapter(b: &Bound) -> Option<&'static str> {
         "setp" | "set" | "selp" | "slct" => "Comparison and Selection Instructions",
         "and" | "or" | "xor" | "not" | "cnot" | "lop3" | "shf" | "shl" | "shr" => "Logic and Shift Instructions",
         "mov" | "shfl" | "prmt" | "ld" | "ldu" | "st" | "prefetch" | "prefetchu" | "applypriority" | "discard"
-        | "createpolicy" | "isspacep" | "cvta" | "cvt" | "cp" | "mapa" | "getctarank" | "tensormap" => {
+        | "createpolicy" | "isspacep" | "cvta" | "cvt" | "cp" | "mapa" | "getctarank" | "tensormap" | "multimem" => {
             "Data Movement and Conversion Instructions"
         }
         "tex" | "tld4" | "txq" | "istypep" => "Texture Instructions",
         "suld" | "sust" | "sured" | "suq" => "Surface Instructions",
         "bra" | "brx" | "ret" | "exit" => "Control Flow Instructions",
-        "barrier" | "bar" | "membar" | "fence" | "atom" | "red" | "redux" | "vote" | "match" | "activemask"
-        | "mbarrier" | "elect" | "griddepcontrol" => "Parallel Synchronization and Communication Instructions",
+        "barrier"
+        | "bar"
+        | "membar"
+        | "fence"
+        | "atom"
+        | "red"
+        | "redux"
+        | "vote"
+        | "match"
+        | "activemask"
+        | "mbarrier"
+        | "elect"
+        | "griddepcontrol"
+        | "clusterlaunchcontrol" => "Parallel Synchronization and Communication Instructions",
         "ldmatrix" | "stmatrix" | "movmatrix" | "mma" | "wmma" => "Warp Level Matrix Multiply-Accumulate Instructions",
         "vadd" | "vsub" | "vabsdiff" | "vmin" | "vmax" | "vshl" | "vshr" | "vmad" | "vset" | "vadd2" | "vsub2"
         | "vavrg2" | "vabsdiff2" | "vmin2" | "vmax2" | "vset2" | "vadd4" | "vsub4" | "vavrg4" | "vabsdiff4"

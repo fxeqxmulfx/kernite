@@ -129,6 +129,9 @@ $clamp = (.trap|.clamp|.zero)
 $tdt = (.u32|.s32|.f16@4.2@sm53|.f32|.f16x2@4.2@sm53)
 $texd : {v4}=_T*4[|=pred@7.1@sm60], {v2}=T*2[|=pred@7.1@sm60]
 $bytes : =T{.bmask}, %U{.bxyzw}, %V{.bxyzw}
+$mmld = {.weak|.relaxed.cta|.relaxed.cluster|.relaxed.gpu|.relaxed.sys|.acquire.cta|.acquire.cluster|.acquire.gpu|.acquire.sys}
+$mmst = {.weak|.relaxed.cta|.relaxed.cluster|.relaxed.gpu|.relaxed.sys|.release.cta|.release.cluster|.release.gpu|.release.sys}
+$mmred = {.relaxed.cta|.relaxed.cluster|.relaxed.gpu|.relaxed.sys|.release.cta|.release.cluster|.release.gpu|.release.sys}
 
 # Integers.
 add$int : =T, T, T @1.0
@@ -461,6 +464,8 @@ ld.mmio.acquire.sys{.global}$ty64 : =T, [R] @9.3 @sm70 +wide
 ld.global{.ca|.cg|.cs}.nc$hint$size$vec8$ty : =_T*v, [R], {L2::cache_hint}b64 @3.1 @sm32 +wide +vec
 ld.global.nc$l1$l2$hint$size$vec8$ty : =_T*v, [R], {L2::cache_hint}b64 @3.1 @sm32 +wide +vec
 ldu{.global}$vec$ty : =_T*v, [R] @2.0 +wide +vec
+# A load by the read-only proxy, of memory no write reaches while the kernel runs.
+ld{.global}$ty64.proxy::readonly : =T, [R] @9.4 @sm90 +wide
 # ptxas 13.5 and the driver's own compiler, that of CUDA 13.5, crash, a segfault, rather than refusing a variable of an
 # integer type, or of bits, before an integer known now in a vector of floats: `st.global.v2.f32 [%x], {%i, 1};` with
 # `%i` a `u32`, in a module of PTX 9.5 for `sm_86`. They crash on `{%j, 1}` of an `s32`, `{%b, 1}` of a `b32`,
@@ -476,6 +481,13 @@ st(.relaxed|.release)$scope{.global}$l1$l2$hint$vec8$ty : [W], $T*v, {L2::cache_
 st(.relaxed|.release)$scope$shared$vec$ty : [W], $T*v @6.0 @sm70 +wide +vec +b128sys
 st.mmio.relaxed.sys{.global}$ty64 : [W], T @8.2 @sm70 +wide
 st.mmio.release.sys{.global}$ty64 : [W], T @9.3 @sm70 +wide
+# Stores that go on while the thread does: into the shared memory of a CTA of the cluster, counting their bytes at
+# its mbarrier at the last address; and into global memory, as a release.
+st.async{.weak}{.shared::cluster}.mbarrier::complete_tx::bytes{.v2|.v4}(.b32|.u32|.s32|.f32) : [W], T*v, [X] @8.1 @sm90
+st.async{.weak}{.shared::cluster}.mbarrier::complete_tx::bytes{.v2}(.b64|.u64|.s64|.f64) : [W], T*v, [X] @8.1 @sm90
+st.async{.weak}{.shared::cluster}.mbarrier::complete_tx::bytes.b128 : [W], T, [X] @9.2 @sm90
+st.async.release(.gpu|.sys){.global}(.b16|.b32|.b64|.u16|.u32|.u64|.s16|.s32|.s64|.f32|.f64) : [W], T @8.7 @sm100
+st.async.mmio.release.sys{.global}(.b16|.b32|.b64|.u16|.u32|.u64|.s16|.s32|.s64|.f32|.f64) : [W], T @8.7 @sm100
 # Zeros to `size` bytes of shared memory, a multiple of 8, from a generic address that is a multiple of 8. ptxas 13.5
 # takes `.shared::cta` too, but not of a variable's address: `st.bulk.shared::cta [s+8], 64, 0` is "Argument 1 of
 # instruction 'add': must be register".
@@ -688,6 +700,7 @@ fence.release.sync_restrict::shared::cta.cluster @8.6 @sm90
 fence.mbarrier_init.release.cluster @8.0 @sm90
 fence.proxy.alias @7.5 @sm70
 fence.proxy.alias(.acquire|.release).sys @9.4 @sm90
+fence.proxy(.generic::fabric|.fabric::generic|.fabric::fabric).alias(.acquire|.release).sys @9.3 @sm100
 fence.alias.sync_restrict::read.release.sys @9.5 @sm90
 fence.proxy.async{.global|.shared::cta|.shared::cluster} @8.0 @sm90
 membar.proxy.async @8.0 @sm90
@@ -757,6 +770,35 @@ red$rsem$ascope{.global}.add.noftz$hint.f16x2 : [X], T, {L2::cache_hint}b64 @6.2
 red$rsem$ascope$shared.add.noftz.f16x2 : [X], T @6.2 @sm60
 red$rsem$ascope{.global}.add.noftz$hint(.bf16|.bf16x2|.f32@9.4) : [X], T, {L2::cache_hint}b64 @7.8 @sm90
 red$rsem$ascope$shared.add.noftz(.bf16|.bf16x2|.f32@9.4) : [X], T @7.8 @sm90
+# Reductions that go on while the thread does, as `st.async` stores.
+red.async.relaxed.cluster{.shared::cluster}.mbarrier::complete_tx::bytes(.inc|.dec).u32 : [X], T, [X] @8.1 @sm90
+red.async.relaxed.cluster{.shared::cluster}.mbarrier::complete_tx::bytes(.min|.max)(.u32|.s32) : [X], T, [X] @8.1 @sm90
+red.async.relaxed.cluster{.shared::cluster}.mbarrier::complete_tx::bytes(.and|.or|.xor).b32 : [X], T, [X] @8.1 @sm90
+red.async.relaxed.cluster{.shared::cluster}.mbarrier::complete_tx::bytes.add(.u32|.s32|.u64) : [X], T, [X] @8.1 @sm90
+red.async.release(.gpu|.sys){.global}.add(.u32|.s32|.u64|.s64) : [X], T @8.7 @sm100
+red.async.mmio.release.sys{.global}.add(.u32|.s32|.u64|.s64) : [X], T @8.7 @sm100
+# The memory a multimem address stands for, a copy on each GPU bound to it: loaded from each and combined, stored to
+# each, and changed in each. A vector of floats is of 32 bits, 64 or 128.
+multimem.ld_reduce$mmld{.global}.add(.u32|.s32|.u64) : =T, [R] @8.1 @sm90
+multimem.ld_reduce$mmld{.global}(.min|.max)(.u32|.s32|.u64|.s64) : =T, [R] @8.1 @sm90
+multimem.ld_reduce$mmld{.global}(.and|.or|.xor)(.b32|.b64) : =T, [R] @8.1 @sm90
+multimem.ld_reduce$mmld{.global}.add(.f32|.f64) : =T, [R] @8.1 @sm90
+multimem.ld_reduce$mmld{.global}(.min|.max)(.f16x2|.bf16x2) : =T, [R] @8.1 @sm90
+multimem.ld_reduce$mmld{.global}(.min|.max)(.v2|.v4)(.f16|.f16x2|.bf16|.bf16x2) : =T*v, [R] @8.1 @sm90
+multimem.ld_reduce$mmld{.global}(.min|.max).v8(.f16|.bf16) : =T*v, [R] @8.1 @sm90
+multimem.ld_reduce$mmld{.global}.add{.acc::f32@8.2}(.f16x2|.bf16x2) : =T, [R] @8.1 @sm90
+multimem.ld_reduce$mmld{.global}.add{.acc::f32@8.2}(.v2|.v4)(.f16|.f16x2|.bf16|.bf16x2) : =T*v, [R] @8.1 @sm90
+multimem.ld_reduce$mmld{.global}.add{.acc::f32@8.2}.v8(.f16|.bf16) : =T*v, [R] @8.1 @sm90
+multimem.ld_reduce$mmld{.global}.add(.v2|.v4).f32 : =T*v, [R] @8.1 @sm90
+multimem.st$mmst{.global}(.b32|.u32|.s32|.b64|.u64|.s64|.f16x2|.bf16x2|.f32|.f64) : [W], T @8.1 @sm90
+multimem.st$mmst{.global}(.v2|.v4)(.f16|.f16x2|.bf16|.bf16x2|.f32) : [W], T*v @8.1 @sm90
+multimem.st$mmst{.global}.v8(.f16|.bf16) : [W], T*v @8.1 @sm90
+multimem.red$mmred{.global}.add(.u32|.s32|.u64) : [X], T @8.1 @sm90
+multimem.red$mmred{.global}(.min|.max)(.u32|.s32|.u64|.s64) : [X], T @8.1 @sm90
+multimem.red$mmred{.global}(.and|.or|.xor)(.b32|.b64) : [X], T @8.1 @sm90
+multimem.red$mmred{.global}.add(.f16x2|.bf16x2|.f32|.f64) : [X], T @8.1 @sm90
+multimem.red$mmred{.global}.add(.v2|.v4)(.f16|.f16x2|.bf16|.bf16x2|.f32) : [X], T*v @8.1 @sm90
+multimem.red$mmred{.global}.add.v8(.f16|.bf16) : [X], T*v @8.1 @sm90
 red$rsem$ascope{.global}.add{.noftz@9.4}$hint(.v2|.v4).f32 : [X], T*v, {L2::cache_hint}b64 @8.1 @sm90
 red$rsem$ascope{.global}(.add|.min|.max).noftz$hint(.v2|.v4|.v8)(.f16|.bf16) : [X], T*v, {L2::cache_hint}b64 @8.1 @sm90
 red$rsem$ascope{.global}(.add|.min|.max).noftz$hint(.v2|.v4)(.f16x2|.bf16x2) : [X], T*v, {L2::cache_hint}b64 @8.1 @sm90
@@ -895,6 +937,26 @@ mbarrier.test_wait.parity$await{.shared|.shared::cta@7.8}.b64 : =pred, [R], ~u32
 mbarrier.try_wait$await{.shared|.shared::cta}.b64 : =pred, [R], u64, ~u32? @7.8 @sm90
 mbarrier.try_wait.parity$await{.shared|.shared::cta}.b64 : =pred, [R], ~u32[0,1], ~u32? @7.8 @sm90
 mbarrier.pending_count.b64 : =~u32, u64 @7.0 @sm80
+# `.phase_type::primary` waits for the primary phase, and with a second predicate also writes to it, and to the byte
+# after it, what an mbarrier of layout v1 reports; `.phase_type::conditional` waits for the conditional phase.
+mbarrier.test_wait.phase_type::primary$await{.shared|.shared::cta}.b64 : =pred[|=pred], [R], u64 @9.3 @sm90
+mbarrier.test_wait.phase_type::primary$await{.shared|.shared::cta}.b64 : =pred|=pred, =~b8, [R], u64 @9.3 @sm90
+mbarrier.test_wait.parity.phase_type::primary$await{.shared|.shared::cta}.b64 : =pred[|=pred], [R], ~u32[0,1] @9.3 @sm90
+mbarrier.test_wait.parity.phase_type::primary$await{.shared|.shared::cta}.b64 : =pred|=pred, =~b8, [R], ~u32[0,1] @9.3 @sm90
+mbarrier.test_wait.parity.phase_type::conditional$await{.shared|.shared::cta}.b64 : =pred, [R], ~u32[0,1] @9.3 @sm90
+mbarrier.try_wait.phase_type::primary$await{.shared|.shared::cta}.b64 : =pred[|=pred], [R], u64, ~u32? @9.3 @sm90
+mbarrier.try_wait.phase_type::primary$await{.shared|.shared::cta}.b64 : =pred|=pred, =~b8, [R], u64, ~u32? @9.3 @sm90
+mbarrier.try_wait.parity.phase_type::primary$await{.shared|.shared::cta}.b64 : =pred[|=pred], [R], ~u32[0,1], ~u32? @9.3 @sm90
+mbarrier.try_wait.parity.phase_type::primary$await{.shared|.shared::cta}.b64 : =pred|=pred, =~b8, [R], ~u32[0,1], ~u32? @9.3 @sm90
+mbarrier.try_wait.parity.phase_type::conditional$await{.shared|.shared::cta}.b64 : =pred, [R], ~u32[0,1], ~u32? @9.3 @sm90
+mbarrier.check_layout(.layout::v0|.layout::v1){.shared|.shared::cta}.b64 : =pred, [R] @9.3 @sm90
+# A request to cancel a cluster of the grid that has not started, whose answer, 16 bytes, goes to shared memory while
+# the thread goes on, and what the answer says.
+clusterlaunchcontrol.try_cancel.async{.shared::cta}.mbarrier::complete_tx::bytes.b128 : [W], [X] @8.6 @sm100
+clusterlaunchcontrol.try_cancel.async{.shared::cta}.mbarrier::complete_tx::bytes.multicast::cluster::all.b128 : [W], [X] @8.8 @sm100f+110f+120f
+clusterlaunchcontrol.query_cancel.is_canceled.pred.b128 : =pred, %b128 @8.6 @sm100
+clusterlaunchcontrol.query_cancel.get_first_ctaid.v4.b32.b128 : =_b32*4, %b128 @8.6 @sm100
+clusterlaunchcontrol.query_cancel(.get_first_ctaid::x|.get_first_ctaid::y|.get_first_ctaid::z).b32.b128 : =b32, %b128 @8.6 @sm100
 
 # The threads of a warp together. A mask of lanes holds the thread that runs the instruction,
 # or the ISA leaves it undefined, so it is never 0: ptxas 13.5 takes 0, and writes the same
@@ -1557,19 +1619,16 @@ pub fn forms() -> &'static [Form] {
 /// has it for: an instruction, by its name, or a word of one kernite knows, after the instruction
 /// and a dot, as `fence.async` is the `.async` of `fence.proxy.async`. A GPU with an `a` is that
 /// GPU's own, and with an `f` its family's: of those, kernite writes what `sm_120` and `sm_121`
-/// have, and lists the rest.
+/// have, and lists the rest. The floats of 8 bits of `multimem` are listed with the family of `sm_100`, which has them:
+/// `sm_120a` and `sm_121a` have them too, but not their family's target, which no list of targets says.
 pub const NEWER: &str = "
-sm_90: multimem
-sm_90: ld.proxy::readonly st.async
-sm_90: red.async
 sm_90a: cp.multicast::cluster
 sm_107f: cp.multicast::cluster::32b cp.mbarrier::report::disabled
-sm_90: mbarrier.check_layout mbarrier.phase_type::primary mbarrier.phase_type::conditional
 sm_90a: setmaxnreg wgmma
-sm_100: clusterlaunchcontrol fabric createpolicy.fabric
-sm_100: fence.generic::fabric fence.fabric::generic fence.fabric::fabric
+sm_100: fabric createpolicy.fabric
 sm_100a: tcgen05 cvt.rs cvt.s2f6x2
 sm_100f: cp.tile::scatter4 cp.im2col::w::128 cp.cta_group::1 cp.cta_group::2
+sm_100f: multimem.e4m3x4 multimem.e5m2x4 multimem.e4m3x2 multimem.e5m2x2 multimem.acc::f16
 sm_100f: redux.f32 redux.abs redux.NaN
 sm_107a: spcompress spdecompress
 sm_107f: mbarrier.multicast::cluster::32b
