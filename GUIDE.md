@@ -548,9 +548,9 @@ write, and Rust calls it with no `unsafe`. The driver here is NVIDIA's 620.70.10
   once the driver has read the slice; the copy is the null stream's. `to.copy_from(&from)` copies to another GPU, over a
   link where there is one. `cuda.memory()` is `(free, total)`.
 - `cuda.reserve::<f32>(capacity)` reserves addresses; `grow(len)` backs elements with zeros, a granule, 2 MiB, at a
-  time, at the same address; `unsafe { shrink(len) }` gives them back; `unsafe { move_split(at) }` moves the granules
-  from `at` on to page-locked host memory at the same addresses. Each asks the GPU first and says in words where it
-  cannot.
+  time, at the same address; `shrink(len)` waits for the GPU and gives them back; `unsafe { move_split(at) }` moves the
+  granules from `at` on to page-locked host memory at the same addresses. Each asks the GPU first and says in words
+  where it cannot.
 - Streams: the null stream by default. `cuda.stream()` is a blocking stream, `cuda.stream_apart(urgent)` one that does
   not wait for the null stream, the urgent one first in priority. `unsafe { stream.run(|| ..) }` makes it current on the
   thread for its closure, for launches, copies and zeroings; it is `unsafe` as work of two streams must not race.

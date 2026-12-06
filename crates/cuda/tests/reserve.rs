@@ -17,7 +17,7 @@ use kernite_cuda::{Cuda, Grid, Module, Ptr, arg};
 mod common;
 use common::NO_VMM;
 mod gpu;
-use gpu::{SEEN, cuda, hold, load, poke};
+use gpu::{SEEN, cuda, hold, load, poke, release_while};
 
 type Result<T = (), E = Box<dyn std::error::Error + Send + Sync>> = std::result::Result<T, E>;
 
@@ -208,8 +208,7 @@ fn a_buffer_that_alloc_or_upload_made_neither_grows_nor_shrinks() -> Result {
         let words = "a buffer of 4 elements was not made by reserve, so it does not";
         let grown = buffer.grow(8).err().ok_or("grow gave Ok")?;
         assert_eq!(grown.to_string(), format!("cuMemMap: {words} grow"));
-        // SAFETY: nothing is queued or running, so no work reaches what it would give back.
-        let shrunk = unsafe { buffer.shrink(2) }.err().ok_or("shrink gave Ok")?;
+        let shrunk = buffer.shrink(2).err().ok_or("shrink gave Ok")?;
         assert_eq!(shrunk.to_string(), format!("cuMemUnmap: {words} shrink"));
         assert_eq!(buffer.len(), 4);
     }
@@ -224,18 +223,14 @@ fn a_shrink_leaves_what_the_buffer_keeps_as_it_was_and_the_elements_it_grows_int
     cache.grow(FAR)?;
     let (at, words) = (cache.ptr().addr(), words(FAR, 3));
     cache.write(&words)?;
-    // The buffer keeps the first granule and ten words of the second, and gives back the 18 granules after them. The
-    // words that `write` copies may still be on their way when it returns, and the unmap would not wait for them.
+    // The buffer keeps the first granule and ten words of the second, and gives back the 18 granules after them, once
+    // the words that `write` copies are there.
     let kept = WORDS + 10;
-    cuda.sync()?;
-    // SAFETY: the sync waited for what `write` copied, and for the zeros of the growth before it, so no work is queued
-    // or running, and nothing else reaches the buffer.
-    unsafe { cache.shrink(kept) }?;
+    cache.shrink(kept)?;
     assert_eq!((cache.len(), cache.ptr().addr()), (kept, at));
     assert_eq!(cache.read()?, words[..kept], "what the buffer keeps changed");
     // Down to 1000 elements, the second granule goes back as well: no element of it is left.
-    // SAFETY: as above.
-    unsafe { cache.shrink(1000) }?;
+    cache.shrink(1000)?;
     assert_eq!((cache.len(), cache.ptr().addr()), (1000, at));
     assert_eq!(cache.read()?, words[..1000], "what the buffer keeps changed");
     // The elements it grows into again are zero, those of the granule it kept too, which held words.
@@ -245,36 +240,33 @@ fn a_shrink_leaves_what_the_buffer_keeps_as_it_was_and_the_elements_it_grows_int
     assert!(all[1000..].iter().all(|w| *w == 0), "the elements it grew into again are not zero");
     assert_eq!(cache.ptr().addr(), at);
     // And it does it again, the whole way down and up.
-    // SAFETY: as above.
-    unsafe { cache.shrink(0) }?;
+    cache.shrink(0)?;
     assert_eq!((cache.len(), cache.read()?), (0, vec![]));
     cache.grow(FAR)?;
     assert!(cache.read()?.iter().all(|w| *w == 0));
     // A shrink past what it has says so, and the buffer is as it was.
-    // SAFETY: as above.
-    let past = unsafe { cache.shrink(FAR + 1) }.err().ok_or("shrink gave Ok")?;
+    let past = cache.shrink(FAR + 1).err().ok_or("shrink gave Ok")?;
     assert_eq!(past.to_string(), format!("cuMemUnmap: a buffer of {FAR} elements shrunk to {}", FAR + 1));
     assert_eq!(cache.len(), FAR);
     Ok(())
 }
 
 #[test]
-fn a_shrink_does_not_wait_for_a_kernel_that_works_on_the_elements_the_buffer_keeps() -> Result {
+fn a_shrink_that_gives_memory_back_waits_for_the_kernels_before_it() -> Result {
     let Some((_alone, cuda, _)) = setup()? else { return Ok(()) };
     let module = load(&cuda)?;
     let mut cache = cuda.reserve::<u32>(CAPACITY)?;
     cache.grow(FAR)?;
-    // The growth queued the zeros of the elements it gained, 40 MB, and the shrink below gives back granules of them:
-    // it does not wait for them, so the sync does.
-    cuda.sync()?;
     let mut flag = cuda.pinned::<u32>(1)?;
-    // `waits` spins on the flag, and writes to the first element of the buffer what it saw: the kernel alone writes it.
+    // `waits` spins on the flag, and writes to the first element of the buffer, which it keeps, what it saw: the
+    // kernel alone writes it. The host writes the flag as it shrinks the buffer, for the kernel to go on late.
     hold(&module, flag.ptr(), cache.ptr())?;
-    // SAFETY: the kernel reaches the first word, which the buffer keeps, and nothing else reaches the elements given
-    // back: the zeros of the growth were waited for.
-    unsafe { cache.shrink(1000) }?;
-    // The kernel still spins, as the flag is not written: a shrink that waited for it would have returned only when
-    // the kernel gave up, in a hang, and the kernel would have written `NOT_SEEN`.
+    release_while(&mut flag, || cache.shrink(1000))??;
+    assert_eq!(cache.read()?[0], SEEN, "the kernel did not see the flag");
+    // A shrink within the granule it keeps gives nothing back, and waits for nothing.
+    let mut flag = cuda.pinned::<u32>(1)?;
+    hold(&module, flag.ptr(), cache.ptr())?;
+    cache.shrink(10)?;
     poke(&mut flag, 1);
     cuda.sync()?;
     assert_eq!(cache.read()?[0], SEEN, "the kernel did not see the flag: the shrink waited for it");

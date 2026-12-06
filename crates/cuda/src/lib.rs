@@ -41,10 +41,10 @@
 //! [`Cuda::memory`] says how many bytes of a GPU's memory are free, and how many it has.
 //!
 //! [`Cuda::reserve`] makes a buffer that grows and shrinks at the same addresses: it reserves addresses for the
-//! elements it may have, [`Buffer::grow`] backs them with the GPU's memory, and [`Buffer::shrink`], which is `unsafe`,
-//! gives the memory back, a granule of the driver's at a time, 2 MiB on the GPU here. [`Buffer::move_split`], `unsafe`
-//! too, puts its granules from a split on in the host's memory, at the same addresses, where the GPU's kernels reach
-//! them over the bus.
+//! elements it may have, [`Buffer::grow`] backs them with the GPU's memory, and [`Buffer::shrink`] gives the memory
+//! back once the GPU's work is done, a granule of the driver's at a time, 2 MiB on the GPU here.
+//! [`Buffer::move_split`], which is `unsafe`, puts its granules from a split on in the host's memory, at the same
+//! addresses, where the GPU's kernels reach them over the bus.
 //!
 //! A buffer is the GPU's own memory, and the host reaches it by copies. [`Unified`] memory is
 //! reached by the host and by the GPU's kernels at one address, with no copy: [`Cuda::managed`]
@@ -894,8 +894,8 @@ impl<T: Plain> Buffer<T> {
     /// the driver has read `data`, which may change then, and the words may not be on the GPU yet: the driver may still
     /// copy them there from memory of its own. The copy is the null stream's work, whichever stream is current: what
     /// the null stream and a blocking stream are given after it sees the words, and so does a `read`. A stream apart
-    /// does not wait for them, nor does [`shrink`](Buffer::shrink): [`Cuda::sync`] waits for them. It is an error if
-    /// `data` has not as many elements: `cuMemcpyHtoD: a buffer of 4 elements written with 2`.
+    /// does not wait for them: [`Cuda::sync`] waits for them, and so does a [`shrink`](Buffer::shrink) that gives memory
+    /// back. It is an error if `data` has not as many elements: `cuMemcpyHtoD: a buffer of 4 elements written with 2`.
     pub fn write(&mut self, data: &[T]) -> Result<(), Error> {
         same_len("cuMemcpyHtoD", "a buffer", self.len, "written with", data.len())?;
         self.driver.write(self.ptr, data, self.split())

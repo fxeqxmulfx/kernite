@@ -7,6 +7,10 @@ release gives it its version.
 
 ## Unreleased
 
+- kernite-cuda's `Buffer::shrink` is safe: where it gives a granule back it first waits for all the work the GPU was
+  given, as `Cuda::sync` does, and returns the error of work that failed, with the buffer as it was. It was `unsafe`,
+  as the driver unmaps at once, under work that may still reach the memory, so a crate that forbids `unsafe_code` could
+  not give a reserved buffer's memory back. A shrink within the granules the buffer keeps waits for nothing.
 - GUIDE.md is written for agents: each rule once, in the fewest words, a third as long as it was. What Lean's comments
   quote of it, it says word for word, and so the two functions `once` that the examples test against it.
 - The crates export less. kernite-x86 has no `Asm`, the builder of programs in Rust, nor `Stream`, `Addr`, `Gpr`,
