@@ -69,6 +69,8 @@ pub struct Naked {
     /// What each of its blocks needs, if its threads wait at their block's barrier or reach its shared memory: the
     /// bytes of shared memory of its own, up to the next multiple of what its address is to be, and that multiple.
     pub block: Option<(u32, u32)>,
+    /// For a safe kernel, its certificate: a module of Lean that checks the proof against the rules of `lean/`.
+    pub certificate: Option<String>,
 }
 
 /// A constant's bytes, and what its address is a multiple of.
@@ -298,6 +300,8 @@ pub struct Launch {
     /// What a launch must hold for a kernel that is no `unsafe fn` to be safe, which the host checks before the kernel
     /// runs; none for a kernel that is one.
     pub requires: Vec<Requirement>,
+    /// For a safe kernel, its certificate: a module of Lean that checks the proof against the rules of `lean/`.
+    pub certificate: Option<String>,
 }
 
 /// The module the GPU loads, put together from what the program keeps of the module's items.

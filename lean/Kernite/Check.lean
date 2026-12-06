@@ -2,8 +2,9 @@
 How Lean checks what kernite proved of one kernel, which kernite writes as a certificate on request: numbers as one
 form, so that two of them are told alike; whether a number is not below 0 where the facts of a place hold, which is
 searched for as `least` of `crates/compile/src/proof.rs` does, and checked by the rules of `Bounds.lean`; and whether
-the conditions that the launcher checks say it. A certificate's checks are run as compiled code, by `#eval`, and what
-a certificate that passes them says is a theorem of this library's.
+the conditions that the launcher checks say it. A certificate's checks are run as compiled code, by `#eval`: where they
+all hold, this library's theorems, `Grid.sound` and `Registers.proved`, say that the kernel is safe, but Lean's kernel
+checks no theorem of the certificate itself, and what its run says is trusted as Lean's compiler and runtime are.
 -/
 import Kernite.Bounds
 

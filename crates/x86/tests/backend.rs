@@ -84,6 +84,7 @@ fn x86_compiles_a_kernel_through_the_port() -> Result {
         aligned: vec![],
         requires: vec![],
         block: None,
+        certificate: None,
     };
     assert_eq!(X86.naked(&code), want);
     let want =

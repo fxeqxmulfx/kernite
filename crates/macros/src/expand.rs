@@ -10,7 +10,7 @@
 //! compile-time argument named as a parameter of a launcher. Brackets nested too deep leave a module
 //! no item: it is its error alone.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use proc_macro::{Delimiter, Group, Span, TokenStream, TokenTree};
 
@@ -88,7 +88,8 @@ pub(crate) fn expand(
     // Where each span is, for the GPU kernels' lines.
     let places = spans.iter().map(|s| (s.file(), s.line() as u32, s.column() as u32)).collect();
     let (sanitizer, unknown) = sanitize();
-    let made = kernite::module(module, consts, refused, &scope, places, sanitizer);
+    let certify = std::env::var_os(CERTIFY).map(PathBuf::from);
+    let made = kernite::module(module, consts, refused, &scope, places, sanitizer, certify.as_deref());
     let module = &made.module;
     // The `cfg` of each item, what is kept of its attributes, and the condition it says. An item says
     // what is wrong with it under its `cfg`, as what is written for it is: Rust says nothing of a
@@ -123,7 +124,7 @@ pub(crate) fn expand(
     out.extend(free);
     out.extend(unknown);
     // Rust records that the module reads each variable, so that Cargo builds the crate again when it changes.
-    for variable in [SANITIZE, kernite::CERTIFY] {
+    for variable in [SANITIZE, CERTIFY] {
         let reads = format!("::core::option::Option<&::core::primitive::str> = ::core::option_env!(\"{variable}\");");
         out.extend(parse(&format!("const _: {reads}")));
     }
@@ -628,6 +629,9 @@ fn cond_of(conds: &[Cond], i: usize) -> Cond {
 
 /// The environment variable by which a build asks that its x86 kernels be checked by a sanitizer's runtime.
 const SANITIZE: &str = "KERNITE_SANITIZE";
+
+/// The environment variable by which a build asks for the certificate of each of its safe kernels, in a directory.
+const CERTIFY: &str = "KERNITE_CERTIFY";
 
 /// The sanitizer the build asks for, by [`SANITIZE`] set to `address` or `thread`; or the error of what else it is set
 /// to. Unset, or empty, it asks for none.

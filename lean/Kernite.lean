@@ -5,7 +5,8 @@ and no two threads of it reach one byte with one of them writing, unless a barri
 
 What is proved here are the rules. That kernite's Rust code applies them to a kernel as they say is what a kernel's
 certificate shows, which `Certificate` checks for a grid's kernel and `Registers` for one off the grid: kernite writes
-one for each safe kernel it is asked to.
+one for each safe kernel it is asked to. Lean runs a certificate's checks as compiled code, and that they hold is
+trusted as its compiler is: the theorems here say what follows, and none is stated of the certificate itself.
 -/
 import Kernite.Poly
 import Kernite.Bounds

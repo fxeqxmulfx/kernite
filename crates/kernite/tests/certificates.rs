@@ -138,25 +138,41 @@ fn written(dir: &Path) -> Result<Vec<PathBuf>> {
     Ok(files)
 }
 
-/// Each safe kernel that `x86_str` and `ptx_str` compile writes its certificate in the directory that
-/// `KERNITE_CERTIFY` names, in a file named after it, with the listing that is written where none is asked for; and
-/// where the certificate cannot be written the kernel is refused with why.
+/// Each safe kernel that `x86_str`, `ptx_str`, `kernite::x86` and `kernite::ptx` compile writes its certificate in
+/// the directory that `KERNITE_CERTIFY` names, in a file named after it, with the listing that is written where none
+/// is asked for; where the certificate cannot be written the kernel is refused with why; and where the variable is
+/// empty it asks for none, and where it is not a path from the root it is an error that says so, and nothing is
+/// written in the folder the compiler runs in.
 #[test]
 fn a_certificate_is_written_where_kernite_certify_asks() -> Result {
     const NAME: &str = "a_certificate_is_written_where_kernite_certify_asks";
     const CHILD: &str = "KERNITE_CERTIFICATES_CHILD";
-    if std::env::var_os(CHILD).is_some() {
-        println!("sum: {:?}", kernite::x86_str(SUM, "k").map(|listing| listing.to_string()));
-        println!("reverse: {:?}", kernite::ptx_str(REVERSE));
+    if let Some(form) = std::env::var_os(CHILD) {
+        if form == "direct" {
+            println!("sum: {:?}", x86(SUM).map(drop));
+            println!("reverse: {:?}", gpu(REVERSE).map(drop));
+        } else {
+            println!("sum: {:?}", kernite::x86_str(SUM, "k").map(|listing| listing.to_string()));
+            println!("reverse: {:?}", kernite::ptx_str(REVERSE));
+        }
         return Ok(());
     }
-    // What each kernel gave a run of this test that asked for certificates in `into`, or for none.
-    let compile = |into: Option<&Path>| -> Result<[String; 2]> {
+    const CERTIFY: &str = "KERNITE_CERTIFY";
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("certify");
+    if dir.exists() {
+        std::fs::remove_dir_all(&dir)?;
+    }
+    // The folder each run of the test is in, as the compiler is in a folder of the build's.
+    let folder = dir.join("folder");
+    std::fs::create_dir_all(&folder)?;
+    // What each kernel gave a run of this test that compiled by `form`, `"str"` or `"direct"`, and asked for
+    // certificates in `into`, or for none.
+    let compiled = |form: &str, into: Option<&Path>| -> Result<[String; 2]> {
         let mut run = Command::new(std::env::current_exe()?);
-        run.args(["--exact", NAME, "--nocapture", "--test-threads=1"]).env(CHILD, "1");
+        run.args(["--exact", NAME, "--nocapture", "--test-threads=1"]).env(CHILD, form).current_dir(&folder);
         match into {
-            Some(into) => run.env(kernite::CERTIFY, into),
-            None => run.env_remove(kernite::CERTIFY),
+            Some(into) => run.env(CERTIFY, into),
+            None => run.env_remove(CERTIFY),
         };
         let out = run.output()?;
         let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
@@ -164,10 +180,7 @@ fn a_certificate_is_written_where_kernite_certify_asks() -> Result {
         let said = |kernel: &str| text.lines().find_map(|line| Some(line.split_once(kernel)?.1.to_string()));
         Ok([said("sum: ").ok_or("no sum")?, said("reverse: ").ok_or("no reverse")?])
     };
-    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("certify");
-    if dir.exists() {
-        std::fs::remove_dir_all(&dir)?;
-    }
+    let compile = |into: Option<&Path>| compiled("str", into);
     let into = dir.join("certificates");
     let unasked = compile(None)?;
     assert!(unasked.iter().all(|said| said.starts_with("Ok(")), "{unasked:?}");
@@ -182,6 +195,55 @@ fn a_certificate_is_written_where_kernite_certify_asks() -> Result {
     let said = compile(Some(&file))?;
     let why = "cannot write the certificate of `k`, as `KERNITE_CERTIFY` asks: ";
     assert!(said.iter().all(|said| said.starts_with("Err(") && said.contains(why)), "{said:?}");
+    // The same where the kernels are compiled by `kernite::x86` and `kernite::ptx`, which say where the kernel is.
+    let direct = dir.join("direct");
+    let said = compiled("direct", Some(&direct))?;
+    assert!(said.iter().all(|said| said.starts_with("Ok(")), "{said:?}");
+    assert_eq!(written(&direct)?.len(), 2, "{:?}", written(&direct)?);
+    let said = compiled("direct", Some(&file))?;
+    assert!(said.iter().all(|said| said.starts_with("Err(\"2:") && said.contains(why)), "{said:?}");
+    // Empty asks for none, and a path that is not from the root is an error: neither writes in the folder it is in.
+    assert_eq!(compile(Some(Path::new("")))?, unasked);
+    let said = compile(Some(Path::new("certificates")))?;
+    let why = "`KERNITE_CERTIFY` is a path from the root, or unset, not \\\"certificates\\\"";
+    assert!(said.iter().all(|said| said.starts_with("Err(") && said.contains(why)), "{said:?}");
+    assert!(written(&folder)?.is_empty(), "{:?}", written(&folder)?);
+    Ok(())
+}
+
+/// `kernite::module` writes the certificate of each safe kernel of a module, of the GPU's and of the process's, in the
+/// directory it is given, which the use cases of kernite-build do not know; and a kernel whose certificate cannot be
+/// written has the error among its own.
+#[test]
+fn a_module_writes_each_safe_kernels_certificate_where_it_is_asked_to() -> Result {
+    let src = format!("{REVERSE}{}", SUM.replace("fn k(", "fn s("));
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("module_certificates");
+    if dir.exists() {
+        std::fs::remove_dir_all(&dir)?;
+    }
+    let made = |into: &Path| -> Result<kernite::ModuleOut> {
+        let module = kernite::lang::parse(&src).map_err(|e| e.at(&src))?;
+        Ok(kernite::module(module, None, false, "", vec![], None, Some(into)))
+    };
+    let into = dir.join("certificates");
+    let errors = |made: &kernite::ModuleOut| -> Vec<String> {
+        let said = made.items.iter().flat_map(|item| match item {
+            kernite::ItemOut::Native(k) => k.errors.as_slice(),
+            kernite::ItemOut::Device(d) => d.errors.as_slice(),
+            _ => &[],
+        });
+        said.map(|e| e.message.clone()).collect()
+    };
+    assert_eq!(errors(&made(&into)?), Vec::<String>::new());
+    let names: Vec<String> =
+        written(&into)?.iter().filter_map(|f| Some(f.file_name()?.to_string_lossy().into())).collect();
+    assert!(matches!(names.as_slice(), [k, s] if k.starts_with("k-") && s.starts_with("s-")), "{names:?}");
+    // A file where the directory should be.
+    let file = dir.join("file");
+    std::fs::write(&file, "")?;
+    let said = errors(&made(&file)?);
+    let why = "as `KERNITE_CERTIFY` asks: ";
+    assert!(said.len() == 2 && said.iter().all(|said| said.contains(why)), "{said:?}");
     Ok(())
 }
 

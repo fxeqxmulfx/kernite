@@ -27,8 +27,8 @@ pub use dto::{
     Bytes, Call, Compiled, DeviceFnOut, DeviceOut, DeviceStatic, Documented, Done, Failed, Given, HostStatic, ItemOut,
     Launch, Launcher, ModuleOut, Naked, NativeInstance, NativeOut, Sanitizer,
 };
-pub use facade::{Absent, all, one};
-pub use function::{CERTIFY, Prepared, compile, prepare, statics, taken};
+pub use facade::{Absent, Whole, all, one};
+pub use function::{Prepared, compile, prepare, statics, taken};
 pub use kernite_compile::{Quantity, Requirement, Why};
 pub use module::{ConstItem, consts, module};
 pub use port::{Backend, Called, Device, Native, StaticError, Unfinished};

@@ -193,6 +193,7 @@ impl Native for X86 {
             aligned: code.aligned.iter().cloned().collect(),
             requires: code.requires.clone(),
             block: code.block,
+            certificate: code.certificate.clone(),
         }
     }
 

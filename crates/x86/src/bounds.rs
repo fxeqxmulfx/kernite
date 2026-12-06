@@ -605,7 +605,9 @@ impl Bounds {
              /- `{name}`, as kernite proved it. -/\n\
              namespace Certified\n\ndef certificate : Certificate := {{\n  gprs := {}\n  entry := 0\n  ops := {}\n  \
              edges := {}\n  claims := {}\n  slices := {}\n  accesses := {}\n}}\n\n\
-             /- Where this reports nothing, `Certificate.proved` and `x86_safe` say the kernel is safe. -/\n\
+             /- Where this reports nothing, the checks hold, and `Certificate.proved` and `x86_safe` say that\n\
+             then the kernel is safe. Lean's compiler runs them: what it says is trusted as the compiler is, and\n\
+             no theorem of Lean's kernel states it. -/\n\
              #eval report certificate\n\nend Certified\n",
             self.nodes.len() + 1,
             list(ops),

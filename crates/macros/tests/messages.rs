@@ -838,7 +838,8 @@ fn a_build_that_asks_for_addresssanitizer_has_each_bad_access_of_a_kernel_report
 }
 
 /// A build with `KERNITE_CERTIFY` set writes the certificate of a crate's safe kernel in the directory it names, and
-/// Cargo builds the crate again when the variable names another, which then gets it.
+/// Cargo builds the crate again when the variable names another, which then gets it. Empty, it asks for none; and a
+/// path that is not from the root is an error at the kernel, which writes nothing in the folder the build runs in.
 #[test]
 fn a_crate_is_built_again_when_certificates_are_asked_for_elsewhere() -> Result {
     let source = "#![forbid(unsafe_code)]\n\
@@ -868,6 +869,18 @@ fn a_crate_is_built_again_when_certificates_are_asked_for_elsewhere() -> Result 
         let files: Vec<_> = files.map(|file| Ok(file?.file_name())).collect::<Result<_>>()?;
         assert!(files.len() == 1 && files.iter().all(|f| f.to_string_lossy().starts_with("first-")), "{files:?}");
     }
+    let asks = |value: &str| format!("env.KERNITE_CERTIFY.value={value:?}");
+    let force = ["--config", "env.KERNITE_CERTIFY.force=true"];
+    let empty = ["build", "--config", &asks(""), force[0], force[1]];
+    let (built, said) = cargo_in(&empty, &dir)?;
+    assert!(built && said.is_empty(), "built {built}, and Cargo said:\n{}", said.join("\n"));
+    let relative = ["build", "--config", &asks("certificates"), force[0], force[1]];
+    let (built, said) = cargo_in(&relative, &dir)?;
+    let want = "`KERNITE_CERTIFY` is a path from the root, or unset, not \"certificates\"";
+    assert!(!built && said.iter().any(|line| line.ends_with(want)), "{}", said.join("\n"));
+    // Neither wrote a file in the crate's folder.
+    let among: Vec<_> = fs::read_dir(&dir)?.map(|file| Ok(file?.file_name())).collect::<Result<_>>()?;
+    assert!(among.iter().all(|f| !f.to_string_lossy().ends_with(".lean") && f != "certificates"), "{among:?}");
     Ok(())
 }
 

@@ -254,7 +254,9 @@ impl Certificate {
              \x20 conditions := {conditions}\n\
              \x20 laid := {laid}\n\
              \x20 numbers := {}\n{together}  }}\n\n\
-             /- Where this reports nothing, `Grid.sound` says the kernel is safe. -/\n\
+             /- Where this reports nothing, the checks hold, and `Grid.sound` says that then the kernel is safe.\n\
+             Lean's compiler runs them: what it says is trusted as the compiler is, and no theorem of Lean's\n\
+             kernel states it. -/\n\
              #eval Check.report (certificate.checks {gpu})\n\n\
              end Certified\n",
             list(&edges),

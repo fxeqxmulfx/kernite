@@ -5936,7 +5936,7 @@ fn a_static_of_global_memory_is_outside_where_it_makes_the_module_4_gb() -> Resu
 fn a_file_name_is_written_with_what_ptxas_takes_in_a_name() -> Result {
     let module = kernite::lang::parse(r#"pub unsafe extern "ptx-kernel" fn k() {}"#)?;
     let places = vec![("é \"q\"\t\\.rs".to_string(), 1, 2); 64];
-    let made = kernite::module(module, None, false, "", places, None);
+    let made = kernite::module(module, None, false, "", places, None, None);
     let ptx = made.device.ok_or("no module for the GPU")?.assembly.text(&|_| true)?;
     assert!(ptx.contains("\n.file 1 \"? ?q??\\.rs\"\n") && ptx.contains("\t.loc 1 1 2\n"), "{ptx}");
     if let Some(ptxas) = ptxas() {
@@ -7308,7 +7308,7 @@ fn ptxas_takes_the_name_the_macros_give_a_kernel_named_mask_where_the_plain_name
         pub unsafe extern "ptx-kernel" fn k(x: *mut u32) { st.global.u32([x], 1); }
     "#;
     let scope = kernite::ptx_scope(&["project", "named", "gpu"]);
-    let made = kernite::module(kernite::lang::parse(src)?, None, false, &scope, vec![], None);
+    let made = kernite::module(kernite::lang::parse(src)?, None, false, &scope, vec![], None, None);
     let ptx = made.device.ok_or("no module for the GPU")?.assembly.text(&|_| true)?;
     for name in ["_ZN7project5named3gpu4maskE", "_ZN7project5named3gpu1kE"] {
         assert!(ptx.contains(&format!(".entry {name}(")), "{ptx}");
