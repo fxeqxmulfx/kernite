@@ -3,7 +3,8 @@
 kernite compiles kernels written in Rust's syntax, instructions over variables in a module that
 `#[kernite_macros::kernels]` is on, to x86-64 assembly, as `#[unsafe(naked)]` functions in Intel syntax,
 and to PTX for NVIDIA GPUs. [GUIDE.md](GUIDE.md) describes the language, the targets and the
-guarantees: read it before changing what kernite does.
+guarantees: read it before changing what kernite does. It is written for agents, not people: each
+rule once, in the fewest words, and a code block only for a form it shows nowhere else.
 
 ## Goals
 
