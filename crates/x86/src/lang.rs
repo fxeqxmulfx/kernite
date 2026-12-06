@@ -1,6 +1,6 @@
 //! x86-64 as the language writes it: [`Kernel`] is the [`Target`] that checks each call
 //! against the forms x86 has for its instruction, which [`forms`] holds, and builds the program
-//! the builder would.
+//! the allocator compiles.
 //!
 //! The types are `gpr`, `ymm` and `xmm`, and the views `v.ymm`, `v.xmm`, `g.r32`, `g.r16` and
 //! `g.r8`. A write to a vector's `xmm` or to a gpr's `r32` clears the rest of the register, as
@@ -32,8 +32,8 @@
 //!
 //! A form needs the CPU features it is of past x86-64's own: AVX for every vector instruction,
 //! AVX2 for integers in a ymm, and FMA, F16C, BMI1, BMI2, LZCNT, POPCNT, MOVBE, ADX,
-//! `cmpxchg16b` and SSE4.2's `crc32` for theirs. A kernel's listing names what it needs, which
-//! kernite does not check for when it runs. A kernel that loads MXCSR, the control of floats,
+//! `cmpxchg16b` and SSE4.2's `crc32` for theirs. A kernel's listing names what it needs, and
+//! the Rust `kernite-macros` writes of a safe kernel checks for it each time it is called. A kernel that loads MXCSR, the control of floats,
 //! with `vldmxcsr`, stores the caller's as it starts and loads it back before it returns, as
 //! SysV asks.
 //!
@@ -46,8 +46,7 @@
 //! elsewhere, it is a multiple of the bytes they move. The index is the kernel's to keep inside,
 //! and at such a multiple.
 //!
-//! Memory of the module's, a [`Static`] the kernel is let name by [`Kernel::module_memory`], is
-//! declared as PTX's is, beside the kernels, of Rust's numbers: `static COUNTS: global<[u32; 16]>;`
+//! Memory of the module's, a [`Static`], is declared as PTX's is, beside the kernels, of Rust's numbers: `static COUNTS: global<[u32; 16]>;`
 //! in the process's memory, which keeps what the kernels write from call to call, and
 //! `static WEIGHTS: constant<[f32; 4]> = [..];`, which they only read. A kernel reaches it at a
 //! displacement from `rip`, with no register beside it, `mov(t.r32, [COUNTS + 8])`; for an
@@ -55,7 +54,7 @@
 //! kernite checks what an address reaches as it does stack memory's, and refuses a write to
 //! constant memory: a write through an address `lea` took is the kernel's to keep from.
 //!
-//! A kernel that is no `unsafe fn`, [`Kernel::safe`], does only what kernite proves safe, so Rust calls it with no
+//! A kernel that is no `unsafe fn` does only what kernite proves safe, so Rust calls it with no
 //! `unsafe`. It takes numbers and arrays by reference, `xs: &[f32; 8]` to read and `xs: &mut [f32; 8]` to write, which
 //! it reaches as it reaches stack memory, `vmovups(v, [xs + 32])`, at an index known now, each address checked. It
 //! passes one to a function of the module that takes one, whole as `[xs]` or a part of it as `[xs + 32]`, which lies
@@ -67,8 +66,8 @@
 //!
 //! A kernel that reads where it is by a GPU's names, `ctaid`, `nctaid`, `tid` or `ntid`, each
 //! along `x`, `y` or `z`, as in `mov(b, ctaid.x)` or `cmp(i, ntid.x)`, that waits at
-//! `bar.sync(0)` or that has shared memory, itself or by a helper it calls, runs on a grid, as
-//! [`Kernel::placed`] says: once for each thread of each block, the threads of a block at
+//! `bar.sync(0)` or that has shared memory, itself or by a helper it calls, runs on a grid:
+//! once for each thread of each block, the threads of a block at
 //! once, and no block waits for another. Where a thread is is memory, 8 bytes each. It is an
 //! `unsafe fn`, takes five integers at most and no slice, and returns nothing, but writes what
 //! it computes to memory.
@@ -91,8 +90,7 @@
 //! launch gives it and of what the thread waits with at the barrier.
 //!
 //! A kernel calls the functions of its module `extern "sysv64"`, itself among them, but those
-//! that run on a grid; [`Kernel::callee`] gives each, or each instance,
-//! `tile::<4>`. `call(r, f, (a, b))` calls `f` with `a` and `b` and writes what it returns to
+//! that run on a grid, and each instance of one, `tile::<4>`. `call(r, f, (a, b))` calls `f` with `a` and `b` and writes what it returns to
 //! `r`, or to nothing, `_`; `call(f, a)` passes one, and `call(f)` none. An argument is a
 //! variable of the parameter's file, a gpr's `r32` passing its 32 bits with the rest clear, or a
 //! value known now; the result is written to a variable of its file. kernite moves each to the
@@ -309,12 +307,6 @@ impl View {
             View::Xmm => "an xmm",
         }
     }
-}
-
-/// The names the language calls x86 instructions by, `ret`, `call` and kernite's own `zero` and
-/// `ones` among them.
-pub fn mnemonics() -> impl Iterator<Item = &'static str> {
-    forms::names().chain(["ret", "call", "zero", "ones"])
 }
 
 /// A type SysV passes in a register: an integer or a pointer in a general one, a float in the
@@ -576,7 +568,7 @@ pub struct Static {
     /// What it holds until something writes it, as bytes, the lowest first; zeros past their
     /// end.
     pub init: Vec<u8>,
-    /// Whether it is far, past what is in reach of `rip`: it is [`place`](Static::place)d so. To Rust a far static is a
+    /// Whether it is far, past what is in reach of `rip`: it is placed so. To Rust a far static is a
     /// reference to its memory, from which a kernel loads the address.
     pub far: bool,
 }
@@ -585,7 +577,7 @@ impl Static {
     /// The static `name`, of the type `ty` as the source declares it, `global<[u32; 16]>`, or
     /// `constant<[f32; 8], 32>` at a multiple of 32: holding zeros until
     /// [`init`](Static::init) says otherwise. Or why it is none.
-    pub fn new(name: &str, ty: &str) -> Result<Static, String> {
+    pub(crate) fn new(name: &str, ty: &str) -> Result<Static, String> {
         let (word, constant) = match ty.split_once('<').map(|(word, _)| word) {
             Some("global") => ("global", false),
             Some("constant") => ("constant", true),
@@ -627,7 +619,7 @@ impl Static {
     /// Makes it hold `value` until something writes it: an array of as many elements as it
     /// has, each of its element's type, `[1.5, 2.0]`; or one, for memory of one that is no
     /// array, `global<f32>`. Or why it cannot: a far static is the linker's, and holds zeros.
-    pub fn init(&mut self, value: &Value) -> Result<(), String> {
+    pub(crate) fn init(&mut self, value: &Value) -> Result<(), String> {
         let (ty, elem) = (&self.ty, self.elem);
         if self.far {
             return Err(format!(
@@ -654,13 +646,13 @@ impl Static {
     }
 
     /// How many bytes it is.
-    pub fn bytes(&self) -> u64 {
+    pub(crate) fn bytes(&self) -> u64 {
         self.len * self.size
     }
 
     /// Puts it in reach of `rip`, or past it: where it and the statics `before` it that are in reach, each with the
     /// padding its alignment may need, are more than `NEAR` bytes, it is far.
-    pub fn place(&mut self, before: &[Static]) {
+    pub(crate) fn place(&mut self, before: &[Static]) {
         let room = |s: &Static| (s.bytes(), s.align);
         self.far = taken(before.iter().filter(|s| !s.far).chain([&*self]).map(room)) > NEAR;
     }
@@ -775,7 +767,7 @@ pub struct Kernel {
 
 impl Kernel {
     /// An empty kernel called `name`.
-    pub fn new(name: impl Into<String>) -> Self {
+    pub(crate) fn new(name: impl Into<String>) -> Self {
         Kernel {
             p: Program {
                 name: name.into(),
@@ -823,13 +815,13 @@ impl Kernel {
 
     /// Lets the kernel name `name`, a function of its module `extern "sysv64"`, or an instance
     /// of one, `tile::<4>`, which it calls or may not, as `callee` says.
-    pub fn callee(&mut self, name: impl Into<String>, callee: Callee) {
+    pub(crate) fn callee(&mut self, name: impl Into<String>, callee: Callee) {
         self.callees.push((name.into(), callee));
     }
 
     /// Lets the kernel name `s`, memory of the module's, by its name in the source, as it names
     /// stack memory: at a displacement from `rip`, as far as its end.
-    pub fn module_memory(&mut self, s: &Static) {
+    pub(crate) fn module_memory(&mut self, s: &Static) {
         self.module.push(s.clone());
     }
 
@@ -866,7 +858,7 @@ impl Kernel {
     /// known now, and no bit at an offset in a register, and takes the address of none; an `sfence` or an `mfence`
     /// orders each non-temporal store it makes before it returns; it names no static of the module's; it calls only
     /// functions that are no `unsafe fn`, and none at an address; and it gives back no `bool`.
-    pub fn safe(&mut self) {
+    pub(crate) fn safe(&mut self) {
         self.safe = true;
     }
 
@@ -1282,7 +1274,7 @@ impl Kernel {
 
     /// Makes the kernel one that runs on a grid, as its body reads where it is, `ctaid.x` say, waits at `bar.sync(0)`
     /// or has shared memory, before its parameters are declared: each thread is given its place in the grid after them.
-    pub fn placed(&mut self) {
+    pub(crate) fn placed(&mut self) {
         self.placed = true;
     }
 
@@ -1347,12 +1339,12 @@ impl Kernel {
     }
 
     /// The functions the kernel's calls may reach, each by what the source calls it, with repeats.
-    pub fn calls(&self) -> impl Iterator<Item = &str> {
+    pub(crate) fn calls(&self) -> impl Iterator<Item = &str> {
         self.sites.iter().flatten().flatten().map(String::as_str)
     }
 
     /// Whether a call of the kernel may reach any function: one at an address with no functions given.
-    pub fn reaches_any(&self) -> bool {
+    pub(crate) fn reaches_any(&self) -> bool {
         self.sites.iter().any(Option::is_none)
     }
 

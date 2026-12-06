@@ -45,9 +45,9 @@
 //! ```
 
 pub use kernite_build::{
-    Abi, Assembly, Call, Compiled, ConstItem, DeviceFnOut, DeviceOut, DeviceStatic, Documented, Failed, Given,
-    HostStatic, ItemOut, Kept, Launcher, ModuleOut, Naked, NativeInstance, NativeOut, Owner, Quantity, Requirement,
-    Sanitizer, When, Why, abi, consts, cooperative, function, instance, owner,
+    Assembly, Call, Compiled, ConstItem, DeviceOut, DeviceStatic, Failed, Given, HostStatic, ItemOut, Kept, Launcher,
+    ModuleOut, Naked, NativeInstance, NativeOut, Owner, Quantity, Requirement, Sanitizer, When, Why, consts, function,
+    owner,
 };
 pub use kernite_lang as lang;
 
@@ -148,8 +148,8 @@ pub fn x86_str(src: &str, name: &str) -> Result<Listing, String> {
 /// `scope`, the namespaces [`ptx_scope`] writes: C++'s name for it, which the tools that read
 /// PTX show. With no scope, `""`, one that takes no compile-time arguments is its own name.
 /// It names the module's memory, its statics, as [`ptx_statics`] has them in `scope`. A kernel
-/// that is [`cooperative`] may wait for its grid, `grid.sync()`. Where `KERNITE_CERTIFY` names a directory, a safe
-/// kernel's certificate is written there, or the error, at `f`, is why it cannot be.
+/// that is [`cooperative`](kernite_build::cooperative) may wait for its grid, `grid.sync()`. Where `KERNITE_CERTIFY`
+/// names a directory, a safe kernel's certificate is written there, or the error, at `f`, is why it cannot be.
 pub fn ptx(module: &Module, f: &Fn, args: &[Value], scope: &str) -> Result<Compiled<Entry>, kernite_lang::Error> {
     let machine = Ptx::new(scope, vec![]);
     let compiled = compile(module, &prepare(module, &machine), &machine, f, args, &mut vec![])?;

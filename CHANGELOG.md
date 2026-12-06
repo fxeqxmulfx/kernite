@@ -7,6 +7,12 @@ release gives it its version.
 
 ## Unreleased
 
+- The crates export less. kernite-x86 has no `Asm`, the builder of programs in Rust, nor `Stream`, `Addr`, `Gpr`,
+  `Xmm`, `Ymm`, `Slot`, `Src`, `Hint` and `Vector`, which it took: a kernel is written in the language. `SysV`, `Op`'s
+  constants, `intel::taken`, `forms::{TABLE, Shape, Miss, choose, wanted, width_of, form, feature}`, `Kind::size`,
+  `Kind::fits`, and the methods of `lang::Kernel` but `finish` and of `lang::Static` are kernite-x86's own. kernite
+  re-exports no `Abi`, `DeviceFnOut`, `Documented`, `abi`, `cooperative` or `instance`, which kernite-build has; and
+  kernite-ptx's `formal` and `Ty::fits_wide`, and kernite-build's `Abi::native`, are their crates' own.
 - A safe x86 kernel whose code needs CPU features past x86-64's own checks that the CPU has them each time it is
   called, and panics where it has not, and its launcher on a grid checks them with the rest of the launch, in
   `kernite_cpu::holds`, which takes them: it was `#[target_feature]`, which Rust lets only a function that has the

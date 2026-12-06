@@ -33,7 +33,7 @@ impl Abi {
 
     /// Whether the process runs functions of this ABI, as Rust calls them: `extern "sysv64"`
     /// alone. A GPU runs the others.
-    pub fn native(self) -> bool {
+    pub(crate) fn native(self) -> bool {
         match self {
             Abi::Sysv64 => true,
             Abi::PtxKernel | Abi::PtxFunc => false,

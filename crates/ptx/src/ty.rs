@@ -216,7 +216,7 @@ impl Ty {
     /// instruction's type, and bits fit any type of no more bits, an integer bits and
     /// integers, a float bits and itself. A register of `bf16`, `bf16x2` or `tf32` is the bits it
     /// is declared as, [`Ty::decl`]. An instruction of one of those types takes [`Ty::fits`].
-    pub fn fits_wide(self, want: Ty) -> bool {
+    pub(crate) fn fits_wide(self, want: Ty) -> bool {
         if matches!(want, Ty::Bf16 | Ty::Bf16x2 | Ty::Tf32) {
             return self.fits(want);
         }

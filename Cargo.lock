@@ -7,7 +7,6 @@ name = "kernite"
 version = "0.9.0"
 dependencies = [
  "kernite-build",
- "kernite-compile",
  "kernite-core",
  "kernite-lang",
  "kernite-ptx",

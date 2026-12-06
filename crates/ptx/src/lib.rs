@@ -34,7 +34,7 @@ mod ty;
 mod var;
 
 pub use backend::Ptx;
-pub use call::{Prototype, Returns, formal, passable, passed};
+pub use call::{Prototype, Returns, passable, passed};
 pub use entry::{Entry, Op, Param, module};
 pub use naming::{ident, scope, symbol};
 pub use needs::{GPUS, Needs, OWN};

@@ -274,8 +274,8 @@ fn prologue(frame: &Frame, pad: u32, free: Label, below: u32) -> Result<Vec<Item
         }
         return Ok(items);
     }
-    // No kernel's frame is aligned past a page: the language refuses one, and so does `Asm::finish`; one
-    // that was might step over a page.
+    // No kernel's frame is aligned past a page: the language refuses one; one that was
+    // might step over a page.
     if frame.size > (1 << 31) + below {
         return Err(format!(
             "the kernel's frame, its stack memory and the variables that spilled, reaches {} bytes past the stack \

@@ -1,34 +1,35 @@
 # kernite-x86
 
 x86-64-v3 and ADX for kernite: its instructions, the System V calling convention, and the printer that writes an
-allocated kernel in Intel syntax. `Asm` builds a program from Rust, one method per instruction, with variables in the
-place of registers. A crate of kernels does not add it: it adds `kernite-macros`.
+allocated kernel in Intel syntax. `X86` is the machine that kernite-build compiles a module's kernels for the process
+with. A crate of kernels does not add it: it adds `kernite-macros`.
 
 ```sh
-cargo add kernite-x86 kernite-compile
+cargo add kernite-x86 kernite-build kernite-lang
 ```
 
 ```rust
-use kernite_compile::compile;
-use kernite_x86::{Asm, SysV, intel};
+use kernite_build::one;
+use kernite_lang::parse;
+use kernite_x86::X86;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    // `fn sum8(xs: *const f32) -> f32`: the eight floats at `xs`, added.
-    let mut asm = Asm::new("sum8");
-    let xs = asm.param("xs");
-    let (v, half) = (asm.ymm("v"), asm.ymm("half"));
-    asm.vmovups(v, xs.at(0));
-    asm.vextractf128(half.xmm(), v, 1);
-    asm.vaddps(v.xmm(), v.xmm(), half.xmm());
-    asm.vmovhlps(half.xmm(), v.xmm(), v.xmm());
-    asm.vaddps(v.xmm(), v.xmm(), half.xmm());
-    asm.vmovshdup(half.xmm(), v.xmm());
-    asm.vaddss(v.xmm(), v.xmm(), half.xmm());
-    asm.ret_f32(v.xmm());
-
+    let src = r#"
+        /// The eight floats of `xs`, added.
+        pub extern "sysv64" fn sum8(xs: &[f32; 8]) -> f32 {
+            let (v, half): (ymm, ymm);
+            vmovups(v, [xs]);
+            vextractf128(half.xmm, v, 1);
+            vaddps(v.xmm, v.xmm, half.xmm);
+            vmovhlps(half.xmm, v.xmm, v.xmm);
+            vaddps(v.xmm, v.xmm, half.xmm);
+            vmovshdup(half.xmm, v.xmm);
+            vaddss(v.xmm, v.xmm, half.xmm);
+            ret(v.xmm);
+        }
+    "#;
     // The allocator gives the variables registers, and the printer writes the lines that `naked_asm!` takes.
-    // `vec![]` lists the functions that a call at an address may reach: none. `None`: no sanitizer checks it.
-    let listing = intel::print(&compile(&asm.finish()?, &SysV)?, vec![], None)?;
+    let listing = one(&parse(src)?, &X86::default(), "sum8")?.map_err(|_| "no kernel `sum8`")?.code;
     let want = [
         "vmovups ymm0, ymmword ptr [rdi]",
         "vextractf128 xmm1, ymm0, 1",
