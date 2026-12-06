@@ -7,6 +7,8 @@ release gives it its version.
 
 ## Unreleased
 
+- my-app's kernels that kernite proves safe are safe kernels: `add_pairs`, `product_by_mulx` and `product_by_mul`
+  take arrays by reference for pointers, and their callers need `unsafe` for a CPU feature alone.
 - An x86 kernel that is no `unsafe fn` may use its block's shared memory and wait at `bar.sync(0)`: kernite proves it
   as a GPU block's, each access inside its variable, no two threads at one byte between two barriers with one
   writing, and every thread at each barrier. kernite-cpu's launcher checks what the launch must hold, the grid's

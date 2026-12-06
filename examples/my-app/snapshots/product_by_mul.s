@@ -1,33 +1,33 @@
 # product_by_mul(gpr, gpr) -> ()
 # A thread moves, in lines of 64 bytes:
-#   x: mov word, [x + 32]: 8 bytes, may cross a line
-#   x: mov r0, [x]: 8 bytes, may cross a line
-#   x: mov low, [x + 8]: 8 bytes, may cross a line
-#   x: mov low, [x + 16]: 8 bytes, may cross a line
-#   x: mov low, [x + 24]: 8 bytes, may cross a line
-#   out: mov [out], r0: 8 bytes, may cross a line
-#   x: mov word, [x + 40]: 8 bytes, may cross a line
-#   x: mov low, [x]: 8 bytes, may cross a line
-#   x: mov low, [x + 8]: 8 bytes, may cross a line
-#   x: mov low, [x + 16]: 8 bytes, may cross a line
-#   x: mov low, [x + 24]: 8 bytes, may cross a line
-#   out: mov [out + 8], r1: 8 bytes, may cross a line
-#   x: mov word, [x + 48]: 8 bytes, may cross a line
-#   x: mov low, [x]: 8 bytes, may cross a line
-#   x: mov low, [x + 8]: 8 bytes, may cross a line
-#   x: mov low, [x + 16]: 8 bytes, may cross a line
-#   x: mov low, [x + 24]: 8 bytes, may cross a line
-#   out: mov [out + 16], r2: 8 bytes, may cross a line
-#   x: mov word, [x + 56]: 8 bytes, may cross a line
-#   x: mov low, [x]: 8 bytes, may cross a line
-#   x: mov low, [x + 8]: 8 bytes, may cross a line
-#   x: mov low, [x + 16]: 8 bytes, may cross a line
-#   x: mov low, [x + 24]: 8 bytes, may cross a line
-#   out: mov [out + 24], r3: 8 bytes, may cross a line
-#   out: mov [out + 32], r4: 8 bytes, may cross a line
-#   out: mov [out + 40], r5: 8 bytes, may cross a line
-#   out: mov [out + 48], r6: 8 bytes, may cross a line
-#   out: mov [out + 56], r7: 8 bytes, may cross a line
+#   x: mov word, [x + 32]: 8 bytes
+#   x: mov r0, [x]: 8 bytes
+#   x: mov low, [x + 8]: 8 bytes
+#   x: mov low, [x + 16]: 8 bytes
+#   x: mov low, [x + 24]: 8 bytes
+#   out: mov [out], r0: 8 bytes
+#   x: mov word, [x + 40]: 8 bytes
+#   x: mov low, [x]: 8 bytes
+#   x: mov low, [x + 8]: 8 bytes
+#   x: mov low, [x + 16]: 8 bytes
+#   x: mov low, [x + 24]: 8 bytes
+#   out: mov [out + 8], r1: 8 bytes
+#   x: mov word, [x + 48]: 8 bytes
+#   x: mov low, [x]: 8 bytes
+#   x: mov low, [x + 8]: 8 bytes
+#   x: mov low, [x + 16]: 8 bytes
+#   x: mov low, [x + 24]: 8 bytes
+#   out: mov [out + 16], r2: 8 bytes
+#   x: mov word, [x + 56]: 8 bytes
+#   x: mov low, [x]: 8 bytes
+#   x: mov low, [x + 8]: 8 bytes
+#   x: mov low, [x + 16]: 8 bytes
+#   x: mov low, [x + 24]: 8 bytes
+#   out: mov [out + 24], r3: 8 bytes
+#   out: mov [out + 32], r4: 8 bytes
+#   out: mov [out + 40], r5: 8 bytes
+#   out: mov [out + 48], r6: 8 bytes
+#   out: mov [out + 56], r7: 8 bytes
 #   x: each byte is read at most 4 times
 # frame: 0 bytes aligned to 0, saves [rbx, r12, r13]
 # x=rdi out=rsi r0=r8,rax r1=r9,rdx r2=r10,rdx r3=r11,rdx

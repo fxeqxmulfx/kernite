@@ -5,13 +5,14 @@
 //! and its listing to the one in `snapshots/`.
 
 /// The kernels for the cpu, and the memory of the module's, `COUNTS` and `WEIGHTS`, which they keep from call to call.
-/// `sum8`, `sum16`, `scale`, `saxpy`, `stride_saxpy`, `gcd` and `gcds` are safe functions: they reach no memory but the
-/// arrays and slices they are given and their own frames, each element of a slice below its length by a compare of the
-/// kernel's own, and `saxpy` and `stride_saxpy`, which run on a grid, each element of a slice they write by one thread
-/// alone. Each other kernel reads what its pointers point at, or names the module's memory, or waits or shares with the
-/// rest of its block, so it is `unsafe`; all but `histogram`, `add_pairs`, `product_by_mulx` and `product_by_mul`,
-/// which take integers, need AVX, `dot` FMA as well, and `count_bytes`, `normalize`, `scale`, `scale_counted` and
-/// `scale_blocks` AVX2. `add_pairs` needs ADX, which x86-64-v3 has not, and `product_by_mulx` BMI2.
+/// `sum8`, `sum16`, `scale`, `saxpy`, `stride_saxpy`, `gcd`, `gcds`, `add_pairs`, `product_by_mulx` and
+/// `product_by_mul` are safe functions: they reach no memory but the arrays and slices they are given and their own
+/// frames, each element of a slice below its length by a compare of the kernel's own, and `saxpy` and `stride_saxpy`,
+/// which run on a grid, each element of a slice they write by one thread alone. Each other kernel reads what its
+/// pointers point at, or names the module's memory, or waits or shares with the rest of its block where kernite cannot
+/// prove that safe, so it is `unsafe`; all but `histogram`, which takes integers, need AVX, `dot` FMA as well, and
+/// `count_bytes`, `normalize`, `scale`, `scale_counted` and `scale_blocks` AVX2. `add_pairs` needs ADX, which x86-64-v3
+/// has not, and `product_by_mulx` BMI2: a function that has the feature calls them, and any other in an `unsafe` block.
 #[kernite_macros::kernels]
 mod kernels {
     /// The sum of the eight floats at `xs`.
@@ -949,14 +950,8 @@ mod kernels {
     /// `a + b` and `c + d`, each of two numbers of 256 bits, four words each, the least first: two carry chains at
     /// once, one by `adcx`, which reads and writes the carry flag alone, and the other by `adox`, which reads and
     /// writes the overflow flag alone. `sums` takes `a + b` in its first five words, the carry out in the fifth, and
-    /// `c + d` in the five after. It is `unsafe`, for it takes pointers, and it needs the CPU feature `adx`.
-    pub unsafe extern "sysv64" fn add_pairs(
-        a: *const u64,
-        b: *const u64,
-        c: *const u64,
-        d: *const u64,
-        sums: *mut u64,
-    ) {
+    /// `c + d` in the five after. It needs the CPU feature `adx`.
+    pub extern "sysv64" fn add_pairs(a: &[u64; 4], b: &[u64; 4], c: &[u64; 4], d: &[u64; 4], sums: &mut [u64; 10]) {
         let (x, y, carry, overflow): (gpr, gpr, gpr, gpr);
         note("each carry out 0, and neither flag set, as `xor` leaves them");
         zero(carry);
@@ -979,8 +974,8 @@ mod kernels {
     /// The product of the two numbers of 256 bits at `x`, `a` and then `b`, four words each, the least first, as eight
     /// words at `out`: a row of `a` times each word of `b` by `mulx`, which multiplies by `rdx` and changes no flag, so
     /// that a chain of `adc` adds the highs of a row to the lows after them, and another the row to the sum of the rows
-    /// before. It is `unsafe`, for it takes pointers, and it needs the CPU feature `bmi2`.
-    pub unsafe extern "sysv64" fn product_by_mulx(x: *const [u64; 8], out: *mut [u64; 8]) {
+    /// before. It needs the CPU feature `bmi2`.
+    pub extern "sysv64" fn product_by_mulx(x: &[u64; 8], out: &mut [u64; 8]) {
         let r: [gpr; 8];
         let low: [gpr; 4];
         let high: [gpr; 3];
@@ -1019,7 +1014,7 @@ mod kernels {
 
     /// `product_by_mulx` by `mul`, which multiplies `rax` into `rdx:rax` and changes the flags, so that each product of
     /// two words is added in a chain of its own. It needs no CPU feature.
-    pub unsafe extern "sysv64" fn product_by_mul(x: *const [u64; 8], out: *mut [u64; 8]) {
+    pub extern "sysv64" fn product_by_mul(x: &[u64; 8], out: &mut [u64; 8]) {
         let r: [gpr; 8];
         let high: [gpr; 4];
         let (word, low): (gpr, gpr);
@@ -1178,11 +1173,10 @@ fn product(a: &[u64; 4], b: &[u64; 4]) -> [u64; 8] {
     }
     let mut out = [0; 8];
     if is_x86_feature_detected!("bmi2") {
-        // SAFETY: eight words behind each pointer, which do not overlap, and the cpu has BMI2.
+        // SAFETY: the cpu has BMI2.
         unsafe { kernels::product_by_mulx(&x, &mut out) };
     } else {
-        // SAFETY: eight words behind each pointer, which do not overlap.
-        unsafe { kernels::product_by_mul(&x, &mut out) };
+        kernels::product_by_mul(&x, &mut out);
     }
     out
 }
@@ -1193,12 +1187,11 @@ fn add_pairs(a: &[u64; 4], b: &[u64; 4], c: &[u64; 4], d: &[u64; 4]) -> Run<[[u6
     if !is_x86_feature_detected!("adx") {
         return Err("this cpu lacks ADX, which `add_pairs` is written in".into());
     }
-    let mut sums = [[0; 5]; 2];
-    let out = sums.as_flattened_mut().as_mut_ptr();
-    // SAFETY: four words behind each of the first four pointers, and the ten of `sums` behind the last, which
-    // overlaps none of them; and the cpu has ADX.
-    unsafe { kernels::add_pairs(a.as_ptr(), b.as_ptr(), c.as_ptr(), d.as_ptr(), out) };
-    Ok(sums)
+    let mut words = [0; 10];
+    // SAFETY: the cpu has ADX.
+    unsafe { kernels::add_pairs(a, b, c, d, &mut words) };
+    let [s0, s1, s2, s3, s4, t0, t1, t2, t3, t4] = words;
+    Ok([[s0, s1, s2, s3, s4], [t0, t1, t2, t3, t4]])
 }
 
 /// The dot product of `x` and `y`, which must be as long as each other and a multiple of
@@ -2511,7 +2504,7 @@ mod tests {
         /// Each thread writes `t + 1` to the first word of a frame of 192 KB, and `t + 2` to the
         /// last; waits for the others; and stores the sum of the two words it reads back in
         /// `out[t]`, `t` its index in the grid, of one block.
-        pub unsafe extern "sysv64" fn framed(out: *mut u64) {
+        pub extern "sysv64" fn framed(out: &mut [u64]) {
             let words: local<[u64; 24576]>;
             let (t, v): (gpr, gpr);
             mov(t, tid.x);
@@ -2547,11 +2540,12 @@ mod tests {
         Ok(())
     }
 
-    /// Kernels of a grid for the tests alone, which take arrays and slices as the safe ones do, but are `unsafe`.
+    /// Kernels of a grid for the tests alone, which take arrays and slices: `plus` and `copy` are safe, and `pick` is
+    /// an `unsafe fn`.
     #[kernite_macros::kernels]
     mod given {
         /// `y[t] = a[1] + x[t]` for thread `t` of a block, below `y.len`.
-        pub unsafe extern "sysv64" fn plus(a: &[u64; 2], x: &[u64], y: &mut [u64]) {
+        pub extern "sysv64" fn plus(a: &[u64; 2], x: &[u64], y: &mut [u64]) {
             let (t, v): (gpr, gpr);
             mov(t, tid.x);
             cmp(t, y.len);
@@ -2563,7 +2557,7 @@ mod tests {
         }
 
         /// `y[t] = x[t]` for thread `t` of a block, below `y.len`, then waits for the rest of the block.
-        pub unsafe extern "sysv64" fn copy(x: &[u64], y: &mut [u64]) {
+        pub extern "sysv64" fn copy(x: &[u64], y: &mut [u64]) {
             let (t, v): (gpr, gpr);
             mov(t, tid.x);
             cmp(t, y.len);
@@ -2573,17 +2567,40 @@ mod tests {
             label(done);
             bar.sync(0);
         }
+
+        /// `y[t] = x[a[1]]` for thread `t` of a block, below `y.len`: a number that `a` holds is an index that no
+        /// compare keeps inside `x`, so it is an `unsafe fn`.
+        pub unsafe extern "sysv64" fn pick(a: &[u64; 2], x: &[u64], y: &mut [u64]) {
+            let (t, v): (gpr, gpr);
+            mov(t, tid.x);
+            cmp(t, y.len);
+            jae(done);
+            mov(v, [a + 8]);
+            mov(v, [x + v * 8]);
+            mov([y + t * 8], v);
+            label(done);
+        }
     }
 
     #[test]
-    fn an_unsafe_kernel_of_a_grid_takes_arrays_and_slices() -> Result {
+    fn a_kernel_of_a_grid_takes_arrays_and_slices() -> Result {
         let (x, mut y) = ([1, 2, 3], [0; 3]);
-        // SAFETY: each block's thread 0, the only one, writes `y[0]` alone, and `x` is as long as `y`.
-        unsafe { given::plus(kernite_cpu::Grid::new(1, 1), &[10, 20], &x, &mut y) }?;
+        given::plus(kernite_cpu::Grid::new(1, 1), &[10, 20], &x, &mut y)?;
         assert_eq!(y, [21, 0, 0]);
-        // SAFETY: each thread reaches its own element, below `y.len`, and `x` is as long as `y`.
-        unsafe { given::copy(kernite_cpu::Grid::new(1, 1), &x, &mut y) }?;
+        given::copy(kernite_cpu::Grid::new(1, 1), &x, &mut y)?;
         assert_eq!(y, [1, 0, 0]);
+        // `plus` and `copy` are safe: the launcher refuses a launch where an element it reaches is not inside `x`.
+        let refused =
+            given::plus(kernite_cpu::Grid::new(1, 2), &[10, 20], &x[..1], &mut y).err().ok_or("a short `x` ran")?;
+        assert_eq!(
+            refused.to_string(),
+            "`plus` is safe on this launch only if `x.len() >= grid.threads[0]` or `x.len() >= y.len()`, so that each \
+             element it reaches of `x` is inside it, and that does not hold: `x.len()` is 1, `grid.threads[0]` is 2, \
+             `y.len()` is 3"
+        );
+        // SAFETY: `a[1]` is 2, an element of `x`.
+        unsafe { given::pick(kernite_cpu::Grid::new(1, 1), &[0, 2], &x, &mut y) }?;
+        assert_eq!(y, [3, 0, 0]);
         Ok(())
     }
 
@@ -2625,53 +2642,53 @@ mod tests {
 
         /// `lock.cmpxchg` of the byte at `p`: it holds `new` after if it held `old` before, and `old` gives back what
         /// it held. Only the low byte of `old` and of `new` is read.
-        pub unsafe extern "sysv64" fn lock8(p: *mut u64, old: u64, new: u64) -> u64 {
+        pub extern "sysv64" fn lock8(p: &mut [u64; 1], old: u64, new: u64) -> u64 {
             lock.cmpxchg(byte[p], new.r8, old.r8);
             ret(old);
         }
 
         /// `lock8` of the two bytes at `p`.
-        pub unsafe extern "sysv64" fn lock16(p: *mut u64, old: u64, new: u64) -> u64 {
+        pub extern "sysv64" fn lock16(p: &mut [u64; 1], old: u64, new: u64) -> u64 {
             lock.cmpxchg(word[p], new.r16, old.r16);
             ret(old);
         }
 
         /// `lock8` of the four bytes at `p`.
-        pub unsafe extern "sysv64" fn lock32(p: *mut u64, old: u64, new: u64) -> u64 {
+        pub extern "sysv64" fn lock32(p: &mut [u64; 1], old: u64, new: u64) -> u64 {
             lock.cmpxchg(dword[p], new.r32, old.r32);
             ret(old);
         }
 
         /// `lock8` of the eight bytes at `p`.
-        pub unsafe extern "sysv64" fn lock64(p: *mut u64, old: u64, new: u64) -> u64 {
+        pub extern "sysv64" fn lock64(p: &mut [u64; 1], old: u64, new: u64) -> u64 {
             lock.cmpxchg([p], new, old);
             ret(old);
         }
 
         /// `cmpxchg` of the low byte of the register `cell`, which is stored at `out` after, and `old` gives back what
         /// it held.
-        pub unsafe extern "sysv64" fn reg8(out: *mut u64, cell: u64, old: u64, new: u64) -> u64 {
+        pub extern "sysv64" fn reg8(out: &mut [u64; 1], cell: u64, old: u64, new: u64) -> u64 {
             cmpxchg(cell.r8, new.r8, old.r8);
             mov([out], cell);
             ret(old);
         }
 
         /// `reg8` of the low two bytes.
-        pub unsafe extern "sysv64" fn reg16(out: *mut u64, cell: u64, old: u64, new: u64) -> u64 {
+        pub extern "sysv64" fn reg16(out: &mut [u64; 1], cell: u64, old: u64, new: u64) -> u64 {
             cmpxchg(cell.r16, new.r16, old.r16);
             mov([out], cell);
             ret(old);
         }
 
         /// `reg8` of the low four bytes.
-        pub unsafe extern "sysv64" fn reg32(out: *mut u64, cell: u64, old: u64, new: u64) -> u64 {
+        pub extern "sysv64" fn reg32(out: &mut [u64; 1], cell: u64, old: u64, new: u64) -> u64 {
             cmpxchg(cell.r32, new.r32, old.r32);
             mov([out], cell);
             ret(old);
         }
 
         /// `reg8` of all eight.
-        pub unsafe extern "sysv64" fn reg64(out: *mut u64, cell: u64, old: u64, new: u64) -> u64 {
+        pub extern "sysv64" fn reg64(out: &mut [u64; 1], cell: u64, old: u64, new: u64) -> u64 {
             cmpxchg(cell, new, old);
             mov([out], cell);
             ret(old);
@@ -2780,13 +2797,13 @@ mod tests {
         /// `cmpxchg8b` of the 8 bytes at `p`, which compares them with the low halves of `old_high` and `old_low` and
         /// holds those of `new_high` and `new_low` after, where they are equal. What it leaves in the gprs of
         /// `old_high` and `old_low` is stored at `out`, the high one first.
-        pub unsafe extern "sysv64" fn exchange8(
-            p: *mut u64,
+        pub extern "sysv64" fn exchange8(
+            p: &mut [u64; 1],
             old_high: u64,
             old_low: u64,
             new_high: u64,
             new_low: u64,
-            out: *mut [u64; 2],
+            out: &mut [u64; 2],
         ) {
             cmpxchg8b([p], new_high.r32, new_low.r32, old_high.r32, old_low.r32);
             mov([out], old_high);
@@ -2886,8 +2903,7 @@ mod tests {
             let mut held = 0x2222_2222_1111_1111u64;
             let mut out = [0; 2];
             let old = old.map(|half: u64| high | half);
-            // SAFETY: `held` is 8 bytes to read and write, and `out` two `u64`s to write.
-            unsafe { exchange::exchange8(&mut held, old[0], old[1], new_high, new_low, &mut out) };
+            exchange::exchange8(std::array::from_mut(&mut held), old[0], old[1], new_high, new_low, &mut out);
             let want =
                 if equal { (0x6666_6666_5555_5555, old) } else { (0x2222_2222_1111_1111, [0x2222_2222, 0x1111_1111]) };
             assert_eq!((held, out), want, "equal: {equal}");
@@ -2901,8 +2917,8 @@ mod tests {
     /// clears them and AMD's CPUs keep them.
     #[test]
     fn cmpxchg_compares_as_many_bits_as_it_is_written_at() {
-        type Memory = unsafe extern "sysv64" fn(*mut u64, u64, u64) -> u64;
-        type Register = unsafe extern "sysv64" fn(*mut u64, u64, u64, u64) -> u64;
+        type Memory = extern "sysv64" fn(&mut [u64; 1], u64, u64) -> u64;
+        type Register = extern "sysv64" fn(&mut [u64; 1], u64, u64, u64) -> u64;
         // Each width's mask of the bits it reaches, and the kernels that compare at it.
         let widths: [(u64, Memory, Register); 4] = [
             (0xFF, exchange::lock8, exchange::reg8),
@@ -2919,17 +2935,15 @@ mod tests {
             let top = mask ^ (mask >> 1);
             for (old, equal) in [(held, true), (held | !mask, true), (held ^ 1, false), (held ^ top, false)] {
                 let mut cell = pad & !mask | held;
-                // SAFETY: `cell` is a `u64` there to read and write, and x86 is little-endian, so the bytes the kernel
-                // reaches are the low ones of it.
-                let got = unsafe { lock(&mut cell, old, new) };
+                // x86 is little-endian, so the bytes the kernel reaches are the low ones of `cell`.
+                let got = lock(std::array::from_mut(&mut cell), old, new);
                 let want = pad & !mask | if equal { new } else { held };
                 assert_eq!((cell, got & mask), (want, held), "memory of {mask:#x}, old {old:#x}");
                 // The register a kernel compares is `cell`, with bits past its width where the CPUs agree on what
                 // becomes of them: of 8 and of 16 bits.
                 let cell = if mask < 0xFFFF_FFFF { pad & !mask | held } else { held };
                 let mut out = 0;
-                // SAFETY: `out` is a `u64` there to write.
-                let got = unsafe { reg(&mut out, cell, old, new) };
+                let got = reg(std::array::from_mut(&mut out), cell, old, new);
                 let want = cell & !mask | if equal { new } else { held };
                 assert_eq!((out, got & mask), (want, held), "register of {mask:#x}, old {old:#x}");
             }
@@ -3565,9 +3579,7 @@ mod tests {
             let want: Vec<u64> = (0..threads as u64).map(|t| 2 * t + 3).collect();
             for launch in 0..50 {
                 let mut out = vec![0u64; threads];
-                // SAFETY: a word a thread behind `out`, which nothing else touches while the
-                // threads run, and the kernel reaches nothing else.
-                unsafe { framed::framed(kernite_cpu::Grid::new(1, threads), out.as_mut_ptr()) }?;
+                framed::framed(kernite_cpu::Grid::new(1, threads), &mut out)?;
                 assert_eq!(out, want, "{threads} threads, launch {launch}");
             }
         }
@@ -4405,12 +4417,11 @@ mod tests {
         for x in all.as_chunks::<8>().0 {
             let want = product_of(x);
             let mut got = [9; 8];
-            // SAFETY: eight words behind each pointer, which do not overlap.
-            unsafe { kernels::product_by_mul(x, &mut got) };
+            kernels::product_by_mul(x, &mut got);
             assert_eq!(got, want, "by mul, of {x:?}");
             if bmi2 {
                 let mut got = [9; 8];
-                // SAFETY: as above, on a cpu with BMI2.
+                // SAFETY: the cpu has BMI2.
                 unsafe { kernels::product_by_mulx(x, &mut got) };
                 assert_eq!(got, want, "by mulx, of {x:?}");
             }
@@ -4423,7 +4434,7 @@ mod tests {
     mod carries {
         /// Sets the flags as `add` of the lowest bytes of `s` and `t` does; adds `b` to `a` by `adcx`; and writes the
         /// sum to `sum`, and to `flags` the carry, overflow, zero, sign and parity flags it leaves, a byte each.
-        pub unsafe extern "sysv64" fn by_adcx(s: u64, t: u64, a: u64, b: u64, sum: *mut u64, flags: *mut [u8; 5]) {
+        pub extern "sysv64" fn by_adcx(s: u64, t: u64, a: u64, b: u64, sum: &mut [u64; 1], flags: &mut [u8; 5]) {
             add(s.r8, t.r8);
             adcx(a, b);
             mov([sum], a);
@@ -4435,7 +4446,7 @@ mod tests {
         }
 
         /// `by_adcx` by `adox`.
-        pub unsafe extern "sysv64" fn by_adox(s: u64, t: u64, a: u64, b: u64, sum: *mut u64, flags: *mut [u8; 5]) {
+        pub extern "sysv64" fn by_adox(s: u64, t: u64, a: u64, b: u64, sum: &mut [u64; 1], flags: &mut [u8; 5]) {
             add(s.r8, t.r8);
             adox(a, b);
             mov([sum], a);
@@ -4448,7 +4459,7 @@ mod tests {
 
         /// 1 if `a + b` carries out, by `adcx` and then `jc`, plus 2 if `c + d` does, by `adox` and then `jo`, each
         /// from a flag clear.
-        pub unsafe extern "sysv64" fn both(a: u64, b: u64, c: u64, d: u64) -> u64 {
+        pub extern "sysv64" fn both(a: u64, b: u64, c: u64, d: u64) -> u64 {
             let carries: gpr;
             zero(carries);
             adcx(a, b);
@@ -4463,7 +4474,7 @@ mod tests {
         }
 
         /// `x + 1`, wrapping.
-        pub unsafe extern "sysv64" fn next(x: u64) -> u64 {
+        pub extern "sysv64" fn next(x: u64) -> u64 {
             lea(x, [x + 1]);
             ret(x);
         }
@@ -4472,7 +4483,7 @@ mod tests {
         /// in its place: `a + b` by `adcx` and `c + d` by `adox`, a link of each at a time, and their carries out, five
         /// words each at `sums`. It holds every word at once, more than there are registers, and calls `next` before
         /// the chains and with the first carry out after them.
-        pub unsafe extern "sysv64" fn held(x: *const u64, sums: *mut u64) {
+        pub extern "sysv64" fn held(x: &[u64; 16], sums: &mut [u64; 10]) {
             let w: [gpr; 16];
             for i in 0..16 {
                 mov(w[i], [x + 8 * i]);
@@ -4514,28 +4525,28 @@ mod tests {
             let overflow = (s as i8).overflowing_add(t as i8).1;
             let flags = [carry, overflow, low == 0, low >= 128, low.count_ones().is_multiple_of(2)].map(u8::from);
             for (&a, &b) in values.iter().zip(values.iter().rev()).chain(values.iter().zip(&values)) {
-                type By = unsafe extern "sysv64" fn(u64, u64, u64, u64, *mut u64, *mut [u8; 5]);
+                type By = unsafe extern "sysv64" fn(u64, u64, u64, u64, &mut [u64; 1], &mut [u8; 5]);
                 for (kernel, flag, name) in [(carries::by_adcx as By, 0, "adcx"), (carries::by_adox as By, 1, "adox")] {
                     let mut want = flags;
                     let (sum, out) = a.carrying_add(b, flags.get(flag) == Some(&1));
                     if let Some(f) = want.get_mut(flag) {
                         *f = u8::from(out);
                     }
-                    let (mut got, mut after) = (0, [9; 5]);
-                    // SAFETY: the cpu has ADX, and each pointer is to what the kernel writes.
+                    let (mut got, mut after) = ([0], [9; 5]);
+                    // SAFETY: the cpu has ADX.
                     unsafe { kernel(s.into(), t.into(), a, b, &mut got, &mut after) };
-                    assert_eq!((got, after), (sum, want), "{name} of {a} and {b} after add of {s} and {t}");
+                    assert_eq!((got, after), ([sum], want), "{name} of {a} and {b} after add of {s} and {t}");
                 }
             }
         }
         // `stc` and `adcx` of -1 and -1 leave -1 and the carry; `adox` of them with no flag, -2 and the overflow.
-        let (mut got, mut after) = (0, [9; 5]);
+        let (mut got, mut after) = ([0], [9; 5]);
         // SAFETY: as above.
         unsafe { carries::by_adcx(255, 1, u64::MAX, u64::MAX, &mut got, &mut after) };
-        assert_eq!((got, after.first(), after.get(1)), (u64::MAX, Some(&1), Some(&0)));
+        assert_eq!((got, after.first(), after.get(1)), ([u64::MAX], Some(&1), Some(&0)));
         // SAFETY: as above.
         unsafe { carries::by_adox(0, 0, u64::MAX, u64::MAX, &mut got, &mut after) };
-        assert_eq!((got, after.first(), after.get(1)), (u64::MAX - 1, Some(&0), Some(&1)));
+        assert_eq!((got, after.first(), after.get(1)), ([u64::MAX - 1], Some(&0), Some(&1)));
         for a in [0, u64::MAX] {
             for c in [0, u64::MAX] {
                 // SAFETY: the cpu has ADX.
@@ -4569,8 +4580,8 @@ mod tests {
         for case in carried(16 * 10_000, 23).as_chunks::<16>().0 {
             let mut x = *case;
             let mut got = [9; 10];
-            // SAFETY: the cpu has ADX, `x` has sixteen words and `got` the ten the kernel writes.
-            unsafe { carries::held(x.as_ptr(), got.as_mut_ptr()) };
+            // SAFETY: the cpu has ADX.
+            unsafe { carries::held(&x, &mut got) };
             if let Some(first) = x.first_mut() {
                 *first = first.wrapping_add(1);
             }
@@ -4593,7 +4604,7 @@ mod tests {
         ($module:ident, $op:ident) => {
             #[kernite_macros::kernels]
             mod $module {
-                pub unsafe extern "sysv64" fn all(x: *const u64, out: *mut u64) {
+                pub extern "sysv64" fn all(x: &[u64; 12], out: &mut [u64; 24]) {
                     for i in 0..8 {
                         let (a, d, b): (gpr, gpr, gpr);
                         mov(a, [x + 24 * (i / 2)]);
@@ -4634,7 +4645,7 @@ mod tests {
         ($module:ident, $op:ident) => {
             #[kernite_macros::kernels]
             mod $module {
-                pub unsafe extern "sysv64" fn all(x: *const u64, out: *mut u64) {
+                pub extern "sysv64" fn all(x: &[u64; 12], out: &mut [u64; 16]) {
                     for i in 0..8 {
                         let (a, d, b): (gpr, gpr, gpr);
                         mov(a, [x + 24 * (i / 2)]);
@@ -4675,7 +4686,7 @@ mod tests {
         ($module:ident, $op:ident) => {
             #[kernite_macros::kernels]
             mod $module {
-                pub unsafe extern "sysv64" fn all(x: u64, n: u64, p: u64, q: u64, out: *mut u64) {
+                pub extern "sysv64" fn all(x: u64, n: u64, p: u64, q: u64, out: &mut [u64; 8]) {
                     for w in 0..4 {
                         let a: gpr;
                         mov(a, x);
@@ -4715,7 +4726,7 @@ mod tests {
         ($module:ident, $op:ident) => {
             #[kernite_macros::kernels]
             mod $module {
-                pub unsafe extern "sysv64" fn all(x: u64, y: u64, n: u64, p: u64, q: u64, out: *mut u64) {
+                pub extern "sysv64" fn all(x: u64, y: u64, n: u64, p: u64, q: u64, out: &mut [u64; 6]) {
                     for w in 0..3 {
                         let a: gpr;
                         mov(a, x);
@@ -4747,7 +4758,7 @@ mod tests {
     mod widening {
         /// Sets the flags by `cmp(p, q)` and runs each of `cbw` to `cqo` on the accumulator `x[0]` with `rdx` `x[1]`:
         /// the accumulator, `rdx` and the flags after each, three words at `out`.
-        pub unsafe extern "sysv64" fn widened(x: *const u64, p: u64, q: u64, out: *mut u64) {
+        pub extern "sysv64" fn widened(x: &[u64; 2], p: u64, q: u64, out: &mut [u64; 18]) {
             for i in 0..6 {
                 let (a, d): (gpr, gpr);
                 mov(a, [x]);
@@ -4779,7 +4790,7 @@ mod tests {
         /// Sets the flags by `cmp(p, q)` and multiplies `x[0]` by `x[1]` by `mulx`, of 32 and then of 64 bits: by a
         /// gpr, by memory, and into one gpr; the high half, the low, the multiplier after it and the flags, four words
         /// at `out` each.
-        pub unsafe extern "sysv64" fn extended(x: *const u64, p: u64, q: u64, out: *mut u64) {
+        pub extern "sysv64" fn extended(x: &[u64; 2], p: u64, q: u64, out: &mut [u64; 24]) {
             for i in 0..6 {
                 let (b, m, h, l): (gpr, gpr, gpr, gpr);
                 mov(b, [x]);
@@ -4976,13 +4987,11 @@ mod tests {
     fn products_of_one_operand_are_as_the_manual_says() {
         let words = edges(60, 41);
         for (i, &seed) in words.iter().enumerate() {
-            let x: Vec<u64> = (0..12).map(|j| words[(i * 7 + j * 11 + (seed % 13) as usize) % words.len()]).collect();
-            for (kernel, is_signed) in
-                [(unsigned_products::all as unsafe extern "sysv64" fn(_, _), false), (signed_products::all, true)]
-            {
+            let x: [u64; 12] = std::array::from_fn(|j| words[(i * 7 + j * 11 + (seed % 13) as usize) % words.len()]);
+            type Product = extern "sysv64" fn(&[u64; 12], &mut [u64; 24]);
+            for (kernel, is_signed) in [(unsigned_products::all as Product, false), (signed_products::all, true)] {
                 let mut got = [0; 24];
-                // SAFETY: `x` has the twelve words the kernel reads and `got` the twenty-four it writes.
-                unsafe { kernel(x.as_ptr(), got.as_mut_ptr()) };
+                kernel(&x, &mut got);
                 for (case, got) in got.as_chunks::<3>().0.iter().enumerate() {
                     // Each width from a register and then from memory.
                     let (bits, width) = (8 << (case / 2), &x[case / 2 * 3..]);
@@ -5012,7 +5021,7 @@ mod tests {
     fn quotients_are_as_the_manual_says() {
         let words = edges(2000, 43);
         for is_signed in [false, true] {
-            let kernel: unsafe extern "sysv64" fn(*const u64, *mut u64) =
+            let kernel: extern "sysv64" fn(&[u64; 12], &mut [u64; 16]) =
                 if is_signed { signed_quotients::all } else { unsigned_quotients::all };
             for case in words.as_chunks::<3>().0 {
                 // For each width, a divisor, a quotient and a remainder, and the pair they make.
@@ -5048,9 +5057,7 @@ mod tests {
                     };
                 }
                 let mut got = [9; 16];
-                // SAFETY: `x` has the twelve words the kernel reads and `got` the sixteen it writes; each divisor is
-                // not 0 and each quotient fits.
-                unsafe { kernel(x.as_ptr(), got.as_mut_ptr()) };
+                kernel(&x, &mut got);
                 for (i, got) in got.as_chunks::<2>().0.iter().enumerate() {
                     assert_eq!(*got, want[i / 2], "case {i} signed {is_signed} of {x:x?}");
                 }
@@ -5067,8 +5074,7 @@ mod tests {
             let x = [a, words[(i + 13) % words.len()]];
             let (p, q) = (words[(i + 5) % words.len()], words[(i + 7) % words.len()]);
             let mut got = [0; 18];
-            // SAFETY: `x` has the two words the kernel reads and `got` the eighteen it writes.
-            unsafe { widening::widened(x.as_ptr(), p, q, got.as_mut_ptr()) };
+            widening::widened(&x, p, q, &mut got);
             let [a, d] = x;
             let negative = |bits| signed(a, bits) < 0;
             let all = |bits| if negative(bits) { u64::MAX } else { 0 };
@@ -5100,8 +5106,8 @@ mod tests {
                 let x = [b, m];
                 let (p, q) = (words[(i + 5) % words.len()], m);
                 let mut got = [0; 24];
-                // SAFETY: the cpu has BMI2, `x` has the two words the kernel reads and `got` the twenty-four it writes.
-                unsafe { widening::extended(x.as_ptr(), p, q, got.as_mut_ptr()) };
+                // SAFETY: the cpu has BMI2.
+                unsafe { widening::extended(&x, p, q, &mut got) };
                 for (case, got) in got.as_chunks::<4>().0.iter().enumerate() {
                     let bits = if case < 3 { 32 } else { 64 };
                     let product = u128::from(low(b, bits)) * u128::from(low(m, bits));
@@ -5195,7 +5201,7 @@ mod tests {
     /// of 0 changing no flag, 8 and 16 bits keeping the rest of a gpr and 32 clearing it; with the flags it defines.
     #[test]
     fn shifts_by_cl_are_as_the_manual_says() -> Result {
-        type By = unsafe extern "sysv64" fn(u64, u64, u64, u64, *mut u64);
+        type By = extern "sysv64" fn(u64, u64, u64, u64, &mut [u64; 8]);
         let ops: [(&str, By); 8] = [
             ("shl", by_shl::all),
             ("sal", by_sal::all),
@@ -5212,8 +5218,7 @@ mod tests {
                 for n in counts() {
                     let (p, q) = (words[(i + 3) % words.len()], words[(i + n as usize) % words.len()]);
                     let mut got = [0; 8];
-                    // SAFETY: `got` has the eight words the kernel writes.
-                    unsafe { kernel(x, n, p, q, got.as_mut_ptr()) };
+                    kernel(x, n, p, q, &mut got);
                     for (w, got) in got.as_chunks::<2>().0.iter().enumerate() {
                         let (r, flags, mask) = shifted(op, 8 << w, x, 0, n, compared(p, q)).ok_or("left undefined")?;
                         assert_eq!(
@@ -5226,15 +5231,14 @@ mod tests {
                 }
             }
         }
-        type Two = unsafe extern "sysv64" fn(u64, u64, u64, u64, u64, *mut u64);
+        type Two = extern "sysv64" fn(u64, u64, u64, u64, u64, &mut [u64; 6]);
         for (op, kernel) in [("shld", by_shld::all as Two), ("shrd", by_shrd::all)] {
             for (i, &x) in words.iter().enumerate() {
                 for n in counts() {
                     let y = words[(i * 3 + 1) % words.len()];
                     let (p, q) = (words[(i + 3) % words.len()], words[(i + n as usize) % words.len()]);
                     let mut got = [0; 6];
-                    // SAFETY: `got` has the six words the kernel writes.
-                    unsafe { kernel(x, y, n, p, q, got.as_mut_ptr()) };
+                    kernel(x, y, n, p, q, &mut got);
                     for (w, got) in got.as_chunks::<2>().0.iter().enumerate() {
                         let Some((r, flags, mask)) = shifted(op, 16 << w, x, y, n, compared(p, q)) else { continue };
                         assert_eq!(
