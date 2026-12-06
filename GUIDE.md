@@ -2500,7 +2500,8 @@ what they are lent:
 - each load and store of global memory is of whole elements, one for each of its scalars, at an address worked out from
   one of the kernel's pointers, at a multiple of the bytes it moves, and inside the memory the launcher lent for it;
   where it moves more than one of the numbers its pointer is to at once, `ld.global.v4.f32` through a `*const f32`, the
-  launch keeps the memory at a multiple of the bytes it moves;
+  launch keeps the memory at a multiple of the bytes it moves; a load of memory lent to be read may go through the
+  non-coherent cache, `ld.global.nc.f32` of a `*const f32`, which keeps what no thread of the kernel writes;
 - no two threads write one address of global memory, and none reads what another may write: each thread writes only its
   own part of the memory, and reads of memory the kernel writes only that part;
 - each load and store of a block's shared memory is inside it, no two threads of a block reach one byte of it between
@@ -2513,14 +2514,17 @@ threads whose index is not below `n` end, `setp.ge.u32(past, i, n); if past { re
 that goes on has `i < n`, as it does after any `ret`, `exit` or `trap` under an `if`. kernite follows whole numbers: the
 thread's index in its block, the block's in its grid, the sizes of both, the kernel's integers and numbers known now, by
 `mov`, `add`, `sub`, `mul`, `mad`, `shl` and `cvt` from 32 bits to 64, and the addresses that `mad.wide` and `add` make
-of a pointer and a number. What it cannot know, because the launch gives it, is left as a condition on the launch: that
-the memory lent for a pointer has the elements the kernel reaches, `x.len() >= n` for `saxpy`; that a thread's part of
-the memory it writes holds its bytes; that the memory lent for a pointer the kernel moves more than one of its numbers
-through at once is at a multiple of the most bytes it moves; and that no number the kernel works out wraps. The launcher
-checks each of them, and the grid, before the kernel runs. An error says which does not hold, as Rust writes it, with
-the value of each number in it, and no kernel runs: ``cuLaunchKernel: `saxpy` is safe on this launch only if
-`x.len() >= n`, so that each element it reaches of `x` is inside it, and that does not hold: `x.len()` is 999, `n` is
-1000``.
+of a pointer and a number. A whole number that a thread loads, with no guard, it follows as any number not below 0,
+which the compares on it alone bound: a gather may read the row at an index it loaded where a compare keeps the index
+below the rows, `if e >= rows { ret(); }`, as `gather_rows` of `fixtures/safe_gpu_loops.rs` of `crates/macros` does, and
+the launch then holds that the memory has the rows. What it cannot know, because the launch gives it, is left as a
+condition on the launch: that the memory lent for a pointer has the elements the kernel reaches, `x.len() >= n` for
+`saxpy`; that a thread's part of the memory it writes holds its bytes; that the memory lent for a pointer the kernel
+moves more than one of its numbers through at once is at a multiple of the most bytes it moves; and that no number the
+kernel works out wraps. The launcher checks each of them, and the grid, before the kernel runs. An error says which does
+not hold, as Rust writes it, with the value of each number in it, and no kernel runs: ``cuLaunchKernel: `saxpy` is safe
+on this launch only if `x.len() >= n`, so that each element it reaches of `x` is inside it, and that does not hold:
+`x.len()` is 999, `n` is 1000``.
 
 Where kernite proves an access inside, or a number not to wrap, in more than one way, by a compare and by the grid's
 shape say, the launch holds it where one of them holds, and an error says each. A store at `4 * tid.x` bytes into a
@@ -2611,21 +2615,23 @@ prove there, and that a kernel that does it is an `unsafe fn`, which compiles as
 pointers, `xs.ptr()`, or `Ptr::new(at)` for an address `at` that the program works out, and is `unsafe`. A kernel is an
 `unsafe fn` when it:
 
-- writes at an address that is not only its thread's, `[y + (i + 1) * 4]`, or reads memory the kernel may write at one
-  that is not, so that a thread may race with another;
-- reaches an element at an index that no compare keeps below the memory's length, as a compare with a number loaded from
-  memory keeps none, or one that a compare keeps below it only after the access, on every way to it or on one way round
-  a loop, or reaches memory before it starts, `[at - 4]`;
-- works out in a loop, by arithmetic, a number that an address or a compare reads and that no compare keeps from
-  wrapping, `add.u32(k, k, 1)` with a loop that ends only where `k == n`;
+- writes at an address that is not only its thread's, `[y + (i + 1) * 4]`, or at an index it loaded, which another
+  thread may have loaded too, or reads memory the kernel may write at one that is not, so that a thread may race with
+  another;
+- reaches an element at an index that no compare keeps below the memory's length, as an index it loaded and compared
+  with nothing, or one that a compare keeps below it only after the access, on every way to it or on one way round a
+  loop, or reaches memory before it starts, `[at - 4]`;
+- works out, by arithmetic in a loop or on a number it loaded, a number that an address or a compare reads and that no
+  compare keeps from wrapping, `add.u32(k, k, 1)` with a loop that ends only where `k == n`;
 - reaches an address that kernite cannot follow to a pointer of the kernel's, as a number is, or one worked out from a
   loaded word; one that is not a multiple of the bytes it moves from its pointer, `ld.global.v4.f32` at
   `[x + i * 16 + 4]` or at `[x + i * 8]`, where a thread's part holds fewer bytes than it moves, part of an element,
   `ld.global.u16` through a `*const u32`, or more bytes by one access than the type its pointer is to has,
   `ld.global.u64` through a `*const u32`, as the host may store each element by its atomics while the kernel runs; or
   writes through a `*const` pointer, which is memory lent to be read;
-- loads or stores more than plainly, `st.volatile.global.f32`, or reaches memory by a generic address, `st.f32`, which
-  may be shared or local memory, or any memory but global and shared;
+- loads or stores more than plainly, `st.volatile.global.f32`, or through the non-coherent cache memory the kernel may
+  write, `ld.global.nc.f32` of a `*mut f32`, or reaches memory by a generic address, `st.f32`, which may be shared or
+  local memory, or any memory but global and shared;
 - reaches a byte of shared memory that another thread of its block may reach between the same two barriers, one writing,
   or at an address kernite cannot follow to a variable, or one that is not a multiple of the bytes it moves;
 - names local memory, or a static of the module's, which every kernel and the host reach;

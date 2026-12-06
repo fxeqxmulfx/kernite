@@ -111,6 +111,118 @@ fn place(src: &str, needle: &str) -> Result<String> {
     Ok(format!("{}:{}", line + 1, text.find(needle).ok_or("no such text")? + 1))
 }
 
+/// A load of memory lent to be read may go through the non-coherent cache, which keeps what no thread writes.
+#[test]
+fn a_load_of_a_const_pointers_memory_may_go_through_the_non_coherent_cache() -> Result {
+    let src = module("", &SAXPY.replace("ld.global.f32(xi, [at_x])", "ld.global.nc.f32(xi, [at_x])"));
+    assert!(src.contains("ld.global.nc.f32"), "{src}");
+    assert_eq!(
+        requires(&src, "saxpy")?,
+        ["-1*Param(3) + 1*Len(1) >= 0 (Inside(1))", "-1*Param(3) + 1*Len(2) >= 0 (Inside(2))"]
+    );
+    Ok(())
+}
+
+/// A gather: each thread loads an index, and reads the element at it of other memory, which a compare keeps inside.
+const GATHER: &str = r#"pub extern "ptx-kernel" fn gather(ids: *const u32, x: *const f32, y: *mut f32, n: u32, m: u32) {
+    let i: u32;
+    global_index(i);
+    let past: pred;
+    setp.ge.u32(past, i, n);
+    if past {
+        ret();
+    }
+    let at: u64;
+    mad.wide.u32(at, i, 4, ids);
+    let e: u32;
+    ld.global.nc.u32(e, [at]);
+    let wrong: pred;
+    setp.ge.u32(wrong, e, m);
+    if wrong {
+        ret();
+    }
+    let (from, to): (u64, u64);
+    mad.wide.u32(from, e, 4, x);
+    mad.wide.u32(to, i, 4, y);
+    let v: f32;
+    ld.global.nc.f32(v, [from]);
+    st.global.f32([to], v);
+}
+"#;
+
+/// A number a thread loads may be any, so the proof follows it where a compare bounds it: a read of memory lent to be
+/// read at it is inside where the compare keeps it, and the arithmetic on it does not wrap where the compares keep it.
+#[test]
+fn a_thread_may_read_at_an_index_it_loaded_that_a_compare_bounds() -> Result {
+    let src = module("", GATHER);
+    assert_eq!(
+        requires(&src, "gather")?,
+        [
+            "-1*Param(3) + 1*Len(0) >= 0 (Inside(0))",
+            "-1*Param(3) + 1*Len(2) >= 0 (Inside(2))",
+            "-1*Param(4) + 1*Len(1) >= 0 (Inside(1))"
+        ]
+    );
+    // Rows of `cols` floats: the row `e` that each thread loaded, and the column that the thread's index in its block
+    // says, which a compare keeps below `cols`.
+    let column = "let (c, k): (u32, u32);\n    mov.u32(c, tid.x);\n    let wide: pred;\n    \
+                  setp.ge.u32(wide, c, cols);\n    if wide {\n        ret();\n    }";
+    let rows = module(
+        "",
+        &GATHER
+            .replace("n: u32, m: u32)", "n: u32, m: u32, cols: u32)")
+            .replace("let (from, to): (u64, u64);", &format!("let (from, to): (u64, u64);\n    {column}"))
+            .replace("mad.wide.u32(from, e, 4, x);", "mad.lo.u32(k, e, cols, c);\n    mad.wide.u32(from, k, 4, x);"),
+    );
+    // The launch holds that `e * cols + c` fits in 32 bits, and that `x` has as many rows as `m` says.
+    assert_eq!(
+        requires(&rows, "gather")?,
+        [
+            "-1*Param(3) + 1*Len(0) >= 0 (Inside(0))",
+            "-1*Param(3) + 1*Len(2) >= 0 (Inside(2))",
+            "-1*Threads(0) + -1*Param(4)*Param(5) + 1*Param(5) + 4294967296 >= 0 or -1*Param(3) + \
+             -1*Param(4)*Param(5) + 1*Param(5) + 4294967296 >= 0 or -1*Param(4)*Param(5) + 4294967296 >= 0 (Fits)",
+            "-1*Threads(0) + -1*Param(4)*Param(5) + 1*Param(5) + 1*Len(1) >= 0 or -1*Param(3) + -1*Param(4)*Param(5) + \
+             1*Param(5) + 1*Len(1) >= 0 or -1*Param(4)*Param(5) + 1*Len(1) >= 0 (Inside(1))"
+        ]
+    );
+    Ok(())
+}
+
+/// A number a thread loaded is bounded by the compares on it alone: a read at it that no compare keeps inside is
+/// refused, and so is arithmetic on it that none keeps from wrapping, a write at it, which another thread may make too,
+/// and a read of memory the kernel writes at it; and what a load under a guard leaves is not followed, as it may be
+/// what the register held before.
+#[test]
+fn a_number_a_thread_loaded_is_bounded_by_the_compares_on_it_alone() -> Result {
+    let k = GATHER.replace("fn gather(", "fn k(");
+    let bound = "    let wrong: pred;\n    setp.ge.u32(wrong, e, m);\n    if wrong {\n        ret();\n    }\n";
+    let unbounded = k.replace(bound, "");
+    let unbound = "`ld.global.nc.f32` reaches an element at an index that no compare keeps below the memory's length";
+    refused(&module("", &unbounded), "[from]", unbound)?;
+    let wrapped = k.replace(bound, &format!("    add.u32(e, e, 1);\n{bound}"));
+    let wraps = "`add.u32` works out a number that no compare keeps from wrapping past what 32 bits hold";
+    refused(&module("", &wrapped), "u32(e, e, 1)", wraps)?;
+    let written = k.replace("mad.wide.u32(to, i, 4, y);", "mad.wide.u32(to, e, 4, y);");
+    refused(&module("", &written), "[to]", "`st.global.f32` writes at an address that is not only its thread's")?;
+    let back =
+        "let back: u64;\n    mad.wide.u32(back, e, 4, y);\n    ld.global.f32(v, [back]);\n    st.global.f32([to], v);";
+    let read = k.replace("st.global.f32([to], v);", back);
+    let reads = "`ld.global.f32` reads memory the kernel may write, at an address that is not only its thread's";
+    refused(&module("", &read), "[back]", reads)?;
+    let guarded = k.replace(
+        "    ld.global.nc.u32(e, [at]);",
+        "    mov.u32(e, 0);\n    if wrong {\n        ld.global.nc.u32(e, [at]);\n    }",
+    );
+    let guarded = guarded
+        .replace("    let e: u32;", "    let e: u32;\n    let wrong: pred;\n    setp.ge.u32(wrong, i, m);")
+        .replacen("    let wrong: pred;\n    setp.ge.u32(wrong, e, m);", "    setp.ge.u32(wrong, e, m);", 1);
+    let lost =
+        "`ld.global.nc.f32` reaches memory at an address that kernite cannot follow to a pointer of the kernel's";
+    refused(&module("", &guarded), "[from]", lost)?;
+    Ok(())
+}
+
 #[test]
 fn saxpy_is_safe_and_its_launch_holds_what_it_reaches() -> Result {
     let src = module("", SAXPY);
@@ -216,6 +328,7 @@ fn what_kernite_cannot_prove_safe_is_refused_unless_the_kernel_is_unsafe() -> Re
     let load_next = [&next[..], &["let v: f32;", "ld.global.f32(v, [at]);"]].concat();
     let volatile = ["let at: u64;", "mad.wide.u32(at, i, 4, y);", "st.volatile.global.f32([at], 1.0);"];
     let generic = ["let at: u64;", "mad.wide.u32(at, i, 4, y);", "st.f32([at], 1.0);"];
+    let cached = ["let at: u64;", "mad.wide.u32(at, i, 4, y);", "let v: f32;", "ld.global.nc.f32(v, [at]);"];
     let moved = ["let at: u64;", "mov.u64(at, 0);", "let v: f32;", "ld.global.f32(v, [at]);"];
     let skewed = ["let at: u64;", "mad.wide.u32(at, i, 4, y);", "st.global.f32([at + 2], 1.0);"];
     let part_load = ["let at: u64;", "mad.wide.u32(at, i, 4, x);", "let h: u16;", "ld.global.u16(h, [at + 2]);"];
@@ -253,7 +366,6 @@ fn what_kernite_cannot_prove_safe_is_refused_unless_the_kernel_is_unsafe() -> Re
     let floats = "let (a, b, c, d): (f32, f32, f32, f32);";
     let ones = ["mov.f32(a, 1.0);", "mov.f32(b, 1.0);", "mov.f32(c, 1.0);", "mov.f32(d, 1.0);"];
     let no_compare = "reaches an element at an index that no compare keeps below the memory's length";
-    let lost = "reaches memory at an address that kernite cannot follow to a pointer of the kernel's";
     let cases = [
         // A thread writes an element that is not its own.
         case(
@@ -273,8 +385,8 @@ fn what_kernite_cannot_prove_safe_is_refused_unless_the_kernel_is_unsafe() -> Re
             "[at]);",
             cannot(&format!("`ld.global.f32` reads memory the kernel may write, {not_only}")),
         ),
-        // An address of a number loaded from memory, and a compare with one, which say no more than any other does of a
-        // number that the launch is not told.
+        // An address of a number loaded from memory that no compare keeps inside, and a compare with one, which keeps
+        // the index below a number that the launch is not told.
         case(
             "",
             "y: *mut f32, slot: *const u32",
@@ -285,7 +397,7 @@ fn what_kernite_cannot_prove_safe_is_refused_unless_the_kernel_is_unsafe() -> Re
                 "st.global.f32([at], 1.0);",
             ],
             "[at], 1.0",
-            cannot(&format!("`st.global.f32` {lost}")),
+            cannot(&format!("`st.global.f32` {no_compare}")),
         ),
         case(
             "",
@@ -453,6 +565,16 @@ fn what_kernite_cannot_prove_safe_is_refused_unless_the_kernel_is_unsafe() -> Re
             &below_n(&volatile),
             "f32([at], 1.0)",
             cannot("`st.volatile.global.f32` has `.volatile`, which a plain load or store has not"),
+        ),
+        case(
+            "",
+            "y: *mut f32, n: u32",
+            &below_n(&cached),
+            "[at]);",
+            cannot(
+                "`ld.global.nc.f32` reads through the non-coherent cache, `.nc`, memory the kernel may write: a `*mut` \
+                 pointer's",
+            ),
         ),
         case(
             "",
@@ -1425,9 +1547,19 @@ fn what_kernite_cannot_prove_of_a_loop_is_refused_unless_the_kernel_is_unsafe() 
         (params, one_way, "[at], 1.0", format!("`st.global.f32` {no_compare}")),
         (params, by_block, "[at], 1.0", format!("`st.global.f32` writes {not_only}")),
         (params, next, "[at], 1.0", format!("`st.global.f32` writes {not_only}")),
-        (params, wraps, "u32(k, k", "`add.u32` works out a number that a loop may wrap past what 32 bits hold".into()),
+        (
+            params,
+            wraps,
+            "u32(k, k",
+            "`add.u32` works out a number that no compare keeps from wrapping past what 32 bits hold".into(),
+        ),
         (params, doubled, "[at], 1.0", format!("`st.global.f32` {lost}")),
-        ("y: *mut f32, s: *const u32, n: u32", by_loaded, "[at], 1.0", format!("`st.global.f32` {lost}")),
+        (
+            "y: *mut f32, s: *const u32, n: u32",
+            by_loaded,
+            "[at], 1.0",
+            "`st.global.f32` writes at an address that is not only its thread's".into(),
+        ),
         (params, middle, "bra(mid)", "`bra` enters a loop in its middle, which kernite does not follow".into()),
     ];
     for (params, lines, needle, error) in cases {
@@ -1756,7 +1888,7 @@ fn compares_that_take_back_what_others_gave_leave_a_number_unproved() -> Result 
     }
     lines.extend(["add.u32(b, b, 1);", "bra(inner);", "label(next);", "add.u32(a, a, 1);", "bra(outer);"]);
     let src = looping("n: u32", &lines.iter().map(ToString::to_string).collect::<Vec<_>>());
-    let wraps = "`add.u32` works out a number that a loop may wrap past what 32 bits hold";
+    let wraps = "`add.u32` works out a number that no compare keeps from wrapping past what 32 bits hold";
     let want = format!("{}: {}", place(&src, "u32(b, b")?, cannot(wraps));
     assert_eq!(requires(&src, "k").err().ok_or("requires gave Ok")?, want);
     Ok(())

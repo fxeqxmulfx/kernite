@@ -108,10 +108,10 @@ type Number = Poly<Term<Atom>>;
 /// What is wrong with a jump into a loop past its head, which [`follow`](crate::follow) does not follow.
 pub const ENTERS_MIDDLE: &str = "enters a loop in its middle, which kernite does not follow";
 
-/// What is wrong with an instruction that `does`, "works out" say, a number that a loop may wrap past what `bits` bits
-/// hold, where [`Conditions::fits`] says it may.
+/// What is wrong with an instruction that `does`, "works out" say, a number that no compare keeps from wrapping past
+/// what `bits` bits hold, where [`Conditions::fits`] says it may: one that a loop moves, or that a thread loaded.
 pub fn wraps(does: &str, bits: u32) -> String {
-    format!("{does} a number that a loop may wrap past what {bits} bits hold")
+    format!("{does} a number that no compare keeps from wrapping past what {bits} bits hold")
 }
 
 /// The error for `name`, which does `what`, where it cannot be proved safe: a kernel that does is an `unsafe fn`.
@@ -811,9 +811,13 @@ impl Proof {
             true => "writes at an address that is not only its thread's",
             false => "reads memory the kernel may write, at an address that is not only its thread's",
         };
-        // What the loops add to the offset, and what it is with none of that.
+        // What the loops add to the offset, and what it is with none of that. A number a thread loaded is none that
+        // keeps it apart from another, which may have loaded the same.
         let (mut loops, mut still) = (vec![], Poly::default());
         for (k, f) in a.terms() {
+            if k.iter().any(|a| matches!(a, Term::Opaque { .. })) {
+                return Err(not);
+            }
             match moving(k) {
                 true => loops.push((k, f)),
                 false => still = still.add(&Poly::term(k.to_vec(), f)).ok_or(not)?,

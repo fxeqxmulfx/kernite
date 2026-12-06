@@ -7,6 +7,11 @@ release gives it its version.
 
 ## Unreleased
 
+- A safe GPU kernel may read the memory of a `*const` pointer through the non-coherent cache, `ld.global.nc`, and read
+  at an index it loaded where a compare bounds it: kernite follows a whole number that a thread loads as any not below
+  0, which the compares on it alone bound and keep from wrapping. A write at such an index is refused, as another
+  thread may have loaded the same. The error of a number that may wrap says that no compare keeps it from wrapping,
+  where it said that a loop may wrap it.
 - kernite writes the atomics that Hopper added, which `sm_120` has too: `atom` and `red` that add `bf16`, two of them
   at once, and `f32` with `.noftz`; `exch` and `cas` of 128 bits; and of global memory, vectors of two, four or eight
   values, each changed as one step of its own: `add` of `f32`, and `add`, `min` and `max` of `f16`, `bf16` and their

@@ -276,7 +276,7 @@ fn access(
     i: &Step,
 ) -> Result<Reached, Fault> {
     let name = &i.name;
-    if let Some(w) = i.bound.words().find(|w| !plain(w)) {
+    if let Some(w) = i.bound.words().find(|w| !plain(w) && *w != "nc") {
         return Err(cannot(name, &format!("has `.{w}`, which a plain load or store has not")));
     }
     match i.bound.spaces().first().copied().unwrap_or(Space::Generic) {
@@ -305,6 +305,12 @@ fn access(
     let write = i.bound.form.op == "st";
     if write && !writable {
         return Err(here("writes through a `*const` pointer, memory lent to be read"));
+    }
+    // The non-coherent cache may keep what was there before the kernel wrote it: it reads memory that no thread writes.
+    if i.bound.has("nc") && writable {
+        return Err(here(
+            "reads through the non-coherent cache, `.nc`, memory the kernel may write: a `*mut` pointer's",
+        ));
     }
     let bytes = i128::from(i.reach);
     // PTX takes a vector as one access for each of its scalars, and each scalar is one access, which must be one whole

@@ -33,6 +33,10 @@ fn its(a: Atom) -> Poly {
 /// What a number worked out from one loaded from memory is, where kernite says why it is not followed.
 const LOADED: &str = "a value loaded from memory";
 
+/// Why a number that a thread loads is not worked out, in a kernel with `unsafe`: in one proved safe, it is followed as
+/// any number not below 0.
+const EACH_LOADS: &str = "what each thread loads from memory";
+
 /// Whether `p` holds a number loaded from memory.
 pub(crate) fn loaded(p: &Poly) -> bool {
     p.terms().any(|(atoms, _)| atoms.iter().any(|a| matches!(a, Term::Its(Atom::Loaded(..)))))
@@ -172,19 +176,23 @@ pub(crate) struct Traced {
     /// Each number that arithmetic works out for a variable that is followed, by the item of the instruction: the
     /// number, which must not wrap, and its bits.
     pub(crate) worked: BTreeMap<usize, (Poly, u32)>,
+    /// Whether the kernel is one to prove safe.
+    proved: bool,
 }
 
 impl Traced {
     /// What the variables hold before item `at`, if a way comes to it.
     pub(crate) fn before(&self, at: usize) -> Option<Known<'_>> {
         let vars = self.followed.before.get(at)?.as_ref()?;
-        Some(Known { vars, followed: &self.followed })
+        Some(Known { vars, followed: &self.followed, proved: self.proved })
     }
 }
 
 /// Follows the kernel `p`, whose instructions are `records`, from the top, where its numbers are as `numbers` has
-/// them, along its jumps. In a kernel that is `proved` safe no load is followed: no launch can be told what it loads,
-/// and a number worked out from it may wrap where the proof would take it not to.
+/// them, along its jumps. In a kernel that is `proved` safe what a thread loads is a number of its own, which may be
+/// any not below 0, as the bits of a register are: only a compare bounds it, and no launch can, so that the compares
+/// alone keep what is worked out from it from wrapping. In one with `unsafe`, what the threads of a warp load together
+/// is a number that the traffic of its memory may count by.
 ///
 /// The inner `Err` is the item of a jump that enters a loop in its middle.
 pub(crate) fn trace(
@@ -207,7 +215,7 @@ pub(crate) fn trace(
     let followed = follow(&program, numbers.start.clone(), |at, _, vars, followed, var| {
         let why = match records.get(&at) {
             Some(Record::Inst { step, .. }) => {
-                let known = Known { vars, followed };
+                let known = Known { vars, followed, proved };
                 let found = value(&known, step).filter(|&(r, ..)| r == var.id && step.guard.is_none());
                 if let Some((_, v, bits)) = found
                     && let Some(number) = v.number()
@@ -234,7 +242,7 @@ pub(crate) fn trace(
         Err(why)
     })?;
     let worked = worked.into_inner();
-    Ok(followed.map(|followed| Traced { program, followed, worked }))
+    Ok(followed.map(|followed| Traced { program, followed, worked, proved }))
 }
 
 /// The variables that the kernel's numbers are asked about: those of the addresses of its instructions, of what `setp`
@@ -273,6 +281,8 @@ fn read(p: &Program<Op>, records: &BTreeMap<usize, Record>) -> BTreeSet<u32> {
 pub(crate) struct Known<'a> {
     vars: &'a Vars<Atom>,
     followed: &'a Followed<Atom>,
+    /// Whether the kernel is one to prove safe, which follows what each thread loads.
+    proved: bool,
 }
 
 impl Known<'_> {
@@ -288,7 +298,13 @@ impl Known<'_> {
     /// What the variable of register `reg` holds, if it is followed or lost.
     fn held(&self, reg: u32) -> Option<Val> {
         let p = self.vars.get(&reg)?;
-        if let Some((at, var)) = self.own(reg) {
+        // A number that a thread loaded, as the bits of a register, is one not below 0: a kernel proved safe follows it
+        // as any such, where a compare bounds it.
+        let lost = p.terms().flat_map(|(atoms, _)| atoms).find_map(|a| match *a {
+            Term::Opaque { at, var } if !self.proved || self.followed.why(at, var) != EACH_LOADS => Some((at, var)),
+            _ => None,
+        });
+        if let Some((at, var)) = lost {
             return Some(Val::Lost(self.followed.why(at, var).to_string()));
         }
         // Where an address starts is one of its terms, with a factor of 1.
@@ -406,7 +422,7 @@ impl Known<'_> {
             return "an instruction under a guard".into();
         }
         if matches!(i.bound.form.op, "ld" | "ldu") {
-            return "what each thread loads from memory".into();
+            return EACH_LOADS.into();
         }
         let unfollowed = |a: &Given<Var>| match (a, self.val(a)) {
             (Given::Special(s), None) => Some(format!("`{s}`, which kernite does not follow")),

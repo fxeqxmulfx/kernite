@@ -1,7 +1,7 @@
 //! GPU kernels that are no `unsafe fn` and jump: a loop whose step is the grid's threads, a thread's dot product of its
-//! row of a matrix with a vector, a store only where what the thread loaded says, and rounds that exchange a block's
-//! numbers through its shared memory between barriers, one of which reads all of a block's in a loop. Each is held to a
-//! scalar reference, bit for bit, on the GPU.
+//! row of a matrix with a vector, a store only where what the thread loaded says, a gather of rows at the indices the
+//! threads load, and rounds that exchange a block's numbers through its shared memory between barriers, one of which
+//! reads all of a block's in a loop. Each is held to a scalar reference, bit for bit, on the GPU.
 
 #![forbid(unsafe_code)]
 
@@ -189,6 +189,47 @@ pub mod gpu {
         }
     }
 
+    /// Row `ids[t]` of `x`, of `cols` floats, into row `t` of `y`, for each `t < n` whose index is below `rows`: each
+    /// thread loads the index of its row, along y, and moves the float of its column, along x, both through the
+    /// non-coherent cache, as the kernel writes neither `ids` nor `x`.
+    pub extern "ptx-kernel" fn gather_rows(ids: *const u32, x: *const f32, y: *mut f32, n: u32, rows: u32, cols: u32) {
+        let (c, t, e): (u32, u32, u32);
+        let (block, size, thread): (u32, u32, u32);
+        mov.u32(block, ctaid.x);
+        mov.u32(size, ntid.x);
+        mov.u32(thread, tid.x);
+        mad.lo.u32(c, block, size, thread);
+        mov.u32(block, ctaid.y);
+        mov.u32(size, ntid.y);
+        mov.u32(thread, tid.y);
+        mad.lo.u32(t, block, size, thread);
+        let past: pred;
+        setp.ge.u32(past, c, cols);
+        if past {
+            ret();
+        }
+        setp.ge.u32(past, t, n);
+        if past {
+            ret();
+        }
+        let at: u64;
+        mad.wide.u32(at, t, 4, ids);
+        ld.global.nc.u32(e, [at]);
+        setp.ge.u32(past, e, rows);
+        if past {
+            ret();
+        }
+        let (k, j): (u32, u32);
+        mad.lo.u32(k, e, cols, c);
+        mad.lo.u32(j, t, cols, c);
+        let (from, to): (u64, u64);
+        mad.wide.u32(from, k, 4, x);
+        mad.wide.u32(to, j, 4, y);
+        let v: f32;
+        ld.global.nc.f32(v, [from]);
+        st.global.f32([to], v);
+    }
+
     /// This thread's index among all the grid's.
     fn global_index(i: u32) {
         let (block, size, thread): (u32, u32, u32);
@@ -331,6 +372,34 @@ mod tests {
     }
 
     /// What the loops reach is checked before the kernel runs, as for a kernel that does not jump.
+    #[test]
+    fn a_gather_of_rows_at_loaded_indices_is_its_reference_bit_for_bit() -> Result {
+        let Some((cuda, kernels)) = first_gpu()? else { return Ok(()) };
+        let (rows, cols) = (50u32, 33usize);
+        let x = floats(rows as usize * cols, 7);
+        // Some indices are past the rows, and leave their row of `y` as it was.
+        let ids: Vec<u32> = (0..70).map(|t| t * 37 % 60).collect();
+        let n = ids.len();
+        let mut y = floats(n * cols, 8);
+        let want: Vec<f32> = (0..n * cols)
+            .map(|i| match ids[i / cols] {
+                e if e < rows => x[e as usize * cols + i % cols],
+                _ => y[i],
+            })
+            .collect();
+        let (id_s, xs, mut ys) = (cuda.upload(&ids)?, cuda.upload(&x)?, cuda.upload(&y)?);
+        let grid =
+            Grid { blocks: [(cols as u32).div_ceil(32), (n as u32).div_ceil(4), 1], threads: [32, 4, 1], shared: 0 };
+        kernels.gather_rows(grid, &id_s, &xs, &mut ys, n as u32, rows, cols as u32)?;
+        ys.read_into(&mut y)?;
+        assert_eq!(bits(&y), bits(&want));
+        // A launch past `x`'s rows is refused.
+        let error =
+            kernels.gather_rows(grid, &id_s, &xs, &mut ys, n as u32, rows + 1, cols as u32).err().ok_or("launched")?;
+        assert!(error.to_string().contains("`x.len()` is 1650"), "{error}");
+        Ok(())
+    }
+
     #[test]
     fn a_launch_of_a_kernel_that_loops_is_checked_before_it_runs() -> Result {
         let Some((cuda, kernels)) = first_gpu()? else { return Ok(()) };

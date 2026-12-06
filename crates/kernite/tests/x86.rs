@@ -3577,12 +3577,12 @@ fn a_safe_kernel_of_a_grid_keeps_each_thread_to_its_part() -> Result {
     let loops = [
         (
             other("xor(j, j); label(top); inc(j); cmp(j, s); jne(top);"),
-            "6:28: `inc` works out a number that a loop may wrap past what 64 bits hold",
+            "6:28: `inc` works out a number that no compare keeps from wrapping past what 64 bits hold",
         ),
         (
             k("mov(i, 1); shl(i, 40); xor(j, j); label(top); cmp(j, i); jae(done); cmp(j.r32, 5); je(done); inc(j);\n\
                jmp(top);"),
-            "6:75: `cmp` compares a number that a loop may wrap past what 32 bits hold",
+            "6:75: `cmp` compares a number that no compare keeps from wrapping past what 32 bits hold",
         ),
         (
             k("xor(j, j); jmp(mid); label(top); inc(j); label(mid); cmp(j, y.len); jb(top);"),
