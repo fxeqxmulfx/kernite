@@ -7,6 +7,9 @@ release gives it its version.
 
 ## Unreleased
 
+- `./make.py sanitize` runs each test and doctest that launches on the GPU under Compute Sanitizer's memcheck, with
+  its leak check, racecheck, initcheck and synccheck, and fails on any report but those tests make on purpose. First
+  each tool must report a fault made for it in a kernel that kernite compiles.
 - The threads of an x86 kernel's block wait for each other at `bar.sync(0)` and share the block's memory, as a GPU's
   do: `let tile: shared<[f32; 256], 64>;`, or `shared<[f32]>` of the bytes `Grid::with_shared` gives. A kernel whose
   threads wait or share is an `unsafe fn`. A block has one barrier: a kernel makes PTX's others of shared memory and

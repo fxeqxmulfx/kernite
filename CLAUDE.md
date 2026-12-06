@@ -47,6 +47,8 @@ Every change serves these nine.
   Clippy and the docs run with Cargo's `build.warnings` set to deny: any warning fails the check, Cargo's own
   too, an unused dependency say. It passes before every commit. It takes a few minutes here.
 - `./make.py fmt` formats every crate.
+- `./make.py sanitize`: the tests and doctests that launch on the GPU, and the macro fixtures', under each tool of
+  Compute Sanitizer, as GUIDE.md says. It needs a GPU, and takes about 35 minutes here.
 - `./make.py publish` publishes each crate that crates.io lacks at its version, one at a time, those
   it needs first. Publishing is the user's call alone.
 - While working: `cargo test -p <crate>`, or `cargo test -p kernite --test x86` (or `ptx`, `lang`) for
