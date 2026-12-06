@@ -224,7 +224,7 @@ pub fn holds(
     params: &[&str],
     values: &[i128],
     addresses: &[u64],
-    requires: &[Requirement],
+    requires: &'static [Requirement],
 ) -> Result<(), Error> {
     let (blocks, threads) = (grid.blocks.map(u64::from), grid.threads.map(u64::from));
     kernite_launch::check(blocks, threads, grid.shared.into(), kernel, params, values, addresses, requires)
@@ -273,9 +273,10 @@ mod tests {
 
     #[test]
     fn a_launch_that_does_not_hold_what_the_kernel_needs_is_a_cu_launch_kernel_error() {
-        let n = Requirement { sums: &[&[(1, &[Quantity::Len(0)]), (-1, &[Quantity::Param(1)])]], why: Why::Inside(0) };
-        assert_eq!(holds(&Grid::new(4, 256), "saxpy", &["x", "n"], &[1000, 1000], &[0; 2], &[n]), Ok(()));
-        let e = holds(&Grid::new(4, 256), "saxpy", &["x", "n"], &[999, 1000], &[0; 2], &[n]).err();
+        const N: Requirement =
+            Requirement { sums: &[&[(1, &[Quantity::Len(0)]), (-1, &[Quantity::Param(1)])]], why: Why::Inside(0) };
+        assert_eq!(holds(&Grid::new(4, 256), "saxpy", &["x", "n"], &[1000, 1000], &[0; 2], &[N]), Ok(()));
+        let e = holds(&Grid::new(4, 256), "saxpy", &["x", "n"], &[999, 1000], &[0; 2], &[N]).err();
         assert_eq!(
             e.map(|e| e.to_string()).as_deref(),
             Some(
