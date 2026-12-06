@@ -2506,7 +2506,9 @@ what they are lent:
   own part of the memory, and reads of memory the kernel writes only that part;
 - each load and store of a block's shared memory is inside it, no two threads of a block reach one byte of it between
   the same two barriers, one writing, and every thread of the block reaches each barrier, as "A safe kernel's shared
-  memory", below, says.
+  memory", below, says;
+- every thread of a block reaches each instruction at which the threads of a warp work together, `shfl.sync` say, as
+  it reaches a barrier, with every lane of its warp, as "A safe kernel's warps", below, says.
 
 What keeps the threads apart is the thread's index among the grid's, `ctaid.x * ntid.x + tid.x`, which `global_index`
 works out in [`examples/my-app`](examples/my-app/src/gpu.rs), and what keeps it inside the memory is a compare: the
@@ -2638,8 +2640,11 @@ pointers, `xs.ptr()`, or `Ptr::new(at)` for an address `at` that the program wor
 - waits at another barrier than 0, or for a count of threads, `bar.sync(1)` or `bar.sync(0, n)`, or at a barrier under
   an `if`, after a thread of its block may have ended, or on the way of a jump that compares numbers that differ between
   the threads of a block, before its ways come together again;
-- orders what threads write or waits for them in another way, `membar`, `fence`, `bar.arrive`, `bar.red`; or works on
-  the registers of the threads of a warp together, `shfl`, `vote`, `mma`;
+- orders what threads write or waits for them in another way, `membar`, `fence`, `bar.arrive`, `bar.red`;
+- works on the registers of the threads of a warp together where a thread of its block may not reach it, as a barrier
+  may not be, or with a mask of lanes that leaves one out, `shfl.sync` of `0xffff`; moves the rows of a matrix of
+  another shape than `.m8n8` of `.b16`, or at a generic address, by `ldmatrix` or `stmatrix`; or loads, stores or
+  multiplies a matrix by `wmma`;
 - reaches memory that other threads reach at once, as an atomic, `atom` and `red`, or `cp.async`, does;
 - reaches a texture or a surface, jumps through a table of labels, `brx.idx`, or into a loop past its first
   instruction, or calls a function, `call`, which kernite does not follow;
@@ -2727,6 +2732,30 @@ pub extern "ptx-kernel" fn reverse(x: *const f32, y: *mut f32, n: u32) {
 `tests/safe_gpu.rs` of `crates/kernite` holds each rule here, `fixtures/safe_shared.rs` of `crates/macros` runs this
 kernel and its like through the launch's memory on the GPU, and `fixtures/safe_gpu_loops.rs` rounds of exchanges between
 barriers.
+
+### A safe kernel's warps
+
+A safe kernel may work on the registers of the threads of a warp together: by `shfl.sync`, `vote.sync`,
+`match.sync`, `redux.sync` and `elect.sync`, each with a mask of all 32 lanes, `0xffffffff`; by `mma.sync` and
+`movmatrix`; and by `ldmatrix` and `stmatrix` of `.m8n8` of `.b16`, in shared memory. PTX leaves such an instruction
+undefined where a thread of the warp does not run it with the rest, so kernite proves of each what it proves of a
+barrier: no guard is on it, no thread of its block may have ended before it, and it is on no way of a jump that parts
+the threads of a block. So every thread of the block reaches it, and as often, and so every thread of its warp does.
+The launch gives each block whole warps, a multiple of 32 threads, so that each lane has its thread, and one that does
+not is refused: ``cuLaunchKernel: `warp_sums` works on the registers of the threads of a warp together, every one of
+its 32, so each block of its grid has whole warps, a multiple of 32 threads: `grid.threads` is [48, 1, 1]``.
+
+A thread whose index is past `n` keeps working with its warp, and stores nothing: `warp_sums` of
+`fixtures/safe_gpu_loops.rs` of `crates/macros` adds the floats of each warp by shuffles, a thread past `n` adding 0,
+and those below `n` store the sum under `if inside`. `ldmatrix` and `stmatrix` move the rows of a matrix between shared
+memory and the registers of a warp, 16 bytes of a row at the address each thread gives, and kernite holds each row as
+its thread's own load or store of shared memory, as "A safe kernel's shared memory" says. `.x1` and `.x2` take the rows
+of 8 and 16 threads alone, but the address each other thread gives is held inside the variable too.
+
+Lean proves it as it proves the barriers: the certificate of such a kernel lists where these instructions are, and
+Lean checks that no block's threads part at one and that the launch gives whole warps, and proves that the barriers
+that `Phases.lean` builds stand with them among the places they wait at, so that two threads of a block that end pass
+the same of them, in turn.
 
 ## What a GPU kernel's memory moves
 

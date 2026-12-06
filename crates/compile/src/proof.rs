@@ -52,12 +52,15 @@ pub enum Why {
     /// The grid runs along the axes of `.0` alone, bit `d` for axis `d`, which are those whose index the kernel's
     /// addresses have: along each other it has one block of one thread.
     Along(u8),
+    /// The threads of each warp work together, every one of the 32 of them: each block has whole warps, a multiple of
+    /// 32 threads.
+    Warps,
 }
 
 /// A condition on a launch of a kernel that is no `unsafe fn`, which the host checks before the kernel runs: one at
 /// least of its sums is not negative. A sum is of terms, each a factor and the quantities multiplied by it, none for a
-/// number alone. One that is `Why::Aligned` or `Why::Along` has no sum: it says where the memory is, or which axes the
-/// grid runs along.
+/// number alone. One that is `Why::Aligned`, `Why::Along` or `Why::Warps` has no sum: it says where the memory is,
+/// which axes the grid runs along, or that a block has whole warps.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Requirement {
     /// The sums: of each, its terms, each a factor and the quantities multiplied by it.
@@ -294,6 +297,8 @@ pub struct Conditions {
     parted: BTreeMap<usize, u8>,
     /// Whether the kernel reaches its shared memory.
     shared: bool,
+    /// Whether the threads of its warps work together.
+    warps: bool,
 }
 
 impl Default for Conditions {
@@ -303,8 +308,8 @@ impl Default for Conditions {
             let (grid, most) = grid(d);
             (grid, (most, Why::Fits))
         });
-        let (either, aligned, along, parted, shared) = (BTreeMap::new(), BTreeMap::new(), 0, BTreeMap::new(), false);
-        Conditions { needs: BTreeMap::from(needs), either, aligned, along, parted, shared }
+        let (either, aligned, along, parted) = (BTreeMap::new(), BTreeMap::new(), 0, BTreeMap::new());
+        Conditions { needs: BTreeMap::from(needs), either, aligned, along, parted, shared: false, warps: false }
     }
 }
 
@@ -379,6 +384,11 @@ impl Conditions {
         *most = bytes.max(*most);
     }
 
+    /// Makes each launch give its blocks whole warps, for the threads of a warp work together.
+    pub fn warps(&mut self) {
+        self.warps = true;
+    }
+
     /// Notes the axes whose index `a`, an address of the kernel's, has.
     fn note(&mut self, a: &Number) {
         for atom in a.terms().flat_map(|(atoms, _)| atoms) {
@@ -417,6 +427,7 @@ impl Conditions {
         let aligned =
             self.aligned.into_iter().map(|(i, bytes)| Requirement { sums: vec![], why: Why::Aligned(i, bytes) });
         let axes = (along != 1).then(|| Requirement { sums: vec![], why: Why::Along(along) });
+        let warps = self.warps.then(|| Requirement { sums: vec![], why: Why::Warps });
         self.needs
             .into_iter()
             .filter(|(p, (c, _))| !skip.iter().any(|skip| (p, *c) == (&skip.0, skip.1)))
@@ -425,6 +436,7 @@ impl Conditions {
             .map(|(sums, why)| Requirement { sums: sums.into_iter().map(terms).collect(), why })
             .chain(aligned)
             .chain(axes)
+            .chain(warps)
             .collect()
     }
 }

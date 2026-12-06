@@ -7,6 +7,12 @@ release gives it its version.
 
 ## Unreleased
 
+- A safe GPU kernel may work on the registers of the threads of a warp together, by `shfl.sync`, `vote.sync`,
+  `match.sync`, `redux.sync` and `elect.sync` of all 32 lanes, and by `mma.sync` and `movmatrix`, and move the rows of a
+  matrix of shared memory by `ldmatrix` and `stmatrix` of `.m8n8` of `.b16`: where every thread of its block reaches
+  the instruction, as it reaches a barrier, and the launch gives each block whole warps, a multiple of 32 threads, which
+  the launcher checks, `Why::Warps`. Lean checks such a kernel's certificate, which lists where those instructions are,
+  as its barriers. `activemask` is an instruction of a thread's own.
 - A safe GPU kernel may read the memory of a `*const` pointer through the non-coherent cache, `ld.global.nc`, and read
   at an index it loaded where a compare bounds it: kernite follows a whole number that a thread loads as any not below
   0, which the compares on it alone bound and keep from wrapping. A write at such an index is refused, as another

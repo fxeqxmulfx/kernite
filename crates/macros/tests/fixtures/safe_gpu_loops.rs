@@ -1,7 +1,8 @@
 //! GPU kernels that are no `unsafe fn` and jump: a loop whose step is the grid's threads, a thread's dot product of its
 //! row of a matrix with a vector, a store only where what the thread loaded says, a gather of rows at the indices the
-//! threads load, and rounds that exchange a block's numbers through its shared memory between barriers, one of which
-//! reads all of a block's in a loop. Each is held to a scalar reference, bit for bit, on the GPU.
+//! threads load, the sums of each warp's floats by shuffles, and rounds that exchange a block's numbers through its
+//! shared memory between barriers, one of which reads all of a block's in a loop. Each is held to a scalar reference,
+//! bit for bit, on the GPU.
 
 #![forbid(unsafe_code)]
 
@@ -230,6 +231,37 @@ pub mod gpu {
         st.global.f32([to], v);
     }
 
+    /// The sum of the floats of `x` of each warp, into each of its threads' elements of `y`, for each below `n`: the
+    /// threads of a warp add theirs by shuffles, each a step of a butterfly, so that each has the sum. A thread past
+    /// `n` adds 0, and stores nothing, as no thread of a warp may leave before the rest.
+    pub extern "ptx-kernel" fn warp_sums(x: *const f32, y: *mut f32, n: u32) {
+        let i: u32;
+        global_index(i);
+        let inside: pred;
+        setp.lt.u32(inside, i, n);
+        let (at_x, at_y): (u64, u64);
+        mad.wide.u32(at_x, i, 4, x);
+        mad.wide.u32(at_y, i, 4, y);
+        let (v, w): (f32, f32);
+        mov.f32(v, 0.0);
+        if inside {
+            ld.global.nc.f32(v, [at_x]);
+        }
+        shfl.sync.bfly.b32(w, v, 16, 31, 0xffffffff);
+        add.rn.f32(v, v, w);
+        shfl.sync.bfly.b32(w, v, 8, 31, 0xffffffff);
+        add.rn.f32(v, v, w);
+        shfl.sync.bfly.b32(w, v, 4, 31, 0xffffffff);
+        add.rn.f32(v, v, w);
+        shfl.sync.bfly.b32(w, v, 2, 31, 0xffffffff);
+        add.rn.f32(v, v, w);
+        shfl.sync.bfly.b32(w, v, 1, 31, 0xffffffff);
+        add.rn.f32(v, v, w);
+        if inside {
+            st.global.f32([at_y], v);
+        }
+    }
+
     /// This thread's index among all the grid's.
     fn global_index(i: u32) {
         let (block, size, thread): (u32, u32, u32);
@@ -397,6 +429,31 @@ mod tests {
         let error =
             kernels.gather_rows(grid, &id_s, &xs, &mut ys, n as u32, rows + 1, cols as u32).err().ok_or("launched")?;
         assert!(error.to_string().contains("`x.len()` is 1650"), "{error}");
+        Ok(())
+    }
+
+    #[test]
+    fn the_sums_of_each_warp_by_shuffles_are_their_reference_bit_for_bit() -> Result {
+        let Some((cuda, kernels)) = first_gpu()? else { return Ok(()) };
+        let n = 1000;
+        let x = floats(n, 9);
+        // Each step adds the float of the lane whose index differs in one bit, in the order the kernel does.
+        let mut want = vec![];
+        for warp in x.chunks(32) {
+            let mut sums: Vec<f32> = (0..32).map(|l| warp.get(l).copied().unwrap_or(0.0)).collect();
+            for bit in [16, 8, 4, 2, 1] {
+                sums = (0..32).map(|l| sums[l] + sums[l ^ bit]).collect();
+            }
+            want.extend(&sums[..warp.len()]);
+        }
+        let (xs, mut ys) = (cuda.upload(&x)?, cuda.alloc::<f32>(n)?);
+        kernels.warp_sums(Grid::new((n as u32).div_ceil(128), 128), &xs, &mut ys, n as u32)?;
+        let mut y = vec![f32::NAN; n];
+        ys.read_into(&mut y)?;
+        assert_eq!(bits(&y), bits(&want));
+        // A block of part of a warp is refused.
+        let error = kernels.warp_sums(Grid::new(1, 48), &xs, &mut ys, 48).err().ok_or("launched")?;
+        assert!(error.to_string().contains("a multiple of 32 threads: `grid.threads` is [48, 1, 1]"), "{error}");
         Ok(())
     }
 

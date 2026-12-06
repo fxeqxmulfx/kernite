@@ -1846,13 +1846,13 @@ fn a_gpu_kernel_that_is_no_unsafe_fn_has_a_safe_launcher_and_a_crate_that_forbid
 
 /// GPU kernels that are no `unsafe fn` and jump, in a crate that forbids `unsafe_code`: a loop whose step is the grid's
 /// threads, a thread's dot product of its row, a store only where what the thread loaded says, a gather of rows at the
-/// indices the threads load, and rounds that exchange a block's numbers through its shared memory between barriers, one
-/// of which reads all of a block's in a loop. Each is held to a scalar reference bit for bit on the GPU, and a launch
-/// that does not hold what the loops reach is an error.
+/// indices the threads load, the sums of each warp's floats by shuffles, and rounds that exchange a block's numbers
+/// through its shared memory between barriers, one of which reads all of a block's in a loop. Each is held to a scalar
+/// reference bit for bit on the GPU, and a launch that does not hold what the loops reach is an error.
 #[test]
 fn safe_gpu_kernels_that_jump_run_as_their_references_say() -> Result {
     let printed = runs_quietly(&["test"], "safe_gpu_loops")?;
-    assert!(printed.contains("test result: ok. 7 passed"), "fixtures/safe_gpu_loops.rs printed:\n{printed}");
+    assert!(printed.contains("test result: ok. 8 passed"), "fixtures/safe_gpu_loops.rs printed:\n{printed}");
     Ok(())
 }
 

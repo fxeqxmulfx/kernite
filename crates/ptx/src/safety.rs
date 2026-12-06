@@ -32,7 +32,12 @@ const PURE: &str = "add sub mul mad clmad mul24 mad24 sad div rem abs neg min ma
                     szext bmsk dp4a dp2a addc subc madc testp copysign fma rcp sqrt rsqrt sin cos lg2 ex2 tanh setp \
                     set selp slct and or xor not cnot lop3 shf shl shr vadd vsub vabsdiff vmin vmax vshl vshr vmad \
                     vset vadd2 vsub2 vavrg2 vabsdiff2 vmin2 vmax2 vset2 vadd4 vsub4 vavrg4 vabsdiff4 vmin4 vmax4 \
-                    vset4 mov prmt isspacep cvt brkpt nanosleep pmevent";
+                    vset4 mov prmt isspacep cvt brkpt nanosleep pmevent activemask";
+
+/// The instructions at which the threads of a warp work together, on their registers, or on rows of a matrix in a
+/// block's shared memory, `ldmatrix` and `stmatrix`: kernite proves one safe where every thread of its block reaches it,
+/// as a barrier, and every lane of its warp takes part, and the launch gives each block whole warps.
+const WARP: &str = "shfl vote match redux elect mma ldmatrix stmatrix movmatrix";
 
 /// What the instructions that are neither [`PURE`] nor a plain load or store, nor the end of a thread, do, which
 /// kernite cannot prove safe; `call` and `grid` are the language's, and no instruction of the table.
@@ -42,8 +47,8 @@ const REFUSED: &[(&str, &str)] = &[
         "makes threads wait for each other, or orders what they write",
     ),
     (
-        "shfl vote match activemask redux elect ldmatrix stmatrix movmatrix mma wmma",
-        "works on the registers of the threads of a warp together",
+        "wmma",
+        "loads, stores and multiplies matrices as the threads of a warp together, at addresses kernite does not follow",
     ),
     ("atom red cp sured", "reaches memory that other threads reach at once"),
     ("tex tld4 txq istypep suld sust suq", "reaches a texture or a surface"),
@@ -66,7 +71,7 @@ pub(crate) fn follows(name: &str, op: &str) -> bool {
 /// Why the proof does not follow the instruction `op`, `None` for one it does.
 fn why_not(op: &str) -> Option<&'static str> {
     let has = |list: &str| list.split_whitespace().any(|o| o == op);
-    if matches!(op, "ld" | "st" | "bra") || ENDS.contains(&op) || has(PURE) {
+    if matches!(op, "ld" | "st" | "bra") || ENDS.contains(&op) || has(PURE) || warp(op) {
         return None;
     }
     Some(
@@ -101,6 +106,11 @@ pub(crate) fn memory(a: &Given<Var>) -> Option<usize> {
     }
 }
 
+/// Whether `op` is one of the instructions at which the threads of a warp work together.
+fn warp(op: &str) -> bool {
+    WARP.split_whitespace().any(|o| o == op)
+}
+
 /// Whether the instruction `name` is a barrier of a block's threads: `bar.sync` or `barrier.sync`, each with `.cta` or
 /// not, and the latter with `.aligned` or not.
 fn waits(name: &str) -> bool {
@@ -120,6 +130,10 @@ fn instruction(records: &BTreeMap<usize, Record>, at: usize) -> Option<&Step> {
         _ => None,
     }
 }
+
+/// What an access of shared memory that is proved reaches: its name, the bytes and the threads, and the variable's
+/// size and alignment, as [`Reached::Shared`] has them.
+type Rows = (String, Reach, Poly, i128);
 
 /// What a load or a store that is proved reaches.
 enum Reached {
@@ -183,6 +197,18 @@ pub(crate) fn prove(
         let Some(Some(held)) = held.get(at) else { continue };
         let done = if waits(&step.name) {
             barrier(records, step, apart.get(at).copied().flatten())
+        } else if warp(step.bound.form.op) {
+            numbers.conditions.warps();
+            proof.facts.clone_from(held);
+            together(records, step, apart.get(at).copied().flatten()).and_then(|()| {
+                if !matches!(step.bound.form.op, "ldmatrix" | "stmatrix") {
+                    return Ok(());
+                }
+                let (name, reach, size, align) = rows(&proof, numbers, traced, memory, at, step)?;
+                certificate.shared(name, at, None, reach.clone(), (size, align), true);
+                reaches.insert(at, reach);
+                Ok(())
+            })
         } else {
             let checked = if matches!(step.bound.form.op, "ld" | "st") {
                 // The instruction runs only where its guard holds.
@@ -224,7 +250,10 @@ pub(crate) fn prove(
         first = Some((at, Fault { arg, ..cannot(name, why) }));
     }
     let waiting: Vec<usize> = records.keys().copied().filter(|&at| waiting(at)).collect();
-    certificate.barriers(&traced.program, waiting, &splits, &apart, &traced.followed.loops).map_err(whole)?;
+    let warping = |at| instruction(records, at).is_some_and(|step| warp(step.bound.form.op));
+    let warping: Vec<usize> = records.keys().copied().filter(|&at| warping(at)).collect();
+    let together = (waiting, warping);
+    certificate.barriers(&traced.program, together, &splits, &apart, &traced.followed.loops).map_err(whole)?;
     match first {
         Some((at, fault)) => Err((Some(at), fault)),
         None => Ok((certificate, proof)),
@@ -265,6 +294,45 @@ fn barrier(records: &BTreeMap<usize, Record>, i: &Step, apart: Option<usize>) ->
     Err(cannot(&i.name, not_reached(ENDS.contains(&split.bound.form.op))))
 }
 
+/// An instruction at which the threads of a warp work together, `i`, which the threads of a block may not run as often
+/// where `apart` says what parts them: one that takes every lane of the warp, `0xffffffff` where it takes a mask of
+/// them, and that every thread of its block reaches, as a barrier.
+fn together(records: &BTreeMap<usize, Record>, i: &Step, apart: Option<usize>) -> Result<(), Fault> {
+    if let Some(at) = i.bound.form.operands.iter().position(|spec| spec.lanes)
+        && !matches!(i.args.get(at), Some(Given::Int(-1 | 0xffff_ffff)))
+    {
+        let some = "takes a mask of lanes that may leave out a thread of its warp, where kernite proves safe one of all \
+                    32, `0xffffffff`";
+        return Err(Fault { arg: Some(at), ..cannot(&i.name, some) });
+    }
+    if i.guard.is_some() {
+        return Err(cannot(&i.name, "runs under a guard, so that a thread of its warp may not reach it"));
+    }
+    let Some(split) = apart.and_then(|split| instruction(records, split)) else { return Ok(()) };
+    Err(cannot(&i.name, not_reached(ENDS.contains(&split.bound.form.op))))
+}
+
+/// The rows of a matrix that `ldmatrix` or `stmatrix`, `i` at item `at`, loads or stores as the threads of a warp
+/// together, each held as a thread's own: of `.m8n8` of `.b16`, 16 bytes of shared memory at the address the thread
+/// gives. A thread whose row `.x1` or `.x2` leaves out gives an address too, which is held as the rest are.
+fn rows(
+    proof: &Proof,
+    numbers: &mut Numbers,
+    traced: &Traced,
+    memory: &[Memory],
+    at: usize,
+    i: &Step,
+) -> Result<Rows, Fault> {
+    if !(i.bound.has("m8n8") && i.bound.has("b16")) {
+        let shape = "moves the rows of a matrix of another shape than `.m8n8` of `.b16`, which kernite does not follow";
+        return Err(cannot(&i.name, shape));
+    }
+    if i.bound.spaces().first() != Some(&Space::Shared) {
+        return Err(cannot(&i.name, "reaches memory by a generic address, which may be global or local memory"));
+    }
+    shared(proof, numbers, traced, memory, (at, i), 16, i.bound.form.op == "stmatrix")
+}
+
 /// A load or a store, `i` at item `at`: each of its checks is an error at the instruction, or a condition on the
 /// launch. One of shared memory is also an access that no other may race with. What it reaches says no guard.
 fn access(
@@ -281,7 +349,12 @@ fn access(
     }
     match i.bound.spaces().first().copied().unwrap_or(Space::Generic) {
         Space::Global => {}
-        Space::Shared => return shared(proof, numbers, traced, memory, at, i),
+        Space::Shared => {
+            let write = i.bound.form.op == "st";
+            let (name, reach, size, align) =
+                shared(proof, numbers, traced, memory, (at, i), i128::from(i.reach), write)?;
+            return Ok(Reached::Shared { name, reach, size, align });
+        }
         Space::Generic => {
             let any = "reaches memory by a generic address, which may be shared or local memory as well as global";
             return Err(cannot(name, any));
@@ -343,16 +416,17 @@ fn access(
     Ok(Reached::Global(lent))
 }
 
-/// A load or a store of the kernel's shared memory: whole bytes inside a variable of it, at an address that is a
-/// multiple of them.
+/// A load or a store of the kernel's shared memory, `i` at item `at`, of `bytes` that it writes if `write`: whole bytes
+/// inside a variable of it, at an address that is a multiple of them.
 fn shared(
     proof: &Proof,
     numbers: &mut Numbers,
     traced: &Traced,
     memory: &[Memory],
-    at: usize,
-    i: &Step,
-) -> Result<Reached, Fault> {
+    (at, i): (usize, &Step),
+    bytes: i128,
+    write: bool,
+) -> Result<Rows, Fault> {
     let name = &i.name;
     let Some((arg, m)) = i.memory() else {
         return Err(cannot(name, "reaches memory at no address"));
@@ -364,15 +438,13 @@ fn shared(
             "reaches shared memory at an address that kernite cannot follow to a variable of the kernel's",
         ));
     };
-    let bytes = i128::from(i.reach);
-    if array.align < i.reach || a.terms().any(|(_, c)| c.checked_rem(bytes) != Some(0)) {
+    if i128::from(array.align) < bytes || a.terms().any(|(_, c)| c.checked_rem(bytes) != Some(0)) {
         return Err(here(&format!("reaches shared memory at an address that may be no multiple of {bytes} bytes")));
     }
     let size = array.bytes.map_or_else(|| launch(Quantity::Shared), |bytes| Poly::int(bytes.into()));
-    let write = i.bound.form.op == "st";
     let reach = proof.shared(&mut numbers.conditions, j, &size, &a, bytes, write).map_err(here)?;
     let name = format!("`{name}` of `{}`", array.name);
-    Ok(Reached::Shared { name, reach, size, align: array.align.into() })
+    Ok((name, reach, size, array.align.into()))
 }
 
 /// Whether `word` of a load's or a store's name is one that leaves it a plain access: its state space, how many it
@@ -395,7 +467,7 @@ mod tests {
     /// The instructions the proof sorts, each by the list it is in.
     fn sorted() -> Vec<&'static str> {
         let words = |list: &'static str| list.split_whitespace().collect::<Vec<_>>();
-        let mut sorted = [words(PURE), vec!["ld", "st", "bra"], ENDS.to_vec()].concat();
+        let mut sorted = [words(PURE), words(WARP), vec!["ld", "st", "bra"], ENDS.to_vec()].concat();
         sorted.extend(REFUSED.iter().flat_map(|(ops, _)| words(ops)));
         sorted
     }
@@ -417,10 +489,10 @@ mod tests {
 
     #[test]
     fn the_proof_follows_the_instructions_that_use_no_memory_but_a_pointers_and_refuses_the_rest() {
-        for op in ["add", "mad", "setp", "mov", "cvt", "ld", "st", "bra", "ret", "exit", "trap"] {
+        for op in ["add", "mad", "setp", "mov", "cvt", "ld", "st", "bra", "ret", "exit", "trap", "shfl", "mma"] {
             assert_eq!(why_not(op), None, "{op}");
         }
-        for op in ["bar", "shfl", "atom", "red", "tex", "brx", "cvta", "call", "grid", "mma"] {
+        for op in ["bar", "atom", "red", "tex", "brx", "cvta", "call", "grid", "wmma"] {
             assert!(why_not(op).is_some(), "{op}");
         }
         let refused = refused("bar.arrive", "bar").message;

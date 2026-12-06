@@ -92,7 +92,7 @@ fn show(r: &Requirement) -> String {
     };
     let sums: Vec<String> = r.sums.iter().map(sum).collect();
     match r.why {
-        Why::Aligned(..) | Why::Along(_) => format!("{:?}", r.why),
+        Why::Aligned(..) | Why::Along(_) | Why::Warps => format!("{:?}", r.why),
         why => format!("{} ({why:?})", sums.join(" or ")),
     }
 }
@@ -220,6 +220,156 @@ fn a_number_a_thread_loaded_is_bounded_by_the_compares_on_it_alone() -> Result {
     let lost =
         "`ld.global.nc.f32` reaches memory at an address that kernite cannot follow to a pointer of the kernel's";
     refused(&module("", &guarded), "[from]", lost)?;
+    Ok(())
+}
+
+/// Each thread's float of `x`, and the sum of its warp's, into `y`: the threads of a warp add theirs by shuffles, each a
+/// step of a butterfly, so that each has the sum. A thread past `n` adds 0, and stores nothing.
+const WARP_SUM: &str = r#"pub extern "ptx-kernel" fn k(x: *const f32, y: *mut f32, n: u32) {
+    let i: u32;
+    global_index(i);
+    let inside: pred;
+    setp.lt.u32(inside, i, n);
+    let (at_x, at_y): (u64, u64);
+    mad.wide.u32(at_x, i, 4, x);
+    mad.wide.u32(at_y, i, 4, y);
+    let (v, w): (f32, f32);
+    mov.f32(v, 0.0);
+    if inside {
+        ld.global.f32(v, [at_x]);
+    }
+    shfl.sync.bfly.b32(w, v, 16, 31, 0xffffffff);
+    add.rn.f32(v, v, w);
+    shfl.sync.bfly.b32(w, v, 8, 31, 0xffffffff);
+    add.rn.f32(v, v, w);
+    shfl.sync.bfly.b32(w, v, 4, 31, 0xffffffff);
+    add.rn.f32(v, v, w);
+    shfl.sync.bfly.b32(w, v, 2, 31, 0xffffffff);
+    add.rn.f32(v, v, w);
+    shfl.sync.bfly.b32(w, v, 1, 31, 0xffffffff);
+    add.rn.f32(v, v, w);
+    if inside {
+        st.global.f32([at_y], v);
+    }
+}
+"#;
+
+/// A kernel whose warps work together on their registers is safe where every thread of its block reaches each such
+/// instruction, with every lane of its warp, and the launch gives each block whole warps; `ldmatrix` and `stmatrix`
+/// move rows of shared memory, each thread's 16 bytes at the address it gives, which are held as its own.
+#[test]
+fn the_threads_of_a_warp_may_work_together_where_each_reaches_the_instruction() -> Result {
+    let src = module("", WARP_SUM);
+    assert_eq!(
+        requires(&src, "k")?,
+        ["-1*Param(2) + 1*Len(0) >= 0 (Inside(0))", "-1*Param(2) + 1*Len(1) >= 0 (Inside(1))", "Warps"]
+    );
+    assert_eq!(kernite::ptx_str(&src)?, kernite::ptx_str(&trusted(&src))?);
+    let rows = |load: &str| {
+        kernel(
+            "y: *mut u32, n: u32",
+            &[
+                "let tile: shared<[u32; 1024], 16>;",
+                "let (t, base, row, i): (u32, u32, u32, u32);",
+                "mov.u32(t, tid.x);",
+                "mov.u32(base, tile);",
+                "mad.lo.u32(row, t, 16, base);",
+                "let (a, b, c, d): (u32, u32, u32, u32);",
+                "mov.u32(a, 1);",
+                "mov.u32(b, 2);",
+                "mov.u32(c, 3);",
+                "mov.u32(d, 4);",
+                "stmatrix.sync.aligned.m8n8.x4.shared.b16([row], (a, b, c, d));",
+                "bar.sync(0);",
+                load,
+                "global_index(i);",
+                "let inside: pred;",
+                "setp.lt.u32(inside, i, n);",
+                "let at: u64;",
+                "mad.wide.u32(at, i, 4, y);",
+                "if inside {",
+                "    st.global.u32([at], a);",
+                "}",
+            ],
+        )
+    };
+    // The matrix multiply of a warp's threads, of registers alone.
+    let mma = kernel(
+        "n: u32",
+        &[
+            "let (a, b, c, d, e, f): (b32, b32, b32, b32, b32, b32);",
+            "mov.b32(a, n); mov.b32(b, n); mov.b32(c, n); mov.b32(d, n); mov.b32(e, n); mov.b32(f, n);",
+            "let (p, q, r, s): (f32, f32, f32, f32);",
+            "mov.f32(p, 0.0); mov.f32(q, 0.0); mov.f32(r, 0.0); mov.f32(s, 0.0);",
+            "mma.sync.aligned.m16n8k16.row.col.f32.f16.f16.f32((p, q, r, s), (a, b, c, d), (e, f), (p, q, r, s));",
+        ],
+    );
+    assert_eq!(requires(&module("", &mma), "k")?, ["Warps"]);
+    let src = module("", &rows("ldmatrix.sync.aligned.m8n8.x4.trans.shared.b16((a, b, c, d), [row]);"));
+    assert_eq!(
+        requires(&src, "k")?,
+        ["-1*Threads(0) + 256 >= 0 (SharedInside)", "-1*Param(1) + 1*Len(0) >= 0 (Inside(0))", "Warps"]
+    );
+    Ok(())
+}
+
+/// An instruction of a warp's is refused where a thread of its warp may not reach it, under a guard or after a thread
+/// of its block ended, or where its mask leaves out a lane; a row that `stmatrix` writes that another thread may reach
+/// races; and a matrix of another shape, and one at a generic address, are refused.
+#[test]
+fn an_instruction_of_a_warps_that_a_thread_may_not_reach_is_refused() -> Result {
+    let first = "shfl.sync.bfly.b32(w, v, 16, 31, 0xffffffff);";
+    let some = WARP_SUM.replacen("16, 31, 0xffffffff", "16, 31, 0xffff", 1);
+    let mask = "`shfl.sync.bfly.b32` takes a mask of lanes that may leave out a thread of its warp, where kernite proves \
+                safe one of all 32, `0xffffffff`";
+    refused(&module("", &some), "0xffff)", mask)?;
+    let guarded = WARP_SUM.replacen("mov.f32(v, 0.0);", "mov.f32(v, 0.0);\n    mov.f32(w, 0.0);", 1).replacen(
+        first,
+        &format!("if inside {{\n        {first}\n    }}"),
+        1,
+    );
+    let guard = "`shfl.sync.bfly.b32` runs under a guard, so that a thread of its warp may not reach it";
+    refused(&module("", &guarded), "b32(w, v, 16", guard)?;
+    let ended = WARP_SUM.replacen(
+        "    mov.f32(v, 0.0);\n",
+        "    mov.f32(v, 0.0);\n    if !inside {\n        ret();\n    }\n",
+        1,
+    );
+    let after = "`shfl.sync.bfly.b32` comes after a guard that ends some threads of a block and not others, which would \
+                 not reach it";
+    refused(&module("", &ended), "b32(w, v, 16", after)?;
+    let stored = |row: &str, name: &str| {
+        kernel(
+            "",
+            &[
+                "let tile: shared<[u32; 1024], 16>;",
+                "let (t, base, row): (u32, u32, u32);",
+                "mov.u32(t, tid.x);",
+                "mov.u32(base, tile);",
+                row,
+                "let (a, b, c, d): (u32, u32, u32, u32);",
+                "mov.u32(a, 1);",
+                "mov.u32(b, 2);",
+                "mov.u32(c, 3);",
+                "mov.u32(d, 4);",
+                name,
+            ],
+        )
+    };
+    let own = "mad.lo.u32(row, t, 16, base);";
+    let x4 = "stmatrix.sync.aligned.m8n8.x4.shared.b16([row], (a, b, c, d));";
+    let one = stored("mov.u32(row, base);", x4);
+    let races = "`stmatrix.sync.aligned.m8n8.x4.shared.b16` writes a word of shared memory that another thread of its \
+                 block may reach between the same barriers";
+    refused(&module("", &one), "[row]", races)?;
+    let generic = stored(own, &x4.replace(".shared.b16", ".b16"));
+    let at =
+        "`stmatrix.sync.aligned.m8n8.x4.b16` reaches memory by a generic address, which may be global or local memory";
+    refused(&module("", &generic), "b16([row]", at)?;
+    let bytes = stored(own, "stmatrix.sync.aligned.m16n8.x1.trans.shared.b8([row], a);");
+    let shape = "`stmatrix.sync.aligned.m16n8.x1.trans.shared.b8` moves the rows of a matrix of another shape than \
+                 `.m8n8` of `.b16`, which kernite does not follow";
+    refused(&module("", &bytes), "b8([row]", shape)?;
     Ok(())
 }
 
@@ -465,22 +615,19 @@ fn what_kernite_cannot_prove_safe_is_refused_unless_the_kernel_is_unsafe() -> Re
             "gpu()",
             cannot("`fence.sc.gpu` makes threads wait for each other, or orders what they write"),
         ),
-        // The matrix multiply of a warp's threads, `cp.async`, which another thread's copy may race, a texture and a
-        // surface.
+        // A matrix that a warp's threads load from memory together, `cp.async`, which another thread's copy may race, a
+        // texture and a surface.
         case(
             "",
-            "n: u32",
+            "x: *const f32",
             &[
-                "let (a, b, c, d, e, f): (b32, b32, b32, b32, b32, b32);",
-                "mov.b32(a, n); mov.b32(b, n); mov.b32(c, n); mov.b32(d, n); mov.b32(e, n); mov.b32(f, n);",
-                "let (p, q, r, s): (f32, f32, f32, f32);",
-                "mov.f32(p, 0.0); mov.f32(q, 0.0); mov.f32(r, 0.0); mov.f32(s, 0.0);",
-                "mma.sync.aligned.m16n8k16.row.col.f32.f16.f16.f32((p, q, r, s), (a, b, c, d), (e, f), (p, q, r, s));",
+                "let (a, b, c, d, e, f, g, h): (f32, f32, f32, f32, f32, f32, f32, f32);",
+                "wmma.load.c.sync.aligned.row.m16n16k16.global.f32((a, b, c, d, e, f, g, h), [x]);",
             ],
-            "f32((p",
+            "f32((a",
             cannot(
-                "`mma.sync.aligned.m16n8k16.row.col.f32.f16.f16.f32` works on the registers of the threads of a warp \
-                 together",
+                "`wmma.load.c.sync.aligned.row.m16n16k16.global.f32` loads, stores and multiplies matrices as the \
+                 threads of a warp together, at addresses kernite does not follow",
             ),
         ),
         case(
@@ -507,9 +654,12 @@ fn what_kernite_cannot_prove_safe_is_refused_unless_the_kernel_is_unsafe() -> Re
         case(
             "",
             "n: u32",
-            &["let v: u32;", "shfl.sync.idx.b32(v, n, 0, 31, 0xffffffff);"],
-            "b32(v, n",
-            cannot("`shfl.sync.idx.b32` works on the registers of the threads of a warp together"),
+            &["let v: u32;", "shfl.sync.idx.b32(v, n, 0, 31, 0xffff);"],
+            "0xffff)",
+            cannot(
+                "`shfl.sync.idx.b32` takes a mask of lanes that may leave out a thread of its warp, where kernite \
+                 proves safe one of all 32, `0xffffffff`",
+            ),
         ),
         case(
             "",
@@ -528,7 +678,8 @@ fn what_kernite_cannot_prove_safe_is_refused_unless_the_kernel_is_unsafe() -> Re
                 .into(),
         ),
         case(ONE, "n: u32", &["let r: u32;", "call(r, one, (n));"], "call(r", cannot("`call` calls a function")),
-        // An atomic, a jump through a table, a vote of a warp's threads, and a conversion of an address.
+        // An atomic, a jump through a table, a vote of a warp's threads after some of them ended, and a conversion of
+        // an address.
         case(
             "",
             "y: *mut u32",
@@ -546,9 +697,20 @@ fn what_kernite_cannot_prove_safe_is_refused_unless_the_kernel_is_unsafe() -> Re
         case(
             "",
             "n: u32",
-            &["let p: pred;", "setp.eq.u32(p, n, 0);", "vote.sync.all.pred(p, p, 0xffffffff);"],
+            &[
+                "let (p, t): (pred, u32);",
+                "mov.u32(t, tid.x);",
+                "setp.eq.u32(p, t, n);",
+                "if p {",
+                "    ret();",
+                "}",
+                "vote.sync.all.pred(p, p, 0xffffffff);",
+            ],
             "pred(p, p",
-            cannot("`vote.sync.all.pred` works on the registers of the threads of a warp together"),
+            cannot(
+                "`vote.sync.all.pred` comes after a guard that ends some threads of a block and not others, which \
+                 would not reach it",
+            ),
         ),
         case(
             "",
