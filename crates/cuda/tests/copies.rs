@@ -185,6 +185,41 @@ fn a_copy_on_one_stream_runs_beside_a_kernel_on_another_that_waits_for_what_it_w
 }
 
 #[test]
+fn a_copy_beside_runs_after_the_null_streams_work_before_it_and_beside_a_kernel_after_it() -> Result {
+    let Some((cuda, _alone)) = cuda() else { return Ok(()) };
+    let module = load(&cuda)?;
+    let (mut flag, mut out) = (cuda.pinned::<u32>(1)?, cuda.pinned::<u32>(1)?);
+    let (want, mut staged, mut landing) = (words(WORDS, 3), cuda.pinned::<u32>(WORDS)?, cuda.alloc::<u32>(WORDS)?);
+    staged.host_mut()?.copy_from_slice(&want);
+    landing.write(&vec![5; WORDS])?;
+    // A kernel holds the null stream, and a zeroing waits behind it: the copy comes after both, so it is not done
+    // while the kernel is held, and the words the zeroing left are the copy's.
+    hold(&module, flag.ptr(), out.ptr())?;
+    landing.zero()?;
+    let copy = cuda.copy_beside(landing, staged, 1..WORDS - 1)?;
+    assert!(!copy.done()?, "the copy beside was done before the work the null stream was given before it");
+    poke(&mut flag, 1);
+    let (landing, staged) = copy.wait()?;
+    let landing = landing.into_inner();
+    let got = landing.read()?;
+    assert_eq!((got[0], got[WORDS - 1]), (0, 0), "the copy beside wrote past its range");
+    assert!(got[1..WORDS - 1] == want[1..WORDS - 1], "the copy beside did not copy its range bit for bit");
+    // A kernel the null stream is given after it does not hold it: it is done while the kernel waits. And the host
+    // writes what it held while the kernel waits, as no work reaches it.
+    poke(&mut flag, 0);
+    let copy = cuda.copy_beside(landing, staged.into_inner(), 0..WORDS)?;
+    hold(&module, flag.ptr(), out.ptr())?;
+    until("the copy beside a kernel that the null stream holds", || Ok(copy.done()?))?;
+    let (landing, mut staged) = copy.wait()?;
+    staged.host_mut()?[0] = 9;
+    poke(&mut flag, 1);
+    cuda.sync()?;
+    assert_eq!(peek(&mut out), SEEN, "the kernel after the copy beside did not see its flag");
+    assert!(landing.into_inner().read()? == want, "the copy beside did not copy bit for bit");
+    Ok(())
+}
+
+#[test]
 fn what_write_copied_is_there_for_the_null_stream_a_blocking_stream_and_a_stream_apart_that_waits() -> Result {
     let Some((cuda, _alone)) = cuda() else { return Ok(()) };
     let (blocking, apart) = (cuda.stream()?, cuda.stream_apart(false)?);
