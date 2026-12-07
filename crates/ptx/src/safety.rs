@@ -235,7 +235,7 @@ pub(crate) fn prove(
     }
     // An access races with another that comes after it round a loop, so all are known before any is held against them.
     let waiting = |at| instruction(records, at).is_some_and(|step| waits(&step.name));
-    if let Some((at, why)) = races(&traced.program, &reaches, waiting).map_err(whole)?
+    if let Some((at, why)) = races(&traced.program, &reaches, waiting, numbers.conditions.single()).map_err(whole)?
         && first.as_ref().is_none_or(|(first, _)| at < *first)
     {
         let step = instruction(records, at);

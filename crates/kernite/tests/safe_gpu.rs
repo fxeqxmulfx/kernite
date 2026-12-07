@@ -2226,3 +2226,49 @@ fn a_kernel_of_a_matrix_is_proved_along_each_of_its_axes() -> Result {
     }
     Ok(())
 }
+
+/// A block in rows and columns writes a tile of shared memory, each thread its own word at `32 * tid.y + tid.x`,
+/// and reads it the other way round after a barrier; past a guard that keeps row 0 alone, it writes a word for each
+/// column. The launch holds that a row is no wider than the tile's, and that the block is flat along z, which no access
+/// moves along; not along y, where the guard keeps the threads to row 0. An address whose steps along the axes are no
+/// multiples of the least, `8 * tid.x + 12 * tid.y`, is refused.
+#[test]
+fn a_block_in_rows_writes_its_own_shared_words_and_reads_them_the_other_way_round() -> Result {
+    let lines = |write: &'static str| {
+        [
+            "let (tile, row): (shared<[u32; 1024]>, shared<[u32; 32]>);",
+            "let (x, y, i, base, at, v): (u32, u32, u32, u32, u32, u32);",
+            "mov.u32(x, tid.x);",
+            "mov.u32(y, tid.y);",
+            "mov.u32(base, tile);",
+            write,
+            "st.shared.u32([at], x);",
+            "bar.sync(0);",
+            "mad.lo.u32(i, x, 32, y);",
+            "mad.lo.u32(at, i, 4, base);",
+            "ld.shared.u32(v, [at]);",
+            "let p: pred;",
+            "setp.gt.u32(p, y, 0);",
+            "if p {",
+            "    ret();",
+            "}",
+            "mov.u32(base, row);",
+            "mad.lo.u32(at, x, 4, base);",
+            "st.shared.u32([at], v);",
+        ]
+    };
+    let src = kernel("", &lines("mad.lo.u32(i, y, 32, x); mad.lo.u32(at, i, 4, base);"));
+    let held = requires(&src, "k")?;
+    for one in ["-1*Threads(0) + 32 >= 0 (SharedApart)", "Along(3)"] {
+        assert!(held.iter().any(|r| r == one), "{one}: {held:?}");
+    }
+    assert!(!held.iter().any(|r| r.contains("Threads(1) + 1 >= 0 (SharedApart)")), "{held:?}");
+    assert_eq!(kernite::ptx_str(&src)?, kernite::ptx_str(&trusted(&src))?);
+    let apart = "mul.lo.u32(i, y, 12); mad.lo.u32(at, x, 8, base); add.u32(at, at, i);";
+    let src = kernel("", &lines(apart));
+    let writes = "`st.shared.u32` writes a word of shared memory that another thread of its block may reach between \
+                  the same barriers";
+    let want = format!("{}: {}", place(&src, "[at], x")?, cannot(writes));
+    assert_eq!(requires(&src, "k").err().ok_or("requires gave Ok")?, want);
+    Ok(())
+}

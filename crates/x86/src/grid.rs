@@ -338,7 +338,7 @@ pub(crate) fn prove(
     })();
     // An access races with another that comes after it round a loop, so each is known before any is held against them:
     // a race is found at the later of the two, and no later than the first error.
-    let Ok(race) = races(p, &reaches, barrier) else { return Ok((vec![], None)) };
+    let Ok(race) = races(p, &reaches, barrier, conditions.single()) else { return Ok((vec![], None)) };
     let raced = race.and_then(|(at, why)| {
         let a = reached.iter().find(|a| a.at == at)?;
         Some((at, a.operand, cannot(&a.name, why)))

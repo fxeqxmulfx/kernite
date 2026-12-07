@@ -295,7 +295,8 @@ fn lean_checks_the_certificate_of_an_x86_grids_kernel_that_shares_and_waits() ->
     let Some((passes, printed)) = lean("reverse_x86", &said)? else { return Ok(()) };
     assert!(passes, "{printed}");
     // The write of `tile` claimed at one word for every thread, as `[tile]`, which is not where its address is.
-    let wrong = edited(&said, "⟨0, [], 8, 8, true, 0, none⟩", "⟨0, [], 0, 8, true, 0, none⟩")?;
+    let (right, step) = ("⟨0, [], ⟨8, 0, 0⟩, 8, true", "⟨0, [], ⟨0, 0, 0⟩, 8, true");
+    let wrong = edited(&said, right, step)?;
     let (passes, printed) = lean("reverse_x86_word", &wrong)?.ok_or("no lake")?;
     assert!(!passes, "{printed}");
     assert!(printed.contains("`mov` of `tile` at place 18 is at the address it says"), "{printed}");

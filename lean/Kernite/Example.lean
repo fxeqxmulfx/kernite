@@ -296,9 +296,10 @@ def waits : Barriers reverse where
   restarts _ _ differ := absurd ⟨[], rfl, by simp⟩ differ
   none_between _ parted := parted.elim
 
-def written : Reach := ⟨0, const 0, 4, 4, true, 0, none⟩
+def written : Reach := ⟨0, const 0, ⟨4, 0, 0⟩, 4, true, ⟨0, 0, 0⟩, ⟨none, none, none⟩⟩
 
-def mirrored : Reach := ⟨0, mul (const 4) (sub (atom (.launch (.threads 0))) (const 1)), -4, 4, false, 0, none⟩
+def mirrored : Reach :=
+  ⟨0, mul (const 4) (sub (atom (.launch (.threads 0))) (const 1)), ⟨-4, 0, 0⟩, 4, false, ⟨0, 0, 0⟩, ⟨none, none, none⟩⟩
 
 /-! ## A barrier in a loop -/
 
@@ -402,14 +403,18 @@ def shared : SharedProved waits where
   reach p := if p = 0 then some written else if p = 2 then some mirrored else none
   facts _ := []
   given := ⟨rfl, by simp⟩
-  narrowed x a here := by
+  narrowed x a here d := by
     split at here
     · cases here
-      exact ⟨Or.inl rfl, Or.inl rfl⟩
+      exact ⟨Or.inl (by rcases d with ⟨_ | _ | _ | _, _⟩ <;> rfl), Or.inl (by rcases d with ⟨_ | _ | _ | _, _⟩ <;> rfl)⟩
     split at here
     · cases here
-      exact ⟨Or.inl rfl, Or.inl rfl⟩
+      exact ⟨Or.inl (by rcases d with ⟨_ | _ | _ | _, _⟩ <;> rfl), Or.inl (by rcases d with ⟨_ | _ | _ | _, _⟩ <;> rfl)⟩
     · cases here
+  -- A grid along x alone, which the launcher checks.
+  holds p := p = sub (const 1) (atom (.launch (.threads 1))) ∨ p = sub (const 1) (atom (.launch (.threads 2)))
+  launched p one v w still := by
+    rcases one with rfl | rfl <;> simp [still _ (rfl : Atom.moves (.launch _) = false)]
   race_free o x y a b first second x_at y_at writes := by
     have place : ∀ p r, (if p = (0 : Fin 4) then some written else if p = 2 then some mirrored else none) = some r →
         p = 0 ∧ r = written ∨ p = 2 ∧ r = mirrored := by
@@ -422,7 +427,15 @@ def shared : SharedProved waits where
     rcases place x a x_at with ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ <;> rcases place y b y_at with ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩
     · -- Each thread's own word: 4 bytes apart for each thread.
       have still : written.Still := by simp [Reach.Still, written, const]
-      exact .distance ⟨still, still⟩ 0 rfl (by simp [written]) (by decide)
+      refine .distance ⟨still, still⟩ 0 4 ⟨1, 0, 0⟩ rfl rfl (by simp [written]) (fun e f ef pos le => ?_)
+        (fun e zero => ?_) (by decide)
+      · rcases e with ⟨_ | _ | _ | _, he⟩ <;> rcases f with ⟨_ | _ | _ | _, hf⟩ <;>
+          simp only [Axes.get] at pos le <;> first | omega | exact absurd rfl ef
+      · rcases e with ⟨_ | _ | _ | _, he⟩
+        · simp [Axes.get] at zero
+        · exact Or.inl (Or.inl rfl)
+        · exact Or.inl (Or.inr rfl)
+        · omega
     · -- The write is before the barrier and the read past it.
       have early := (since first).1 (by decide)
       have late := (since second).2 (by decide)

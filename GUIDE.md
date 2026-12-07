@@ -756,12 +756,15 @@ A safe kernel may use the variables of its blocks' shared memory, `let tile: sha
   followed.
 - Each access is inside its variable, by a compare or, for an index of the thread's or block's alone, counted up or
   down, `tile[ntid.x - 1 - tid.x]`, by its least and most over a block. Else the launch holds it:
-  `256 >= grid.threads[0]`, `grid.shared >= 4 * grid.threads[0]`. Threads are apart in shared memory along x alone, so a
-  kernel that reaches it launches with one thread along y and z in each block: `` `1 >= grid.threads[1]` ``.
+  `256 >= grid.threads[0]`, `grid.shared >= 4 * grid.threads[0]`.
 - A barrier splits a block's work into phases. In one phase, no two threads of a block may reach one byte of shared
   memory, one writing: write your own float, `bar.sync(0)`, read another's. kernite tells threads apart by how their
   addresses step from one to the next and by the compares that hold: under `setp.lt.u32(low, t, half); if low`, the
-  threads below `half`, so a tree reduction is safe. Variables never meet. A phase is every way between its barriers.
+  threads below `half`, so a tree reduction is safe. Along y and z too: `tile[32 * tid.y + tid.x]` is each thread's
+  own where the launch holds a row no wider than the step between rows, `32 >= grid.threads[0]`, and a block of one
+  thread along an axis a write does not move along, `1 >= grid.threads[2]`, unless a compare keeps its threads to one
+  index there. Steps that are no multiples of the least, or of two signs, are refused. Variables never meet. A phase
+  is every way between its barriers.
 - Every thread of a block reaches each barrier, and as often: no barrier under an `if`, nor after a `ret`, `exit` or
   `trap` guarded by a number that differs between the block's threads; guard accesses with `if` instead. A guard on the
   block's index or the launch's numbers ends a block together. A jump on a number that differs between threads parts
