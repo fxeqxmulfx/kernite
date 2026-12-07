@@ -7,6 +7,12 @@ release gives it its version.
 
 ## Unreleased
 
+- A safe GPU kernel may reach memory at an integer that an instruction on registers alone works out and kernite does
+  not follow, `div`, `rem`, `and` or `shr` say, where a compare bounds it: kernite follows it as any number not below
+  0, as it does one a thread loads, which the compares on it alone bound and keep from wrapping. It refused such an
+  address as one it could not follow. An address at a number that does not fit kernite's factors, or at the low bits
+  that `cvt` keeps of a wider register, is refused for what it is now: at no multiple of its bytes that kernite knows,
+  or worked out by arithmetic that no compare keeps from wrapping.
 - kernite-cuda's `Buffer::shrink` is safe: where it gives a granule back it first waits for all the work the GPU was
   given, as `Cuda::sync` does, and returns the error of work that failed, with the buffer as it was. It was `unsafe`,
   as the driver unmaps at once, under work that may still reach the memory, so a crate that forbids `unsafe_code` could

@@ -189,6 +189,28 @@ fn a_thread_may_read_at_an_index_it_loaded_that_a_compare_bounds() -> Result {
     Ok(())
 }
 
+/// An integer that `div`, `rem`, `and` or `shr` works out, which the proof does not follow, it takes as any number, as
+/// one a thread loads: a read at it is inside where a compare keeps it, and refused where none does.
+#[test]
+fn a_thread_may_read_at_an_index_of_div_or_rem_that_a_compare_bounds() -> Result {
+    let k = GATHER
+        .replace("fn gather(ids: *const u32, ", "fn k(")
+        .replace("    let at: u64;\n    mad.wide.u32(at, i, 4, ids);\n", "")
+        .replace("ld.global.nc.u32(e, [at]);", "rem.u32(e, i, m);");
+    assert_eq!(
+        requires(&module("", &k), "k")?,
+        ["-1*Param(2) + 1*Len(1) >= 0 (Inside(1))", "-1*Param(3) + 1*Len(0) >= 0 (Inside(0))"]
+    );
+    for op in ["div.u32(e, i, 3);", "and.b32(e, i, 255);", "shr.u32(e, i, 2);"] {
+        let k = k.replace("rem.u32(e, i, m);", op);
+        requires(&module("", &k), "k").map_err(|e| format!("{op}: {e}"))?;
+    }
+    let bound = "    let wrong: pred;\n    setp.ge.u32(wrong, e, m);\n    if wrong {\n        ret();\n    }\n";
+    let unbound = "`ld.global.nc.f32` reaches an element at an index that no compare keeps below the memory's length";
+    refused(&module("", &k.replace(bound, "")), "[from]", unbound)?;
+    Ok(())
+}
+
 /// A number a thread loaded is bounded by the compares on it alone: a read at it that no compare keeps inside is
 /// refused, and so is arithmetic on it that none keeps from wrapping, a write at it, which another thread may make too,
 /// and a read of memory the kernel writes at it; and what a load under a guard leaves is not followed, as it may be
@@ -756,16 +778,14 @@ fn what_kernite_cannot_prove_safe_is_refused_unless_the_kernel_is_unsafe() -> Re
                 "`ld.global.f32` reaches memory at an address that kernite cannot follow to a pointer of the kernel's",
             ),
         ),
-        // An address worked out from `cvt` of a 64-bit register, which keeps its low 32 bits: the proof does not
-        // follow it.
+        // An address worked out from `cvt` of a 64-bit register, which keeps its low 32 bits: the proof takes those
+        // as any number, as one a thread loads, and what takes `big` away from them may go below 0.
         case(
             "",
             "y: *mut f32",
             &cut,
-            "[at], 1.0",
-            cannot(
-                "`st.global.f32` reaches memory at an address that kernite cannot follow to a pointer of the kernel's",
-            ),
+            "u64(e, d, big)",
+            cannot("`sub.u64` works out a number that no compare keeps from wrapping past what 64 bits hold"),
         ),
         case(
             "",
@@ -921,9 +941,9 @@ fn what_kernite_cannot_prove_safe_is_refused_unless_the_kernel_is_unsafe() -> Re
 /// The proof works with factors of 127 bits and a sign, and follows no number with a factor past them: `i128::MIN`
 /// is one, for its negation is. A kernel that makes the threads of a block and the index of a thread each -2^126 times
 /// as many, and adds them, makes a sum whose least over a launch, `-2^127 * ntid.x + 2^126`, has the factor -2^127:
-/// kernite does not follow the sum, and an address made of it is one it cannot follow, an error at the address, as for
-/// any number it does not follow. With -2^125 it follows the sum. A kernel that does nothing with the sum compiles, and
-/// so does the `unsafe fn` that it is, as it always did.
+/// kernite does not follow the sum, which it takes as any number, as one a thread loads, and an address made of it is
+/// at no multiple of 4 bytes that it knows, an error at the address. With -2^125 it follows the sum. A kernel that
+/// does nothing with the sum compiles, and so does the `unsafe fn` that it is, as it always did.
 #[test]
 fn the_proof_does_not_follow_a_number_with_a_factor_past_127_bits() -> Result {
     // A kernel that works out `w`, `-2^power` times the threads of a block and the index of a thread, and takes `y`
@@ -951,7 +971,7 @@ fn the_proof_does_not_follow_a_number_with_a_factor_past_127_bits() -> Result {
     };
     let store = "`st.global.f32` reaches";
     let cases = [
-        (126, "memory at an address that kernite cannot follow to a pointer of the kernel's"),
+        (126, "an address that is not a multiple of 4 bytes from its pointer"),
         (125, "an element at an index that no compare keeps below the memory's length"),
     ];
     for (power, error) in cases {
@@ -1291,7 +1311,18 @@ fn a_race_or_a_barrier_that_a_thread_may_not_reach_is_refused() -> Result {
     let after = ["let p: pred;", "setp.ge.u32(p, t, n);", "if p {", "    ret();", "}", "bar.sync(0);"];
     let id = ["bar.sync(1);"];
     let count = ["bar.sync(0, n);"];
-    let half = ["let h: u32;", "div.u32(h, t, 2);", "mad.lo.u32(mine, h, 4, base);", "st.shared.f32([mine], v);"];
+    // Two threads to a word: `div` is followed as any number, as a loaded one is, which a compare keeps inside.
+    let half = [
+        "let h: u32;",
+        "div.u32(h, t, 2);",
+        "let p: pred;",
+        "setp.ge.u32(p, h, 16);",
+        "if p {",
+        "    ret();",
+        "}",
+        "mad.lo.u32(mine, h, 4, base);",
+        "st.shared.f32([mine], v);",
+    ];
     let past = [
         "let (b, s, i): (u32, u32, u32);",
         "mov.u32(b, ctaid.x);",
@@ -1307,8 +1338,6 @@ fn a_race_or_a_barrier_that_a_thread_may_not_reach_is_refused() -> Result {
     let parted = "`bar.sync` comes after a guard that ends some threads of a block and not others, which would not \
                   reach it";
     let other = "`bar.sync` waits at another barrier than 0, or for a count of threads";
-    let lost = "`st.shared.f32` reaches shared memory at an address that kernite cannot follow to a variable of the \
-                kernel's";
     let past_end = "`st.shared.f32` reaches an element at an index that no compare keeps below the memory's length";
     let cases = [
         case(&next, "[mine + 4]", reads),
@@ -1317,7 +1346,7 @@ fn a_race_or_a_barrier_that_a_thread_may_not_reach_is_refused() -> Result {
         case(&after, "sync(0)", parted),
         case(&id, "1);", other),
         case(&count, "n);", other),
-        case(&half, "[mine]", lost),
+        case(&half, "[mine]", writes),
         case(&past, "[mine]", past_end),
     ];
     for (src, needle, error) in cases {

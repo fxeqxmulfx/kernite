@@ -18,7 +18,7 @@ use kernite_lang::{Mem, Operand as Given, Span};
 
 use crate::entry::Op;
 use crate::forms::{Bound, Space};
-use crate::ty::Ty;
+use crate::ty::{Kind, Ty};
 use crate::var::Var;
 
 /// A whole number, as a sum of products of [`Atom`]s and of the numbers that [`follow`] gives: the rounds of a loop,
@@ -33,9 +33,32 @@ fn its(a: Atom) -> Poly {
 /// What a number worked out from one loaded from memory is, where kernite says why it is not followed.
 const LOADED: &str = "a value loaded from memory";
 
+/// The instructions that work on registers and nothing else, which no thread can use against another.
+pub(crate) const PURE: &str = "add sub mul mad clmad mul24 mad24 sad div rem abs neg min max popc clz bfind fns brev \
+                               bfe bfi szext bmsk dp4a dp2a addc subc madc testp copysign fma rcp sqrt rsqrt sin cos \
+                               lg2 ex2 tanh setp set selp slct and or xor not cnot lop3 shf shl shr vadd vsub \
+                               vabsdiff vmin vmax vshl vshr vmad vset vadd2 vsub2 vavrg2 vabsdiff2 vmin2 vmax2 vset2 \
+                               vadd4 vsub4 vavrg4 vabsdiff4 vmin4 vmax4 vset4 mov prmt isspacep cvt brkpt nanosleep \
+                               pmevent activemask";
+
+/// Whether `op` works on registers and nothing else: one of [`PURE`].
+pub(crate) fn pure(op: &str) -> bool {
+    PURE.split_whitespace().any(|o| o == op)
+}
+
 /// Why a number that a thread loads is not worked out, in a kernel with `unsafe`: in one proved safe, it is followed as
 /// any number not below 0.
 const EACH_LOADS: &str = "what each thread loads from memory";
+
+/// The start of why kernite does not work out an integer that an instruction on registers alone gives, `div` say, in
+/// a kernel proved safe, which follows it as it does a loaded one: a register holds some bits, a number not below 0,
+/// which a compare bounds as well as any.
+const EACH_WORKS: &str = "what each thread works out by ";
+
+/// Whether a kernel proved safe follows a number of its own, not worked out for `why`, as any number not below 0.
+fn any(why: &str) -> bool {
+    why == EACH_LOADS || why.starts_with(EACH_WORKS)
+}
 
 /// Whether `p` holds a number loaded from memory.
 pub(crate) fn loaded(p: &Poly) -> bool {
@@ -298,10 +321,11 @@ impl Known<'_> {
     /// What the variable of register `reg` holds, if it is followed or lost.
     fn held(&self, reg: u32) -> Option<Val> {
         let p = self.vars.get(&reg)?;
-        // A number that a thread loaded, as the bits of a register, is one not below 0: a kernel proved safe follows it
-        // as any such, where a compare bounds it.
+        // A number that a thread loaded, or that an instruction on registers alone works out that kernite does not
+        // follow, as the bits of a register, is one not below 0: a kernel proved safe follows it as any such, where a
+        // compare bounds it.
         let lost = p.terms().flat_map(|(atoms, _)| atoms).find_map(|a| match *a {
-            Term::Opaque { at, var } if !self.proved || self.followed.why(at, var) != EACH_LOADS => Some((at, var)),
+            Term::Opaque { at, var } if !self.proved || !any(self.followed.why(at, var)) => Some((at, var)),
             _ => None,
         });
         if let Some((at, var)) = lost {
@@ -430,8 +454,17 @@ impl Known<'_> {
             (_, Some(held)) if held.loaded() => Some(LOADED.into()),
             _ => None,
         };
-        let why = i.args.iter().skip(1).find_map(unfollowed);
-        why.unwrap_or_else(|| format!("what `{}` works out, which kernite does not follow", i.name))
+        if let Some(why) = i.args.iter().skip(1).find_map(unfollowed) {
+            return why;
+        }
+        let int = |a: &Given<Var>| match a {
+            Given::Var(Var::Reg { ty, .. }) => matches!(ty.kind(), Kind::Bit | Kind::Unsigned | Kind::Signed),
+            _ => false,
+        };
+        match self.proved && i.args.first().is_some_and(int) && pure(i.bound.form.op) {
+            true => format!("{EACH_WORKS}`{}`", i.name),
+            false => format!("what `{}` works out, which kernite does not follow", i.name),
+        }
     }
 }
 
