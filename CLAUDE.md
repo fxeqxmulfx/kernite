@@ -8,7 +8,7 @@ rule once, in the fewest words, and a code block only for a form it shows nowher
 
 ## Goals
 
-Every change serves these nine.
+Every change serves these ten.
 
 1. **Zero cost.** A kernel runs as fast as the best code written by hand for it. kernite adds no
    check, copy or call at run time that the kernel does not ask for.
@@ -19,7 +19,8 @@ Every change serves these nine.
    form, and refuses what the spec leaves undefined. Every rule GUIDE.md states has a test.
 4. **Safe where it can be.** A kernel kernite can prove safe is called without `unsafe`, as in
    NVIDIA's cuda-oxide for SIMT, where each thread writes only its own part of the output. Where
-   safety would cost speed, zero cost wins: the call stays `unsafe`, and says why.
+   safety would cost speed, goal 10 grows the proof; where no proof can hold the fast form, zero
+   cost wins: the call stays `unsafe`, and says why.
 5. **Clean architecture.** Each layer depends only on the layers inside it, and a port belongs
    to the code that calls it. Every step leaves the architecture cleaner than it found it.
 6. **The newest PTX.** What the newest PTX and `ptxas` refuse, kernite refuses at every version
@@ -40,6 +41,10 @@ Every change serves these nine.
    in GUIDE.md, and no item. An item that a more general one covers, as fast and as safe, goes,
    and so does a second word for one thing. What a target's spec has is no API of kernite's: goal
    3 takes all of it.
+10. **The proof grows with speed.** Where the fastest form of a kernel is one the proof cannot
+    hold yet, the proof is extended, in Rust and in `lean/`, until it holds that form: a faster
+    kernel is not written slower to be safe, nor `unsafe` to be fast. A form is measured first, by a
+    probe run alone, and the proof grows only for one that is faster.
 
 ## Commands
 
