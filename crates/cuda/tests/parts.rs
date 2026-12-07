@@ -146,6 +146,38 @@ fn a_kernel_reads_and_writes_a_part_of_each_kind_of_unified_memory_and_no_other_
     Ok(())
 }
 
+/// A part of a part is the elements of its range within the part's, for a kernel to read and to write, of a buffer and
+/// of each kind of unified memory: elements 3 to 9 of a part from element 4 are the memory's 7 to 13. A range past the
+/// part's end is `None`, though the memory has the elements, and one that ends at it is not.
+#[test]
+fn a_part_of_a_part_is_its_elements_of_the_parts_range_and_none_past_its_end() -> Result {
+    let Some((cuda, _alone)) = cuda() else { return Ok(()) };
+    let module = load(&cuda)?;
+    let (from, mut to) = (cuda.upload(&sources())?, cuda.upload(&canaries())?);
+    let read = from.part(4..14).ok_or("part gave None")?;
+    let mut write = to.part_mut(2..12).ok_or("part_mut gave None")?;
+    assert!(read.part(5..11).is_none() && write.part_mut(..11).is_none() && write.part(..=10).is_none());
+    assert!(read.part(10..).is_some_and(|part| part.is_empty()) && write.part(3..).is_some_and(|part| part.len() == 7));
+    let source = read.part(3..10).ok_or("part gave None")?;
+    twice(&module, &source, &mut write.part_mut(1..8).ok_or("part_mut gave None")?)?;
+    assert_eq!(write.part(1..8).ok_or("part gave None")?.read()?, after(&sources()[7..14], 3)[3..10]);
+    assert_eq!(to.read()?, after(&sources()[7..14], 3), "elements 7 to 13, to 3 to 9");
+    let lent_for_good = lent(&cuda, WORDS).map(|memory| ("a slice lent for good", memory));
+    for (what, mut memory) in kinds(&cuda, WORDS)?.into_iter().chain(lent_for_good) {
+        memory.host_mut()?.copy_from_slice(&canaries());
+        let mut part = memory.part_mut(2..12).ok_or("part_mut gave None")?;
+        assert!(part.part_mut(..11).is_none() && part.part(..10).is_some(), "{what}");
+        twice(&module, &source, &mut part.part_mut(1..8).ok_or("part_mut gave None")?)?;
+        assert_eq!(memory.host()?, after(&sources()[7..14], 3), "a part of a part of {what} to write");
+        memory.host_mut()?.copy_from_slice(&sources());
+        let part = memory.part(4..14).ok_or("part gave None")?;
+        let mut buffer = cuda.upload(&canaries())?;
+        twice(&module, &part.part(3..10).ok_or("part gave None")?, &mut buffer.part_mut(3..10).ok_or("part_mut")?)?;
+        assert_eq!(buffer.read()?, after(&sources()[7..14], 3), "a part of a part of {what} to read");
+    }
+    Ok(())
+}
+
 /// A part ends at the end of its memory, or before it, and starts no later than it ends: a range past either end, or
 /// back to front, is `None`, as `at` gives `None` for an element past the end. One that ends at the end, or takes no
 /// element, is not.
