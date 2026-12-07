@@ -7,6 +7,11 @@ release gives it its version.
 
 ## Unreleased
 
+- A safe GPU kernel's blocks may each do a part of the work: where the compares keep the block's index along an axis
+  to one number at each write of a pointer, `ctaid.x == 8` past `ctaid.x >= 8` and `ctaid.x <= 8`, an address with no
+  index of the block's along it needs no launch of one block there, as it needed, `1 >= grid.blocks[0]` (`Apart`); so
+  for a thread's index. Each access of the pointer is kept to the same number, which its certificate gives, and Lean
+  proves the rule. A `setp.ne` that fails says nothing still.
 - A safe GPU kernel's blocks may reach shared memory in rows and columns: kernite tells two threads apart by an index
   of the steps of their address along x, y and z, `tile[32 * tid.y + tid.x]`, where each step is a multiple of the
   least, and the launch holds that each is past all that a block's threads add along the axes of smaller ones,

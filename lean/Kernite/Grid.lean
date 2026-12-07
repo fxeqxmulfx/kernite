@@ -113,6 +113,9 @@ structure Proved {Place : Type} (k : Kernel Place) (l : Launch) where
         ∧ (frame x.pointer).Stacked ((frame x.pointer).adds (fun d => v (.block d)) (fun d => v (.thread d)) loops)
         ∧ eval v x.offset = (frame x.pointer).address start
           ((frame x.pointer).adds (fun d => v (.block d)) (fun d => v (.thread d)) loops)
+  /-- GUIDE.md, "A safe GPU kernel": "or the compares keep the threads that reach it to one index there". -/
+  pinned : ∀ x, k.accesses x → (k.pointers x.pointer).writable = true → ∀ v, v.Valid → l.Gives v →
+    (∀ f ∈ facts x.place, 0 ≤ eval v f) → (frame x.pointer).Pinned (fun d => v (.block d)) (fun d => v (.thread d))
 
 /-- What kernite proves of a GPU kernel besides. -/
 structure GpuProved {Place : Type} (k : Kernel Place) (l : Launch) extends Proved k l where
@@ -176,8 +179,11 @@ theorem grid_race_free (proved : Proved k l) (memory : Lent k l) {v w : Env} {x 
       · rw [← gives (.blocks d)]; exact valid.block_lt d
       · rw [← gives (.threads d)]; exact valid.thread_lt d
     -- The offset has an index along the axis they differ along.
+    have pin := proved.pinned x first.access writable v valid first.launch held
+    have pin' := proved.pinned y second.access writable' w valid' second.launch held'
+    rw [← same] at pin'
     have used := (proved.frames _ writable).differ_used (range v valid first.launch d)
-      (range w valid' second.launch d) differ
+      (range w valid' second.launch d) (pin d) (pin' d) differ
     have order : (proved.frame x.pointer).order ≠ [] := fun none => by rw [none] at used; simp at used
     obtain ⟨start, within, at_x⟩ := (proved.apart x first.access writable).resolve_left order
     obtain ⟨start', within', at_y⟩ := (proved.apart y second.access writable').resolve_left (same ▸ order)
@@ -185,7 +191,7 @@ theorem grid_race_free (proved : Proved k l) (memory : Lent k l) {v w : Env} {x 
     obtain ⟨loops', moves', stacked', eq'⟩ := at_y w valid' second.launch held'
     rw [← same] at within' moves' stacked' eq'
     have := apart_sound (proved.frames _ writable) (proved.moved y second.access) within within' moves moves'
-      stacked stacked' (range v valid first.launch) (range w valid' second.launch) ⟨d, differ⟩
+      stacked stacked' (range v valid first.launch) (range w valid' second.launch) pin pin' ⟨d, differ⟩
     unfold Access.address
     rw [← same, eq, eq']
     omega

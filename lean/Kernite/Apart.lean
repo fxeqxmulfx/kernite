@@ -16,6 +16,10 @@ structure Axis where
   block : Int
   noThread : Bool
   noBlock : Bool
+  /-- The index of the thread along the axis, and of the block, that compares keep each thread that reaches the memory
+  to, where they do. -/
+  threadAt : Option Int
+  blockAt : Option Int
 
 /-- Whether the offset has an index along the axis. -/
 def Axis.used (a : Axis) : Bool := !(a.noThread && a.noBlock)
@@ -33,13 +37,32 @@ def Axis.digit (a : Axis) (b t loops : Int) : Int := a.thread * t + a.block * b 
 /-- What a launch holds along an axis. GUIDE.md, "A safe GPU kernel": "along each axis the threads of a block are apart
 as along x, and a block's step holds theirs". -/
 structure Axis.Holds (a : Axis) (threads blocks : Int) : Prop where
-  /-- A block has one thread along an axis whose thread's index the offset has not. -/
-  no_thread : a.noThread = true → a.thread = 0 ∧ threads ≤ 1
-  /-- And the grid one block along one whose block's index it has not. -/
-  no_block : a.noBlock = true → a.block = 0 ∧ blocks ≤ 1
+  /-- A block has one thread along an axis whose thread's index the offset has not, or the compares keep the threads
+  that reach the memory to one index there. -/
+  no_thread : a.noThread = true → a.thread = 0 ∧ (threads ≤ 1 ∨ a.threadAt.isSome)
+  /-- And the grid one block along one whose block's index it has not, or the compares keep them to one. -/
+  no_block : a.noBlock = true → a.block = 0 ∧ (blocks ≤ 1 ∨ a.blockAt.isSome)
   /-- A thread's step is not less than 0 whatever the launch is. -/
   nonneg : 0 ≤ a.thread
   room : a.noThread = false → a.noBlock = false → threads * a.thread ≤ a.block
+
+/-- The thread at `t` of its block and the block at `b` are at the indices that the compares keep them to. -/
+def Axis.Pinned (a : Axis) (b t : Int) : Prop := (∀ c, a.threadAt = some c → t = c) ∧ (∀ c, a.blockAt = some c → b = c)
+
+/-- Two threads that reach the memory have one index along an axis that the offset has no index of. -/
+theorem Axis.Holds.same {a : Axis} {threads blocks b t b' t' : Int} (holds : a.Holds threads blocks)
+    (pin : a.Pinned b t) (pin' : a.Pinned b' t') (b_low : 0 ≤ b) (b_high : b < blocks) (t_low : 0 ≤ t)
+    (t_high : t < threads) (b'_low : 0 ≤ b') (b'_high : b' < blocks) (t'_low : 0 ≤ t') (t'_high : t' < threads) :
+    (a.noThread = true → t = t') ∧ (a.noBlock = true → b = b') := by
+  refine ⟨fun none => ?_, fun none => ?_⟩
+  · rcases (holds.no_thread none).2 with one | some_
+    · omega
+    · obtain ⟨c, is⟩ := Option.isSome_iff_exists.1 some_
+      rw [pin.1 c is, pin'.1 c is]
+  · rcases (holds.no_block none).2 with one | some_
+    · omega
+    · obtain ⟨c, is⟩ := Option.isSome_iff_exists.1 some_
+      rw [pin.2 c is, pin'.2 c is]
 
 /-- GUIDE.md, "A safe GPU kernel": "A loop moves a thread's part by whole grids along one axis". -/
 def Axis.Moves (a : Axis) (threads blocks loops : Int) : Prop := ∃ k, loops = a.grid threads blocks * k
@@ -80,18 +103,21 @@ they are at one place along it, and else differs by that step or more, whatever 
 theorem Axis.apart {a : Axis} {threads blocks b t b' t' loops loops' : Int} (holds : a.Holds threads blocks)
     (positive : 0 < a.step) (b_low : 0 ≤ b) (b_high : b < blocks) (t_low : 0 ≤ t) (t_high : t < threads)
     (b'_low : 0 ≤ b') (b'_high : b' < blocks) (t'_low : 0 ≤ t') (t'_high : t' < threads)
+    (pin : a.Pinned b t) (pin' : a.Pinned b' t')
     (moves : a.Moves threads blocks loops) (moves' : a.Moves threads blocks loops') :
     (a.digit b t loops = a.digit b' t' loops' → b = b' ∧ t = t')
       ∧ (a.digit b t loops = a.digit b' t' loops' ∨ a.step ≤ a.digit b t loops - a.digit b' t' loops'
         ∨ a.step ≤ a.digit b' t' loops' - a.digit b t loops) := by
+  have same := holds.same pin pin' b_low b_high t_low t_high b'_low b'_high t'_low t'_high
   obtain ⟨k, rfl⟩ := moves
   obtain ⟨k', rfl⟩ := moves'
   unfold Axis.digit Axis.grid
   unfold Axis.step at positive ⊢
   cases noThread : a.noThread with
   | true =>
-    -- A block has one thread along it, so the blocks differ, by a block's step.
-    obtain ⟨zero, one⟩ := holds.no_thread noThread
+    -- The threads have one index along it, so the blocks differ, by a block's step.
+    have zero := (holds.no_thread noThread).1
+    have one := same.1 noThread
     simp only [noThread, ↓reduceIte] at positive ⊢
     have noBlock : a.noBlock = false := by
       cases is : a.noBlock with
@@ -106,8 +132,9 @@ theorem Axis.apart {a : Axis} {threads blocks b t b' t' loops loops' : Int} (hol
     simp only [noThread, Bool.false_eq_true, ↓reduceIte] at positive ⊢
     cases noBlock : a.noBlock with
     | true =>
-      -- The grid has one block along it, so the threads differ, by a thread's step.
-      obtain ⟨zero, one⟩ := holds.no_block noBlock
+      -- The blocks have one index along it, so the threads differ, by a thread's step.
+      have zero := (holds.no_block noBlock).1
+      have one := same.2 noBlock
       simp only [↓reduceIte, zero, Int.zero_mul, Int.add_zero]
       have eq : a.thread * t + a.thread * threads * k - (a.thread * t' + a.thread * threads * k')
           = a.thread * ((t - t') + threads * (k - k')) := by grind
@@ -209,18 +236,24 @@ def Frame.Stacked (f : Frame) (add : Fin 3 → Int) : Prop :=
 /-- Where the thread whose digits are `add` reaches, `start` bytes into its part. -/
 def Frame.address (f : Frame) (start : Int) (add : Fin 3 → Int) : Int := f.shift + start + (f.order.map add).sum
 
+/-- The thread at `t d` of its block and the block at `b d` are at the indices that the compares keep them to. -/
+def Frame.Pinned (f : Frame) (b t : Fin 3 → Int) : Prop := ∀ d, (f.axes d).Pinned (b d) (t d)
+
 /-- What the thread at `t d` of its block, and the block at `b d`, adds to the offset along each axis `d`, with what the
 loops move there. -/
 def Frame.adds (f : Frame) (b t loops : Fin 3 → Int) : Fin 3 → Int := fun d => (f.axes d).digit (b d) (t d) (loops d)
 
-/-- Two threads that differ along an axis differ in one the offset has, as there is one thread along each other. -/
+/-- Two threads that differ along an axis differ in one the offset has, as they have one index along each other. -/
 theorem Frame.Holds.differ_used {f : Frame} {threads blocks : Fin 3 → Int} (holds : f.Holds threads blocks) {d : Fin 3}
     {b t b' t' : Int} (range : 0 ≤ b ∧ b < blocks d ∧ 0 ≤ t ∧ t < threads d)
-    (range' : 0 ≤ b' ∧ b' < blocks d ∧ 0 ≤ t' ∧ t' < threads d) (differ : b ≠ b' ∨ t ≠ t') : d ∈ f.order := by
+    (range' : 0 ≤ b' ∧ b' < blocks d ∧ 0 ≤ t' ∧ t' < threads d) (pin : (f.axes d).Pinned b t)
+    (pin' : (f.axes d).Pinned b' t') (differ : b ≠ b' ∨ t ≠ t') : d ∈ f.order := by
   refine (holds.used d).2 (Classical.byContradiction fun not => ?_)
   simp only [Axis.used, Bool.not_eq_true, Bool.not_eq_false', Bool.and_eq_true] at not
-  have := ((holds.axes d).no_thread not.1).2
-  have := ((holds.axes d).no_block not.2).2
+  have same := (holds.axes d).same pin pin' range.1 range.2.1 range.2.2.1 range.2.2.2 range'.1 range'.2.1 range'.2.2.1
+    range'.2.2.2
+  have := same.1 not.1
+  have := same.2 not.2
   omega
 
 /-- Two threads of a grid, each reaching bytes within its own part, reach no byte in common, whatever their loops
@@ -233,11 +266,11 @@ theorem apart_sound {f : Frame} {threads blocks b t loops b' t' loops' : Fin 3 �
     (stacked : f.Stacked (f.adds b t loops)) (stacked' : f.Stacked (f.adds b' t' loops'))
     (range : ∀ d, 0 ≤ b d ∧ b d < blocks d ∧ 0 ≤ t d ∧ t d < threads d)
     (range' : ∀ d, 0 ≤ b' d ∧ b' d < blocks d ∧ 0 ≤ t' d ∧ t' d < threads d)
-    (others : ∃ d, b d ≠ b' d ∨ t d ≠ t' d) :
+    (pin : f.Pinned b t) (pin' : f.Pinned b' t') (others : ∃ d, b d ≠ b' d ∨ t d ≠ t' d) :
     f.address start (f.adds b t loops) + bytes ≤ f.address start' (f.adds b' t' loops')
       ∨ f.address start' (f.adds b' t' loops') + bytes' ≤ f.address start (f.adds b t loops) := by
   obtain ⟨d, differ⟩ := others
-  have used := holds.differ_used (range d) (range' d) differ
+  have used := holds.differ_used (range d) (range' d) (pin d) (pin' d) differ
   obtain ⟨first, head⟩ : ∃ first, f.order.head? = some first := by
     cases order : f.order with
     | nil => rw [order] at used; simp at used
@@ -259,7 +292,7 @@ theorem apart_sound {f : Frame} {threads blocks b t loops b' t' loops' : Fin 3 �
     obtain ⟨b_low, b_high, t_low, t_high⟩ := range e
     obtain ⟨b'_low, b'_high, t'_low, t'_high⟩ := range' e
     exact Axis.apart (holds.axes e) (steps e he) b_low b_high t_low t_high b'_low b'_high t'_low t'_high
-      (moves e he) (moves' e he)
+      (pin e) (pin' e) (moves e he) (moves' e he)
   have fits : ∀ (add : Fin 3 → Int) (start bytes : Int), f.Stacked add →
       (0 ≤ start ∧ start + bytes ≤ (f.axes first).step) → ∀ before e after, f.order = before ++ e :: after →
       0 ≤ start + (before.map add).sum ∧ start + (before.map add).sum + bytes ≤ (f.axes e).step := by

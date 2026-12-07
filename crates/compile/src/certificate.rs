@@ -237,11 +237,15 @@ impl Certificate {
             .collect();
         let parts: Vec<String> = proof
             .parts()
-            .map(|(pointer, shift, axes, order)| {
+            .map(|(pointer, f)| {
                 let axes: Vec<String> =
-                    axes.iter().map(|(t, b)| format!("⟨{}, {}⟩", self.poly(t), self.poly(b))).collect();
-                let order: Vec<String> = order.iter().map(u8::to_string).collect();
-                format!("({pointer}, ⟨{}, {}, [{}]⟩)", self.poly(shift), axes.join(", "), order.join(", "))
+                    f.axes.iter().map(|(t, b)| format!("⟨{}, {}⟩", self.poly(t), self.poly(b))).collect();
+                let order: Vec<String> = f.order.iter().map(u8::to_string).collect();
+                let pin = |&(index, at): &(Atom, i128)| format!("({}, {})", self.atom(Term::Its(index)), integer(at));
+                let pins: Vec<String> = f.pins.iter().map(pin).collect();
+                let (shift, axes, order, pins) =
+                    (self.poly(&f.shift), axes.join(", "), order.join(", "), pins.join(", "));
+                format!("({pointer}, ⟨{shift}, {axes}, [{order}], [{pins}]⟩)")
             })
             .collect();
         let (conditions, laid) = conditions(requires);

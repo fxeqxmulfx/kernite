@@ -699,7 +699,10 @@ has `i < n`, as it does after any `ret`, `exit` or `trap` under an `if`.
   add stays within one step of it, which the compares keep, `col < cols` here, or the steps themselves do, as in
   `row * (ntid.x * nctaid.x) + col`. `col < n` with another `n` is an error. A loop moves a thread's part by whole grids
   along one axis. An address with no index along an axis that another address has keeps its threads along that axis to
-  one, which the launch holds, `` `1 >= grid.threads[1]` ``.
+  one, which the launch holds, `` `1 >= grid.threads[1]` ``; so does each address of a pointer with no index of the
+  block's along an axis, `` `1 >= grid.blocks[0]` ``, or of the thread's, or the compares keep the threads that reach it
+  to one index there: blocks that each do a part, the part of `ctaid.x == 8` past `ctaid.x >= 8` and `ctaid.x <= 8`.
+  A `setp.ne` that fails says nothing.
 - The grid runs along x, and along y and z only where an address has an index along them, with fewer than 2^32 threads
   along each, so that `ctaid.x * ntid.x + tid.x` numbers each of them apart in 32 bits; memory of another GPU than the
   kernels' is refused. The code is that of the `unsafe` kernel: the checks run on the host.
