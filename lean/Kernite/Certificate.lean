@@ -44,6 +44,9 @@ structure Part where
   y : Steps
   z : Steps
   order : List (Fin 3)
+  /-- The indices of a thread's or a block's that the offset has not, and that the compares keep to one number at each
+  access, with that number. -/
+  pins : List (Atom × Int)
 
 /-- A number the kernel works out, which must not wrap past what `bits` bits hold, or below 0. -/
 structure Worked where
@@ -201,7 +204,7 @@ def blocks (d : Fin 3) : Poly := atom (.launch (.blocks d))
 /-- The part a pointer has where kernite claims none: a thread's index along each axis, apart along each. No access is
 checked against it. -/
 def Part.whole : Part :=
-  ⟨[], ⟨const 1, threads 0⟩, ⟨const 1, threads 1⟩, ⟨const 1, threads 2⟩, [0, 1, 2]⟩
+  ⟨[], ⟨const 1, threads 0⟩, ⟨const 1, threads 1⟩, ⟨const 1, threads 2⟩, [0, 1, 2], []⟩
 
 /-- Its smallest step along `d`: a thread's, or a block's where it has no thread. -/
 def Part.step (f : Part) (d : Fin 3) : Poly := if isZero (f.axis d).thread then (f.axis d).block else (f.axis d).thread
@@ -213,7 +216,8 @@ def Part.grid (f : Part) (d : Fin 3) : Poly :=
 /-- The part on a launch whose numbers `v` gives. -/
 def Part.at (f : Part) (v : Env) : Frame where
   shift := eval v f.shift
-  axes d := ⟨eval v (f.axis d).thread, eval v (f.axis d).block, isZero (f.axis d).thread, isZero (f.axis d).block⟩
+  axes d := ⟨eval v (f.axis d).thread, eval v (f.axis d).block, isZero (f.axis d).thread, isZero (f.axis d).block,
+    f.pins.lookup (.thread d), f.pins.lookup (.block d)⟩
   order := f.order
 
 def used (f : Part) (d : Fin 3) : Bool := !(isZero (f.axis d).thread && isZero (f.axis d).block)
@@ -222,8 +226,8 @@ def used (f : Part) (d : Fin 3) : Bool := !(isZero (f.axis d).thread && isZero (
 def axisOk (sums : List Poly) (f : Part) (d : Fin 3) : Bool :=
   let a := f.axis d
   launchOnly a.thread && launchOnly a.block && nonneg a.thread &&
-  (!isZero a.thread || implied sums (sub (const 1) (threads d))) &&
-  (!isZero a.block || implied sums (sub (const 1) (blocks d))) &&
+  (!isZero a.thread || implied sums (sub (const 1) (threads d)) || (f.pins.lookup (.thread d)).isSome) &&
+  (!isZero a.block || implied sums (sub (const 1) (blocks d)) || (f.pins.lookup (.block d)).isSome) &&
   (isZero a.thread || isZero a.block || implied sums (sub a.block (mul (threads d) a.thread))) &&
   (decide (d ∈ f.order) == used f d)
 
@@ -251,18 +255,24 @@ theorem part_holds {c : Grid} {l : Launch} (meets : c.Meets l) {f : Part}
     obtain ⟨⟨⟨⟨⟨⟨_, _⟩, factors⟩, thread⟩, block⟩, room⟩, _⟩ := at_d
     refine ⟨fun none => ⟨eval_isZero none, ?_⟩, fun none => ⟨eval_isZero none, ?_⟩,
       eval_nonneg_of (given_runs meets).nonneg factors, fun a b => ?_⟩
-    · simp only [Part.at] at none
-      have := checked meets (thread.resolve_left (by simp [none])) gives
-      simp only [eval_sub, eval_const, threads, eval_atom] at this
-      show l.numbers (.threads d) ≤ 1
-      have is : given l (.launch (.threads d)) = l.numbers (.threads d) := rfl
-      omega
-    · simp only [Part.at] at none
-      have := checked meets (block.resolve_left (by simp [none])) gives
-      simp only [eval_sub, eval_const, blocks, eval_atom] at this
-      show l.numbers (.blocks d) ≤ 1
-      have is : given l (.launch (.blocks d)) = l.numbers (.blocks d) := rfl
-      omega
+    · simp only [Part.at] at none ⊢
+      rcases thread with (not | one) | some_
+      · simp [none] at not
+      · refine Or.inl ?_
+        have := checked meets one gives
+        simp only [eval_sub, eval_const, threads, eval_atom] at this
+        have is : given l (.launch (.threads d)) = l.numbers (.threads d) := rfl
+        omega
+      · exact Or.inr some_
+    · simp only [Part.at] at none ⊢
+      rcases block with (not | one) | some_
+      · simp [none] at not
+      · refine Or.inl ?_
+        have := checked meets one gives
+        simp only [eval_sub, eval_const, blocks, eval_atom] at this
+        have is : given l (.launch (.blocks d)) = l.numbers (.blocks d) := rfl
+        omega
+      · exact Or.inr some_
     · simp only [Part.at] at a b
       have := checked meets (room.resolve_left (by simp [a, b])) gives
       simp only [eval_sub, eval_mul, threads, eval_atom] at this
@@ -533,17 +543,17 @@ theorem apart_sound {sums : List Poly} {a b : Reach} (h : apart sums a b = true)
   · refine .above stills ⟨norm (sub a.start b.finish), fun v => by rw [eval_norm, eval_sub], fun m hm => ?_⟩
     simpa using List.all_eq_true.1 above m hm
 
-/-- The constant and the factor of the thread's index along `d` of a sum of those alone. -/
-def linear (d : Fin 3) : Poly → Option (Int × Int)
+/-- The constant and the factor of `index`, a thread's or a block's, of a sum of those alone. -/
+def linear (index : Atom) : Poly → Option (Int × Int)
   | [] => some (0, 0)
   | m :: p =>
-    (linear d p).bind fun (c, k) =>
+    (linear index p).bind fun (c, k) =>
       if m.atoms = [] then some (c + m.coef, k)
-      else if m.atoms = [.thread d] then some (c, k + m.coef)
+      else if m.atoms = [index] then some (c, k + m.coef)
       else none
 
-theorem eval_linear {d : Fin 3} {p : Poly} {c k : Int} (h : linear d p = some (c, k)) (v : Env) :
-    eval v p = c + k * v (.thread d) := by
+theorem eval_linear {index : Atom} {p : Poly} {c k : Int} (h : linear index p = some (c, k)) (v : Env) :
+    eval v p = c + k * v index := by
   induction p generalizing c k with
   | nil =>
     simp only [linear, Option.some.injEq, Prod.mk.injEq] at h
@@ -569,14 +579,52 @@ theorem eval_linear {d : Fin 3} {p : Poly} {c k : Int} (h : linear d p = some (c
         grind
       · simp at h
 
+
+/-- Whether a fact keeps `index` to `n` or more, which none need for 0, and another to `n` or less: `Proof::pinned`, as
+`c + m index >= 0` keeps it at `-(c / m)` or more where `m` is above 0, and at `c / -m` or less where it is below. -/
+def pinnedBy (facts : List Poly) (index : Atom) (n : Int) : Bool :=
+  (n == 0 || facts.any fun f => (linear index (norm f)).any fun (c, m) => decide (0 < m) && -(c / m) == n) &&
+    (facts.any fun f => (linear index (norm f)).any fun (c, m) => decide (m < 0) && c / -m == n)
+
+theorem pinned_sound {facts : List Poly} {index : Atom} {n : Int} (h : pinnedBy facts index n = true) {v : Env}
+    (valid : v.Valid) (held : ∀ f ∈ facts, 0 ≤ eval v f) : v index = n := by
+  simp only [pinnedBy, Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq] at h
+  have value : ∀ f ∈ facts, ∀ c m, linear index (norm f) = some (c, m) → 0 ≤ c + m * v index := by
+    intro f hf c m is
+    have := held f hf
+    rwa [← eval_norm, eval_linear is] at this
+  have least : n ≤ v index := by
+    rcases h.1 with zero | low
+    · have := valid.nonneg index
+      omega
+    obtain ⟨f, hf, low⟩ := List.any_eq_true.1 low
+    obtain ⟨⟨c, m⟩, is, both⟩ := any_get low
+    simp only [Bool.and_eq_true, decide_eq_true_eq, beq_iff_eq] at both
+    have := value f hf c m is
+    have : -v index ≤ c / m := by
+      refine (Int.le_ediv_iff_mul_le both.1).2 ?_
+      have : -v index * m = -(m * v index) := by grind
+      omega
+    omega
+  obtain ⟨g, hg, high⟩ := List.any_eq_true.1 h.2
+  obtain ⟨⟨c', m'⟩, is', both'⟩ := any_get high
+  simp only [Bool.and_eq_true, decide_eq_true_eq, beq_iff_eq] at both'
+  have most : v index ≤ c' / -m' := by
+    have := value g hg c' m' is'
+    refine (Int.le_ediv_iff_mul_le (by omega)).2 ?_
+    have : v index * -m' = -(m' * v index) := by grind
+    omega
+  omega
+
 /-- Whether the least and the most index along each axis of the threads that make `r` are what a fact says, or 0 and
 none: `narrowed` of `SharedProved`. -/
 def narrowed (facts : List Poly) (r : Reach) : Bool :=
   axes.all fun d =>
     (r.least.get d == 0 ||
-      facts.any fun f => (linear d (norm f)).any fun (c, m) => decide (0 < m) && r.least.get d == -(c / m)) &&
+      facts.any fun f => (linear (.thread d) (norm f)).any fun (c, m) => decide (0 < m) && r.least.get d == -(c / m)) &&
     ((r.most.get d).isNone ||
-      facts.any fun f => (linear d (norm f)).any fun (c, m) => decide (m < 0) && r.most.get d == some (c / -m))
+      facts.any fun f =>
+        (linear (.thread d) (norm f)).any fun (c, m) => decide (m < 0) && r.most.get d == some (c / -m))
 
 /-- What the steps `s` along the axes add to an address, for a thread. -/
 def offsetOf (s : Axes Int) : Poly :=
@@ -628,7 +676,9 @@ def claims (gpu : Bool) (a : Access) : List (String × Bool) :=
     proves facts c.conditions (sub (sub (lent a.pointer p.size) a.offset) (const a.bytes))),
    (s!"{a.name} is in its thread's part",
     !p.writable || (decide (a.pointer < c.pointers.length)
-      && apartOk facts c.conditions.sums (c.part a.pointer) a.offset a.bytes))] ++
+      && apartOk facts c.conditions.sums (c.part a.pointer) a.offset a.bytes)),
+   (s!"{a.name} is at the indices its part keeps to",
+    !p.writable || (c.part a.pointer).pins.all fun (index, n) => pinnedBy facts index n)] ++
   if gpu then
     [(s!"{a.name} moves whole elements", decide (p.size ∣ a.bytes)),
      (s!"{a.name} is at a multiple of all it moves", decide (a.need = a.bytes))]
@@ -1086,11 +1136,12 @@ theorem Grid.sound (c : Grid) (gpu : Bool) (holds : (c.checks gpu).all Prod.snd 
       aligned := fun x hx => ?_
       inside := fun x hx => ?_
       apart := fun x hx writable => ?_
+      pinned := fun x hx writable v valid _ held => ?_
     }, fun x _ a ha _ => claim a ha⟩
     all_goals obtain ⟨a, ha, rfl⟩ := hx
     all_goals have claims := claim a ha
     all_goals simp only [Grid.claims, List.forall_mem_append, List.forall_mem_cons] at claims
-    all_goals obtain ⟨⟨moved, writes, aligned, low, high, part, _⟩, _⟩ := claims
+    all_goals obtain ⟨⟨moved, writes, aligned, low, high, part, pins, _⟩, _⟩ := claims
     · exact of_decide_eq_true moved
     · simp only at write
       show (c.pointer a.pointer).writable = true
@@ -1108,6 +1159,14 @@ theorem Grid.sound (c : Grid) (gpu : Bool) (holds : (c.checks gpu).all Prod.snd 
     · simp only [Grid.kernel] at writable
       simp only [Bool.or_eq_true, Bool.not_eq_true', Bool.and_eq_true] at part
       exact apart_found meets (part_ok _ writable) (part.resolve_left (by simp [writable])).2
+    · simp only [Grid.kernel] at writable
+      simp only [Bool.or_eq_true, Bool.not_eq_true'] at pins
+      have all := pins.resolve_left (by simp [writable])
+      have at_ : ∀ (index : Atom) (n : Int), (c.part a.pointer).pins.lookup index = some n → v index = n := by
+        intro index n found
+        obtain ⟨before, after, split, _⟩ := List.lookup_eq_some_iff.1 found
+        exact pinned_sound (List.all_eq_true.1 all (index, n) (by rw [split]; simp)) valid held
+      exact fun d => ⟨fun n is => at_ (.thread d) n is, fun n is => at_ (.block d) n is⟩
   have together : c.together.used = true → SafeTogether c := by
     intro used
     have member : ∀ claim ∈ c.barrierChecks ++ c.together.accesses.flatMap c.sharedClaims, claim.2 = true :=

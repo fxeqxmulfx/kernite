@@ -35,11 +35,11 @@ def saxpy : Kernel Bool where
   pointers p := ⟨4, 4, p == 1⟩
 
 /-- An axis an offset has no index of. -/
-def unused : Axis := ⟨0, 0, true, true⟩
+def unused : Axis := ⟨0, 0, true, true, none, none⟩
 
 /-- Each thread's part of `y` is its float: a digit along x. -/
 def part (l : Launch) : Frame :=
-  ⟨0, fun d => if d = 0 then ⟨4, 4 * l.numbers (.threads 0), false, false⟩ else unused, [0]⟩
+  ⟨0, fun d => if d = 0 then ⟨4, 4 * l.numbers (.threads 0), false, false, none, none⟩ else unused, [0]⟩
 
 /-- A launch that holds what the launcher checks: `x.len() >= n` and `y.len() >= n`, and a grid along x alone. -/
 structure Holds (l : Launch) : Prop where
@@ -57,7 +57,8 @@ theorem part_holds {l : Launch} (holds : Holds l) :
       omega
     · have is : (part l).axes d = unused := by simp [part, x]
       rw [is]
-      exact ⟨fun _ => ⟨rfl, (holds.along d x).1⟩, fun _ => ⟨rfl, (holds.along d x).2⟩, by decide, by simp [unused]⟩
+      exact ⟨fun _ => ⟨rfl, Or.inl (holds.along d x).1⟩, fun _ => ⟨rfl, Or.inl (holds.along d x).2⟩, by decide,
+        by simp [unused]⟩
   once := by simp [part]
   used d := by
     by_cases x : d = 0
@@ -91,6 +92,8 @@ def proved {l : Launch} (holds : Holds l) : GpuProved saxpy l where
     exact Or.inr hf⟩
   frame _ := part l
   frames _ _ := part_holds holds
+  pinned _ _ _ _ _ _ _ d := by
+    constructor <;> intro c h <;> by_cases x : d = 0 <;> simp [part, unused, x] at h
   moved x access := by
     rcases access with rfl | rfl | rfl <;> decide
   elements x access := by
@@ -152,8 +155,9 @@ def matrix : Kernel Bool where
 
 /-- Along x a thread's step is 4 bytes, and along y a row's. -/
 def tiled (l : Launch) : Frame :=
-  ⟨0, fun d => if d = 0 then ⟨4, 4 * l.numbers (.threads 0), false, false⟩
-    else if d = 1 then ⟨4 * l.numbers (.param 0), 4 * l.numbers (.param 0) * l.numbers (.threads 1), false, false⟩
+  ⟨0, fun d => if d = 0 then ⟨4, 4 * l.numbers (.threads 0), false, false, none, none⟩
+    else if d = 1 then
+      ⟨4 * l.numbers (.param 0), 4 * l.numbers (.param 0) * l.numbers (.threads 1), false, false, none, none⟩
     else unused, [0, 1]⟩
 
 /-- A launch that holds what the launcher checks: `y.len() >= rows * cols`, and a grid along x and y alone. -/
@@ -175,7 +179,7 @@ theorem tiled_holds {l : Launch} (fits : Fits l) :
       have eq : l.numbers (.threads 1) * (4 * l.numbers (.param 0))
           = 4 * l.numbers (.param 0) * l.numbers (.threads 1) := by grind
       exact Int.le_of_eq eq
-    · exact ⟨fun _ => ⟨rfl, fits.along.1⟩, fun _ => ⟨rfl, fits.along.2⟩, Int.le_refl 0,
+    · exact ⟨fun _ => ⟨rfl, Or.inl fits.along.1⟩, fun _ => ⟨rfl, Or.inl fits.along.2⟩, Int.le_refl 0,
         by simp [tiled, unused]⟩
   once := by simp [tiled]
   used d := by
@@ -222,6 +226,9 @@ theorem matrix_proved {l : Launch} (fits : Fits l) : Nonempty (GpuProved matrix 
       exact Or.inr hf⟩
     frame := fun _ => tiled l
     frames := fun _ _ => tiled_holds fits
+    pinned := fun _ _ _ _ _ _ _ d => by
+      constructor <;> intro c h <;> rcases (show d = 0 ∨ d = 1 ∨ d = 2 by omega) with rfl | rfl | rfl <;>
+        simp [tiled, unused] at h
     moved := fun x access => by cases access; decide
     elements := fun x access => by cases access; exact Int.dvd_refl 4
     writes := fun _ _ _ => rfl

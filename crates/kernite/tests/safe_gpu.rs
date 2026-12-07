@@ -2272,3 +2272,47 @@ fn a_block_in_rows_writes_its_own_shared_words_and_reads_them_the_other_way_roun
     assert_eq!(requires(&src, "k").err().ok_or("requires gave Ok")?, want);
     Ok(())
 }
+
+/// Blocks that each do a part of the work: block 0 writes `a` and block 1 writes `b`, a float for each thread, where
+/// compares keep `ctaid.x` to the one block, so that the launch need not have one block along x; the part of a block
+/// that `setp.ne` tells, which says nothing where it fails, asks for one; and a pointer two blocks reach is refused.
+#[test]
+fn blocks_that_each_do_a_part_under_a_compare_of_their_index_keep_apart() -> Result {
+    let lines = |second: &'static str, past: &'static str| {
+        [
+            "let (bx, t, at): (u32, u32, u64);",
+            "let p: pred;",
+            "mov.u32(bx, ctaid.x);",
+            "mov.u32(t, tid.x);",
+            "setp.ge.u32(p, t, n); if p { ret(); }",
+            "setp.ge.u32(p, bx, 1); if p { bra(second); }",
+            "mad.wide.u32(at, t, 4, a);",
+            "st.global.f32([at], 1.0);",
+            "ret();",
+            "label(second);",
+            past,
+            "mad.wide.u32(at, t, 4, b);",
+            second,
+        ]
+    };
+    let one = "-1*Blocks(0) + 1 >= 0 (Apart(";
+    let src = kernel(
+        "a: *mut f32, b: *mut f32, n: u32",
+        &lines("st.global.f32([at], 2.0);", "setp.gt.u32(p, bx, 1); if p { ret(); }"),
+    );
+    let held = requires(&src, "k")?;
+    assert!(!held.iter().any(|r| r.starts_with(one)), "{held:?}");
+    assert_eq!(kernite::ptx_str(&src)?, kernite::ptx_str(&trusted(&src))?);
+    let src = kernel(
+        "a: *mut f32, b: *mut f32, n: u32",
+        &lines("st.global.f32([at], 2.0);", "setp.ne.u32(p, bx, 1); if p { ret(); }"),
+    );
+    let held = requires(&src, "k")?;
+    assert!(held.iter().any(|r| r == "-1*Blocks(0) + 1 >= 0 (Apart(1))"), "{held:?}");
+    let both = "mad.wide.u32(at, t, 4, a); st.global.f32([at], 2.0);";
+    let src = kernel("a: *mut f32, b: *mut f32, n: u32", &lines(both, "setp.gt.u32(p, bx, 1); if p { ret(); }"));
+    let writes = "`st.global.f32` writes at an address that is not only its thread's";
+    let want = format!("{}: {}", place(&src, "[at], 2.0")?, cannot(writes));
+    assert_eq!(requires(&src, "k").err().ok_or("requires gave Ok")?, want);
+    Ok(())
+}

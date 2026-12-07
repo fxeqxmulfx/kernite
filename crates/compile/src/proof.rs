@@ -654,12 +654,15 @@ pub fn facts<Op>(
 /// bytes are within the first step of the first axis of `order`, if there is one. What the loops of the kernel add to
 /// the offset moves a thread's part by whole grids along an axis.
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct Frame {
-    shift: Number,
-    axes: [(Number, Number); 3],
+pub(crate) struct Frame {
+    pub(crate) shift: Number,
+    pub(crate) axes: [(Number, Number); 3],
     /// The axes whose indices the offset has, from the one whose steps are the smallest: what the offsets along those
     /// before each add stays within one of its steps.
-    order: Vec<u8>,
+    pub(crate) order: Vec<u8>,
+    /// The indices that the offset has not and that compares keep to one number at each access: the threads that
+    /// reach the memory are apart along their axes, as if a launch had one thread or block there.
+    pub(crate) pins: Vec<(Atom, i128)>,
 }
 
 /// One axis of a frame: its smallest step, what its grid's threads reach, past all of them, and what a thread of it
@@ -727,8 +730,8 @@ pub struct Proof {
 impl Proof {
     /// The part of each pointer's memory that a thread has for itself, by its place among the parameters: the shift,
     /// what multiplies the thread's index and the block's along each axis, and the order the axes are in.
-    pub(crate) fn parts(&self) -> impl Iterator<Item = (usize, &Number, &[(Number, Number); 3], &[u8])> {
-        self.frames.iter().map(|(&pointer, f)| (pointer, &f.shift, &f.axes, f.order.as_slice()))
+    pub(crate) fn parts(&self) -> impl Iterator<Item = (usize, &Frame)> {
+        self.frames.iter().map(|(&pointer, f)| (pointer, f))
     }
 
     /// That `bytes` at `a` bytes into array `array` of the block's shared memory, which is `size` bytes, are inside it,
@@ -771,21 +774,33 @@ impl Proof {
     /// The least and the greatest index along each axis that the compares of the kernel let a thread here have, as far
     /// as they say with numbers known now.
     fn threads(&self) -> ([i128; 3], [Option<i128>; 3]) {
-        let (mut from, mut to) = ([0; 3], [None::<i128>; 3]);
+        let each = AXES.map(|d| self.index(Atom::Thread(d)));
+        (each.map(|(from, _)| from), each.map(|(_, to)| to))
+    }
+
+    /// The least and the greatest number that the compares of the kernel let `index`, a thread's or a block's, be here.
+    fn index(&self, index: Atom) -> (i128, Option<i128>) {
+        let (mut from, mut to) = (0, None::<i128>);
         for f in &self.facts {
             let (rest, c) = f.split();
             let mut terms = rest.terms();
-            let (Some((&[Term::Its(Atom::Thread(d))], m)), None) = (terms.next(), terms.next()) else { continue };
-            let (Some(from), Some(to)) = (from.get_mut(usize::from(d)), to.get_mut(usize::from(d))) else { continue };
+            let (Some((&[Term::Its(a)], m)), None) = (terms.next(), terms.next()) else { continue };
             // `c + m * tid.x >= 0`: `tid.x <= floor(c / -m)`, or `tid.x >= -floor(c / m)`.
-            if m < 0 {
+            if a != index {
+            } else if m < 0 {
                 let most = c.div_euclid(m.saturating_neg());
-                *to = Some(to.map_or(most, |t| t.min(most)));
+                to = Some(to.map_or(most, |t| t.min(most)));
             } else if m > 0 {
-                *from = (*from).max(c.div_euclid(m).saturating_neg());
+                from = from.max(c.div_euclid(m).saturating_neg());
             }
         }
         (from, to)
+    }
+
+    /// The one number that the compares keep `index` to here, if they do.
+    fn pinned(&self, index: Atom) -> Option<i128> {
+        let (from, to) = self.index(index);
+        (to == Some(from)).then_some(from)
     }
 
     /// That `bytes` at `a` bytes from pointer `pointer` are in its memory, which holds `Len` of its target, `target`
@@ -876,21 +891,29 @@ impl Proof {
         if known.as_ref().is_some_and(|f| f.shift != shift || f.axes != axes) {
             return Err(not);
         }
+        if known.as_ref().is_some_and(|f| f.pins.iter().any(|&(index, at)| self.pinned(index) != Some(at))) {
+            return Err(not);
+        }
+        let mut pins = known.as_ref().map_or_else(Vec::new, |f| f.pins.clone());
         let used: Vec<Axis> = AXES.into_iter().zip(&axes).filter_map(|(d, steps)| axis(d, steps)).collect();
         if known.is_none() {
             // Each thread has a part of its own: along x, and along each other axis whose indices the offset has, a
-            // block has one thread if the offset has no thread, one block if it has no block, and else the part of a
-            // block holds its threads' parts.
+            // block has one thread if the offset has no thread, one block if it has no block, but where the compares
+            // keep that index to one number, and else the part of a block holds its threads' parts.
             let mut holds = true;
             let zero = Number::default();
             let beyond = |d| used.iter().any(|axis| axis.d == d);
             for (d, (thread, block)) in AXES.into_iter().zip(&axes).filter(|&(d, _)| d == 0 || beyond(d)) {
-                if thread == &zero {
-                    holds &= c.need([one_at_most(Quantity::Threads(d))], Why::Apart(pointer));
+                for (none, index, quantity) in
+                    [(thread, Atom::Thread(d), Quantity::Threads(d)), (block, Atom::Block(d), Quantity::Blocks(d))]
+                {
+                    match self.pinned(index) {
+                        Some(at) if none == &zero => pins.push((index, at)),
+                        _ if none == &zero => holds &= c.need([one_at_most(quantity)], Why::Apart(pointer)),
+                        _ => {}
+                    }
                 }
-                if block == &zero {
-                    holds &= c.need([one_at_most(Quantity::Blocks(d))], Why::Apart(pointer));
-                } else if thread != &zero {
+                if block != &zero && thread != &zero {
                     let threads = thread.mul(&launch(Quantity::Threads(d))).ok_or(not)?;
                     holds &= c.need([block.sub(&threads).ok_or(not)?], Why::Apart(pointer));
                 }
@@ -917,7 +940,7 @@ impl Proof {
             return Err(not);
         }
         *c.parted.entry(pointer).or_default() |= digits.iter().fold(0, |bits, d| bits | 1 << d);
-        self.frames.insert(pointer, Frame { shift, axes, order });
+        self.frames.insert(pointer, Frame { shift, axes, order, pins });
         Ok(())
     }
 
