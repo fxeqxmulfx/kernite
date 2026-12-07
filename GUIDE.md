@@ -665,7 +665,8 @@ has `i < n`, as it does after any `ret`, `exit` or `trap` under an `if`.
   kernel's integers and numbers known now, by `mov`, `add`, `sub`, `mul`, `mad`, `shl` and `cvt` from 32 bits to 64, and
   the addresses that `mad.wide` and `add` make of a pointer and a number. A loaded whole number is any number not below
   0, bounded by compares on it alone: a gather at a loaded index `e` is safe after `if e >= rows { ret(); }`
-  (`gather_rows` of `fixtures/safe_gpu_loops.rs` of `crates/macros`).
+  (`gather_rows` of `fixtures/safe_gpu_loops.rs` of `crates/macros`). So is an integer that another instruction on
+  registers alone works out, `div`, `rem`, `and` or `shr` say: `rem.u32(r, q, n)` then `if r >= n { ret(); }`.
 - What only the launch gives is a condition on it, which the launcher checks before the kernel runs: that the memory
   lent for a pointer has the elements the kernel reaches, `x.len() >= n` for `saxpy`; that a thread's part holds its
   bytes; that memory a vector access moves through is at a multiple of its bytes; and that no number the kernel works
@@ -721,8 +722,8 @@ does it is an `unsafe fn`, whose launcher takes pointers, `xs.ptr()` or `Ptr::ne
 - writes at an address not only its thread's, `[y + (i + 1) * 4]`, or at a loaded index, or reads memory the kernel
   writes at one not its own;
 - reaches an element no compare keeps below the length on every way before it, or before its memory, `[at - 4]`;
-- works out round a loop, or from a loaded number, a number an address or a compare reads that no compare keeps from
-  wrapping, `add.u32(k, k, 1)` in a loop that ends only at `k == n`;
+- works out round a loop, or from a loaded number or one of `div` and its like, a number an address or a compare reads
+  that no compare keeps from wrapping, `add.u32(k, k, 1)` in a loop that ends only at `k == n`;
 - reaches an address not followed to a pointer, or one at no multiple of its bytes from the pointer, `ld.global.v4.f32`
   at `[x + i * 16 + 4]`, part of an element, `ld.global.u16` of a `*const u32`, more than the element, `ld.global.u64`
   of a `*const u32`, or writes through a `*const` pointer;

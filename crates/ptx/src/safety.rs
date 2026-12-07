@@ -22,17 +22,10 @@ use kernite_core::VReg;
 use kernite_lang::{Fault, Operand as Given};
 
 use crate::forms::Space;
-use crate::numbers::{Numbers, Pointer, Poly, Record, Step, Traced, Val, value};
+use crate::numbers::{Numbers, PURE, Pointer, Poly, Record, Step, Traced, Val, value};
 use crate::statics::Memory;
 use crate::ty::Ty;
 use crate::var::Var;
-
-/// The instructions that work on registers and nothing else, which no thread can use against another.
-const PURE: &str = "add sub mul mad clmad mul24 mad24 sad div rem abs neg min max popc clz bfind fns brev bfe bfi \
-                    szext bmsk dp4a dp2a addc subc madc testp copysign fma rcp sqrt rsqrt sin cos lg2 ex2 tanh setp \
-                    set selp slct and or xor not cnot lop3 shf shl shr vadd vsub vabsdiff vmin vmax vshl vshr vmad \
-                    vset vadd2 vsub2 vavrg2 vabsdiff2 vmin2 vmax2 vset2 vadd4 vsub4 vavrg4 vabsdiff4 vmin4 vmax4 \
-                    vset4 mov prmt isspacep cvt brkpt nanosleep pmevent activemask";
 
 /// The instructions at which the threads of a warp work together, on their registers, or on rows of a matrix in a
 /// block's shared memory, `ldmatrix` and `stmatrix`: kernite proves one safe where every thread of its block reaches it,
