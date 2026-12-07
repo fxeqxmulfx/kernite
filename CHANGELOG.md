@@ -7,6 +7,10 @@ release gives it its version.
 
 ## Unreleased
 
+- kernite-cuda's `Part` gives parts of itself, of its range, `part.part(1..4)` and `part.part_mut(1..4)`, of a buffer
+  and of unified memory, the second borrowing it mutably as a buffer's `part_mut` borrows the buffer; and says its
+  `len`. A call of kernite-graph's is lent a `Part` of what its access names, so a call whose elements are known only
+  as it runs, a copy to the rows of a position, say, took them in a call of its own for each.
 - A safe GPU kernel's blocks may each do a part of the work: where the compares keep the block's index along an axis
   to one number at each write of a pointer, `ctaid.x == 8` past `ctaid.x >= 8` and `ctaid.x <= 8`, an address with no
   index of the block's along it needs no launch of one block there, as it needed, `1 >= grid.blocks[0]` (`Apart`); so

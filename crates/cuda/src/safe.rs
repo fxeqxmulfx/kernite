@@ -5,7 +5,7 @@ use std::ops::{Bound, Deref, RangeBounds};
 
 use kernite_launch::Requirement;
 
-use super::{Buffer, Cuda, Error, Grid, Module, Plain, Ptr, same_len, sealed};
+use super::{Buffer, Cuda, Error, Grid, Module, Plain, Ptr, Unified, same_len, sealed};
 
 /// Memory a kernel that is no `unsafe fn` reads, which its launcher borrows for the call: a [`Buffer`], a [`Part`] of
 /// memory, or [`Unified`](super::Unified) memory of `'static`: managed or page-locked memory, or a slice the host lends
@@ -128,6 +128,20 @@ impl<T: Plain> MemoryMut<T> for Buffer<T> {}
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 ///
+/// A part gives parts of itself, of its range, as its memory does; one to write gives them borrowing it, so that two of
+/// them are not written at once either:
+///
+/// ```compile_fail,E0499
+/// # let cuda = kernite_cuda::Cuda::new()?;
+/// let mut xs = cuda.alloc::<f32>(16)?;
+/// let mut part = xs.part_mut(2..12).ok_or("past the end")?;
+/// let mut first = part.part_mut(..4).ok_or("past the end")?;
+/// let mut second = part.part_mut(4..).ok_or("past the end")?;
+/// first.write(&[0.0; 4])?;
+/// second.write(&[0.0; 6])?;
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
+///
 /// A part of a buffer is read and written by the host as the buffer is: [`read`](Part::read),
 /// [`read_into`](Part::read_into) and [`write`](Part::write) wait for the kernels launched before.
 pub struct Part<R> {
@@ -141,6 +155,22 @@ impl<R> Part<R> {
     /// The `len` elements of `of` from the one at `at`.
     pub(super) fn new<T>(of: R, at: Ptr<T>, len: usize) -> Part<R> {
         Part { of, addr: at.addr(), len }
+    }
+
+    /// How many elements it has.
+    pub fn len(&self) -> usize {
+        self.len
+    }
+
+    /// Whether it has none.
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    /// Its elements `from` on, `len` of them, of `size` bytes each, of memory `of`: `None` past its end.
+    fn within<O>(&self, of: O, range: impl RangeBounds<usize>, size: usize) -> Option<Part<O>> {
+        let (from, len) = bounds(range, self.len)?;
+        Some(Part { of, addr: self.addr.checked_add(u64::try_from(from.checked_mul(size)?).ok()?)?, len })
     }
 
     /// How many of its elements are before the split of a buffer, where `cut` elements of the memory at `at` that it
@@ -214,6 +244,39 @@ impl<T: Plain> Part<&mut Buffer<T>> {
         self.of.driver.write(self.addr, data, self.cut(self.of.ptr(), self.of.split()))
     }
 }
+
+/// Parts of a part: of one to read, to read; of one to write, to read or to write, borrowing it as it borrows its
+/// memory, so that two of them are not written at once, as two of a buffer are not.
+macro_rules! parts {
+    ($memory:ty) => {
+        impl<'a, T: Plain> Part<&'a $memory> {
+            /// Its elements in `range`, as the memory's [`part`](Buffer::part) gives them of it: `xs.part(3..10)` is
+            /// its elements 3 to 9. `None` if `range` ends past its end or before it starts.
+            pub fn part(&self, range: impl RangeBounds<usize>) -> Option<Part<&'a $memory>> {
+                self.within(self.of, range, size_of::<T>())
+            }
+        }
+
+        impl<T: Plain> Part<&mut $memory> {
+            /// Its elements in `range`, to read, borrowing it: `None` if `range` ends past its end or before it
+            /// starts.
+            pub fn part(&self, range: impl RangeBounds<usize>) -> Option<Part<&$memory>> {
+                self.within(&*self.of, range, size_of::<T>())
+            }
+
+            /// Its elements in `range`, to write, borrowing it mutably, as [`part_mut`](Buffer::part_mut) borrows the
+            /// memory: `None` if `range` ends past its end or before it starts.
+            pub fn part_mut(&mut self, range: impl RangeBounds<usize>) -> Option<Part<&mut $memory>> {
+                let (from, len) = bounds(range, self.len)?;
+                let addr = self.addr.checked_add(u64::try_from(from.checked_mul(size_of::<T>())?).ok()?)?;
+                Some(Part { of: &mut *self.of, addr, len })
+            }
+        }
+    };
+}
+
+parts!(Buffer<T>);
+parts!(Unified<'static, T>);
 
 /// Checks a launch of `kernel`, which is no `unsafe fn`, over `grid`, before the kernel runs, as
 /// [`kernite_launch::check`] does, given `params`, `values`, `addresses` and `requires` as it takes them: an error is a
