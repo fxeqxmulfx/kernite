@@ -113,6 +113,31 @@ type CuResult = c_int;
 /// A context, a module, a function, a stream or an event: what the driver hands out, opaque.
 type Handle = *mut c_void;
 
+/// A launch as `cuLaunchKernelEx` takes it, `CUlaunchConfig`: the grid, the shared memory, the stream, and the
+/// attributes of the launch.
+#[repr(C)]
+struct LaunchConfig {
+    blocks: [c_uint; 3],
+    threads: [c_uint; 3],
+    shared: c_uint,
+    stream: Handle,
+    attributes: *mut LaunchAttribute,
+    count: c_uint,
+}
+
+/// An attribute of a launch, `CUlaunchAttribute`: which one, and its value, a union of 64 bytes, after 4 bytes of
+/// nothing.
+#[repr(C, align(8))]
+struct LaunchAttribute {
+    id: c_int,
+    pad: c_int,
+    value: [c_int; 16],
+}
+
+/// CU_LAUNCH_ATTRIBUTE_PROGRAMMATIC_STREAM_SERIALIZATION: where its value is 1, the GPU may start the kernel before
+/// the grids launched before it on the stream end.
+const EARLY: c_int = 6;
+
 /// A place that the driver is told of, as `CUmemLocation` is: a kind of place, and which one.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -275,6 +300,8 @@ api! {
     elapsed_time = c"cuEventElapsedTime_v2"(*mut f32, Handle, Handle);
     // This one came with CUDA 11.4: a driver before it makes no graph of a capture.
     instantiate = c"cuGraphInstantiateWithFlags"(*mut Handle, Handle, u64);
+    // This one came with CUDA 12.0: with a driver before it, no kernel starts before the grids before it end.
+    launch_ex = c"cuLaunchKernelEx"(*const LaunchConfig, Handle, *mut *mut c_void, *mut *mut c_void);
 }
 
 impl Api {
@@ -385,7 +412,8 @@ pub struct Error {
     /// where the GPU cannot allocate managed memory, or a GPU cannot reach it while the host does,
     /// `cuMemPrefetchAsync` where the memory is page-locked, which the driver does not prefetch,
     /// `cuMemAdvise` where a NUMA node is given as an accessor, and `cuMemHostRegister` where the
-    /// GPU cannot page-lock memory the host has, or reach it at the host's addresses.
+    /// GPU cannot page-lock memory the host has, or reach it at the host's addresses. A launch is `cuLaunchKernel`,
+    /// whichever GPU, though it is `cuLaunchKernelEx` that starts a kernel early.
     /// [`Cuda::lend`] refuses no call of the driver's, and names `cuDeviceGetAttribute`, which told
     /// that the GPU cannot.
     pub call: &'static str,
@@ -1202,6 +1230,66 @@ fn for_gpu(ptx: &str, sm: u32) -> Result<String, Error> {
     Ok(out)
 }
 
+/// `ptx` compiled by the driver of `api` for its GPU: the module, or the driver's error, with what its compiler said.
+fn compile(api: &Api, ptx: &str) -> Result<Handle, Error> {
+    let image = CString::new(ptx).map_err(|_| Error::new("cuModuleLoadDataEx", "the PTX has a NUL in it".into()))?;
+    let mut log = vec![0u8; 1 << 14];
+    // CU_JIT_ERROR_LOG_BUFFER, CU_JIT_ERROR_LOG_BUFFER_SIZE_BYTES, and CU_JIT_GENERATE_LINE_INFO, without which the
+    // driver's compiler drops the lines of a module of `.version 3.0`.
+    let mut options: [c_int; 3] = [5, 6, 13];
+    let [size, lines] = [log.len(), 1].map(ptr::without_provenance_mut);
+    let mut values = [log.as_mut_ptr().cast(), size, lines];
+    let mut module = ptr::null_mut();
+    // SAFETY: `image` is a C string, and each option has a value of the kind it takes: the
+    // log a buffer, its size the buffer's, and the lines a number.
+    let loaded =
+        unsafe { (api.load_module)(&mut module, image.as_ptr().cast(), 3, options.as_mut_ptr(), values.as_mut_ptr()) };
+    if let Err(mut e) = api.check("cuModuleLoadDataEx", loaded) {
+        e.log = CStr::from_bytes_until_nul(&log).map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+        return Err(e);
+    }
+    Ok(module)
+}
+
+/// `ptx` with `griddepcontrol.wait` first in the body of each kernel, and of PTX 7.8 and `sm_90` at least, which the
+/// instruction needs: a target of a GPU's own, `sm_120f` say, is past both. `None` where the module has no `.version`
+/// and `.target` of its own lines, where a line `{` alone does not follow each `.entry` before the next, or where it is
+/// for Fermi, before `sm_30`, whose grids the driver keeps to 65535 blocks along x, which kernite never writes.
+fn waiting(ptx: &str) -> Option<String> {
+    let mut out = String::with_capacity(ptx.len() + 256);
+    let (mut version, mut target, mut opening) = (false, false, false);
+    for line in ptx.split_inclusive('\n') {
+        let text = line.trim_end();
+        if let Some(v) = text.strip_prefix(".version ").filter(|_| !version) {
+            let (major, minor) = v.split_once('.')?;
+            let (major, minor) = (major.parse::<u32>().ok()?, minor.parse::<u32>().ok()?);
+            out += if (major, minor) < (7, 8) { ".version 7.8\n" } else { line };
+            version = true;
+            continue;
+        }
+        if let Some(t) = text.strip_prefix(".target sm_").filter(|_| !target) {
+            let sm = t.chars().take_while(char::is_ascii_digit).collect::<String>().parse::<u32>().ok()?;
+            if sm < 30 {
+                return None;
+            }
+            out += if sm < 90 { ".target sm_90\n" } else { line };
+            target = true;
+            continue;
+        }
+        out += line;
+        if [".visible .entry ", ".weak .entry ", ".entry "].iter().any(|e| text.starts_with(e)) {
+            if opening {
+                return None;
+            }
+            opening = true;
+        } else if opening && text == "{" {
+            out += "\tgriddepcontrol.wait;\n";
+            opening = false;
+        }
+    }
+    (version && target && !opening).then_some(out)
+}
+
 /// A PTX module, compiled by the driver for its GPU, and the kernels and the memory of it that
 /// were asked for.
 pub struct Module {
@@ -1215,6 +1303,9 @@ pub struct Module {
     /// The GPU's, as [`Cuda`] has them.
     multiprocessors: u32,
     cooperative: bool,
+    /// Whether each of its kernels waits first for the grids before it, as [`load`](Module::load) writes it, so that
+    /// a launch may start it early.
+    early: bool,
 }
 
 impl Module {
@@ -1232,6 +1323,14 @@ impl Module {
     /// comments after it the other GPUs' that it may be for, each with its version, as kernite writes them: `// or
     /// .version 8.8 .target sm_121f`. The driver compiles it for the target of `cuda`'s GPU, which no other GPU runs;
     /// and a GPU of none of these targets is an error that names them.
+    ///
+    /// On a GPU from Hopper's on, `sm_90`, whose driver has `cuLaunchKernelEx`, each kernel of the module waits for the
+    /// grids launched before it on its stream, and sees what they wrote, before it does anything else: the driver
+    /// compiles it with `griddepcontrol.wait` first in its body, and the module of PTX 7.8 and `sm_90` at least, which
+    /// the instruction needs. So [`launch`](Module::launch) has the GPU start the kernel before those grids end, while
+    /// it would wait for them to start it, and the kernel is as it would be without. A module the driver will not
+    /// compile so, or whose `.entry` is not followed by its body on lines of their own, opened by `{` alone, as
+    /// kernite writes it, or one for Fermi's GPUs, is compiled as it is.
     pub fn load(
         cuda: &Cuda,
         ptx: &str,
@@ -1240,24 +1339,11 @@ impl Module {
     ) -> Result<Module, Error> {
         let api = cuda.driver.current()?;
         let ptx = for_gpu(ptx, cuda.sm)?;
-        let image = CString::new(ptx.as_str())
-            .map_err(|_| Error::new("cuModuleLoadDataEx", "the PTX has a NUL in it".into()))?;
-        let mut log = vec![0u8; 1 << 14];
-        // CU_JIT_ERROR_LOG_BUFFER, CU_JIT_ERROR_LOG_BUFFER_SIZE_BYTES, and CU_JIT_GENERATE_LINE_INFO, without which the
-        // driver's compiler drops the lines of a module of `.version 3.0`.
-        let mut options: [c_int; 3] = [5, 6, 13];
-        let [size, lines] = [log.len(), 1].map(ptr::without_provenance_mut);
-        let mut values = [log.as_mut_ptr().cast(), size, lines];
-        let mut module = ptr::null_mut();
-        // SAFETY: `image` is a C string, and each option has a value of the kind it takes: the
-        // log a buffer, its size the buffer's, and the lines a number.
-        let loaded = unsafe {
-            (api.load_module)(&mut module, image.as_ptr().cast(), 3, options.as_mut_ptr(), values.as_mut_ptr())
+        let waiting = (cuda.sm >= 90 && api.launch_ex.is_ok()).then(|| waiting(&ptx)).flatten();
+        let (module, early) = match waiting.map(|waiting| compile(api, &waiting)) {
+            Some(Ok(module)) => (module, true),
+            _ => (compile(api, &ptx)?, false),
         };
-        if let Err(mut e) = api.check("cuModuleLoadDataEx", loaded) {
-            e.log = CStr::from_bytes_until_nul(&log).map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-            return Err(e);
-        }
         let mut m = Module {
             driver: cuda.driver.clone(),
             module,
@@ -1266,6 +1352,7 @@ impl Module {
             outside: vec![],
             multiprocessors: cuda.multiprocessors,
             cooperative: cuda.cooperative,
+            early,
         };
         for name in names {
             let c =
@@ -1325,7 +1412,8 @@ impl Module {
 
     /// Launches kernel `index`, as [`load`](Module::load) was given its name, over `grid`,
     /// with `args`, each a parameter by [`arg`], on the current stream of the module's GPU: the
-    /// null stream, or the one [`Stream::run`] made current. A block's shared memory, the kernel's own and
+    /// null stream, or the one [`Stream::run`] made current. A kernel that `load` has wait first for the grids before
+    /// it is started before they end, by `cuLaunchKernelEx`. A block's shared memory, the kernel's own and
     /// the grid's together, may be all [`Cuda::max_shared`] gives. The driver gives 48 KB unasked,
     /// and a GPU from Volta on can give more once the kernel is let have it: the launch that
     /// needs more asks the driver, once, and a launch of no more than that asks it nothing. A
@@ -1349,9 +1437,28 @@ impl Module {
         let k = self.kernel("cuLaunchKernel", index)?;
         let (api, params) = (self.driver.current()?, args.as_ptr().cast_mut().cast());
         self.let_have(k, &grid)?;
-        // SAFETY: the caller's. The driver reads `args`, and through them, as it launches.
-        let launched = unsafe {
-            (api.launch)(k.function, bx, by, bz, tx, ty, tz, grid.shared, self.driver.stream(), params, ptr::null_mut())
+        let stream = self.driver.stream();
+        let launched = match (&api.launch_ex, self.early) {
+            (Ok(launch_ex), true) => {
+                let mut attribute = LaunchAttribute { id: EARLY, pad: 0, value: [0; 16] };
+                attribute.value[0] = 1;
+                let config = LaunchConfig {
+                    blocks: grid.blocks,
+                    threads: grid.threads,
+                    shared: grid.shared,
+                    stream,
+                    attributes: &mut attribute,
+                    count: 1,
+                };
+                // SAFETY: the caller's, and the kernel waits first for the grids before it, as `load` compiled it,
+                // so that what the GPU starts early sees what they write, and writes nothing they reach. The driver
+                // reads `config`, and the attribute it points to, and `args`, and through them, as it launches.
+                unsafe { launch_ex(&config, k.function, params, ptr::null_mut()) }
+            }
+            // SAFETY: the caller's. The driver reads `args`, and through them, as it launches.
+            _ => unsafe {
+                (api.launch)(k.function, bx, by, bz, tx, ty, tz, grid.shared, stream, params, ptr::null_mut())
+            },
         };
         api.check("cuLaunchKernel", launched).map_err(|e| self.driver.refused(e, launched, &grid, k))
     }
@@ -1572,24 +1679,49 @@ mod tests {
         Ok(())
     }
 
+    /// For a GPU from Hopper's on, each kernel of a module waits first for the grids before it: the wait is the first
+    /// line of its body, and the module is of PTX 7.8 and `sm_90` at least, as a target of a GPU's own is already. A
+    /// function's body has no wait; and a module has none whose `.entry` has no `{` alone after it before the next,
+    /// that has no `.version` and `.target`, or that is for Fermi.
+    #[test]
+    fn each_kernel_of_a_module_for_a_gpu_from_hoppers_on_waits_first_for_the_grids_before_it() {
+        let ptx = "// Written by kernite.\n\n.version 6.0\n.target sm_32\n.address_size 64\n\n.func f()\n{\n\tret;\n}\n\n\
+                   .visible .entry k(\n\t.param .u64 k_param_0\n)\n.maxntid 64\n{\n\t.reg .b32 %r<2>;\n\n\tret;\n}\n\n\
+                   .visible .entry l()\n{\n\tret;\n}\n";
+        let want = ptx
+            .replace(".version 6.0\n.target sm_32", ".version 7.8\n.target sm_90")
+            .replace(")\n.maxntid 64\n{\n", ")\n.maxntid 64\n{\n\tgriddepcontrol.wait;\n")
+            .replace("l()\n{\n", "l()\n{\n\tgriddepcontrol.wait;\n");
+        assert_eq!(waiting(ptx), Some(want));
+        let own = ".version 8.8\n.target sm_120f\n.address_size 64\n\n.visible .entry k()\n{\n\tret;\n}\n";
+        assert_eq!(waiting(own), Some(own.replace("{\n", "{\n\tgriddepcontrol.wait;\n")));
+        assert_eq!(waiting(".version 8.8\n.target sm_120f\n\n.visible .entry k() {\n\tret;\n}\n"), None);
+        assert_eq!(waiting("\n.visible .entry k()\n{\n\tret;\n}\n"), None);
+        assert_eq!(waiting(&ptx.replace("sm_32", "sm_21")), None, "a module for Fermi");
+    }
+
     /// A driver of a release before CUDA 11.4 is opened all the same: the table has the functions
     /// it has, and has for the four it lacks the error of the lookup, which a call that needs one
     /// returns. A driver that lacks any other function is not opened.
     #[test]
     fn a_driver_before_cuda_11_4_is_opened_and_one_that_lacks_any_other_function_is_not() -> Result {
         let lacks = |name: &str| format!("dlsym: the driver has no `{name}`: libcuda.so.1: undefined symbol");
-        let newer =
-            [c"cuMemPrefetchAsync_v2", c"cuMemAdvise_v2", c"cuEventElapsedTime_v2", c"cuGraphInstantiateWithFlags"];
+        let newer = [
+            c"cuMemPrefetchAsync_v2",
+            c"cuMemAdvise_v2",
+            c"cuEventElapsedTime_v2",
+            c"cuGraphInstantiateWithFlags",
+            c"cuLaunchKernelEx",
+        ];
         let api = Api::load(finds(&newer)).ok().ok_or("ok gave None")?;
         assert_eq!(api.prefetch.err().ok_or("err gave None")?.to_string(), lacks("cuMemPrefetchAsync_v2"));
         assert_eq!(api.advise.err().ok_or("err gave None")?.to_string(), lacks("cuMemAdvise_v2"));
         assert_eq!(api.elapsed_time.err().ok_or("err gave None")?.to_string(), lacks("cuEventElapsedTime_v2"));
         assert_eq!(api.instantiate.err().ok_or("err gave None")?.to_string(), lacks("cuGraphInstantiateWithFlags"));
+        assert_eq!(api.launch_ex.err().ok_or("err gave None")?.to_string(), lacks("cuLaunchKernelEx"));
         let api = Api::load(finds(&[])).ok().ok_or("ok gave None")?;
-        assert!(
-            api.prefetch.is_ok() && api.advise.is_ok() && api.elapsed_time.is_ok() && api.instantiate.is_ok(),
-            "a driver that has them has them"
-        );
+        let has = [api.prefetch.is_ok(), api.advise.is_ok(), api.elapsed_time.is_ok(), api.instantiate.is_ok()];
+        assert!(has.into_iter().all(|has| has) && api.launch_ex.is_ok(), "a driver that has them has them");
         for name in [
             c"cuInit",
             c"cuMemRangeGetAttribute",
@@ -1827,6 +1959,36 @@ mod tests {
         _: *mut *mut c_void,
     ) -> CuResult {
         ask(format!("launch on {:#x} in {}", stream.addr(), WORKING_IN.get()));
+        0
+    }
+
+    /// The fake driver's `cuLaunchKernelEx`: it says the stream, and the context it works in, and whether the launch
+    /// may start the kernel before the grids before it end.
+    pub(super) unsafe extern "C" fn launch_ex(
+        config: *const LaunchConfig,
+        _: Handle,
+        _: *mut *mut c_void,
+        _: *mut *mut c_void,
+    ) -> CuResult {
+        // SAFETY: the caller gives a launch, with as many attributes as it says where it points.
+        let (stream, attributes) =
+            unsafe { ((*config).stream, slice::from_raw_parts((*config).attributes, (*config).count as usize)) };
+        let early = attributes.iter().any(|a| a.id == EARLY && a.value[0] == 1);
+        ask(format!("launch {}on {:#x} in {}", if early { "early " } else { "" }, stream.addr(), WORKING_IN.get()));
+        0
+    }
+
+    /// The fake driver's `cuDeviceGetAttribute` of a GPU of `sm_120`: its compute capability is 12.0, and each other
+    /// attribute 1.
+    pub(super) unsafe extern "C" fn attribute_120(value: *mut c_int, attribute: c_int, _: c_int) -> CuResult {
+        // CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MAJOR and _MINOR.
+        let v = match attribute {
+            75 => 12,
+            76 => 0,
+            _ => 1,
+        };
+        // SAFETY: the caller gives a place for the value.
+        unsafe { *value = v };
         0
     }
 
@@ -2399,6 +2561,32 @@ mod tests {
         assert_eq!(running(&stream, || launched(&module))?, ["launch on 0x100 in 1"]);
         assert_eq!(launched(&module)?, ["launch on 0x0 in 1"]);
         assert_eq!(running(&stream, || 7), 7, "run gives back what the closure gives");
+        Ok(())
+    }
+
+    /// A module of kernite's on a GPU from Hopper's on has its kernels launched by `cuLaunchKernelEx`, which may start
+    /// each before the grids before it end, as it waits for them first; but by `cuLaunchKernel` where the driver lacks
+    /// the function, where the module is not as kernite writes it, or on a GPU before Hopper's.
+    #[test]
+    fn a_kernel_on_a_gpu_from_hoppers_on_is_launched_early() -> Result {
+        let ptx = ".version 6.0\n.target sm_32\n.address_size 64\n\n.visible .entry k()\n{\n\tret;\n}\n";
+        let on = |replace: fn(&mut Api), ptx: &str| -> Result<Vec<String>> {
+            let module = Module::load(&gpu_replacing(1, replace)?, ptx, &["k"], &[])?;
+            asked();
+            launched(&module)
+        };
+        let hopper = |api: &mut Api| {
+            api.attribute = attribute_120;
+            api.launch_ex = Ok(launch_ex);
+        };
+        assert_eq!(on(hopper, ptx)?, ["launch early on 0x0 in 1"]);
+        assert_eq!(on(hopper, "")?, ["launch on 0x0 in 1"], "a module of no kernite's");
+        let older = |api: &mut Api| {
+            api.attribute = attribute_120;
+            api.launch_ex = Err(Error::new("dlsym", "the driver has no `cuLaunchKernelEx`".into()));
+        };
+        assert_eq!(on(older, ptx)?, ["launch on 0x0 in 1"], "a driver before CUDA 12.0");
+        assert_eq!(on(|api| api.launch_ex = Ok(launch_ex), ptx)?, ["launch on 0x0 in 1"], "a GPU before Hopper's");
         Ok(())
     }
 

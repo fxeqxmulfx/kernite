@@ -555,6 +555,9 @@ write, and Rust calls it with no `unsafe`. The driver here is NVIDIA's 620.70.10
   not wait for the null stream, the urgent one first in priority. `unsafe { stream.run(|| ..) }` makes it current on the
   thread for its closure, for launches, copies and zeroings; it is `unsafe` as work of two streams must not race.
   `stream.sync()`, `cuda.sync()`.
+- From Hopper's on, `sm_90`, `Module::load` writes `griddepcontrol.wait` first in each kernel of a module as kernite
+  prints it, so that `launch` starts it early, by `cuLaunchKernelEx`, as the grid before it ends: a launch behind
+  another costs ~0.2 µs less. Other PTX, and a driver before CUDA 12.0, launch as before.
 - Events: `cuda.event()`, `cuda.timed_event()`; `record()`, `done()`, `sync()`, `wait()`, which makes the current stream
   wait; `later.duration_since(&earlier)` of two timed events, which needs CUDA 12.8.
 - `stream.capture(|| ..)` records the stream's work as a `Graph`, run by `unsafe { graph.launch() }` for the cost of one
