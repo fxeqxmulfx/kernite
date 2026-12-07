@@ -1,7 +1,10 @@
 //! A copy from one memory to another, which does not wait: on the current stream. And the copies and zeros at
 //! addresses that a program works out, which nothing checks.
 
-use super::{Cuda, Driver, Error, Memory, MemoryMut, Plain, Ptr, bytes, pieces, same_len};
+use std::ops::Range;
+
+use super::stream::Run;
+use super::{Cuda, Driver, Error, Event, Memory, MemoryMut, Plain, Ptr, Stream, Unified, bytes, pieces, same_len};
 
 impl Cuda {
     /// Copies what `from` holds to `to`, on the current stream of this GPU: after the work that stream was given
@@ -87,6 +90,74 @@ impl Cuda {
         })
     }
 
+    /// Copies elements `range` of `from` to the same elements of `to`, as [`copy`](Cuda::copy) does, on a stream apart
+    /// of the copy's own: after the work that the null stream was given before, and beside the work that any stream is
+    /// given after, which does not wait for it, so that a copy over the bus runs while kernels do. The copy holds the
+    /// two until it is done: [`Beside::wait`] gives them back then, [`Settled`], and dropping it waits for it. So no
+    /// work and no call of the host reaches them while it runs. Each is memory that a `mem::forget` of the copy leaves
+    /// to it for good, of `'static`: a [`Buffer`], or [`Unified`] memory but a slice lent, which [`copy`](Cuda::copy)
+    /// refuses as well.
+    ///
+    /// ```no_run
+    /// # use kernite_cuda::Cuda;
+    /// let cuda = Cuda::new()?;
+    /// let (mut staged, landing) = (cuda.pinned::<u32>(1 << 20)?, cuda.alloc::<u32>(1 << 20)?);
+    /// staged.host_mut()?[..4].fill(7);
+    /// let copy = cuda.copy_beside(landing, staged, 0..4)?;
+    /// // Kernels launched now run while the copy does.
+    /// let (landing, mut staged) = copy.wait()?;
+    /// // No work of the GPU reaches what the copy held: the host writes it with no wait for the kernels.
+    /// staged.host_mut()?[..4].fill(8);
+    /// let copy = cuda.copy_beside(landing.into_inner(), staged.into_inner(), 0..4)?;
+    /// # Ok::<(), kernite_cuda::Error>(())
+    /// ```
+    ///
+    /// The work it comes after is the null stream's, and with it that of each blocking stream, as the null stream's
+    /// work waits for theirs: a stream apart's work does not reach the two, as the `# Safety` of [`Stream::run`] says.
+    /// A range past the end of either is refused, and nothing is copied: `cuMemcpyAsync: elements 2..9 of memory of 4
+    /// elements`, as is memory of another GPU and a slice lent, as `copy` refuses them.
+    ///
+    /// [`Buffer`]: super::Buffer
+    /// [`Unified`]: super::Unified
+    pub fn copy_beside<T, To, From>(&self, to: To, from: From, range: Range<usize>) -> Result<Beside<To, From>, Error>
+    where
+        T: Plain,
+        To: MemoryMut<T> + 'static,
+        From: Memory<T> + 'static,
+    {
+        let ((to_at, to_len, to_cut), (from_at, from_len, from_cut)) = (to.reach(self)?, from.reach(self)?);
+        let Range { start, end } = range;
+        if start > end || end > to_len.min(from_len) {
+            let why = format!("elements {start}..{end} of memory of {} elements", to_len.min(from_len));
+            return Err(Error::new("cuMemcpyAsync", why));
+        }
+        let (stream, before, done) = (self.stream_apart(false)?, self.event()?, self.event()?);
+        let cut = |cut: usize| cut.saturating_sub(start).min(end - start);
+        let queued = Run::of(&stream, None).during(|| {
+            before.record_null()?;
+            before.wait()?;
+            let api = self.driver.current()?;
+            pieces(end - start, [cut(to_cut), cut(from_cut)], |first, n| {
+                let at = ((start + first) * size_of::<T>()) as u64;
+                // SAFETY: each address is of `n` elements of memory of this GPU that the copy holds until it is done,
+                // as `Beside` waits for it before it gives them back or drops them, and that no work given before
+                // reaches then: the null stream's, which the stream waits for, and each blocking stream's, which the
+                // null stream's waits for, are done; a stream apart's keeps from them, as its `run`'s contract says.
+                let copied = unsafe {
+                    (api.copy_async)(to_at.addr() + at, from_at.addr() + at, n * size_of::<T>(), self.driver.stream())
+                };
+                api.check("cuMemcpyAsync", copied)
+            })?;
+            done.record()
+        });
+        if let Err(error) = queued {
+            // Some of the copy may be queued: the memory is dropped once it is done.
+            let _ = stream.sync();
+            return Err(error);
+        }
+        Ok(Beside { held: Some((to, from)), done, _stream: stream })
+    }
+
     /// Copies the `len` elements at `from` to `to`, as [`copy`](Cuda::copy) does: on the current stream, and the call
     /// does not wait for it. Each address is one the GPU reaches, of its memory or of the host's that is page-locked,
     /// and the copy tells the direction by them. A `len` of more bytes than there are addresses is refused, and nothing
@@ -161,5 +232,64 @@ impl Cuda {
     pub(crate) fn reaches(&self, memory: &Driver) -> Result<(), Error> {
         let message = "the memory is on another GPU than the copy is made on";
         self.driver.require_same_gpu(memory, "cuMemcpyAsync", message)
+    }
+}
+
+/// A copy that runs beside the GPU's other work, which [`Cuda::copy_beside`] queued: it holds the memory it copies to,
+/// `To`, and from, `From`, until it is done. Dropping it waits for the copy, and then drops the memory.
+pub struct Beside<To, From> {
+    /// The memory, until [`wait`](Beside::wait) gives it back.
+    held: Option<(To, From)>,
+    /// Recorded after the copy.
+    done: Event,
+    /// The stream the copy was queued on.
+    _stream: Stream,
+}
+
+impl<To, From> Beside<To, From> {
+    /// Whether the copy is done, with no wait: an error if it failed.
+    pub fn done(&self) -> Result<bool, Error> {
+        self.done.done()
+    }
+
+    /// Waits for the copy, and gives back the memory it copied to and from, which no work of the GPU reaches: an error
+    /// if the copy failed, and the memory is dropped.
+    pub fn wait(mut self) -> Result<(Settled<To>, Settled<From>), Error> {
+        self.done.sync()?;
+        let held = self.held.take();
+        let (to, from) = held.ok_or_else(|| Error::new("cuEventSynchronize", "a copy given back".into()))?;
+        Ok((Settled(to), Settled(from)))
+    }
+}
+
+impl<To, From> Drop for Beside<To, From> {
+    fn drop(&mut self) {
+        if self.held.is_some() {
+            // The memory is dropped once the copy is done: where it failed, it is done too.
+            let _ = self.done.sync();
+        }
+    }
+}
+
+/// Memory that no work of the GPU reaches, which a [`Beside`] gives back once its copy is done: the work queued before
+/// the copy that reaches it was done before the copy, and no launch and no copy is lent it while it is settled. So the
+/// host reaches page-locked memory with no wait for the GPU's work, where [`Unified::host_mut`] waits for all of it.
+/// [`into_inner`](Settled::into_inner) gives the memory back, for a launch or a copy to be lent.
+///
+/// [`Unified::host_mut`]: super::Unified::host_mut
+pub struct Settled<M>(M);
+
+impl<M> Settled<M> {
+    /// The memory, to be lent again.
+    pub fn into_inner(self) -> M {
+        self.0
+    }
+}
+
+impl<T: Plain> Settled<Unified<'static, T>> {
+    /// What it holds, as the host reads and writes it: with no wait, but for managed memory, which a GPU may not let
+    /// the host reach while it runs a kernel, and which this waits for the GPU's work for, as `host_mut` does.
+    pub fn host_mut(&mut self) -> Result<&mut [T], Error> {
+        self.0.host_settled()
     }
 }

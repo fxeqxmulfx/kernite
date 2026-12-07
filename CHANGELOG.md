@@ -7,6 +7,11 @@ release gives it its version.
 
 ## Unreleased
 
+- kernite-cuda copies beside the GPU's other work, safely: `Cuda::copy_beside(to, from, range)` takes the two memories
+  and copies the range on a stream apart of its own, after the work the null stream was given before, and beside what
+  any stream is given after, which a copy on a stream needed `Stream::run`, `unsafe`, for. `Beside::wait` gives them
+  back as `Settled`, which no work of the GPU reaches, so that the host writes page-locked memory with no wait for the
+  kernels, where `Unified::host_mut` waits for all of them; dropping a `Beside` waits for its copy.
 - A safe GPU kernel may reach memory at an integer that an instruction on registers alone works out and kernite does
   not follow, `div`, `rem`, `and` or `shr` say, where a compare bounds it: kernite follows it as any number not below
   0, as it does one a thread loads, which the compares on it alone bound and keep from wrapping. It refused such an

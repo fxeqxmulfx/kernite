@@ -105,6 +105,14 @@ impl<T> Event<T> {
         api.check("cuEventRecord", unsafe { (api.record_event)(self.handle, self.driver.stream()) })
     }
 
+    /// Makes this event stand for the work the null stream of its GPU has been given so far, whichever stream is
+    /// current, as [`record`](Event::record) does for the current stream.
+    pub(super) fn record_null(&self) -> Result<(), Error> {
+        let api = self.driver.current()?;
+        // SAFETY: the event was made, and lasts as long as `self`. The null stream is no handle.
+        api.check("cuEventRecord", unsafe { (api.record_event)(self.handle, ptr::null_mut()) })
+    }
+
     /// Whether the work this event stands for is done: `false` while any of that work, a kernel or a copy, is queued
     /// or running. It is an error if the work failed, as [`Cuda::sync`] says it. An event that was never recorded
     /// stands for no work, so it is done.

@@ -538,6 +538,18 @@ impl<T: Plain> Unified<'_, T> {
         unsafe { slice::from_raw_parts_mut(self.ptr, self.len) }
     }
 
+    /// What it holds, as the host reads and writes it, where no work of the GPU reaches it, as a
+    /// [`Settled`](super::Settled) says: with no wait, but for managed memory, which a GPU may not let the host reach
+    /// while it runs a kernel, and which this waits for the GPU's work for, as `host_mut` does.
+    pub(super) fn host_settled(&mut self) -> Result<&mut [T], Error> {
+        match self.kind {
+            Kind::Managed => self.host_mut(),
+            // SAFETY: no work of the GPU reaches the memory: the work that reached it was done before the copy that
+            // settled it, and `Settled` lends it to no launch and no copy. The host's slice borrows `self` mutably.
+            _ => Ok(unsafe { self.host_now_mut() }),
+        }
+    }
+
     /// The address as the GPU reckons it.
     fn addr(&self) -> u64 {
         self.ptr.addr() as u64
