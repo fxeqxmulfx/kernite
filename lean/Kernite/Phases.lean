@@ -631,15 +631,18 @@ structure SharedProved {g : Flow Place} (k : Barriers g) where
   facts : Place → List Poly
   given : Facts g facts
   /-- GUIDE.md: "the threads under `setp.lt.u32(low, t, half); if low` are those below `half`": `Proof::threads` takes
-  the least and the most index of an access from a compare's fact, and else from 0 on. -/
-  narrowed : ∀ x a, reach x = some a →
-    (a.least = 0
-      ∨ ∃ f ∈ facts x, ∃ c m : Int, (∀ v, eval v f = c + m * v (.thread 0)) ∧ 0 < m ∧ a.least = -(c / m))
-    ∧ (a.most = none
-      ∨ ∃ f ∈ facts x, ∃ c m : Int, (∀ v, eval v f = c + m * v (.thread 0)) ∧ m < 0 ∧ a.most = some (c / -m))
+  the least and the most index along each axis of an access from a compare's fact, and else from 0 on. -/
+  narrowed : ∀ x a, reach x = some a → ∀ d : Fin 3,
+    (a.least.get d = 0
+      ∨ ∃ f ∈ facts x, ∃ c m : Int, (∀ v, eval v f = c + m * v (.thread d)) ∧ 0 < m ∧ a.least.get d = -(c / m))
+    ∧ (a.most.get d = none
+      ∨ ∃ f ∈ facts x, ∃ c m : Int, (∀ v, eval v f = c + m * v (.thread d)) ∧ m < 0 ∧ a.most.get d = some (c / -m))
+  /-- What a launch holds, of numbers of the launch's alone. -/
+  holds : Poly → Prop
+  launched : ∀ p, holds p → ∀ v w : Env, (∀ a, a.moves = false → v a = w a) → eval v p = eval w p
   /-- GUIDE.md: "In one phase, no two threads of a block may reach one byte of shared memory, one writing." -/
   race_free : ∀ o x y a b, k.Since o x → k.Since o y → reach x = some a → reach y = some b →
-    a.write = true ∨ b.write = true → Apart a b
+    a.write = true ∨ b.write = true → Apart holds a b
 
 variable {g : Flow Place} {k : Barriers g}
 
@@ -647,14 +650,15 @@ omit [DecidableEq Place] in
 theorem SharedProved.of [DecidableEq Place] (proved : SharedProved k) {x : Place} {a : Reach} {v : Env}
     (at_ : proved.reach x = some a) (run : Run g x v) : a.Of v := by
   obtain ⟨valid, held⟩ := facts_hold proved.given run
-  obtain ⟨least, most⟩ := proved.narrowed x a at_
-  refine ⟨?_, fun bound is => ?_⟩
-  · rcases least with zero | ⟨f, hf, c, m, eq, above, is⟩
+  refine ⟨fun d => ?_, fun d bound is => ?_⟩
+  · obtain ⟨least, _⟩ := proved.narrowed x a at_ d
+    rcases least with zero | ⟨f, hf, c, m, eq, above, is⟩
     · rw [zero]
       exact valid.nonneg _
     · rw [is]
       exact thread_least (eq v) (held f hf) above
-  · rcases most with none | ⟨f, hf, c, m, eq, below, same⟩
+  · obtain ⟨_, most⟩ := proved.narrowed x a at_ d
+    rcases most with none | ⟨f, hf, c, m, eq, below, same⟩
     · rw [none] at is
       cases is
     · rw [same] at is
@@ -663,11 +667,11 @@ theorem SharedProved.of [DecidableEq Place] (proved : SharedProved k) {x : Place
 
 /-- Two threads of a block, at places `i` and `j` of their runs between the same barriers, reach no byte of a variable
 of shared memory both, where one of them writes: whether they end or not, as a race needs no end. A block's threads that
-have passed other numbers of barriers are ordered by one: that is the barrier's doing. The block has one thread along y
-and z, as the launcher checks of a kernel that reaches shared memory. -/
+have passed other numbers of barriers are ordered by one: that is the barrier's doing. The launch holds what the proof
+asks of it, as the launcher checks. -/
 theorem shared_race_free (proved : SharedProved k) {v w : Env} {run run' : List (Place × Env)}
     (first : k.Thread v run) (second : k.Thread w run') (block : SameBlock v w)
-    (one : ∀ d : Fin 3, d ≠ 0 → v (.launch (.threads d)) ≤ 1) (others : ∃ d, v (.thread d) ≠ w (.thread d))
+    (launch : ∀ p, proved.holds p → 0 ≤ eval v p) (others : ∃ d, v (.thread d) ≠ w (.thread d))
     (i j : Nat) (hi : i < run.length) (hj : j < run'.length)
     (phase : (k.passed ((run.map Prod.fst).take i)).length = (k.passed ((run'.map Prod.fst).take j)).length)
     {a b : Reach} (x : proved.reach run[i].1 = some a) (y : proved.reach run'[j].1 = some b)
@@ -681,16 +685,13 @@ theorem shared_race_free (proved : SharedProved k) {v w : Env} {run run' : List 
   have block' : SameBlock run[i].2 run'[j].2 := fun atom not moves => by
     rw [still atom moves, still' atom moves]
     exact block atom not moves
-  have all := along_x valid valid' block' fun d not => by rw [still _ rfl]; exact one d not
-  -- They differ along x, as they do not along y or z.
-  have others' : run[i].2 (.thread 0) ≠ run'[j].2 (.thread 0) := fun same_x => by
+  have others' : ∃ d, run[i].2 (.thread d) ≠ run'[j].2 (.thread d) := by
     obtain ⟨d, differ⟩ := others
-    refine differ ?_
-    rw [← still (.thread d) rfl, ← still' (.thread d) rfl]
-    by_cases zero : d = 0
-    · rw [zero]; exact same_x
-    · exact all _ (by simpa using zero) rfl
-  exact shared_apart (proved.race_free o _ _ a b since since' x y writes) valid valid' all (proved.of x at_x)
-    (proved.of y at_y) others' same
+    exact ⟨d, by rw [still (.thread d) rfl, still' (.thread d) rfl]; exact differ⟩
+  have launch' : ∀ p, proved.holds p → 0 ≤ eval run[i].2 p := fun p holds => by
+    rw [proved.launched p holds _ v still]
+    exact launch p holds
+  exact shared_apart (proved.race_free o _ _ a b since since' x y writes) valid valid' block' launch'
+    (proved.of x at_x) (proved.of y at_y) others' same
 
 end Kernite

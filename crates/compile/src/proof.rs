@@ -47,7 +47,8 @@ pub enum Why {
     /// Each element the kernel reaches of its blocks' shared memory is inside it.
     SharedInside,
     /// No two threads of a block reach one byte of its shared memory between the same barriers, one writing it: the
-    /// block's threads run along x alone.
+    /// block has one thread along an axis that a write does not move along, and the steps of a write's address along
+    /// its axes keep each thread's index apart.
     SharedApart,
     /// The grid runs along the axes of `.0` alone, bit `d` for axis `d`, which are those whose index the kernel's
     /// addresses have: along each other it has one block of one thread.
@@ -295,8 +296,9 @@ pub struct Conditions {
     /// For each pointer parameter that threads are kept apart in, by its place among the parameters, the axes whose
     /// index its addresses have, bit `d` for axis `d`.
     parted: BTreeMap<usize, u8>,
-    /// Whether the kernel reaches its shared memory.
-    shared: bool,
+    /// The axes along which a write of shared memory does not move, bit `d` for axis `d`, and that no compare keeps to
+    /// one index of the threads that make it: two threads along one write one byte, but where the block has one.
+    unmoved: u8,
     /// Whether the threads of its warps work together.
     warps: bool,
 }
@@ -309,7 +311,7 @@ impl Default for Conditions {
             (grid, (most, Why::Fits))
         });
         let (either, aligned, along, parted) = (BTreeMap::new(), BTreeMap::new(), 0, BTreeMap::new());
-        Conditions { needs: BTreeMap::from(needs), either, aligned, along, parted, shared: false, warps: false }
+        Conditions { needs: BTreeMap::from(needs), either, aligned, along, parted, unmoved: 0, warps: false }
     }
 }
 
@@ -398,10 +400,17 @@ impl Conditions {
         }
     }
 
+    /// The axes along which each launch has one thread in a block, once the kernel's accesses are all in: those whose
+    /// index no address has, and those along which a write of shared memory does not move. Never x, whose threads a
+    /// kernel always keeps apart.
+    pub fn single(&self) -> [bool; 3] {
+        let along = self.along | 1;
+        AXES.map(|d| d != 0 && (along & 1 << d == 0 || self.unmoved & 1 << d != 0))
+    }
+
     /// Each condition, once the kernel's accesses are all in. The grid runs along x and the axes whose index an
     /// address has: along y and z, where a pointer's threads are kept apart by none of the axis's indices, the grid
-    /// has one block of one thread; and so where the kernel reaches shared memory, whose threads of a block it keeps
-    /// apart along x alone.
+    /// has one block of one thread; and so where a write of shared memory does not move along the axis.
     pub fn requires(mut self) -> Vec<Requirement> {
         let along = self.along | 1;
         let beyond = || AXES.into_iter().skip(1).filter(move |d| along & 1 << d != 0);
@@ -412,10 +421,9 @@ impl Conditions {
                 }
             }
         }
-        if self.shared {
-            for d in beyond() {
-                self.need([one_at_most(Quantity::Threads(d))], Why::SharedApart);
-            }
+        let unmoved = self.unmoved;
+        for d in beyond().filter(|d| unmoved & 1 << d != 0) {
+            self.need([one_at_most(Quantity::Threads(d))], Why::SharedApart);
         }
         // A condition of one sum or another that one of one sum alone holds is no condition of its own.
         let held = |sums: &Vec<(Number, i128)>| {
@@ -694,15 +702,16 @@ fn orders(axes: &[u8]) -> Vec<Vec<u8>> {
 }
 
 /// An access of an array of a block's shared memory that [`Proof::shared`] proved inside it: `bytes` at `at` bytes from
-/// where the array starts, by a thread of the block whose index is `from` or more, and `to` or less where `to` is some.
+/// where the array starts, by a thread of the block whose index along each axis `d` is `from[d]` or more, and `to[d]`
+/// or less where that is some.
 #[derive(Clone, Debug)]
 pub struct Reach {
     pub(crate) array: usize,
     pub(crate) at: Number,
     pub(crate) bytes: i128,
     pub(crate) write: bool,
-    pub(crate) from: i128,
-    pub(crate) to: Option<i128>,
+    pub(crate) from: [i128; 3],
+    pub(crate) to: [Option<i128>; 3],
 }
 
 /// What a kernel with no `unsafe` is proved to do so far.
@@ -735,25 +744,45 @@ impl Proof {
     ) -> Result<Reach, &'static str> {
         self.within(c, size, a, bytes, Why::SharedInside, &Number::default())?;
         c.note(a);
-        c.shared = true;
         let (from, to) = self.threads();
+        // A write's threads are apart by their indices along the axes it moves along, as a launch keeps each axis's
+        // steps past all that the threads add along the axes of smaller ones; and along each other, one thread.
+        let steps = affine(a).and_then(|(_, steps)| constants(&steps));
+        if let Some(steps) = steps.filter(|_| write) {
+            for ((d, step), (from, to)) in AXES.into_iter().zip(steps).zip(from.into_iter().zip(to)) {
+                if step == 0 && to != Some(from) {
+                    c.unmoved |= 1 << d;
+                }
+            }
+            if let Some((_, radix)) = flat(steps) {
+                for (d, r) in AXES.into_iter().zip(radix) {
+                    for (e, q) in AXES.into_iter().zip(radix) {
+                        if d != e && 0 < r && r <= q {
+                            let room = launch(Quantity::Threads(d)).scale(-r).and_then(|p| p.add(&Poly::int(q)));
+                            c.need([room.ok_or(FAR)?], Why::SharedApart);
+                        }
+                    }
+                }
+            }
+        }
         Ok(Reach { array, at: a.clone(), bytes, write, from, to })
     }
 
-    /// The least and the greatest index in its block that the compares of the kernel let a thread here have, as far as
-    /// they say with numbers known now.
-    fn threads(&self) -> (i128, Option<i128>) {
-        let (mut from, mut to) = (0, None::<i128>);
+    /// The least and the greatest index along each axis that the compares of the kernel let a thread here have, as far
+    /// as they say with numbers known now.
+    fn threads(&self) -> ([i128; 3], [Option<i128>; 3]) {
+        let (mut from, mut to) = ([0; 3], [None::<i128>; 3]);
         for f in &self.facts {
             let (rest, c) = f.split();
             let mut terms = rest.terms();
-            let (Some((&[Term::Its(Atom::Thread(0))], m)), None) = (terms.next(), terms.next()) else { continue };
+            let (Some((&[Term::Its(Atom::Thread(d))], m)), None) = (terms.next(), terms.next()) else { continue };
+            let (Some(from), Some(to)) = (from.get_mut(usize::from(d)), to.get_mut(usize::from(d))) else { continue };
             // `c + m * tid.x >= 0`: `tid.x <= floor(c / -m)`, or `tid.x >= -floor(c / m)`.
             if m < 0 {
                 let most = c.div_euclid(m.saturating_neg());
-                to = Some(to.map_or(most, |t| t.min(most)));
+                *to = Some(to.map_or(most, |t| t.min(most)));
             } else if m > 0 {
-                from = from.max(c.div_euclid(m).saturating_neg());
+                *from = (*from).max(c.div_euclid(m).saturating_neg());
             }
         }
         (from, to)
@@ -954,24 +983,65 @@ pub fn not_reached(ends: bool) -> &'static str {
 /// Why an address is not followed.
 const FAR: &str = "reaches an address too far for kernite to follow";
 
-/// What multiplies the thread's index in `p`, and what does not: `None` where a term has the index twice.
-pub(crate) fn affine(p: &Number) -> Option<(Number, Number)> {
-    let (mut shift, mut step) = (Poly::default(), Poly::default());
+/// What multiplies the thread's index along each axis in `p`, and what multiplies none: `None` where a term has two.
+pub(crate) fn affine(p: &Number) -> Option<(Number, [Number; 3])> {
+    let (mut shift, mut steps) = (Poly::default(), <[Number; 3]>::default());
     for (k, c) in p.terms() {
-        let thread = Term::Its(Atom::Thread(0));
-        let rest: Vec<Term<Atom>> = k.iter().copied().filter(|&a| a != thread).collect();
-        let part = match k.len() - rest.len() {
-            0 => &mut shift,
-            1 => &mut step,
-            _ => return None,
+        let thread = |a: &Term<Atom>| matches!(a, Term::Its(Atom::Thread(_)));
+        let rest: Vec<Term<Atom>> = k.iter().copied().filter(|a| !thread(a)).collect();
+        let part = match k.iter().find(|a| thread(a)) {
+            None => &mut shift,
+            Some(_) if k.len() - rest.len() > 1 => return None,
+            Some(Term::Its(Atom::Thread(d))) => steps.get_mut(usize::from(*d))?,
+            Some(_) => return None,
         };
         *part = part.add(&Poly::term(rest, c))?;
     }
-    Some((shift, step))
+    Some((shift, steps))
 }
 
-/// Whether two threads of a block, one running `a` and the other `b`, may reach one byte.
-fn meet(a: &Reach, b: &Reach) -> bool {
+/// The steps along each axis, where each is a number known now.
+pub(crate) fn constants(steps: &[Number; 3]) -> Option<[i128; 3]> {
+    let [x, y, z] = steps.each_ref().map(Poly::constant);
+    Some([x?, y?, z?])
+}
+
+/// An index that tells apart the threads of a block, for an access whose address moves by `steps` along the axes: its
+/// step, the one of `steps` least far from 0 but 0, and what it multiplies, the index along each axis times the number
+/// that it is in that axis's step, none below 0. `None` where a step is no multiple of it, or of the other sign.
+pub(crate) fn flat(steps: [i128; 3]) -> Option<(i128, [i128; 3])> {
+    let Some(unit) = steps.into_iter().filter(|&s| s != 0).min_by_key(|s| s.unsigned_abs()) else {
+        return Some((0, [0; 3]));
+    };
+    let mut radix = [0; 3];
+    for (r, s) in radix.iter_mut().zip(steps) {
+        (s % unit == 0 && s / unit >= 0).then(|| *r = s / unit)?;
+    }
+    Some((unit, radix))
+}
+
+/// The least and the most of an index that a thread of `r` has, where each of its indices along the axes is the
+/// number in `radix` times it: the most where the compares say each that it is in, and `r`'s bytes.
+fn line(r: &Reach, radix: [i128; 3]) -> Option<(i128, Option<i128>, i128)> {
+    let (mut from, mut to) = (0_i128, Some(0_i128));
+    for ((k, least), most) in radix.into_iter().zip(r.from).zip(r.to) {
+        from = from.checked_add(k.checked_mul(least)?)?;
+        let most = match (k, most) {
+            (0, _) => Some(0),
+            (k, Some(t)) => Some(k.checked_mul(t)?),
+            (_, None) => None,
+        };
+        to = match (to, most) {
+            (Some(to), Some(most)) => Some(to.checked_add(most)?),
+            _ => None,
+        };
+    }
+    Some((from, to, r.bytes))
+}
+
+/// Whether two threads of a block, one running `a` and the other `b`, may reach one byte. Along the axes of `single`,
+/// a launch has one thread in a block.
+fn meet(a: &Reach, b: &Reach, single: [bool; 3]) -> bool {
     if a.array != b.array {
         return false;
     }
@@ -980,29 +1050,44 @@ fn meet(a: &Reach, b: &Reach) -> bool {
         return true;
     }
     let (Some((s, v)), Some((t, w))) = (affine(&a.at), affine(&b.at)) else { return true };
-    let (Some(v), Some(w)) = (v.constant(), w.constant()) else { return true };
-    let by_distance = v == w && s.sub(&t).and_then(|d| d.constant()).is_some_and(|d| distance_apart(a, b, v, d));
+    let (Some(v), Some(w)) = (constants(&v), constants(&w)) else { return true };
+    // Two threads apart along an axis that the steps do not move along are none: a block has one thread along it, or
+    // the compares keep each access to one index there, the same.
+    let fixed = |radix: [i128; 3]| {
+        let (a_at, b_at) = (a.from.into_iter().zip(a.to), b.from.into_iter().zip(b.to));
+        let mut axes = radix.into_iter().zip(single).zip(a_at.zip(b_at));
+        axes.all(|((k, one), ((a_from, a_to), (b_from, b_to)))| {
+            k != 0 || one || a_to == Some(a_from) && b_to == Some(b_from) && a_from == b_from
+        })
+    };
+    let by_distance = v == w
+        && flat(v).is_some_and(|(unit, radix)| {
+            let lines = line(a, radix).zip(line(b, radix));
+            let d = s.sub(&t).and_then(|d| d.constant());
+            fixed(radix) && lines.zip(d).is_some_and(|((a, b), d)| distance_apart(a, b, unit, d))
+        });
     !(by_distance || ranges_apart(a, &s, v, b, &t, w) || ranges_apart(b, &t, w, a, &s, v))
 }
 
-/// Whether `a` and `b`, whose addresses move by `step` for each thread, and of which `a`'s is `d` bytes past `b`'s for
-/// one thread, reach apart for each two threads of a block, `d + step * k` bytes apart where their indices are `k`
-/// apart.
-fn distance_apart(a: &Reach, b: &Reach, step: i128, d: i128) -> bool {
+/// Whether `a` and `b`, each the least and the most index of its threads, where the most is some, and its bytes, whose
+/// addresses move by `step` for each thread, and of which `a`'s is `d` bytes past `b`'s for one thread, reach apart
+/// for each two threads of a block, `d + step * k` bytes apart where their indices are `k` apart.
+fn distance_apart(a: (i128, Option<i128>, i128), b: (i128, Option<i128>, i128), step: i128, d: i128) -> bool {
     // The indices of the two threads apart: those the compares let each have.
-    let one = |r: &Reach| r.to == Some(r.from);
-    let overlaps = |apart: i128| -a.bytes < apart && apart < b.bytes;
+    let ((a_from, a_to, a_bytes), (b_from, b_to, b_bytes)) = (a, b);
+    let one = |(from, to, _): (i128, Option<i128>, i128)| to == Some(from);
+    let overlaps = |apart: i128| -a_bytes < apart && apart < b_bytes;
     if step == 0 {
-        return !overlaps(d) || one(a) && one(b) && a.from == b.from;
+        return !overlaps(d) || one(a) && one(b) && a_from == b_from;
     }
-    let (least, most) = (b.to.map(|to| a.from - to), a.to.map(|to| to - b.from));
+    let (least, most) = (b_to.map(|to| a_from - to), a_to.map(|to| to - b_from));
     // `step * k` is as `-step * -k`.
     let (step, least, most) = match step > 0 {
         true => (step, least, most),
         false => (step.saturating_neg(), most.map(i128::saturating_neg), least.map(i128::saturating_neg)),
     };
     // The `k` with `-a.bytes < d + step * k < b.bytes`.
-    let (Some(low), Some(high)) = ((-a.bytes).checked_sub(d), b.bytes.checked_sub(d)) else { return false };
+    let (Some(low), Some(high)) = ((-a_bytes).checked_sub(d), b_bytes.checked_sub(d)) else { return false };
     let first = low.div_euclid(step) + 1;
     let last = (high - 1).div_euclid(step);
     let first = least.map_or(first, |k| first.max(k));
@@ -1011,18 +1096,25 @@ fn distance_apart(a: &Reach, b: &Reach, step: i128, d: i128) -> bool {
     first > last || first == 0 && last == 0
 }
 
-/// Whether every byte `a` reaches, whose address is `s + v * tid.x`, is before every byte `b` does, whose is `t + w *
-/// tid.x`: for any launch, as each number of it is not less than 0.
-fn ranges_apart(a: &Reach, s: &Number, v: i128, b: &Reach, t: &Number, w: i128) -> bool {
-    let index = |to: Option<i128>| match to {
-        Some(to) => Some(Poly::int(to)),
-        None => launch(Quantity::Threads(0)).sub(&Poly::int(1)),
+/// Whether every byte `a` reaches, whose address is `s` and `v[d]` times the thread's index along each axis `d`, is
+/// before every byte `b` does, whose is `t` and `w[d]` times it: for any launch, as each number of it is not less than
+/// 0.
+fn ranges_apart(a: &Reach, s: &Number, v: [i128; 3], b: &Reach, t: &Number, w: [i128; 3]) -> bool {
+    // The index along `d` that `most` says, or else the last of a block's threads.
+    let index = |d, most: Option<i128>| match most {
+        Some(most) => Some(Poly::int(most)),
+        None => launch(Quantity::Threads(d)).sub(&Poly::int(1)),
     };
-    let at = |shift: &Number, step: i128, k: &Number| shift.add(&k.scale(step)?);
-    let a_end = index(if v > 0 { a.to } else { Some(a.from) })
-        .and_then(|k| at(s, v, &k))
-        .and_then(|p| p.add(&Poly::int(a.bytes)));
-    let b_start = index(if w < 0 { b.to } else { Some(b.from) }).and_then(|k| at(t, w, &k));
+    // Along each axis, the index of the thread that reaches furthest along it, up or down.
+    let reach = |r: &Reach, shift: &Number, steps: [i128; 3], up: bool| {
+        let mut axes = AXES.into_iter().zip(steps).zip(r.from.into_iter().zip(r.to));
+        axes.try_fold(shift.clone(), |at, ((d, step), (from, to))| {
+            let far = if (step > 0) == up && step != 0 { index(d, to) } else { Some(Poly::int(from)) };
+            at.add(&far?.scale(step)?)
+        })
+    };
+    let a_end = reach(a, s, v, true).and_then(|p| p.add(&Poly::int(a.bytes)));
+    let b_start = reach(b, t, w, false);
     let gap = a_end.zip(b_start).and_then(|(end, start)| start.sub(&end));
     gap.is_some_and(|gap| gap.terms().all(|(_, c)| c >= 0))
 }
@@ -1031,7 +1123,8 @@ fn ranges_apart(a: &Reach, s: &Number, v: i128, b: &Reach, t: &Number, w: i128) 
 /// thread of its block between the same barriers, one of the two writing it, and why not. `barrier` says which items
 /// are barriers, which each thread of a block is to pass in one order, as [`unequal`] says. Two accesses are between
 /// the same barriers where a way from one barrier, or from the top, comes to each before another barrier: whether or
-/// not a way goes from one to the other, as the threads of a block may take different ones.
+/// not a way goes from one to the other, as the threads of a block may take different ones. Along the axes of `single`,
+/// which [`Conditions::single`] gives, a block has one thread.
 ///
 /// # Errors
 ///
@@ -1040,6 +1133,7 @@ pub fn races<Op>(
     p: &Program<Op>,
     reaches: &BTreeMap<usize, Reach>,
     barrier: impl Fn(usize) -> bool,
+    single: [bool; 3],
 ) -> Result<Option<(usize, &'static str)>, Error> {
     // The barriers that a thread may have passed last before each item, the top of the kernel as one past the items.
     let step = |at: usize, _: &Inst<Op, VReg>, now: &mut BTreeSet<usize>| {
@@ -1055,7 +1149,9 @@ pub fn races<Op>(
     Ok(reaches.iter().find_map(|(&at, new)| {
         let from = since(at)?;
         let met = reaches.range(..=at).any(|(&before, old)| {
-            (new.write || old.write) && since(before).is_some_and(|other| !from.is_disjoint(other)) && meet(new, old)
+            (new.write || old.write)
+                && since(before).is_some_and(|other| !from.is_disjoint(other))
+                && meet(new, old, single)
         });
         met.then_some((at, if new.write { MEETS_WRITE } else { MEETS_READ }))
     }))

@@ -11,7 +11,7 @@ use kernite_core::{Flow, Item, Program};
 use crate::Error;
 use crate::cfg::{self, meets_at};
 use crate::numbers::{Poly, Term};
-use crate::proof::{Atom, Proof, Quantity, Reach, Requirement, Split, Why, affine};
+use crate::proof::{Atom, Proof, Quantity, Reach, Requirement, Split, Why, affine, constants};
 
 /// A number of a certificate.
 type Number = Poly<Term<Atom>>;
@@ -371,23 +371,27 @@ impl Certificate {
         ))
     }
 
-    /// One access of shared memory, as Lean writes it: the address is what is the same for the threads of a block and a
-    /// step times the thread's index along x, if it is so and the step is a number known now; and else a shift of all
-    /// of it, which no two threads' accesses of one variable are apart by.
+    /// One access of shared memory, as Lean writes it: the address is what is the same for the threads of a block and
+    /// a step times the thread's index along each axis, if it is so and the steps are numbers known now; and else a
+    /// shift of all of it, which no two threads' accesses of one variable are apart by. Then the least index along
+    /// each axis of the threads that make it, and the most where the compares say one.
     fn shared_access(&self, a: &Shared) -> String {
         let Reach { array, ref at, bytes, write, from, to } = a.reach;
-        let (shift, step) =
-            affine(at).and_then(|(shift, step)| Some((shift, step.constant()?))).unwrap_or_else(|| (at.clone(), 0));
-        let to = to.map_or_else(|| "none".to_string(), |to| format!("some {}", integer(to)));
+        let (shift, steps) = affine(at)
+            .and_then(|(shift, steps)| Some((shift, constants(&steps)?)))
+            .unwrap_or_else(|| (at.clone(), [0; 3]));
+        let axes = |each: [String; 3]| format!("⟨{}⟩", each.join(", "));
+        let to = to.map(|to| to.map_or_else(|| "none".to_string(), |to| format!("some {}", integer(to))));
         let need = if a.aligned { bytes } else { 1 };
         format!(
-            "⟨\"{} at place {}\", {}, ⟨{array}, {}, {}, {bytes}, {write}, {}, {to}⟩, {}, {}, {}, {need}⟩",
+            "⟨\"{} at place {}\", {}, ⟨{array}, {}, {}, {bytes}, {write}, {}, {}⟩, {}, {}, {}, {need}⟩",
             a.name,
             a.place,
             a.place,
             self.poly(&shift),
-            integer(step),
-            integer(from),
+            axes(steps.map(integer)),
+            axes(from.map(integer)),
+            axes(to),
             self.poly(at),
             self.poly(&a.size),
             a.align

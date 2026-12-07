@@ -7,6 +7,12 @@ release gives it its version.
 
 ## Unreleased
 
+- A safe GPU kernel's blocks may reach shared memory in rows and columns: kernite tells two threads apart by an index
+  of the steps of their address along x, y and z, `tile[32 * tid.y + tid.x]`, where each step is a multiple of the
+  least, and the launch holds that each is past all that a block's threads add along the axes of smaller ones,
+  `32 >= grid.threads[0]` (`SharedApart`), and that a block has one thread along an axis a write does not move along,
+  unless a compare keeps the threads to one index there. A kernel that reached shared memory launched with one thread
+  along y and z in each block. Lean proves the rule, for any order of the steps.
 - kernite-cuda copies beside the GPU's other work, safely: `Cuda::copy_beside(to, from, range)` takes the two memories
   and copies the range on a stream apart of its own, after the work the null stream was given before, and beside what
   any stream is given after, which a copy on a stream needed `Stream::run`, `unsafe`, for. `Beside::wait` gives them
