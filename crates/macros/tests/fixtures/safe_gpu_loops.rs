@@ -3,8 +3,9 @@
 //! threads load, the sums of each warp's floats by shuffles, rounds that exchange a block's numbers through its shared
 //! memory between barriers, one of which reads all of a block's in a loop, a histogram and a block's sums by atomics,
 //! a chain of kernels that each wait for the one before on their own, tiles of shared memory that copies fill,
-//! tiles that a bulk copy brings, which each thread waits for at an mbarrier, and tiles that one brings round after
-//! round. Each is held to a scalar reference, bit for bit, on the GPU.
+//! tiles that a bulk copy brings, which each thread waits for at an mbarrier, tiles that one brings round after
+//! round, and blocks that each ask once to cancel the launch of another. Each is held to a scalar reference, bit for
+//! bit, on the GPU, or to what the hardware promises.
 
 #![forbid(unsafe_code)]
 
@@ -672,11 +673,57 @@ pub mod copies {
     }
 }
 
+/// A kernel whose first thread of each block asks to cancel the launch of a block that has not started, and whose
+/// threads each store whether it did. A module of its own, as `clusterlaunchcontrol` needs `sm_100`.
+#[kernite_macros::kernels]
+pub mod cancels {
+    /// `y[i]` is 1 where the block of thread `i` canceled the launch of another, and 0 where it did not, for each
+    /// `i < n`: its first thread sets up an mbarrier, `bar`, arrives at it expecting the 16 bytes of the answer, and
+    /// asks; each thread waits for it to complete and asks the answer, in `answer`, whether the ask canceled one.
+    pub extern "ptx-kernel" fn cancel_once(y: *mut u32, n: u32) {
+        let answer: shared<[u64; 2], 16>;
+        let bar: shared<[u64; 1], 8>;
+        let (i, block, size, thread, v): (u32, u32, u32, u32, u32);
+        mov.u32(block, ctaid.x);
+        mov.u32(size, ntid.x);
+        mov.u32(thread, tid.x);
+        mad.lo.u32(i, block, size, thread);
+        let at_y: u64;
+        mad.wide.u32(at_y, i, 4, y);
+        let (first, done, canceled, inside): (pred, pred, pred, pred);
+        setp.lt.u32(first, thread, 1);
+        if first {
+            mbarrier.init.shared__cta.b64([bar], 1);
+        }
+        fence.proxy.r#async.shared__cta();
+        bar.sync(0);
+        if first {
+            mbarrier.arrive.expect_tx.shared__cta.b64(_, [bar], 16);
+        }
+        if first {
+            clusterlaunchcontrol.try_cancel.r#async.shared__cta.mbarrier__complete_tx__bytes.b128([answer], [bar]);
+        }
+        label(wait);
+        mbarrier.try_wait.parity.shared__cta.b64(done, [bar], 0);
+        if !done {
+            bra(wait);
+        }
+        let r: b128;
+        ld.shared.b128(r, [answer]);
+        clusterlaunchcontrol.query_cancel.is_canceled.pred.b128(canceled, r);
+        selp.u32(v, 1, 0, canceled);
+        setp.lt.u32(inside, i, n);
+        if inside {
+            st.global.u32([at_y], v);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use kernite_cuda::{Cuda, Grid};
 
-    use super::{copies, early, gpu};
+    use super::{cancels, copies, early, gpu};
 
     type Result<T = (), E = Box<dyn std::error::Error + Send + Sync>> = std::result::Result<T, E>;
 
@@ -1050,6 +1097,33 @@ mod tests {
         let mut got = vec![0.0; n];
         y.read_into(&mut got)?;
         assert_eq!(bits(&got), bits(&want));
+        Ok(())
+    }
+
+    /// Each block that runs asks once to cancel the launch of a block that has not started: each it canceled never
+    /// ran, so as many blocks never stored as asks canceled one, and the threads of a block store the same answer.
+    #[test]
+    fn each_launch_that_a_block_canceled_never_ran() -> Result {
+        if Cuda::count()? == 0 {
+            eprintln!("no GPU: skipped");
+            return Ok(());
+        }
+        let cuda = Cuda::new()?;
+        let kernels = cancels::Kernels::load(&cuda)?;
+        let (blocks, threads) = (4096usize, 256usize);
+        let n = blocks * threads;
+        let mut y = cuda.upload(&vec![2u32; n])?;
+        kernels.cancel_once(Grid::new(blocks as u32, threads as u32), &mut y, n as u32)?;
+        let mut got = vec![0u32; n];
+        y.read_into(&mut got)?;
+        let mut counts = [0usize; 3];
+        for block in got.chunks(threads) {
+            let first = block.first().copied().unwrap_or(3);
+            assert!(block.iter().all(|&v| v == first), "the threads of a block stored different answers");
+            *counts.get_mut(first as usize).ok_or("a block stored no answer of 0 or 1")? += 1;
+        }
+        let [kept, canceled, never] = counts;
+        assert_eq!(canceled, never, "{kept} blocks canceled none, {canceled} one, and {never} never ran");
         Ok(())
     }
 

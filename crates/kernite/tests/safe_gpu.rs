@@ -3224,6 +3224,120 @@ fn a_bulk_copy_or_an_mbarrier_that_kernite_cannot_prove_safe_is_refused() -> Res
     Ok(())
 }
 
+/// A kernel whose first thread asks once to cancel the launch of a block that has not started, and stores at `y[i]`
+/// whether it did, by `lines` in place of [`CANCEL`]'s lines.
+fn cancel(lines: &[&str]) -> String {
+    let head = [
+        "let answer: shared<[u64; 2], 16>;",
+        "let bar: shared<[u64; 1], 8>;",
+        "let (i, t, v): (u32, u32, u32);",
+        "global_index(i);",
+        "mov.u32(t, tid.x);",
+        "let at_y: u64;",
+        "mad.wide.u32(at_y, i, 4, y);",
+        "let (first, done, canceled, inside): (pred, pred, pred, pred);",
+        "setp.lt.u32(first, t, 1);",
+        "if first {",
+        "    mbarrier.init.shared__cta.b64([bar], 1);",
+        "}",
+        "fence.proxy.async.shared__cta();",
+        "bar.sync(0);",
+        "if first {",
+        "    mbarrier.arrive.expect_tx.shared__cta.b64(_, [bar], 16);",
+        "}",
+    ];
+    let tail = [
+        "label(wait);",
+        "mbarrier.try_wait.parity.shared__cta.b64(done, [bar], 0);",
+        "if !done {",
+        "    bra(wait);",
+        "}",
+        "setp.lt.u32(inside, i, n);",
+        "if inside {",
+        "    st.global.u32([at_y], v);",
+        "}",
+    ];
+    let (wait, store) = tail.split_at(5);
+    let lines: Vec<&str> = head.iter().chain(lines).chain(wait).chain(&ANSWER).chain(store).copied().collect();
+    module("", &kernel("y: *mut u32, n: u32", &lines))
+}
+
+/// The lines of [`cancel`] that read the answer and ask of it whether the ask canceled a launch.
+const ANSWER: [&str; 4] = [
+    "let r: b128;",
+    "ld.shared.b128(r, [answer]);",
+    "clusterlaunchcontrol.query_cancel.is_canceled.pred.b128(canceled, r);",
+    "selp.u32(v, 1, 0, canceled);",
+];
+
+/// The lines of [`cancel`] that ask to cancel a launch.
+const CANCEL: [&str; 3] = [
+    "if first {",
+    "    clusterlaunchcontrol.try_cancel.async.shared__cta.mbarrier__complete_tx__bytes.b128([answer], [bar]);",
+    "}",
+];
+
+/// An ask to cancel the launch of a block that has not started, `clusterlaunchcontrol.try_cancel`, is safe as a copy
+/// in bulk that completes at an mbarrier is: it writes its answer, 16 bytes, to shared memory at a multiple of 16
+/// bytes, and the threads read it once a wait saw the mbarrier complete. What it asks of the answer is a register's.
+#[test]
+fn an_ask_to_cancel_a_launch_that_each_thread_waits_for_at_an_mbarrier_is_safe() -> Result {
+    let src = cancel(&CANCEL);
+    assert_eq!(requires(&src, "k")?, ["-1*Param(1) + 1*Len(0) >= 0 (Inside(0))"]);
+    proved(&src)
+}
+
+/// An ask to cancel a launch is refused where kernite cannot prove it safe: of more than the block, where its answer is
+/// outside its variable or at no multiple of 16 bytes, and where a thread may ask again, round a loop.
+#[test]
+fn an_ask_to_cancel_a_launch_that_kernite_cannot_prove_safe_is_refused() -> Result {
+    let src = cancel(&CANCEL);
+    let name = "`clusterlaunchcontrol.try_cancel.async.shared::cta.mbarrier::complete_tx::bytes.b128`";
+    let asked = |at: &str| {
+        let line = format!(
+            "    clusterlaunchcontrol.try_cancel.async.shared__cta.mbarrier__complete_tx__bytes.b128([{at}], [bar]);"
+        );
+        swap(&src, &CANCEL, &["if first {", &line, "}"])
+    };
+    let outside =
+        format!("{name} writes its answer outside its variable, or at an address that is no multiple of 16 bytes");
+    let wide = asked("answer + 8").replace("shared<[u64; 2], 16>", "shared<[u64; 4], 16>");
+    // An answer at a multiple of 8 bytes alone, which no thread reads, as `ld.shared.b128` reads at a multiple of 16.
+    let unread = swap(&src, &ANSWER, &["mov.u32(v, 1);"]);
+    let loose = unread.replace("shared<[u64; 2], 16>", "shared<[u64; 2], 8>");
+    let looped = [
+        &["let (k, more): (u32, pred);", "mov.u32(k, 0);", "label(again);"][..],
+        &CANCEL,
+        &["add.u32(k, k, 1);", "setp.lt.u32(more, k, 2);", "if more {", "    bra(again);", "}"],
+    ]
+    .concat();
+    let all =
+        "clusterlaunchcontrol.try_cancel.async.shared__cta.mbarrier__complete_tx__bytes.multicast__cluster__all.b128";
+    let cases: Vec<(String, &str, String)> = vec![
+        (
+            src.replace("clusterlaunchcontrol.try_cancel.async.shared__cta.mbarrier__complete_tx__bytes.b128", all),
+            "b128([answer]",
+            "`clusterlaunchcontrol.try_cancel.async.shared::cta.mbarrier::complete_tx::bytes.multicast::cluster::all.b128` \
+             has `.multicast::cluster::all`, which one that kernite proves safe has not"
+                .into(),
+        ),
+        (wide, "[answer + 8]", outside.clone()),
+        (loose, "[answer], [bar]", outside),
+        (
+            swap(&src, &CANCEL, &looped),
+            "b128([answer], [bar])",
+            format!(
+                "{name} may ask to cancel a launch again on a thread's way, round a loop, which PTX leaves undefined \
+                 once an ask failed"
+            ),
+        ),
+    ];
+    for (src, needle, error) in cases {
+        refused(&src, needle, &error)?;
+    }
+    Ok(())
+}
+
 /// Kernel `k`, whose blocks' threads each put twice their float of `x`, or 0 past its `n`, in `tile`, fence and wait at
 /// a barrier; then the first thread of the block copies the block's tile to its 256 floats of `y` in bulk, and each
 /// thread waits for the reads of the group, and then does `lines`.

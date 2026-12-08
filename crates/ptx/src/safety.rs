@@ -69,7 +69,18 @@ const ENDS: [&str; 3] = ["ret", "exit", "trap"];
 
 /// Whether the proof follows the instruction `name`, of `op`.
 pub(crate) fn follows(name: &str, op: &str) -> bool {
-    waits(name) || clustered(name).is_some() || copying(name).is_some() || bulk(name).is_some() || why_not(op).is_none()
+    waits(name)
+        || clustered(name).is_some()
+        || copying(name).is_some()
+        || bulk(name).is_some()
+        || answers(name)
+        || why_not(op).is_none()
+}
+
+/// Whether the instruction `name` asks of the answer of `clusterlaunchcontrol.try_cancel`, in a register, whether it
+/// canceled a launch: what it writes is a register's alone, as an instruction of [`PURE`]'s is.
+fn answers(name: &str) -> bool {
+    name == "clusterlaunchcontrol.query_cancel.is_canceled.pred.b128"
 }
 
 /// Whether the instruction `name` is half of a barrier of the threads of a cluster, which waits for each of them, and
@@ -86,8 +97,9 @@ fn clustered(name: &str) -> Option<bool> {
 /// What the instruction `name` does of an mbarrier, or of a copy that completes at one, that kernite proves safe, if it
 /// is one of them: sets one up, `mbarrier.init`; fences what set it up, `fence.proxy.async.shared::cta`, or
 /// `fence.proxy.async` or `fence.mbarrier_init.release.cluster`; arrives at one and expects bytes of the copies that
-/// complete at it, `mbarrier.arrive.expect_tx`; copies global memory to shared memory, `cp.async.bulk`; or waits for
-/// one to complete, `mbarrier.try_wait.parity`.
+/// complete at it, `mbarrier.arrive.expect_tx`; copies global memory to shared memory, `cp.async.bulk`, or asks to
+/// cancel the launch of a cluster that has not started, `clusterlaunchcontrol.try_cancel`, which writes its answer to
+/// shared memory as a copy does; or waits for one to complete, `mbarrier.try_wait.parity`.
 fn bulk(name: &str) -> Option<Bulking> {
     match name {
         "fence.proxy.async.shared::cta" | "fence.proxy.async" | "fence.mbarrier_init.release.cluster" => {
@@ -97,6 +109,7 @@ fn bulk(name: &str) -> Option<Bulking> {
         _ if name.starts_with("mbarrier.arrive.expect_tx.") => Some(Bulking::Arrives),
         _ if name.starts_with("mbarrier.try_wait.parity.") => Some(Bulking::Waits),
         _ if name.starts_with("cp.async.bulk.shared::cta.global.mbarrier::complete_tx::bytes") => Some(Bulking::Copies),
+        _ if name.starts_with("clusterlaunchcontrol.try_cancel.") => Some(Bulking::Cancels),
         _ => None,
     }
 }
@@ -108,6 +121,7 @@ enum Bulking {
     Fences,
     Arrives,
     Copies,
+    Cancels,
     Waits,
 }
 
@@ -122,7 +136,9 @@ enum Found {
     Inits(Key),
     Fences,
     Arrives(Key, i128),
-    Copies(Key, Box<Lent>, Bulk),
+    /// A copy, and what it reads of a pointer's memory, if it reads any: an answer of `clusterlaunchcontrol.try_cancel`
+    /// reads none.
+    Copies(Key, Option<Box<Lent>>, Bulk),
     Waits(Key, u32),
 }
 
@@ -404,7 +420,7 @@ pub(crate) fn prove(
                     return Err(cannot(&step.name, "runs under a guard that kernite does not follow"));
                 }
                 let place = certificate.place(at, own.as_ref(), skips.as_ref());
-                if let Found::Copies(_, lent, _) = &found {
+                if let Found::Copies(_, Some(lent), _) = &found {
                     certificate.access(Lent { guard: own.clone(), ..(**lent).clone() });
                 }
                 if counted && (step.guard.is_none() || !matches!(found, Found::Waits(..))) {
@@ -964,6 +980,7 @@ fn mbarrier(
         Bulking::Fences => return Ok(Found::Fences),
         Bulking::Arrives => &["arrive", "expect_tx", "release", "cta", "shared", "shared::cta", "b64"],
         Bulking::Copies => &["async", "bulk", "shared::cta", "global", "mbarrier::complete_tx::bytes"],
+        Bulking::Cancels => &["try_cancel", "async", "shared::cta", "mbarrier::complete_tx::bytes", "b128"],
         Bulking::Waits => &["try_wait", "parity", "acquire", "cta", "shared", "shared::cta", "b64"],
     };
     if let Some(w) = i.bound.words().find(|w| !words.contains(w)) {
@@ -1008,6 +1025,18 @@ fn mbarrier(
             }),
         },
         Bulking::Fences => Ok(Found::Fences),
+        // The answer is 16 bytes, which it writes to shared memory at a multiple of 16 bytes, as a copy does.
+        Bulking::Cancels => {
+            let key = barrier(1)?;
+            let to = "writes its answer to an address that is no constant place of a variable of the kernel's shared \
+                      memory";
+            let (array, offset, size, align) = place(0, to)?;
+            if offset < 0 || offset % 16 != 0 || align < 16 || offset + 16 > size {
+                let what = "writes its answer outside its variable, or at an address that is no multiple of 16 bytes";
+                return Err(Fault { arg: Some(0), ..cannot(name, what) });
+            }
+            Ok(Found::Copies(key, None, Bulk { place: 0, array, offset, bytes: 16, size, align }))
+        }
         Bulking::Copies => {
             let key = barrier(3)?;
             let bytes = known(2)?;
@@ -1048,7 +1077,7 @@ fn mbarrier(
             let said = format!("`{name}` of `{parameter}`");
             let lent =
                 Lent { name: said, at, guard: None, pointer, offset: a, bytes, need: 16, write: false, atomic: false };
-            Ok(Found::Copies(key, Box::new(lent), Bulk { place: 0, array, offset, bytes, size, align }))
+            Ok(Found::Copies(key, Some(Box::new(lent)), Bulk { place: 0, array, offset, bytes, size, align }))
         }
     }
 }
@@ -1081,6 +1110,8 @@ fn mbarriers(
         .filter(|&&at| instruction(records, at).is_some_and(|s| passes(&s.name)))
         .map(|&at| 2 * at)
         .collect();
+    // The places that ask to cancel a launch, `clusterlaunchcontrol.try_cancel`.
+    let mut cancels: Vec<usize> = vec![];
     let mut all: BTreeMap<Key, Mbarrier> = BTreeMap::new();
     let mut items: BTreeMap<Key, Vec<usize>> = BTreeMap::new();
     for (&at, (found, place)) in bulks {
@@ -1102,7 +1133,10 @@ fn mbarriers(
             }
             Found::Inits(_) => m.inits.push(*place),
             Found::Arrives(_, bytes) => m.arrives.push(Arrival { place: *place, bytes: *bytes }),
-            Found::Copies(_, _, bulk) => m.copies.push(Bulk { place: *place, ..bulk.clone() }),
+            Found::Copies(_, lent, bulk) => {
+                m.copies.push(Bulk { place: *place, ..bulk.clone() });
+                cancels.extend(lent.is_none().then_some(*place));
+            }
             Found::Waits(..) => m.waits.push(*place),
             Found::Fences => {}
         }
@@ -1156,6 +1190,14 @@ fn mbarriers(
         for &place in &m.inits {
             if f.later.get(&place).is_some_and(|later| later.contains(&place)) {
                 return Err(refuse(at(place), None, "may run again on a thread's way, round a loop"));
+            }
+        }
+        // PTX leaves undefined another ask to cancel a launch once one failed.
+        for &place in m.copies.iter().map(|c| &c.place).filter(|p| cancels.contains(p)) {
+            if f.later.get(&place).is_some_and(|later| later.contains(&place)) {
+                let what = "may ask to cancel a launch again on a thread's way, round a loop, which PTX leaves \
+                            undefined once an ask failed";
+                return Err(refuse(at(place), None, what));
             }
         }
         // An mbarrier of rounds: every thread of the block comes to each arrival and copy as often, in turn, and to the
@@ -1238,7 +1280,7 @@ fn mbarriers(
             return Err(refuse(c.place / 2, Some(0), "copies to bytes of shared memory that another bulk copy writes"));
         }
     }
-    certificate.mbarriers(flowed);
+    certificate.mbarriers(flowed, cancels);
     Ok(())
 }
 

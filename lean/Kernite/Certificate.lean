@@ -267,6 +267,9 @@ structure Grid where
   mbarriers : List Mbarrier := []
   /-- The copies of shared memory to global memory in bulk: GUIDE.md, "A safe kernel's bulk stores". -/
   stores : List Store := []
+  /-- The places of the copies of the mbarriers that ask to cancel the launch of a block that has not started,
+  `clusterlaunchcontrol.try_cancel`: GUIDE.md, "A safe kernel's bulk copies". -/
+  cancels : List Nat := []
 
 /-- The atoms that get new values on the way from place `u` to place `w`: kernite gives the number of its own that item
 `at` gave variable `var` as `.moving (at * 2 ^ 32 + var)`. A loop's rounds change on each way to its head, the item
@@ -1102,11 +1105,18 @@ def bulksApart (a b : Nat × Nat × Bulk) : Bool :=
     decide (b.2.2.offset + b.2.2.bytes ≤ a.2.2.offset) ||
     a.1 == b.1 && !(c.mbarriers[a.1]?.any fun m => m.together a.2.1 b.2.1)
 
+/-- What the certificate claims of the ask to cancel a launch at place `p`, `clusterlaunchcontrol.try_cancel`: that it
+is a copy of an mbarrier's, which runs at most once on a thread's way, as PTX leaves another ask undefined once one
+failed. -/
+def cancelClaim (p : Nat) : String × Bool :=
+  (s!"the ask to cancel a launch at {p} is a copy of an mbarrier's that runs at most once on a thread's way",
+    c.mbarriers.any fun m => m.copies.any (·.place == p) && c.onceAt m p)
+
 /-- What the certificate claims of its mbarriers. -/
 def mbarrierChecks : List (String × Bool) :=
   c.mbarriers.flatMap c.mbarrierClaims ++
     [("no two bulk copies write one byte, of one mbarrier those of one round",
-      decide (c.bulks.Pairwise fun a b => c.bulksApart a b = true))]
+      decide (c.bulks.Pairwise fun a b => c.bulksApart a b = true))] ++ c.cancels.map c.cancelClaim
 
 /-- Whether place `p` writes shared variable `array`. -/
 def writesAt (array p : Nat) : Bool :=
@@ -2360,6 +2370,10 @@ structure Safe (c : Grid) (gpu : Bool) : Prop where
   /-- GUIDE.md, "A safe kernel's bulk copies": each mbarrier is as `MbarrierSafe` says, and no two of the copies that
   complete at them write one byte, of copies of one mbarrier those that may be of one round. -/
   mbarriers : (∀ m ∈ c.mbarriers, MbarrierSafe c m) ∧ c.bulks.Pairwise fun a b => c.bulksApart a b = true
+  /-- GUIDE.md, "A safe kernel's bulk copies": each ask to cancel a launch, `clusterlaunchcontrol.try_cancel`, is a copy
+  that completes at an mbarrier, and a thread's way passes it at most once. -/
+  cancels : ∀ p ∈ c.cancels, (∃ m ∈ c.mbarriers, ∃ b ∈ m.copies, b.place = p) ∧
+    ∀ pre post, Path c.flow (pre ++ p :: post) → p ∉ post
   /-- GUIDE.md, "A safe kernel's bulk stores": each copy in bulk to global memory is as `StoreSafe` says. -/
   stores : ∀ s ∈ c.stores, StoreSafe c s
   /-- GUIDE.md, "A safe kernel's clusters": the barriers of the cluster and the loads of another block's shared memory
@@ -2472,19 +2486,30 @@ theorem Grid.sound (c : Grid) (gpu : Bool) (holds : (c.checks gpu).all Prod.snd 
       rw [← place]
       exact List.all_eq_true.1 ok'.2 a ha
     exact (c.waits ws ok is).waited_before path start i h at_
+  have member : ∀ claim ∈ c.mbarrierChecks, claim.2 = true := fun claim hc => all claim (by
+    simp only [Grid.checks, List.mem_append]
+    exact Or.inl (Or.inl (Or.inl (Or.inl (Or.inl (Or.inr hc))))))
   have mbarriers : (∀ m ∈ c.mbarriers, MbarrierSafe c m) ∧ c.bulks.Pairwise fun a b => c.bulksApart a b = true := by
-    have member : ∀ claim ∈ c.mbarrierChecks, claim.2 = true := fun claim hc => all claim (by
-      simp only [Grid.checks, List.mem_append]
-      exact Or.inl (Or.inl (Or.inl (Or.inl (Or.inl (Or.inr hc))))))
     have ok : c.together.used = true → c.BarriersOk := fun used =>
       barriers_ok (List.all_eq_true.2 fun claim hc => all claim (by
         simp only [Grid.checks, used, ↓reduceIte]
         exact List.mem_append_left _ (List.mem_append_right _ (List.mem_append_left _ (List.mem_append_left _ hc)))))
     refine ⟨fun m hm => mbarrier_safe facts ok fun claim hc => member claim ?_, ?_⟩
     · simp only [Grid.mbarrierChecks, List.mem_append, List.mem_flatMap]
-      exact Or.inl ⟨m, hm, hc⟩
-    · have := member _ (List.mem_append_right _ (List.mem_singleton_self _))
+      exact Or.inl (Or.inl ⟨m, hm, hc⟩)
+    · have := member _ (List.mem_append_left _ (List.mem_append_right _ (List.mem_singleton_self _)))
       simpa using this
+  have cancels : ∀ p ∈ c.cancels, (∃ m ∈ c.mbarriers, ∃ b ∈ m.copies, b.place = p) ∧
+      ∀ pre post, Path c.flow (pre ++ p :: post) → p ∉ post := by
+    intro p hp
+    have := member (c.cancelClaim p) (List.mem_append_right _ (List.mem_map_of_mem hp))
+    simp only [Grid.cancelClaim, List.any_eq_true, Bool.and_eq_true, beq_iff_eq] at this
+    obtain ⟨m, hm, ⟨b, hb, is⟩, once⟩ := this
+    refine ⟨⟨m, hm, b, hb, is⟩, fun pre post path => ?_⟩
+    simp only [Grid.onceAt] at once
+    split at once
+    · exact once_in once path
+    · cases once
   have stores : ∀ s ∈ c.stores, StoreSafe c s := fun s hs => store_safe fun claim hc => all claim (by
     simp only [Grid.checks, List.mem_append, List.mem_flatMap]
     exact Or.inl (Or.inl (Or.inl (Or.inl (Or.inr ⟨s, hs, hc⟩)))))
@@ -2507,7 +2532,7 @@ theorem Grid.sound (c : Grid) (gpu : Bool) (holds : (c.checks gpu).all Prod.snd 
         simp only [List.mem_append, List.mem_flatMap]
         exact Or.inr (Or.inr ⟨r, hr, hc⟩))
   refine ⟨fun l meets => ⟨(proved l meets).choose⟩, fun is l meets => ?_, fun l meets n hn v run gives => ?_,
-    together, early, mbarriers, stores, clusters⟩
+    together, early, mbarriers, cancels, stores, clusters⟩
   · obtain ⟨base, _⟩ := proved l meets
     refine ⟨{ base with elements := fun x hx => ?_, whole := fun x hx => ?_ }⟩
     all_goals obtain ⟨a, ha, rfl⟩ := hx
