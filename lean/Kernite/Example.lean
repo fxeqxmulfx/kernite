@@ -105,7 +105,7 @@ def proved {l : Launch} (holds : Holds l) : GpuProved saxpy l where
     have factors : ∀ m ∈ offset, (4 : Int) ∣ m.coef := by decide
     rcases access with rfl | rfl | rfl <;> exact ⟨factors, Or.inl (Int.dvd_refl 4)⟩
   whole x access := by
-    rcases access with rfl | rfl | rfl <;> rfl
+    rcases access with rfl | rfl | rfl <;> exact Or.inl rfl
   inside x access := by
     rcases access with rfl | rfl | rfl
     · exact inside holds 0 (Or.inl rfl)
@@ -241,7 +241,7 @@ theorem matrix_proved {l : Launch} (fits : Fits l) : Nonempty (GpuProved matrix 
       cases access
       have factors : ∀ m ∈ element, (4 : Int) ∣ m.coef := by decide
       exact ⟨factors, Or.inl (Int.dvd_refl 4)⟩
-    whole := fun x access => by cases access; rfl
+    whole := fun x access => by cases access; exact Or.inl rfl
     inside := fun x access => by cases access; exact inside
     apart := fun x access _ _ => by
       cases access

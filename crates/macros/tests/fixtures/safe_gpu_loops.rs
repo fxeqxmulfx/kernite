@@ -2,8 +2,9 @@
 //! row of a matrix with a vector, a store only where what the thread loaded says, a gather of rows at the indices the
 //! threads load, the sums of each warp's floats by shuffles, rounds that exchange a block's numbers through its shared
 //! memory between barriers, one of which reads all of a block's in a loop, a histogram and a block's sums by atomics,
-//! a chain of kernels that each wait for the one before on their own, and tiles of shared memory that copies fill.
-//! Each is held to a scalar reference, bit for bit, on the GPU.
+//! a chain of kernels that each wait for the one before on their own, tiles of shared memory that copies fill, and
+//! tiles that a bulk copy brings, which each thread waits for at an mbarrier. Each is held to a scalar reference, bit
+//! for bit, on the GPU.
 
 #![forbid(unsafe_code)]
 
@@ -318,6 +319,51 @@ pub mod gpu {
         mad.wide.u32(at, t, 4, sums);
         st.global.u32([at], v);
         red.global.add.u32([total], v);
+    }
+
+    /// `y[i] = 2 * x[i]` for each `i < n`, through the shared memory of a block of 256 threads at most: the first
+    /// thread of each block sets up the mbarrier `bar` for one arrival, and fences; past the block's barrier it arrives
+    /// at it expecting 1024 bytes, and copies the block's 256 floats of `x` to `tile` by one bulk copy,
+    /// `cp.async.bulk`, which completes at it. Each thread waits until it does, and reads its float of `tile`.
+    pub extern "ptx-kernel" fn tile_copy(x: *const f32, y: *mut f32, n: u32) {
+        let tile: shared<[f32; 256], 16>;
+        let bar: shared<[u64; 1], 8>;
+        let (i, t, b, base, mine): (u32, u32, u32, u32, u32);
+        global_index(i);
+        mov.u32(t, tid.x);
+        mov.u32(b, ctaid.x);
+        let (at_x, at_y): (u64, u64);
+        mad.wide.u32(at_x, b, 1024, x);
+        mad.wide.u32(at_y, i, 4, y);
+        mov.u32(base, tile);
+        mad.lo.u32(mine, t, 4, base);
+        let first: pred;
+        setp.lt.u32(first, t, 1);
+        if first {
+            mbarrier.init.shared__cta.b64([bar], 1);
+        }
+        fence.proxy.r#async.shared__cta();
+        bar.sync(0);
+        if first {
+            mbarrier.arrive.expect_tx.shared__cta.b64(_, [bar], 1024);
+        }
+        if first {
+            cp.r#async.bulk.shared__cta.global.mbarrier__complete_tx__bytes([tile], [at_x], 1024, [bar]);
+        }
+        let done: pred;
+        label(wait);
+        mbarrier.try_wait.parity.shared__cta.b64(done, [bar], 0);
+        if !done {
+            bra(wait);
+        }
+        let v: f32;
+        ld.shared.f32(v, [mine]);
+        add.rn.f32(v, v, v);
+        let inside: pred;
+        setp.lt.u32(inside, i, n);
+        if inside {
+            st.global.f32([at_y], v);
+        }
     }
 
     /// `y[b]`, the sum of `x[i]` for each `i < n` of block `b`, of 1024 threads at most: each warp adds its threads'
@@ -692,6 +738,26 @@ mod tests {
         let mut y = vec![f32::NAN; blocks];
         ys.read_into(&mut y)?;
         assert_eq!(bits(&y), bits(&want));
+        Ok(())
+    }
+
+    /// Each block's tile comes to its shared memory by one bulk copy, which each thread waits for at the block's
+    /// mbarrier; a launch whose `x` has no whole tile for each block is refused.
+    #[test]
+    fn tiles_that_bulk_copies_bring_are_their_reference_bit_for_bit() -> Result {
+        let Some((cuda, kernels)) = first_gpu()? else { return Ok(()) };
+        let (n, threads) = (100_000usize, 256usize);
+        let blocks = n.div_ceil(threads);
+        let x = floats(blocks * threads, 23);
+        let want: Vec<f32> = x.iter().take(n).map(|v| v + v).collect();
+        let (xs, mut ys) = (cuda.upload(&x)?, cuda.alloc::<f32>(n)?);
+        kernels.tile_copy(Grid::new(blocks as u32, threads as u32), &xs, &mut ys, n as u32)?;
+        let mut y = vec![f32::NAN; n];
+        ys.read_into(&mut y)?;
+        assert_eq!(bits(&y), bits(&want));
+        let short = cuda.upload(&x[..n])?;
+        let error = kernels.tile_copy(Grid::new(blocks as u32, threads as u32), &short, &mut ys, n as u32);
+        assert!(error.is_err(), "a launch with no whole tile for its last block ran");
         Ok(())
     }
 

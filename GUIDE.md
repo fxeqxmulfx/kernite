@@ -915,6 +915,65 @@ between the same barriers, nor a copy of another's, reaches a byte of one in fli
 certificate says it is apart. The certificate says where the copies, commits and waits are, and the copies that may be
 in flight at each place.
 
+### A safe kernel's bulk copies
+
+A safe kernel may copy global memory to its block's shared memory in bulk,
+`cp.async.bulk.shared::cta.global.mbarrier::complete_tx::bytes`, which completes at an mbarrier of the block's, and
+wait for the mbarrier, `mbarrier.try_wait.parity`. They need `sm_90`. The words are written `shared__cta` and
+`mbarrier__complete_tx__bytes` (`tile_copy` of `fixtures/safe_gpu_loops.rs`):
+
+```rust
+let tile: shared<[f32; 256], 16>;
+let bar: shared<[u64; 1], 8>;
+setp.lt.u32(first, t, 1);
+if first {
+    mbarrier.init.shared__cta.b64([bar], 1);
+}
+fence.proxy.r#async.shared__cta();
+bar.sync(0);
+if first {
+    mbarrier.arrive.expect_tx.shared__cta.b64(_, [bar], 1024);
+}
+if first {
+    cp.r#async.bulk.shared__cta.global.mbarrier__complete_tx__bytes([tile], [at_x], 1024, [bar]);
+}
+label(wait);
+mbarrier.try_wait.parity.shared__cta.b64(done, [bar], 0);
+if !done {
+    bra(wait);
+}
+ld.shared.f32(v, [mine]);
+```
+
+- An mbarrier is 8 bytes of a variable of shared memory that the instructions of mbarriers alone reach, at a constant
+  place in it, a multiple of 8 bytes. One instruction sets it up, `mbarrier.init`, for one arrival, and one arrives
+  at it, `mbarrier.arrive.expect_tx`, expecting the bytes of all the copies that complete at it. Each is of
+  `.shared::cta`, an arrival `.release.cta` and a wait `.acquire.cta`, as they are with none.
+- The first thread of a block, of index 0 along each axis, alone sets it up, arrives at it and copies, each at most once
+  on its way: a compare keeps the rest from them, `setp.lt.u32(first, t, 1)` of `tid.x`. Along y and z the block has one
+  thread, or a compare keeps the index to 0 as well. That thread fences what it set up,
+  `fence.proxy.async.shared::cta`, `fence.proxy.async` or `fence.mbarrier_init.release.cluster`, and every instruction
+  of the mbarrier comes after a barrier of the block that comes after both, on every way to it: else `` `mbarrier.
+  arrive.expect_tx.shared::cta.b64` reaches an mbarrier on a way where no barrier comes after the first thread of its
+  block sets it up, [..] ``.
+- A copy reads, at a time kernite does not know, whole elements inside the memory of a `*const` pointer, from an address
+  a multiple of 16 bytes from it, and the launch holds the memory at a multiple of 16 bytes. It writes some bytes, a
+  multiple of 16, at a multiple of 16 bytes inside its variable, whose alignment is 16 or more; no two copies write one
+  byte, and none an mbarrier.
+- Each thread waits for the mbarrier's first phase, `mbarrier.try_wait.parity` of 0, round a loop until the wait sees it
+  complete, and out of it by a jump that the wait's result decides. A copy writes until then: no thread reaches its
+  variable but on ways where such a wait comes before, and no thread ends before one, by a `ret` of its own or at the
+  end of the kernel: `` `ret` ends its thread with a bulk copy, `cp.async.bulk`, in flight: [..] ``.
+
+PTX completes the mbarrier's phase once the arrival it expects has come and the copies have written the bytes it
+expected, and a wait that sees it complete, `.acquire`, sees what they wrote. Lean proves, in
+`lean/Kernite/Mbarriers.lean` and `lean/Kernite/Certificate.lean`, the rest: that the first thread of a block alone
+sets up, arrives and copies, each at most once on its way; that on a thread's way from the entry, an instruction of the
+mbarrier has a barrier before it that comes after the first thread set it up and fenced; that an access of a copy's
+variable has a wait before it that saw the mbarrier complete; that a copy in flight meets such a wait before its thread
+ends; and that the arrival expects the bytes of the copies, which write apart, inside their variable, and away from
+the mbarrier. The certificate says where the mbarrier's instructions are, and where each comes before.
+
 ## What a GPU kernel's memory moves
 
 Memory serves a warp in sectors of 32 bytes. The comments before each kernel's `.entry` say what each `ld`, `ldu`, `st`,

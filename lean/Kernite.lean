@@ -19,6 +19,7 @@ import Kernite.Shared
 import Kernite.Phases
 import Kernite.Copies
 import Kernite.Waited
+import Kernite.Mbarriers
 import Kernite.Grid
 import Kernite.X86
 import Kernite.Check

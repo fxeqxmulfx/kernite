@@ -815,6 +815,12 @@ impl Proof {
         (from, to)
     }
 
+    /// Whether the compares keep a thread here to the first of its block, of index 0 along each axis but those along
+    /// which `single` says a block has one thread.
+    pub fn first(&self, single: [bool; 3]) -> bool {
+        AXES.into_iter().zip(single).all(|(d, single)| single || self.pinned(Atom::Thread(d)) == Some(0))
+    }
+
     /// The one number that the compares keep `index` to here, if they do.
     fn pinned(&self, index: Atom) -> Option<i128> {
         let (from, to) = self.index(index);
