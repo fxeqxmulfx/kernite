@@ -592,6 +592,46 @@ fn a_graph_drops_its_calls_and_then_its_memory() -> Result {
     Ok(())
 }
 
+/// Memory that is replaced is dropped once the calls are, before `replace` returns, and the calls written after reach
+/// what took its place, of its own length. Another graph's memory is an error, which drops what was to take its place
+/// and leaves the graph as it was.
+#[test]
+fn memory_that_is_replaced_is_dropped_after_the_calls_and_those_written_after_reach_the_new() -> Result {
+    let [cpu0, cpu1] = places()?;
+    let (says, said) = mpsc::channel();
+    let (mut g, mut other, made) = (Graph::new(), Graph::new(), AtomicUsize::new(0));
+    let (cpu0, made) = (g.cpu(cpu0), &made);
+    let mut g = {
+        let mut g = g;
+        let mut x = g.memory(vec![Says("the old memory", says.clone())])?;
+        let call = Says("the call", says.clone());
+        cpu0.call(&mut g, x.part(..), move |x| {
+            let _ = &call;
+            assert_eq!(x.len(), 1);
+            made.fetch_add(1, SeqCst);
+        });
+        let (_cpu1, mut y) = (other.cpu(cpu1), other.memory(vec![0; 3])?);
+        let error = g.replace(&mut y, vec![0; 5]).err().ok_or("replace gave Ok")?;
+        assert_eq!(error.to_string(), "the memory is another graph's");
+        assert_eq!((y.len(), y.host(&other)?), (3, &[0; 3][..]));
+        g.run()?;
+        assert_eq!(made.load(SeqCst), 1, "the call is there");
+        assert!(said.try_recv().is_err(), "something was dropped by a replace that failed");
+
+        g.replace(&mut x, vec![Says("the new memory", says.clone()), Says("its second", says)])?;
+        assert_eq!(said.try_iter().collect::<Vec<_>>(), ["the call", "the old memory"]);
+        g.run()?;
+        assert_eq!((made.load(SeqCst), x.len()), (1, 2));
+        cpu0.call(&mut g, x.part(..), |x| assert_eq!([x[0].0, x[1].0], ["the new memory", "its second"]));
+        g.run()?;
+        g
+    };
+    g.run()?;
+    drop(g);
+    assert_eq!(said.try_iter().collect::<Vec<_>>(), ["the new memory", "its second"]);
+    Ok(())
+}
+
 /// Of more than 12 parts, a call is given a tuple of tuples.
 #[test]
 fn a_call_is_given_the_parts_of_a_tuple_of_tuples() -> Result {

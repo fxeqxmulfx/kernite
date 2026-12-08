@@ -7,6 +7,11 @@ release gives it its version.
 
 ## Unreleased
 
+- kernite-graph's `Graph::replace(&mut x, memory)` drops the calls, as `clear` does, then what `x` was, and `x` is
+  `memory` from then, of its own length: a buffer made larger for a long input, and smaller after, say. Another
+  graph's memory is an error that changes nothing. Lean proves, in `lean/Kernite/Graph.lean`, that whatever a program
+  does, a run's calls and the host reach only memory that the graph holds. `Graph::memory` keeps memory whose base it
+  could not take out of the numbers of the rest, where it took one past it.
 - kernite-cuda's `Cuda::copy_beside(to, from, pieces)` copies pieces, each `(at, range)`: the elements `range` of
   `from` over those of `to` from `at` on, where it copied one range to the same elements; a piece past the end of
   either is refused, and nothing is copied. `Beside::join` gives the memory back at once, to the work that the current
