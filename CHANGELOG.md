@@ -77,10 +77,12 @@ release gives it its version.
   the first".
 - A safe GPU kernel may ask to cancel the launch of a block that has not started,
   `clusterlaunchcontrol.try_cancel`, which writes its answer, 16 bytes, to shared memory and completes at an mbarrier:
-  kernite proves it safe as a copy in bulk, which a thread's way passes at most once, and
-  `clusterlaunchcontrol.query_cancel.is_canceled` asks the answer whether it canceled one. Lean's `Safe.cancels` says
-  each is a copy of an mbarrier's, which a thread passes at most once, of each certificate whose checks hold, and a
-  certificate says where they are. kernite refused `clusterlaunchcontrol`.
+  kernite proves it safe as a copy in bulk. `clusterlaunchcontrol.query_cancel.is_canceled` asks the answer whether it
+  canceled one, and `get_first_ctaid::x` the index of the block whose launch it canceled, past a jump on that which
+  went the way where it did. A block asks again only past such a jump, so round a loop that it leaves where an ask
+  canceled none, and does the work of each block whose launch it canceled. Lean's `Safe.cancels`, `canceled` and
+  `ctaids` say so of each certificate whose checks hold, and a certificate says where they are. kernite refused
+  `clusterlaunchcontrol`.
 - A jump of a safe GPU kernel on a number that every thread of its block has the same, a common one, takes them one
   way, so a barrier may be past it: a plain load of shared memory at a place that is the same for them, and what an
   instruction on registers works out from such numbers, where they all run it as often, in the same round of each loop

@@ -241,6 +241,31 @@ structure Store where
   fences : List Nat
   unfenced : List Nat
 
+/-- An ask to cancel the launch of a block that has not started, `clusterlaunchcontrol.try_cancel`, at `place`:
+GUIDE.md, "A safe kernel's bulk copies". `later` are the places that come after it on some way that takes no way of the
+grid's `canceled`. -/
+structure Ask where
+  place : Nat
+  later : List Nat
+
+/-- A way, from `src` to `dst`, that a jump takes where what the load at `load` gave of an ask's answer says the ask
+canceled a launch, `clusterlaunchcontrol.query_cancel.is_canceled`: GUIDE.md, "A safe kernel's bulk copies". For each
+ask, by its place, `before` are the places that come after it on some way that does not come to the load. -/
+structure Canceled where
+  src : Nat
+  dst : Nat
+  load : Nat
+  before : List (Nat × List Nat)
+
+/-- An ask, at `place`, of the index of the block whose launch an ask canceled,
+`clusterlaunchcontrol.query_cancel.get_first_ctaid`, of what the load at `load` gave of its answer: GUIDE.md, "A safe
+kernel's bulk copies". `later` are the places that come after the load on some way that takes no way of `canceled`
+of the load. -/
+structure Ctaid where
+  place : Nat
+  load : Nat
+  later : List Nat
+
 /-- A certificate of a grid's kernel. Item `i` of its program is place `2 * i`, and what runs under its guard, if it is
 an access with one, place `2 * i + 1`. -/
 structure Grid where
@@ -270,9 +295,12 @@ structure Grid where
   mbarriers : List Mbarrier := []
   /-- The copies of shared memory to global memory in bulk: GUIDE.md, "A safe kernel's bulk stores". -/
   stores : List Store := []
-  /-- The places of the copies of the mbarriers that ask to cancel the launch of a block that has not started,
-  `clusterlaunchcontrol.try_cancel`: GUIDE.md, "A safe kernel's bulk copies". -/
-  cancels : List Nat := []
+  /-- The copies of the mbarriers that ask to cancel the launch of a block that has not started,
+  `clusterlaunchcontrol.try_cancel`, the ways where an ask canceled one, and the asks of the index of the block whose
+  launch it canceled: GUIDE.md, "A safe kernel's bulk copies". -/
+  cancels : List Ask := []
+  canceled : List Canceled := []
+  ctaids : List Ctaid := []
 
 /-- The atoms that get new values on the way from place `u` to place `w`: kernite gives the number of its own that item
 `at` gave variable `var` as `.moving (at * 2 ^ 32 + var)`, or `.common (at * 2 ^ 32 + var)` where it is one of
@@ -1124,18 +1152,53 @@ def bulksApart (a b : Nat × Nat × Bulk) : Bool :=
     decide (b.2.2.offset + b.2.2.bytes ≤ a.2.2.offset) ||
     a.1 == b.1 && !(c.mbarriers[a.1]?.any fun m => m.together a.2.1 b.2.1)
 
-/-- What the certificate claims of the ask to cancel a launch at place `p`, `clusterlaunchcontrol.try_cancel`: that it
-is a copy of an mbarrier's, which runs at most once on a thread's way, as PTX leaves another ask undefined once one
-failed. -/
-def cancelClaim (p : Nat) : String × Bool :=
-  (s!"the ask to cancel a launch at {p} is a copy of an mbarrier's that runs at most once on a thread's way",
-    c.mbarriers.any fun m => m.copies.any (·.place == p) && c.onceAt m p)
+/-- Whether `later` has each place that comes after place `p` on a way that takes no way that `stop` says: the place
+that each way from `p`, or from a place of `later`, comes to, but where `stop` says the way. -/
+def closedFrom (later : List Nat) (p : Nat) (stop : Nat → Nat → Bool) : Bool :=
+  c.edges.all fun e => !(e.src == p || later.contains e.src) || stop e.src e.dst || later.contains e.dst
+
+/-- Whether the way from place `u` to `w` is one of `canceled`, where an ask canceled a launch, of the load at `load` if
+it is given. -/
+def canceledAt (load : Option Nat) (u w : Nat) : Bool :=
+  c.canceled.any fun e => load.all (· == e.load) && e.src == u && e.dst == w
+
+/-- Whether shared variable `a` has the answer of each ask to cancel a launch: each is a copy of an mbarrier's to it. -/
+def answers (a : Nat) : Bool :=
+  c.cancels.all fun p => c.mbarriers.any fun m => m.copies.any fun b => b.place == p.place && b.array == a
+
+/-- What the certificate claims of the ask to cancel a launch `p`, `clusterlaunchcontrol.try_cancel`: that it is a copy
+of an mbarrier's, and that no way from it comes to an ask, it or another, before it takes a way where an ask canceled
+one, as PTX leaves another ask undefined once one failed. -/
+def askClaim (p : Ask) : String × Bool :=
+  (s!"the ask to cancel a launch at {p.place} is a copy of an mbarrier's, and no way from it comes to an ask but \
+    past a way where one canceled a launch",
+    c.mbarriers.any (fun m => m.copies.any (·.place == p.place)) && c.closedFrom p.later p.place (c.canceledAt none) &&
+      c.cancels.all fun q => !p.later.contains q.place)
+
+/-- What the certificate claims of the way `e` where an ask canceled a launch: that it is a way, that its load is of
+the asks' answers, and that the load comes after each ask on each way from it to the jump. -/
+def canceledClaim (e : Canceled) : String × Bool :=
+  (s!"the way from {e.src} to {e.dst} where an ask canceled a launch is a way of the answer the asks write, which \
+    place {e.load} loads after each ask on every way to the jump",
+    c.edges.any (fun x => x.src == e.src && x.dst == e.dst) &&
+      c.together.accesses.any (fun a => a.place == e.load && c.answers a.reach.array) &&
+      c.cancels.all fun p => match e.before.lookup p.place with
+        | some before => c.closedFrom before p.place (fun _ w => w == e.load) && !before.contains e.src
+        | none => false)
+
+/-- What the certificate claims of the ask `g` of the index of the block whose launch an ask canceled: that each way
+from its load to it takes a way where the load says an ask canceled one, as PTX leaves it undefined where none did. -/
+def ctaidClaim (g : Ctaid) : String × Bool :=
+  (s!"the ask at {g.place} of the block whose launch an ask canceled comes past a way where the load at {g.load} \
+    says it did, on each way from the load",
+    c.closedFrom g.later g.load (c.canceledAt (some g.load)) && !g.later.contains g.place)
 
 /-- What the certificate claims of its mbarriers. -/
 def mbarrierChecks : List (String × Bool) :=
   c.mbarriers.flatMap c.mbarrierClaims ++
     [("no two bulk copies write one byte, of one mbarrier those of one round",
-      decide (c.bulks.Pairwise fun a b => c.bulksApart a b = true))] ++ c.cancels.map c.cancelClaim
+      decide (c.bulks.Pairwise fun a b => c.bulksApart a b = true))] ++
+    (c.cancels.map c.askClaim ++ c.canceled.map c.canceledClaim ++ c.ctaids.map c.ctaidClaim)
 
 /-- Whether place `p` writes shared variable `array`. -/
 def writesAt (array p : Nat) : Bool :=
@@ -2013,6 +2076,27 @@ theorem once_in {c : Grid} {later : List Nat} {p : Nat} (ok : c.onceIn later p =
       simpa using this }
   exact k.once (fun _ => rfl) (fun _ _ stop => stop) (show later.contains p = false by simpa using ok.1) path
 
+/-- Where the certificate says the places after `p` on a way that takes no way `stop` says, a thread's way from `p` to a
+place that is not one of them takes such a way. -/
+theorem passes_of {c : Grid} {later : List Nat} {p q : Nat} {stop : Nat → Nat → Bool}
+    (ok : c.closedFrom later p stop = true) (not_later : later.contains q = false) {pre mid post : List Nat}
+    (path : Path c.flow (pre ++ p :: mid ++ q :: post)) : ∃ u w, [u, w] <:+: p :: mid ++ [q] ∧ stop u w = true := by
+  let k : Later c.flow := {
+    start := fun u _ => u = p
+    stop := fun u w => stop u w = true
+    later := later.contains
+    closed := fun u w way from_ stopped => by
+      obtain ⟨e, he, rfl, rfl⟩ := way
+      have := List.all_eq_true.1 ok e he
+      have from' : (e.src == p || later.contains e.src) = true := by
+        rcases from_ with is | after
+        · simp [is]
+        · have after : later.contains e.src = true := after
+          simp only [after, Bool.or_true]
+      simp only [from', Bool.not_true, Bool.false_or, Bool.or_eq_true] at this
+      exact this.resolve_left stopped }
+  exact k.passes (fun _ => rfl) not_later path
+
 theorem mbarrier_safe {c : Grid} (facts : Facts c.flow c.factsAt) (ok : c.together.used = true → c.BarriersOk)
     {m : Mbarrier} (claims : ∀ claim ∈ c.mbarrierClaims m, claim.2 = true) : MbarrierSafe c m := by
   simp only [Grid.mbarrierClaims, List.forall_mem_cons] at claims
@@ -2475,9 +2559,23 @@ structure Safe (c : Grid) (gpu : Bool) : Prop where
   complete at them write one byte, of copies of one mbarrier those that may be of one round. -/
   mbarriers : (∀ m ∈ c.mbarriers, MbarrierSafe c m) ∧ c.bulks.Pairwise fun a b => c.bulksApart a b = true
   /-- GUIDE.md, "A safe kernel's bulk copies": each ask to cancel a launch, `clusterlaunchcontrol.try_cancel`, is a copy
-  that completes at an mbarrier, and a thread's way passes it at most once. -/
-  cancels : ∀ p ∈ c.cancels, (∃ m ∈ c.mbarriers, ∃ b ∈ m.copies, b.place = p) ∧
-    ∀ pre post, Path c.flow (pre ++ p :: post) → p ∉ post
+  that completes at an mbarrier, and a thread's way from it to an ask, it or another, takes a way where one canceled a
+  launch. -/
+  cancels : ∀ p ∈ c.cancels, (∃ m ∈ c.mbarriers, ∃ b ∈ m.copies, b.place = p.place) ∧
+    ∀ q ∈ c.cancels, ∀ pre mid post, Path c.flow (pre ++ p.place :: mid ++ q.place :: post) →
+      ∃ e ∈ c.canceled, [e.src, e.dst] <:+: p.place :: mid ++ [q.place]
+  /-- Each such way is a way, of a jump on what a load of the asks' answer gave, and the load comes after each ask on a
+  thread's way from it to the jump. -/
+  canceled : ∀ e ∈ c.canceled, c.flow.way e.src e.dst ∧
+    (∃ a ∈ c.together.accesses, a.place = e.load ∧
+      ∀ p ∈ c.cancels, ∃ m ∈ c.mbarriers, ∃ b ∈ m.copies, b.place = p.place ∧ b.array = a.reach.array) ∧
+    ∀ p ∈ c.cancels, ∀ pre mid post, Path c.flow (pre ++ p.place :: mid ++ e.src :: post) →
+      ∃ u, [u, e.load] <:+: p.place :: mid ++ [e.src]
+  /-- Each ask of the index of the block whose launch an ask canceled,
+  `clusterlaunchcontrol.query_cancel.get_first_ctaid`, comes after a way where the load of its answer says it did, on
+  a thread's way from the load. -/
+  ctaids : ∀ g ∈ c.ctaids, ∀ pre mid post, Path c.flow (pre ++ g.load :: mid ++ g.place :: post) →
+    ∃ e ∈ c.canceled, e.load = g.load ∧ [e.src, e.dst] <:+: g.load :: mid ++ [g.place]
   /-- GUIDE.md, "A safe kernel's bulk stores": each copy in bulk to global memory is as `StoreSafe` says. -/
   stores : ∀ s ∈ c.stores, StoreSafe c s
   /-- GUIDE.md, "A safe kernel's clusters": the barriers of the cluster and the loads of another block's shared memory
@@ -2603,17 +2701,54 @@ theorem Grid.sound (c : Grid) (gpu : Bool) (holds : (c.checks gpu).all Prod.snd 
       exact Or.inl (Or.inl ⟨m, hm, hc⟩)
     · have := member _ (List.mem_append_left _ (List.mem_append_right _ (List.mem_singleton_self _)))
       simpa using this
-  have cancels : ∀ p ∈ c.cancels, (∃ m ∈ c.mbarriers, ∃ b ∈ m.copies, b.place = p) ∧
-      ∀ pre post, Path c.flow (pre ++ p :: post) → p ∉ post := by
+  have asked : ∀ claim ∈ c.cancels.map c.askClaim ++ c.canceled.map c.canceledClaim ++ c.ctaids.map c.ctaidClaim,
+      claim.2 = true := fun claim hc => member claim (List.mem_append_right _ hc)
+  have cancels : ∀ p ∈ c.cancels, (∃ m ∈ c.mbarriers, ∃ b ∈ m.copies, b.place = p.place) ∧
+      ∀ q ∈ c.cancels, ∀ pre mid post, Path c.flow (pre ++ p.place :: mid ++ q.place :: post) →
+        ∃ e ∈ c.canceled, [e.src, e.dst] <:+: p.place :: mid ++ [q.place] := by
     intro p hp
-    have := member (c.cancelClaim p) (List.mem_append_right _ (List.mem_map_of_mem hp))
-    simp only [Grid.cancelClaim, List.any_eq_true, Bool.and_eq_true, beq_iff_eq] at this
-    obtain ⟨m, hm, ⟨b, hb, is⟩, once⟩ := this
-    refine ⟨⟨m, hm, b, hb, is⟩, fun pre post path => ?_⟩
-    simp only [Grid.onceAt] at once
-    split at once
-    · exact once_in once path
-    · cases once
+    have := asked (c.askClaim p) (by simp only [List.mem_append, List.mem_map]; exact Or.inl (Or.inl ⟨p, hp, rfl⟩))
+    simp only [Grid.askClaim, List.any_eq_true, Bool.and_eq_true, beq_iff_eq, List.all_eq_true, Bool.not_eq_true']
+      at this
+    obtain ⟨⟨⟨m, hm, b, hb, is⟩, closed⟩, none⟩ := this
+    refine ⟨⟨m, hm, b, hb, is⟩, fun q hq pre mid post path => ?_⟩
+    obtain ⟨u, w, inf, stop⟩ := passes_of closed (none q hq) path
+    simp only [Grid.canceledAt, Option.all_none, Bool.true_and, List.any_eq_true, Bool.and_eq_true, beq_iff_eq]
+      at stop
+    obtain ⟨e, he, rfl, rfl⟩ := stop
+    exact ⟨e, he, inf⟩
+  have canceled : ∀ e ∈ c.canceled, c.flow.way e.src e.dst ∧
+      (∃ a ∈ c.together.accesses, a.place = e.load ∧
+        ∀ p ∈ c.cancels, ∃ m ∈ c.mbarriers, ∃ b ∈ m.copies, b.place = p.place ∧ b.array = a.reach.array) ∧
+      ∀ p ∈ c.cancels, ∀ pre mid post, Path c.flow (pre ++ p.place :: mid ++ e.src :: post) →
+        ∃ u, [u, e.load] <:+: p.place :: mid ++ [e.src] := by
+    intro e he
+    have := asked (c.canceledClaim e) (by
+      simp only [List.mem_append, List.mem_map]; exact Or.inl (Or.inr ⟨e, he, rfl⟩))
+    simp only [Grid.canceledClaim, Bool.and_eq_true, List.any_eq_true, beq_iff_eq, List.all_eq_true] at this
+    obtain ⟨⟨⟨x, hx, src, dst⟩, a, ha, place, answers⟩, before⟩ := this
+    refine ⟨⟨x, hx, src, dst⟩, ⟨a, ha, place, fun p hp => ?_⟩, fun p hp pre mid post path => ?_⟩
+    · have := List.all_eq_true.1 answers p hp
+      simp only [List.any_eq_true, Bool.and_eq_true, beq_iff_eq] at this
+      obtain ⟨m, hm, b, hb, at_, is⟩ := this
+      exact ⟨m, hm, b, hb, at_, is⟩
+    · have := before p hp
+      split at this
+      · simp only [Bool.and_eq_true, Bool.not_eq_true'] at this
+        obtain ⟨u, w, inf, stop⟩ := passes_of this.1 this.2 path
+        simp only [beq_iff_eq] at stop
+        subst stop
+        exact ⟨u, inf⟩
+      · cases this
+  have ctaids : ∀ g ∈ c.ctaids, ∀ pre mid post, Path c.flow (pre ++ g.load :: mid ++ g.place :: post) →
+      ∃ e ∈ c.canceled, e.load = g.load ∧ [e.src, e.dst] <:+: g.load :: mid ++ [g.place] := by
+    intro g hg pre mid post path
+    have := asked (c.ctaidClaim g) (by simp only [List.mem_append, List.mem_map]; exact Or.inr ⟨g, hg, rfl⟩)
+    simp only [Grid.ctaidClaim, Bool.and_eq_true, Bool.not_eq_true'] at this
+    obtain ⟨u, w, inf, stop⟩ := passes_of this.1 this.2 path
+    simp only [Grid.canceledAt, Option.all_some, List.any_eq_true, Bool.and_eq_true, beq_iff_eq] at stop
+    obtain ⟨e, he, ⟨load, rfl⟩, rfl⟩ := stop
+    exact ⟨e, he, load.symm, inf⟩
   have stores : ∀ s ∈ c.stores, StoreSafe c s := fun s hs => store_safe fun claim hc => all claim (by
     simp only [Grid.checks, List.mem_append, List.mem_flatMap]
     exact Or.inl (Or.inl (Or.inl (Or.inl (Or.inr ⟨s, hs, hc⟩)))))
@@ -2636,7 +2771,7 @@ theorem Grid.sound (c : Grid) (gpu : Bool) (holds : (c.checks gpu).all Prod.snd 
         simp only [List.mem_append, List.mem_flatMap]
         exact Or.inr (Or.inr ⟨r, hr, hc⟩))
   refine ⟨fun l meets => ⟨(proved l meets).choose⟩, fun is l meets => ?_, fun l meets n hn v run gives => ?_,
-    together, early, mbarriers, cancels, stores, clusters⟩
+    together, early, mbarriers, cancels, canceled, ctaids, stores, clusters⟩
   · obtain ⟨base, _⟩ := proved l meets
     refine ⟨{ base with elements := fun x hx => ?_, whole := fun x hx => ?_ }⟩
     all_goals obtain ⟨a, ha, rfl⟩ := hx

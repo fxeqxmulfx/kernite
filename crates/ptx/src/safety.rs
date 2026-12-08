@@ -17,13 +17,13 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use kernite_compile::{
     Arrival, Bulk, Certificate, Event, Flowed, Lent, Mbarrier, Peers, Pending, Proof, Quantity, Reach, Split, Stage,
-    Store, Stuck, Term, by_warps, facts, launch, not_reached, races, unequal, wraps,
+    Store, Stuck, Term, Unasked, by_warps, facts, launch, not_reached, races, unequal, wraps,
 };
 use kernite_core::{Flow, Item, VReg};
 use kernite_lang::{Fault, Operand as Given};
 
 use crate::forms::Space;
-use crate::numbers::{Numbers, PURE, Pointer, Poly, Record, Step, Traced, Val, value};
+use crate::numbers::{Numbers, PURE, Pointer, Poly, Record, Step, Traced, Val, first_ctaid, value};
 use crate::statics::Memory;
 use crate::ty::Ty;
 use crate::var::Var;
@@ -78,9 +78,10 @@ pub(crate) fn follows(name: &str, op: &str) -> bool {
 }
 
 /// Whether the instruction `name` asks of the answer of `clusterlaunchcontrol.try_cancel`, in a register, whether it
-/// canceled a launch: what it writes is a register's alone, as an instruction of [`PURE`]'s is.
+/// canceled a launch, or the index along an axis of the block whose launch it canceled: what it writes is a register's
+/// alone, as an instruction of [`PURE`]'s is.
 fn answers(name: &str) -> bool {
-    name == "clusterlaunchcontrol.query_cancel.is_canceled.pred.b128"
+    name == "clusterlaunchcontrol.query_cancel.is_canceled.pred.b128" || first_ctaid(name)
 }
 
 /// Whether the instruction `name` is half of a barrier of the threads of a cluster, which waits for each of them, and
@@ -666,6 +667,19 @@ pub(crate) fn prove(
     {
         first = Some((at, fault));
     }
+    // The asks to cancel a launch, `clusterlaunchcontrol.try_cancel`, each by its place and the variable of its answer.
+    let cancels: Vec<(usize, usize)> = bulks
+        .values()
+        .filter_map(|(found, place)| match found {
+            Found::Copies(_, None, bulk) => Some((*place, bulk.array)),
+            _ => None,
+        })
+        .collect();
+    if let Err((at, fault)) = asked(&mut certificate, records, traced, &cancels)
+        && first.as_ref().is_none_or(|(first, _)| at < *first)
+    {
+        first = Some((at, fault));
+    }
     if let Err((at, fault)) = stored(&mut certificate, records, traced, &stores, &bulks, &written)
         && first.as_ref().is_none_or(|(first, _)| at < *first)
     {
@@ -1178,8 +1192,6 @@ fn mbarriers(
         .filter(|&&at| instruction(records, at).is_some_and(|s| passes(&s.name)))
         .map(|&at| 2 * at)
         .collect();
-    // The places that ask to cancel a launch, `clusterlaunchcontrol.try_cancel`.
-    let mut cancels: Vec<usize> = vec![];
     let mut all: BTreeMap<Key, Mbarrier> = BTreeMap::new();
     let mut items: BTreeMap<Key, Vec<usize>> = BTreeMap::new();
     for (&at, (found, place)) in bulks {
@@ -1201,10 +1213,7 @@ fn mbarriers(
             }
             Found::Inits(_) => m.inits.push(*place),
             Found::Arrives(_, bytes) => m.arrives.push(Arrival { place: *place, bytes: *bytes }),
-            Found::Copies(_, lent, bulk) => {
-                m.copies.push(Bulk { place: *place, ..bulk.clone() });
-                cancels.extend(lent.is_none().then_some(*place));
-            }
+            Found::Copies(_, _, bulk) => m.copies.push(Bulk { place: *place, ..bulk.clone() }),
             Found::Waits(..) => m.waits.push(*place),
             Found::Fences => {}
         }
@@ -1258,14 +1267,6 @@ fn mbarriers(
         for &place in &m.inits {
             if f.later.get(&place).is_some_and(|later| later.contains(&place)) {
                 return Err(refuse(at(place), None, "may run again on a thread's way, round a loop"));
-            }
-        }
-        // PTX leaves undefined another ask to cancel a launch once one failed.
-        for &place in m.copies.iter().map(|c| &c.place).filter(|p| cancels.contains(p)) {
-            if f.later.get(&place).is_some_and(|later| later.contains(&place)) {
-                let what = "may ask to cancel a launch again on a thread's way, round a loop, which PTX leaves \
-                            undefined once an ask failed";
-                return Err(refuse(at(place), None, what));
             }
         }
         // An mbarrier of rounds: every thread of the block comes to each arrival and copy as often, in turn, and to the
@@ -1348,8 +1349,61 @@ fn mbarriers(
             return Err(refuse(c.place / 2, Some(0), "copies to bytes of shared memory that another bulk copy writes"));
         }
     }
-    certificate.mbarriers(flowed, cancels);
+    certificate.mbarriers(flowed);
     Ok(())
+}
+
+/// That the asks to cancel a launch at the places of `cancels`, each with the variable it writes its answer to, are
+/// safe, as [`Certificate::cancels`] checks: PTX leaves another ask undefined once one failed, and an ask of the index
+/// of the block whose launch one canceled where it did not. A jump on whether an ask canceled one, of what a load of
+/// its answer gave, takes the way where it did, and the asks of the index are of what such a load gave.
+fn asked(
+    certificate: &mut Certificate,
+    records: &BTreeMap<usize, Record>,
+    traced: &Traced,
+    cancels: &[(usize, usize)],
+) -> Result<(), (usize, Fault)> {
+    // The item of the load that a number is what it gave of, whole.
+    let loaded = |p: &Poly| match p.terms().collect::<Vec<_>>().as_slice() {
+        [([Term::Opaque { at, .. }], 1)] => {
+            instruction(records, *at).is_some_and(|s| s.bound.form.op == "ld").then_some(*at)
+        }
+        _ => None,
+    };
+    let mut jumps = vec![];
+    let mut ctaids = vec![];
+    for &at in records.keys() {
+        let Some(step) = instruction(records, at) else { continue };
+        if step.bound.form.op == "bra"
+            && let Some((p, negated)) = step.guard
+            && let Some(Val::Of(answer)) = compared(records, traced, at, p)
+            && let Some(load) = loaded(&answer)
+        {
+            jumps.push((at, !negated, load));
+        }
+        if first_ctaid(&step.name) {
+            let answer = step.args.get(1).zip(traced.before(at)).and_then(|(a, known)| known.val(a));
+            let load = match answer {
+                Some(Val::Num(answer)) => loaded(&answer),
+                _ => None,
+            };
+            ctaids.push((at, load));
+        }
+    }
+    let refuse = |at: usize, what: &str| (at, cannot(named(records, traced, at), what));
+    match certificate.cancels(cancels, &jumps, &ctaids) {
+        Ok(()) => Ok(()),
+        Err(Unasked::Again(place)) => Err(refuse(
+            place / 2,
+            "may ask to cancel a launch again on a thread's way that took no jump where the answer of the ask before \
+             said it canceled one, which PTX leaves undefined once an ask failed",
+        )),
+        Err(Unasked::Unanswered(at)) => Err(refuse(
+            at,
+            "asks for the block whose launch an ask canceled on a way from the load of its answer that took no jump \
+             where it said the ask canceled one, which PTX leaves undefined",
+        )),
+    }
 }
 
 /// What is wrong with a wait for an mbarrier of rounds whose way on not every thread of the block takes as often.

@@ -1046,13 +1046,24 @@ clusterlaunchcontrol.query_cancel.is_canceled.pred.b128(canceled, r);
   control.try_cancel.async.shared::cta.mbarrier::complete_tx::bytes.b128` writes its answer outside its variable, or at
   an address that is no multiple of 16 bytes ``. An ask of the cluster's blocks, `.multicast::cluster::all`, is
   refused.
-- A thread asks at most once on its way, as PTX leaves another ask undefined once one failed: else `` [..] may ask to
-  cancel a launch again on a thread's way, round a loop, which PTX leaves undefined once an ask failed ``.
 - `clusterlaunchcontrol.query_cancel.is_canceled.pred.b128` asks the answer, in a register, whether the ask canceled a
   launch: it writes its predicate alone. The threads of a block that load the answer have it the same, and so whether
-  it canceled one, so a jump on it may pass a barrier (A safe kernel's common numbers). kernite does not yet follow
-  `clusterlaunchcontrol.query_cancel.get_first_ctaid`, which gives the index of the block whose launch the ask
-  canceled.
+  it canceled one, so a jump on it may pass a barrier (A safe kernel's common numbers).
+- PTX leaves another ask undefined once one failed. A thread asks again only past a jump on whether the ask before
+  canceled a launch, of what a load of its answer gave, that went the way where it did: `if !canceled { bra(finish) }`
+  after `ld.shared.b128(r, [answer])` goes on where it did. The load comes after the ask on every way to the jump, and
+  every ask writes its answer to one variable. Else `` [..] may ask to cancel a launch again on a thread's way that
+  took no jump where the answer of the ask before said it canceled one, which PTX leaves undefined once an ask failed
+  ``. Each round of the mbarrier is of the parity after the last, so a loop that asks round after round asks twice in a
+  round of it, waiting for parity 0, then 1 (`cancel_all` of `fixtures/safe_gpu_loops.rs`).
+- `clusterlaunchcontrol.query_cancel.get_first_ctaid::x.b32.b128`, and of `y` and `z`, gives the index of the block
+  whose launch the ask canceled, which PTX leaves undefined where it canceled none: on every way from the load of the
+  answer that it asks of, a jump on whether the ask canceled one went the way where it did, else `` [..] asks for the
+  block whose launch an ask canceled on a way from the load of its answer that took no jump where it said the ask
+  canceled one, which PTX leaves undefined ``. The index is a number of each thread's own that the threads of a block
+  have the same, which no compare bounds but one of its own: past a compare with `n`, the block does the work of block
+  `b`, as `cancel_all` adds 1 at `b`. Two blocks may write one byte by atomics alone, as kernite does not know that
+  the indices it gives two blocks differ.
 
 PTX completes the mbarrier's phase once the arrival it expects has come and the copies have written the bytes it
 expected, and a wait that sees it complete, `.acquire`, sees what they wrote. Its phases are of parity 0 and 1 in turn,
@@ -1068,7 +1079,12 @@ turns and the barriers in turn, and that the first thread runs each arrival and 
 are in one round at each barrier, and the first thread arms the next only once every thread saw the last complete and
 reached no more of what it wrote. The certificate says where the mbarrier's instructions are, where each comes before,
 and the rounds a thread may be in at each place. Lean proves as well that each ask to cancel a launch is a copy of an
-mbarrier's, which a thread's way passes at most once.
+mbarrier's, and that a thread's way from it to an ask, it or another, takes a way that the certificate says is where an
+ask canceled one: a way of a jump on what a load of the variable every ask writes gave, which comes after each ask on
+every way to the jump; and that each ask for the block whose launch one canceled comes past such a way of its load, on
+every way from the load. That the jump goes that way where the answer the load gave says an ask canceled a launch, and
+that the ask for the block asks of that answer, are what kernite reads of the kernel, which it trusts as it trusts what
+a jump's compare is worked out from.
 
 ### A safe kernel's bulk stores
 

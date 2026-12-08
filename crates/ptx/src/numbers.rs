@@ -60,6 +60,13 @@ fn any(why: &str) -> bool {
     why == EACH_LOADS || why.starts_with(EACH_WORKS)
 }
 
+/// Whether the instruction `name` asks of the answer of `clusterlaunchcontrol.try_cancel` the index along an axis of
+/// the block whose launch it canceled, which PTX leaves undefined where it canceled none.
+pub(crate) fn first_ctaid(name: &str) -> bool {
+    name.strip_prefix("clusterlaunchcontrol.query_cancel.get_first_ctaid::")
+        .is_some_and(|rest| matches!(rest, "x.b32.b128" | "y.b32.b128" | "z.b32.b128"))
+}
+
 /// Whether `p` holds a number loaded from memory.
 pub(crate) fn loaded(p: &Poly) -> bool {
     p.terms().any(|(atoms, _)| atoms.iter().any(|a| matches!(a, Term::Its(Atom::Loaded(..)))))
@@ -395,7 +402,7 @@ impl Known<'_> {
     }
 
     /// What the operand `a` holds, if it is followed or lost.
-    fn val(&self, a: &Given<Var>) -> Option<Val> {
+    pub(crate) fn val(&self, a: &Given<Var>) -> Option<Val> {
         match a {
             Given::Var(Var::Reg { reg, .. }) => self.held(reg.id),
             Given::Var(Var::Mem(i)) => Some(Val::Declared { memory: *i, offset: Poly::default() }),
@@ -465,8 +472,9 @@ impl Known<'_> {
     /// The numbers that what `i` gives is worked out from, if the threads of a block have it the same each time they
     /// run it, as `common` says of the numbers of their own that it is worked out from: a plain load of the block's
     /// shared memory at a place of a variable that is the same for them, its offset there; or an instruction on
-    /// registers alone of numbers that they have the same, those numbers. Where they run it is for
-    /// [`crate::safety::Parts::uncommon`] to check.
+    /// registers alone of numbers that they have the same, or one that asks the answer of an ask to cancel a launch for
+    /// the block whose launch it canceled, those numbers. Where they run it is for [`crate::safety::Parts::uncommon`]
+    /// to check.
     fn common(&self, i: &Step, common: &BTreeMap<(usize, u32), Vec<Poly>>) -> Option<Vec<Poly>> {
         let same = |p: &Poly| {
             p.terms().flat_map(|(atoms, _)| atoms).all(|a| match a {
@@ -484,7 +492,7 @@ impl Known<'_> {
             let (_, offset) = self.variable(i.memory()?.1)?;
             return same(&offset).then(|| vec![offset]);
         }
-        if !pure(op) {
+        if !pure(op) && !first_ctaid(&i.name) {
             return None;
         }
         let mut from = vec![];
@@ -551,7 +559,8 @@ impl Known<'_> {
             Given::Var(Var::Reg { ty, .. }) => matches!(ty.kind(), Kind::Bit | Kind::Unsigned | Kind::Signed),
             _ => false,
         };
-        match self.proved && i.args.first().is_some_and(int) && pure(i.bound.form.op) {
+        let asks = first_ctaid(&i.name);
+        match self.proved && i.args.first().is_some_and(int) && (pure(i.bound.form.op) || asks) {
             true => format!("{EACH_WORKS}`{}`", i.name),
             false => format!("what `{}` works out, which kernite does not follow", i.name),
         }
