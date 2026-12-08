@@ -84,6 +84,11 @@ use crate::traffic;
 use crate::ty::{Kind, Ty};
 use crate::var::Var;
 
+/// The line before a kernel with no `unsafe` that waits for the grids before it on its stream, by
+/// `griddepcontrol.wait`, before each access of global memory, on every way to it: kernite-cuda's `Module::load` puts
+/// no wait of its own first in such a kernel, which it starts early as it is.
+const WAITS_FIRST: &str = "Waits for the grids before it, at griddepcontrol.wait, before it reaches global memory.";
+
 /// Shared memory a kernel declares, at most, beside what the launch gives it: 48 KB.
 const SHARED: u64 = 48 << 10;
 
@@ -387,6 +392,10 @@ impl Kernel {
         };
         let numbers = std::mem::replace(&mut self.numbers, Numbers::new());
         let requires = if self.safe { numbers.conditions.requires() } else { vec![] };
+        // A kernel proved to wait for the grids before it before it reaches global memory says so first, so that
+        // kernite-cuda starts it early as it is.
+        let early = certified.as_ref().is_some_and(|(certificate, _)| certificate.waits_first());
+        let report = early.then(|| WAITS_FIRST.to_string()).into_iter().chain(report).collect();
         let certificate = certified.map(|(certificate, proof)| certificate.lean(&self.name, &proof, &requires, true));
         Ok((report, requires, certificate))
     }

@@ -563,7 +563,8 @@ write, and Rust calls it with no `unsafe`. The driver here is NVIDIA's 620.70.10
   current stream is given after, which waits for the copy on the GPU. Dropping it waits for the copy.
 - From Hopper's on, `sm_90`, `Module::load` writes `griddepcontrol.wait` first in each kernel of a module as kernite
   prints it, so that `launch` starts it early, by `cuLaunchKernelEx`, as the grid before it ends: a launch behind
-  another costs ~0.2 µs less. Other PTX, and a driver before CUDA 12.0, launch as before.
+  another costs ~0.2 µs less. Other PTX, and a driver before CUDA 12.0, launch as before. A kernel that kernite proved
+  to wait on its own, [A safe kernel's early start](#a-safe-kernels-early-start), is as it is.
 - Events: `cuda.event()`, `cuda.timed_event()`; `record()`, `done()`, `sync()`, `wait()`, which makes the current stream
   wait; `later.duration_since(&earlier)` of two timed events, which needs CUDA 12.8.
 - `stream.capture(|| ..)` records the stream's work as a `Graph`, run by `unsafe { graph.launch() }` for the cost of one
@@ -856,6 +857,23 @@ A safe kernel may reach memory by atomics: `atom` and `red` of global or shared 
 Lean proves that where two threads reach one byte, one writing, with no barrier between in shared memory, both are
 atomics that reach its element whole, which PTX's memory model orders: two morally strong accesses. The certificate
 says which pointers atomics alone reach, and which accesses are atomic.
+
+### A safe kernel's early start
+
+kernite-cuda starts each kernel as the grid before it on its stream ends, and the kernel waits for that grid,
+`griddepcontrol.wait`, before it reaches global memory: PTX returns from the wait once the grids before have ended and
+what they wrote is seen. A safe kernel may wait on its own, after what reaches no global memory, its index and compares
+say, and let the grids after it start, `griddepcontrol.launch_dependents`, which waits for nothing. Both need `sm_90`.
+
+- Where a wait comes before each access of global memory, on every way to it, the listing says so over the `.entry`,
+  `// Waits for the grids before it, at griddepcontrol.wait, before it reaches global memory.`, and `Module::load`
+  puts no wait of its own first in it: what comes before its wait overlaps the grid before it (`add_one` of
+  `fixtures/safe_gpu_loops.rs`).
+- A wait under a guard waits for nothing kernite counts on. A kernel that may reach global memory before a wait, on
+  one way, or that has no wait, is given a wait first as any other is.
+
+Lean proves, in `lean/Kernite/Waited.lean`, that each access then has a wait before it on a thread's way from the entry,
+and the certificate says where the kernel waits, and the places a wait comes before.
 
 ## What a GPU kernel's memory moves
 

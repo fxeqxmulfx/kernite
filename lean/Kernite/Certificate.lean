@@ -10,6 +10,7 @@ kernite reads it: what is checked here is what kernite proves of it.
 import Kernite.Check
 import Kernite.Grid
 import Kernite.Phases
+import Kernite.Waited
 
 namespace Kernite.Certificate
 open Kernite Poly Check
@@ -114,6 +115,11 @@ structure Grid where
   whole : Bool := false
   numbers : List Worked
   together : Together := {}
+  /-- The places of the waits for the grids before the kernel, `griddepcontrol.wait` that no guard may skip. -/
+  grids : List Nat := []
+  /-- Where the kernel waits for the grids before it before each access of global memory, the places that a wait comes
+  before on every way to each: GUIDE.md, "A safe kernel's early start". -/
+  waited : Option (List Nat) := none
 
 /-- The atoms that get new values on the way from place `u` to place `w`: kernite gives the number of its own that item
 `at` gave variable `var` as `.moving (at * 2 ^ 32 + var)`. A loop's rounds change on each way to its head, the item
@@ -755,9 +761,19 @@ def sharedClaims (a : SharedAccess) : List (String × Bool) :=
     c.together.accesses.all fun b => !c.conflict a b || apart c.conditions.sums r b.reach),
    (s!"{a.name} is at a multiple of its bytes where it is atomic", !r.atomic || decide (a.need = r.bytes))]
 
+/-- Where the kernel says it waits for the grids before it before each access of global memory: no wait comes before
+the entry, each way to a waited place is from a wait or a waited place, and each access is at a waited place. -/
+def earlyOk : Bool :=
+  match c.waited with
+  | none => true
+  | some ws => !ws.contains c.entry &&
+      c.edges.all (fun e => !ws.contains e.dst || c.grids.contains e.src || ws.contains e.src) &&
+      c.accesses.all fun a => ws.contains a.place
+
 /-- Each claim of the certificate, by what it is, and whether it holds. -/
 def checks (gpu : Bool) : List (String × Bool) :=
-  [("the facts are those that every way says", c.factsOk), ("each thread's part holds", c.partsOk)] ++
+  [("the facts are those that every way says", c.factsOk), ("each thread's part holds", c.partsOk),
+    ("each access of global memory is after a wait for the grids before the kernel, on every way", c.earlyOk)] ++
     c.accesses.flatMap (c.claims gpu) ++ c.numbers.flatMap c.wraps ++
     (if c.together.used then c.barrierChecks ++ c.together.accesses.flatMap c.sharedClaims else [])
 
@@ -1111,6 +1127,24 @@ structure Safe (c : Grid) (gpu : Bool) : Prop where
   fits : ∀ l, c.Meets l → ∀ n ∈ c.numbers, ∀ v, Run c.flow n.place v → l.Gives v →
     eval v n.number % 2 ^ n.bits = eval v n.number
   together : c.together.used = true → SafeTogether c
+  /-- Where the kernel says it waits for the grids before it, each access of global memory has a wait before it on a
+  thread's way from the entry. -/
+  early : c.waited.isSome = true → ∀ run, Path c.flow run → run.head? = some c.entry → ∀ i (h : i < run.length),
+    (∃ a ∈ c.accesses, a.place = run[i]) → ∃ j, ∃ hj : j < i, c.grids.contains (run[j]'(Nat.lt_trans hj h)) = true
+
+/-- The waits of a certificate that says the kernel waits for the grids before it, as `Waited.lean` takes them. -/
+def Grid.waits (c : Grid) (ws : List Nat) (ok : c.earlyOk = true) (is : c.waited = some ws) : Waited c.flow where
+  wait p := c.grids.contains p
+  waited p := ws.contains p
+  entry := by
+    simp only [Grid.earlyOk, is, Bool.and_eq_true, Bool.not_eq_true'] at ok
+    simpa [Grid.flow] using ok.1.1
+  closed u w way into := by
+    simp only [Grid.earlyOk, is, Bool.and_eq_true] at ok
+    obtain ⟨e, he, rfl, rfl⟩ := way
+    have := List.all_eq_true.1 ok.1.2 e he
+    simp only [into, Bool.not_true, Bool.false_or, Bool.or_eq_true] at this
+    exact this
 
 theorem Grid.sound (c : Grid) (gpu : Bool) (holds : (c.checks gpu).all Prod.snd = true) : Safe c gpu := by
   have all : ∀ claim ∈ c.checks gpu, claim.2 = true := List.all_eq_true.1 holds
@@ -1189,8 +1223,21 @@ theorem Grid.sound (c : Grid) (gpu : Bool) (holds : (c.checks gpu).all Prod.snd 
         exact List.mem_append_right _ hc)
     exact safe_together facts (List.all_eq_true.2 fun claim hc => member claim (List.mem_append_left _ hc))
       fun a ha claim hc => member claim (List.mem_append_right _ (List.mem_flatMap.2 ⟨a, ha, hc⟩))
+  have early : c.waited.isSome = true → ∀ run, Path c.flow run → run.head? = some c.entry → ∀ i (h : i < run.length),
+      (∃ a ∈ c.accesses, a.place = run[i]) → ∃ j, ∃ hj : j < i, c.grids.contains (run[j]'(Nat.lt_trans hj h)) = true := by
+    intro some_ run path start i h ⟨a, ha, place⟩
+    obtain ⟨ws, is⟩ := Option.isSome_iff_exists.1 some_
+    have ok : c.earlyOk = true :=
+      all ("each access of global memory is after a wait for the grids before the kernel, on every way", c.earlyOk)
+        (by simp [Grid.checks])
+    have at_ : ws.contains run[i] = true := by
+      have ok' := ok
+      simp only [Grid.earlyOk, is, Bool.and_eq_true] at ok'
+      rw [← place]
+      exact List.all_eq_true.1 ok'.2 a ha
+    exact (c.waits ws ok is).waited_before path start i h at_
   refine ⟨fun l meets => ⟨(proved l meets).choose⟩, fun is l meets => ?_, fun l meets n hn v run gives => ?_,
-    together⟩
+    together, early⟩
   · obtain ⟨base, _⟩ := proved l meets
     refine ⟨{ base with elements := fun x hx => ?_, whole := fun x hx => ?_ }⟩
     all_goals obtain ⟨a, ha, rfl⟩ := hx

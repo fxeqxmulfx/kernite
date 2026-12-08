@@ -39,10 +39,15 @@ const ATOMIC: &str = "atom red";
 /// The instructions that order what threads reach and wait for nothing: they reach no memory, so each is safe.
 const ORDERS: &str = "membar fence";
 
+/// The instructions that wait for the grids before the kernel on its stream, or let those after it start: they reach
+/// no memory, so each is safe, and kernite-cuda starts a kernel that waits before it reaches global memory early, as
+/// it is.
+const GRIDS: &str = "griddepcontrol";
+
 /// What the instructions that are neither [`PURE`] nor a plain load or store, nor the end of a thread, do, which
 /// kernite cannot prove safe; `call` and `grid` are the language's, and no instruction of the table.
 const REFUSED: &[(&str, &str)] = &[
-    ("bar barrier mbarrier grid griddepcontrol", "makes threads wait for each other, or for a grid before them"),
+    ("bar barrier mbarrier grid", "makes threads wait for each other"),
     (
         "wmma",
         "loads, stores and multiplies matrices as the threads of a warp together, at addresses kernite does not follow",
@@ -69,7 +74,10 @@ pub(crate) fn follows(name: &str, op: &str) -> bool {
 /// Why the proof does not follow the instruction `op`, `None` for one it does.
 fn why_not(op: &str) -> Option<&'static str> {
     let has = |list: &str| list.split_whitespace().any(|o| o == op);
-    if matches!(op, "ld" | "st" | "bra") || ENDS.contains(&op) || [PURE, WARP, ATOMIC, ORDERS].into_iter().any(has) {
+    if matches!(op, "ld" | "st" | "bra")
+        || ENDS.contains(&op)
+        || [PURE, WARP, ATOMIC, ORDERS, GRIDS].into_iter().any(has)
+    {
         return None;
     }
     Some(
@@ -300,6 +308,12 @@ pub(crate) fn prove(
     let warping: Vec<usize> = records.keys().copied().filter(|&at| warping(at)).collect();
     let together = (waiting, warping);
     certificate.barriers(&traced.program, together, &splits, &apart, &traced.followed.loops).map_err(whole)?;
+    // Where the kernel waits for the grids before it: a wait that a guard may skip waits for nothing that kernite
+    // counts on.
+    let grids =
+        |at| instruction(records, at).is_some_and(|step| step.name == "griddepcontrol.wait" && step.guard.is_none());
+    let waited = kernite_compile::waited(&traced.program, grids).map_err(whole)?;
+    certificate.early(records.keys().copied().filter(|&at| grids(at)).collect(), &waited);
     match first {
         Some((at, fault)) => Err((Some(at), fault)),
         None => Ok((certificate, proof)),
@@ -530,8 +544,16 @@ mod tests {
     /// The instructions the proof sorts, each by the list it is in.
     fn sorted() -> Vec<&'static str> {
         let words = |list: &'static str| list.split_whitespace().collect::<Vec<_>>();
-        let mut sorted =
-            [words(PURE), words(WARP), words(ATOMIC), words(ORDERS), vec!["ld", "st", "bra"], ENDS.to_vec()].concat();
+        let mut sorted = [
+            words(PURE),
+            words(WARP),
+            words(ATOMIC),
+            words(ORDERS),
+            words(GRIDS),
+            vec!["ld", "st", "bra"],
+            ENDS.to_vec(),
+        ]
+        .concat();
         sorted.extend(REFUSED.iter().flat_map(|(ops, _)| words(ops)));
         sorted
     }
@@ -554,14 +576,14 @@ mod tests {
     #[test]
     fn the_proof_follows_the_instructions_that_use_no_memory_but_a_pointers_and_refuses_the_rest() {
         let followed = ["add", "mad", "setp", "mov", "cvt", "ld", "st", "bra", "ret", "exit", "trap", "shfl", "mma"];
-        for op in followed.into_iter().chain(["atom", "red", "membar", "fence"]) {
+        for op in followed.into_iter().chain(["atom", "red", "membar", "fence", "griddepcontrol"]) {
             assert_eq!(why_not(op), None, "{op}");
         }
         for op in ["bar", "cp", "tex", "brx", "cvta", "call", "grid", "wmma"] {
             assert!(why_not(op).is_some(), "{op}");
         }
         let refused = refused("bar.arrive", "bar").message;
-        let what = "makes threads wait for each other, or for a grid before them";
+        let what = "makes threads wait for each other";
         let end = "and kernite cannot prove that this is safe, so a kernel that does is an `unsafe fn`";
         assert_eq!(refused, format!("`bar.arrive` {what}, {end}"));
         for name in ["bar.sync", "bar.cta.sync", "barrier.sync", "barrier.cta.sync.aligned"] {

@@ -1252,13 +1252,20 @@ fn compile(api: &Api, ptx: &str) -> Result<Handle, Error> {
     Ok(module)
 }
 
-/// `ptx` with `griddepcontrol.wait` first in the body of each kernel, and of PTX 7.8 and `sm_90` at least, which the
-/// instruction needs: a target of a GPU's own, `sm_120f` say, is past both. `None` where the module has no `.version`
-/// and `.target` of its own lines, where a line `{` alone does not follow each `.entry` before the next, or where it is
-/// for Fermi, before `sm_30`, whose grids the driver keeps to 65535 blocks along x, which kernite never writes.
+/// The line before a kernel that kernite proved to wait for the grids before it, by `griddepcontrol.wait`, before it
+/// reaches global memory, as it writes it: [`waiting`] puts no wait first in it.
+const WAITS_FIRST: &str = "// Waits for the grids before it, at griddepcontrol.wait, before it reaches global memory.";
+
+/// `ptx` with `griddepcontrol.wait` first in the body of each kernel, but one that [`WAITS_FIRST`] comes before among
+/// the comments over it, and of PTX 7.8 and `sm_90` at least, which the instruction needs: a target of a GPU's own,
+/// `sm_120f` say, is past both. `None` where the module has no `.version` and `.target` of its own lines, where a line
+/// `{` alone does not follow each `.entry` before the next, or where it is for Fermi, before `sm_30`, whose grids the
+/// driver keeps to 65535 blocks along x, which kernite never writes.
 fn waiting(ptx: &str) -> Option<String> {
     let mut out = String::with_capacity(ptx.len() + 256);
     let (mut version, mut target, mut opening) = (false, false, false);
+    // Whether the comments over the next `.entry` say it waits, and whether the one opening now does.
+    let (mut says, mut waits) = (false, false);
     for line in ptx.split_inclusive('\n') {
         let text = line.trim_end();
         if let Some(v) = text.strip_prefix(".version ").filter(|_| !version) {
@@ -1282,10 +1289,14 @@ fn waiting(ptx: &str) -> Option<String> {
             if opening {
                 return None;
             }
-            opening = true;
+            (opening, waits, says) = (true, says, false);
         } else if opening && text == "{" {
-            out += "\tgriddepcontrol.wait;\n";
+            if !waits {
+                out += "\tgriddepcontrol.wait;\n";
+            }
             opening = false;
+        } else if !opening {
+            says = text == WAITS_FIRST || says && text.starts_with("//");
         }
     }
     (version && target && !opening).then_some(out)
@@ -1328,7 +1339,9 @@ impl Module {
     /// On a GPU from Hopper's on, `sm_90`, whose driver has `cuLaunchKernelEx`, each kernel of the module waits for the
     /// grids launched before it on its stream, and sees what they wrote, before it does anything else: the driver
     /// compiles it with `griddepcontrol.wait` first in its body, and the module of PTX 7.8 and `sm_90` at least, which
-    /// the instruction needs. So [`launch`](Module::launch) has the GPU start the kernel before those grids end, while
+    /// the instruction needs. A kernel that kernite proved to wait so before it reaches global memory, which the line
+    /// `// Waits for the grids before it, at griddepcontrol.wait, before it reaches global memory.` says among the
+    /// comments over its `.entry`, is compiled as it is: what it does before its wait overlaps those grids. So [`launch`](Module::launch) has the GPU start the kernel before those grids end, while
     /// it would wait for them to start it, and the kernel is as it would be without. A module the driver will not
     /// compile so, or whose `.entry` is not followed by its body on lines of their own, opened by `{` alone, as
     /// kernite writes it, or one for Fermi's GPUs, is compiled as it is.
@@ -1432,7 +1445,9 @@ impl Module {
     /// [`atomics`](Unified::atomics) of any memory the kernel reaches, and the kernel then reaches each of its
     /// elements by the element's size alone, as a race of two sizes is outside PTX's memory model. A slice that `host`
     /// or `host_mut` gives after the launch waits for the kernel, so only a slice taken before it, or one that
-    /// `host_now` or `host_now_mut` gives, can break this.
+    /// `host_now` or `host_now_mut` gives, can break this. A kernel whose comments say it waits for the grids before
+    /// it, as [`load`](Module::load) reads them, must reach no global memory before its `griddepcontrol.wait`, as
+    /// kernite proves of those it says so of.
     pub unsafe fn launch(&self, index: usize, grid: Grid, args: &[*const c_void]) -> Result<(), Error> {
         let ([bx, by, bz], [tx, ty, tz]) = (grid.blocks, grid.threads);
         let k = self.kernel("cuLaunchKernel", index)?;
@@ -1681,9 +1696,10 @@ mod tests {
     }
 
     /// For a GPU from Hopper's on, each kernel of a module waits first for the grids before it: the wait is the first
-    /// line of its body, and the module is of PTX 7.8 and `sm_90` at least, as a target of a GPU's own is already. A
-    /// function's body has no wait; and a module has none whose `.entry` has no `{` alone after it before the next,
-    /// that has no `.version` and `.target`, or that is for Fermi.
+    /// line of its body, and the module is of PTX 7.8 and `sm_90` at least, as a target of a GPU's own is already, but
+    /// for a kernel that the comments over it say waits on its own. A function's body has no wait; and a module has
+    /// none whose `.entry` has no `{` alone after it before the next, that has no `.version` and `.target`, or that is
+    /// for Fermi.
     #[test]
     fn each_kernel_of_a_module_for_a_gpu_from_hoppers_on_waits_first_for_the_grids_before_it() {
         let ptx = "// Written by kernite.\n\n.version 6.0\n.target sm_32\n.address_size 64\n\n.func f()\n{\n\tret;\n}\n\n\
@@ -1696,6 +1712,15 @@ mod tests {
         assert_eq!(waiting(ptx), Some(want));
         let own = ".version 8.8\n.target sm_120f\n.address_size 64\n\n.visible .entry k()\n{\n\tret;\n}\n";
         assert_eq!(waiting(own), Some(own.replace("{\n", "{\n\tgriddepcontrol.wait;\n")));
+        // A kernel that kernite proved to wait before it reaches global memory is as it is, and the next is not.
+        let early = format!(
+            ".version 8.8\n.target sm_120f\n.address_size 64\n\n{WAITS_FIRST}\n// A warp of 32 threads moves:\n\
+             .visible .entry k()\n{{\n\tgriddepcontrol.wait;\n\tret;\n}}\n\n.visible .entry l()\n{{\n\tret;\n}}\n"
+        );
+        assert_eq!(waiting(&early), Some(early.replace("l()\n{\n", "l()\n{\n\tgriddepcontrol.wait;\n")));
+        // Said of no kernel, where another line comes between, it is said of none.
+        let apart = early.replace("// A warp", "\n// A warp");
+        assert_eq!(waiting(&apart), Some(apart.replace("{\n\t", "{\n\tgriddepcontrol.wait;\n\t")));
         assert_eq!(waiting(".version 8.8\n.target sm_120f\n\n.visible .entry k() {\n\tret;\n}\n"), None);
         assert_eq!(waiting("\n.visible .entry k()\n{\n\tret;\n}\n"), None);
         assert_eq!(waiting(&ptx.replace("sm_32", "sm_21")), None, "a module for Fermi");

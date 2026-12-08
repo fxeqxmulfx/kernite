@@ -56,6 +56,9 @@ pub struct Certificate {
     numbers: Vec<(String, usize, Number, u32)>,
     shared: Vec<Shared>,
     together: Together,
+    /// Where the kernel waits for the grids before it on its stream, and the items that a wait comes before on every
+    /// way, where it waits before each access of global memory.
+    early: Option<(Vec<usize>, Vec<usize>)>,
 }
 
 /// An access of a variable of shared memory.
@@ -125,7 +128,7 @@ impl Certificate {
         let facts = at.iter().enumerate().filter_map(|(i, held)| Some((2 * i, (*held)?.clone()))).collect();
         let (pointers, accesses, numbers) = (BTreeMap::new(), vec![], vec![]);
         let (shared, together) = (vec![], Together::default());
-        Certificate { items, edges, facts, pointers, accesses, numbers, shared, together }
+        Certificate { items, edges, facts, pointers, accesses, numbers, shared, together, early: None }
     }
 
     /// Pointer parameter `i`, to elements of `size` bytes, each at a multiple of `align`, which the kernel may write if
@@ -200,6 +203,36 @@ impl Certificate {
         Ok(())
     }
 
+    /// That the kernel waits for the grids before it at the items `waits`, and that one of them comes before each access
+    /// of global memory, on every way to it, if `waited` says so: for each item, whether a wait comes before it on every
+    /// way, as [`waited`](crate::waited) gives it. Whether it does, of a kernel that waits somewhere.
+    pub fn early(&mut self, waits: Vec<usize>, waited: &[Option<bool>]) -> bool {
+        // A label or a note is waited where the instruction after it is.
+        let mut at = vec![false; self.items];
+        let mut next = false;
+        for i in (0..self.items).rev() {
+            if let Some(Some(is)) = waited.get(i) {
+                next = *is;
+            }
+            if let Some(slot) = at.get_mut(i) {
+                *slot = next;
+            }
+        }
+        let every = !waits.is_empty() && self.accesses.iter().all(|a| at.get(a.at).copied().unwrap_or(false));
+        if every {
+            let items = at.iter().enumerate().filter_map(|(i, &is)| is.then_some(i)).collect();
+            self.early = Some((waits, items));
+        }
+        every
+    }
+
+    /// Whether the kernel waits for the grids before it before each access of global memory, as [`early`] found.
+    ///
+    /// [`early`]: Certificate::early
+    pub fn waits_first(&self) -> bool {
+        self.early.is_some()
+    }
+
     /// A number that the instruction `name` at item `at` works out, which must not wrap past what `bits` bits hold.
     pub fn works(&mut self, name: &str, at: usize, number: &Number, bits: u32) {
         self.numbers.push((format!("`{name}` at item {at}"), at, number.clone(), bits));
@@ -260,6 +293,17 @@ impl Certificate {
             .collect();
         let list = |items: &[String]| format!("[{}]", items.join(",\n    "));
         let together = self.together().map_or_else(String::new, |t| format!("  together := {t}\n"));
+        // The places of the waited items: each item's, and the one under its guard, where a way comes to that.
+        let early = self.early.as_ref().map_or_else(String::new, |(waits, items)| {
+            let places = self.edges.keys().flat_map(|&(from, to)| [from, to]).collect::<BTreeSet<usize>>();
+            let waited = places.into_iter().filter(|&place| items.contains(&(place / 2))).map(|p| p.to_string());
+            let waits = waits.iter().map(|w| (2 * w).to_string());
+            format!(
+                "  grids := [{}]\n  waited := some [{}]\n",
+                waits.collect::<Vec<_>>().join(", "),
+                waited.collect::<Vec<_>>().join(", ")
+            )
+        });
         let _ = write!(
             out,
             "import Kernite.Certificate\nopen Kernite Kernite.Certificate\nset_option maxRecDepth 100000\n\n\
@@ -275,7 +319,7 @@ impl Certificate {
              \x20 conditions := {conditions}\n\
              \x20 laid := {laid}\n\
              \x20 whole := {whole}\n\
-             \x20 numbers := {}\n{together}  }}\n\n\
+             \x20 numbers := {}\n{together}{early}  }}\n\n\
              /- Where this reports nothing, the checks hold, and `Grid.sound` says that then the kernel is safe.\n\
              Lean's compiler runs them: what it says is trusted as the compiler is, and no theorem of Lean's\n\
              kernel states it. -/\n\

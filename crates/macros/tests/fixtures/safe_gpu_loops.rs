@@ -1,8 +1,9 @@
 //! GPU kernels that are no `unsafe fn` and jump: a loop whose step is the grid's threads, a thread's dot product of its
 //! row of a matrix with a vector, a store only where what the thread loaded says, a gather of rows at the indices the
 //! threads load, the sums of each warp's floats by shuffles, rounds that exchange a block's numbers through its shared
-//! memory between barriers, one of which reads all of a block's in a loop, and a histogram and a block's sums by
-//! atomics. Each is held to a scalar reference, bit for bit, on the GPU.
+//! memory between barriers, one of which reads all of a block's in a loop, a histogram and a block's sums by atomics,
+//! and a chain of kernels that each wait for the one before on their own. Each is held to a scalar reference, bit for
+//! bit, on the GPU.
 
 #![forbid(unsafe_code)]
 
@@ -329,11 +330,41 @@ pub mod gpu {
     }
 }
 
+
+/// A kernel that waits for the grids before it on its stream after it works out its index, and lets those after it start
+/// first: kernite-cuda starts it as the grid before it ends, as it is, with no wait of its own put first. A module of its
+/// own, as `griddepcontrol` needs `sm_90`.
+#[kernite_macros::kernels]
+pub mod early {
+    /// `y[i] = x[i] + 1` for each `i < n`, once the grids before it on its stream have ended.
+    pub extern "ptx-kernel" fn add_one(x: *const f32, y: *mut f32, n: u32) {
+        let (i, block, size, thread): (u32, u32, u32, u32);
+        mov.u32(block, ctaid.x);
+        mov.u32(size, ntid.x);
+        mov.u32(thread, tid.x);
+        mad.lo.u32(i, block, size, thread);
+        let past: pred;
+        setp.ge.u32(past, i, n);
+        if past {
+            ret();
+        }
+        let (at_x, at_y): (u64, u64);
+        mad.wide.u32(at_x, i, 4, x);
+        mad.wide.u32(at_y, i, 4, y);
+        griddepcontrol.launch_dependents();
+        griddepcontrol.wait();
+        let v: f32;
+        ld.global.f32(v, [at_x]);
+        add.rn.f32(v, v, 1.0);
+        st.global.f32([at_y], v);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use kernite_cuda::{Cuda, Grid};
 
-    use super::gpu;
+    use super::{early, gpu};
 
     type Result<T = (), E = Box<dyn std::error::Error + Send + Sync>> = std::result::Result<T, E>;
 
@@ -561,6 +592,31 @@ mod tests {
         total.read_into(&mut all)?;
         assert_eq!(got, want);
         assert_eq!(all[0], want.iter().sum::<u32>());
+        Ok(())
+    }
+
+    /// Each launch reads what the one before it wrote, while kernite-cuda starts it as that one ends: the wait of its
+    /// own, after its index, keeps it from reading too soon.
+    #[test]
+    fn a_chain_of_kernels_that_wait_on_their_own_is_its_reference_bit_for_bit() -> Result {
+        if Cuda::count()? == 0 {
+            eprintln!("no GPU: skipped");
+            return Ok(());
+        }
+        let cuda = Cuda::new()?;
+        let kernels = early::Kernels::load(&cuda)?;
+        let n = 1 << 20;
+        let start = floats(n, 11);
+        let (mut a, mut b) = (cuda.upload(&start)?, cuda.alloc::<f32>(n)?);
+        let grid = Grid::new((n as u32).div_ceil(256), 256);
+        for _ in 0..100 {
+            kernels.add_one(grid, &a, &mut b, n as u32)?;
+            kernels.add_one(grid, &b, &mut a, n as u32)?;
+        }
+        let want: Vec<f32> = start.iter().map(|&v| (0..200).fold(v, |v, _| v + 1.0)).collect();
+        let mut got = vec![0.0; n];
+        a.read_into(&mut got)?;
+        assert_eq!(bits(&got), bits(&want));
         Ok(())
     }
 }

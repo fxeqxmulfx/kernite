@@ -14,8 +14,14 @@ release gives it its version.
   atomics of as many bytes may reach one word between the same barriers. Lean proves, in `lean/Kernite/Grid.lean` and
   `lean/Kernite/Phases.lean`, that two accesses of one byte, one writing, are then atomics that each reach its element
   whole, as PTX's memory model asks of two morally strong, and the certificate says which accesses are atomic.
-  kernite refused every atomic and fence. The refusal of a barrier but 0 says "makes threads wait for each other, or
-  for a grid before them".
+  kernite refused every atomic and fence.
+- A safe GPU kernel may wait for the grids before it on its stream, `griddepcontrol.wait`, and let those after it
+  start, `griddepcontrol.launch_dependents`. One that waits before each access of global memory, on every way to it,
+  says so in a line over its `.entry`, and kernite-cuda's `Module::load` puts no wait of its own first in it: what it
+  does before its wait, its index and compares say, overlaps the grid before it. Lean proves, in
+  `lean/Kernite/Waited.lean`, that each access then has a wait before it on each thread's way, and checks it of each
+  certificate that says so. kernite refused `griddepcontrol`, and the refusal of a barrier but 0 says "makes threads
+  wait for each other", where it said "or orders what they write" as well.
 - A safe kernel keeps its threads apart by a digit for each index of an address, the thread's along an axis and the
   block's, each anywhere among the rest: a kernel whose blocks along x are tokens, and whose threads along x are the
   columns of a token's rows, `ctaid.x * per_token + z * rows + row + tid.x`, is safe where the compares keep the rest
