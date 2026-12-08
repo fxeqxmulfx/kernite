@@ -97,7 +97,7 @@ pub mod gpu {
 
     /// `y[i]` is what thread `i` of each block of 256 has after `rounds` rounds of an exchange through the block's
     /// shared memory, from `x[i]`: each round it writes its number, waits, takes the number of the thread opposite,
-    /// waits, and adds `1`. Every thread of a block goes round as often.
+    /// waits at barrier 1, and adds `1`. Every thread of a block goes round as often.
     pub extern "ptx-kernel" fn exchange(x: *const u32, y: *mut u32, n: u32, rounds: u32) {
         let tile: shared<[u32; 256]>;
         let (t, s, i, j, base, mine, k, v): (u32, u32, u32, u32, u32, u32, u32, u32);
@@ -128,7 +128,7 @@ pub mod gpu {
         st.shared.u32([mine], v);
         bar.sync(0);
         ld.shared.u32(v, [j]);
-        bar.sync(0);
+        barrier.sync.aligned(1);
         add.u32(v, v, 1);
         add.u32(k, k, 1);
         bra(top);
