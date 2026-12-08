@@ -1414,6 +1414,79 @@ fn ptxas_takes_an_integer_variable_in_a_vector_of_floats_and_refuses_it_alone() 
     Ok(())
 }
 
+/// The block-scaled `mma`s, one of each kind.
+const BLOCK_SCALED: [&str; 4] = [
+    "mma.sync.aligned.m16n8k64.row.col.kind::mxf4.block_scale.f32.e2m1.e2m1.f32.ue8m0",
+    "mma.sync.aligned.m16n8k64.row.col.kind::mxf4nvf4.block_scale.scale_vec::2X.f32.e2m1.e2m1.f32.ue8m0",
+    "mma.sync.aligned.m16n8k64.row.col.kind::mxf4nvf4.block_scale.scale_vec::4X.f32.e2m1.e2m1.f32.ue4m3",
+    "mma.sync.aligned.m16n8k32.row.col.kind::mxf8f6f4.block_scale.f32.e4m3.e4m3.f32.ue8m0",
+];
+
+/// A kernel's body of the block-scaled `mma` `name`, its a in registers of the type `a` and its b of `b`, and the
+/// column of a's vector, and of b's.
+fn block_scaled(name: &str, a: &str, b: &str) -> (String, usize, usize) {
+    let set = format!(
+        "let (d, a, b): ([f32; 4], [{a}; 4], [{b}; 2]); let (s, z): (b32, u16); mov.u16(z, 0); mov.b32(s, 0); \
+         for i in 0..4 {{ mov.f32(d[i], 0.0); mov.{a}(a[i], 0); }} mov.{b}(b[0], 0); mov.{b}(b[1], 0); "
+    );
+    let call = format!("{}((d[0], d[1], d[2], d[3]), (", name.replace("::", "__"));
+    let (fa, fb) = ("a[0], a[1], a[2], a[3]), (", "b[0], b[1]), (d[0], d[1], d[2], d[3]), s, (z, z), s, (z, z));");
+    let body = format!("{set}{call}{fa}{fb} st.global.f32([x], d[0]);");
+    (body, set.len() + call.len(), set.len() + call.len() + fa.len())
+}
+
+/// kernite takes a block-scaled `mma` of each kind with its a and b in variables of bits alone, and refuses a `u32` or
+/// an `s32` for either, at its vector, as `ptxas` 13.5 does.
+#[test]
+fn a_block_scaled_mma_takes_a_and_b_in_variables_of_bits_alone() -> Result {
+    for name in BLOCK_SCALED {
+        let (body, _, _) = block_scaled(name, "b32", "b32");
+        compile("x: *mut f32", &body)?;
+        for int in ["u32", "s32"] {
+            for (a, b, at) in [(int, "b32", 0), ("b32", int, 1)] {
+                let (body, ca, cb) = block_scaled(name, a, b);
+                let col = if at == 0 { ca } else { cb };
+                let want = format!("2:{col}: `{name}` wants a `b32` variable; this is an? `{int}`");
+                let said = compile("x: *mut f32", &body).err().ok_or("compile gave Ok")?;
+                let ok = said == want.replace("an? ", "a ") || said == want.replace("an? ", "an ");
+                assert!(ok, "{name}, a {a}, b {b}: {said}");
+            }
+        }
+    }
+    Ok(())
+}
+
+/// `ptxas` 13.5 takes a block-scaled `mma` of each kind with its a and b in registers of bits, `b32`, and refuses it,
+/// "Arguments mismatch", with them in a `u32` or an `s32`, either of them: it fails the day `ptxas` takes one, for
+/// kernite to take it too.
+#[test]
+fn ptxas_takes_a_block_scaled_mma_of_registers_of_bits_alone() -> Result {
+    let Some(ptxas) = ptxas() else {
+        eprintln!("no ptxas here: skipped; set PTXAS to run it");
+        return Ok(());
+    };
+    for (n, name) in BLOCK_SCALED.into_iter().enumerate() {
+        for (a, b) in [("b32", "b32"), ("u32", "b32"), ("b32", "u32"), ("s32", "b32"), ("b32", "s32")] {
+            let text = format!(
+                ".version 8.8\n.target sm_120f\n.address_size 64\n\n.visible .entry k()\n{{\n\t.reg .f32 %d<4>;\n\
+                 \t.reg .{a} %a<4>;\n\t.reg .{b} %b<2>;\n\t.reg .b32 %s;\n\t.reg .u16 %z;\n\t{name} {{%d0, %d1, %d2, \
+                 %d3}}, {{%a0, %a1, %a2, %a3}}, {{%b0, %b1}}, {{%d0, %d1, %d2, %d3}}, %s, {{%z, %z}}, %s, {{%z, %z}};\n\
+                 \tret;\n}}\n"
+            );
+            let run = assembled(&ptxas, &text, "sm_120", &format!("block_scaled_{n}_{a}_{b}"), &[])?;
+            let said = String::from_utf8_lossy(&run.stderr);
+            match (a, b) {
+                ("b32", "b32") => assert!(run.status.success(), "{name}: {said}"),
+                _ => assert!(
+                    !run.status.success() && said.contains("Arguments mismatch"),
+                    "{name}, a {a}, b {b}: {said}"
+                ),
+            }
+        }
+    }
+    Ok(())
+}
+
 /// A place where an instruction reads a special register by its bits: its kernel, the line of PTX kernite writes for
 /// it, and the type that reads the register, and its bits. `R` stands for the register, and `@` marks where an error
 /// points: at the whole of a vector, at the `[` of the coordinates in a texture, and at the register of `cvt`, or at

@@ -616,7 +616,8 @@ write, and Rust calls it with no `unsafe`. The driver here is NVIDIA's 620.70.10
   A module's `.version` and `.target` are the oldest that have its instructions, at least PTX 3.0 and `sm_30`.
 - Operands are checked against the forms, as `ptxas` checks them, with its bugs refused: a vector's operands are of one
   size and of types that go together; a value known now goes by its kind; a special register goes by its size; `bf16`,
-  `bf16x2`, `tf32` and `f16x2` variables are `b16` or `b32` bits where an instruction takes those. A value `ptxas` or
+  `bf16x2`, `tf32` and `f16x2` variables are `b16` or `b32` bits where an instruction takes those; a block-scaled
+  `mma`'s a and b are variables of bits alone, `b32` and not `u32`, as `ptxas` takes them. A value `ptxas` or
   the instruction would cut, or that the ISA leaves undefined, is refused: `lop3`'s table is 8 bits, `shfl`'s lane 5. A
   mask of lanes known now must hold lane 0 where thread 0 runs the instruction. An access stays inside the memory it
   names, at a multiple of its bytes.
