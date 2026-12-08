@@ -59,6 +59,77 @@ pub struct Certificate {
     /// Where the kernel waits for the grids before it on its stream, and the items that a wait comes before on every
     /// way, where it waits before each access of global memory.
     early: Option<(Vec<usize>, Vec<usize>)>,
+    /// The mbarriers, each with what [`flowed`](Certificate::flowed) found of it.
+    mbarriers: Vec<(Mbarrier, Flowed)>,
+}
+
+/// A copy of global memory to shared memory that completes at an mbarrier, `cp.async.bulk`: its place, and the bytes it
+/// writes of a variable of shared memory, from a number of bytes from its start; and the variable's bytes, and what its
+/// address is a multiple of.
+#[derive(Clone, Debug)]
+pub struct Bulk {
+    /// Its place: its item's, or the one under its guard.
+    pub place: usize,
+    /// The variable, by its place among the kernel's memory.
+    pub array: usize,
+    /// The bytes from where the variable starts.
+    pub offset: i128,
+    /// The bytes it copies.
+    pub bytes: i128,
+    /// The bytes of the variable.
+    pub size: i128,
+    /// What the variable's address is a multiple of.
+    pub align: i128,
+}
+
+/// An mbarrier of a block's, at a number of bytes from the start of a variable of its shared memory, and the places of
+/// what reaches it, by its items' or under their guards: those that set it up, `mbarrier.init`, and that fence what
+/// set it up, of any mbarrier, those that arrive at it and expect bytes of the copies that complete at it,
+/// `mbarrier.arrive.expect_tx`, those copies, and those that wait for it, `mbarrier.try_wait.parity`; and the ways out
+/// of a jump that a thread takes once a wait saw the mbarrier complete, and the places that end a thread.
+#[derive(Clone, Debug, Default)]
+pub struct Mbarrier {
+    /// The variable, by its place among the kernel's memory.
+    pub array: usize,
+    /// The bytes from where the variable starts.
+    pub offset: i128,
+    /// The places that set it up.
+    pub inits: Vec<usize>,
+    /// The places that fence what set up any mbarrier.
+    pub fences: Vec<usize>,
+    /// The places that arrive at it.
+    pub arrives: Vec<usize>,
+    /// The bytes the arrivals expect, together.
+    pub expects: i128,
+    /// The copies that complete at it.
+    pub copies: Vec<Bulk>,
+    /// The places that wait for it.
+    pub waits: Vec<usize>,
+    /// The ways a thread takes once a wait saw it complete.
+    pub completes: Vec<(usize, usize)>,
+    /// The places that end a thread.
+    pub ends: Vec<usize>,
+}
+
+/// What [`Certificate::flowed`] finds of an mbarrier: on the first thread's ways, the places that it is set up before,
+/// `inited`, and then fenced, `fenced`; on every way, the places that a barrier the first thread comes to after both
+/// comes before, `ready`, and a wait that saw it complete, `done`; on some way, the places a copy of it may be in
+/// flight at, `flight`; and for each place that sets it up, arrives at it or copies, those that come after it on some
+/// way.
+#[derive(Clone, Debug, Default)]
+pub struct Flowed {
+    /// Places on the first thread's ways that it is set up before.
+    pub inited: BTreeSet<usize>,
+    /// And then fenced.
+    pub fenced: BTreeSet<usize>,
+    /// Places that a barrier the first thread comes to fenced comes before, on every way.
+    pub ready: BTreeSet<usize>,
+    /// Places that a wait that saw it complete comes before, on every way.
+    pub done: BTreeSet<usize>,
+    /// Places that a copy of it may be in flight at.
+    pub flight: BTreeSet<usize>,
+    /// For each place that sets it up, arrives at it or copies, those after it on some way.
+    pub later: BTreeMap<usize, BTreeSet<usize>>,
 }
 
 /// An access of a variable of shared memory.
@@ -140,7 +211,18 @@ impl Certificate {
         let facts = at.iter().enumerate().filter_map(|(i, held)| Some((2 * i, (*held)?.clone()))).collect();
         let (pointers, accesses, numbers) = (BTreeMap::new(), vec![], vec![]);
         let (shared, together) = (vec![], Together::default());
-        Certificate { items, edges, facts, pointers, accesses, numbers, shared, together, early: None }
+        Certificate {
+            items,
+            edges,
+            facts,
+            pointers,
+            accesses,
+            numbers,
+            shared,
+            together,
+            early: None,
+            mbarriers: vec![],
+        }
     }
 
     /// Pointer parameter `i`, to elements of `size` bytes, each at a multiple of `align`, which the kernel may write if
@@ -152,7 +234,7 @@ impl Certificate {
     /// A load or a store of the memory a pointer is lent. One with a guard runs at a place of its own, after what the
     /// guard says.
     pub fn access(&mut self, access: Lent) {
-        self.place(access.at, access.guard.as_ref());
+        self.place(access.at, access.guard.as_ref(), None);
         self.accesses.push(access);
     }
 
@@ -167,15 +249,21 @@ impl Certificate {
         (size, align): (Number, i128),
         aligned: bool,
     ) {
-        let place = self.place(at, guard);
+        let place = self.place(at, guard, None);
         self.shared.push(Shared { name, place, reach, size, align, aligned });
     }
 
-    /// The place where an access of item `at` runs, under `guard`: with a guard, a place of its own after what the
-    /// guard says.
-    fn place(&mut self, at: usize, guard: Option<&Number>) -> usize {
+    /// The place where an instruction of item `at` runs, under `guard`: with a guard, a place of its own after what the
+    /// guard says. Where `skips` says what holds where the guard does not, the way past it says that.
+    pub fn place(&mut self, at: usize, guard: Option<&Number>, skips: Option<&Number>) -> usize {
         let before = 2 * at;
         let Some(guard) = guard else { return before };
+        if let Some(skips) = skips
+            && let Some(past) = self.edges.get_mut(&(before, before + 2))
+            && !past.contains(skips)
+        {
+            past.push(skips.clone());
+        }
         if !self.edges.contains_key(&(before, before + 1)) {
             ways(&mut self.edges, before, before + 1, Some(guard.clone()));
             if at + 1 < self.items {
@@ -332,6 +420,7 @@ impl Certificate {
             .collect();
         let list = |items: &[String]| format!("[{}]", items.join(",\n    "));
         let together = self.together().map_or_else(String::new, |t| format!("  together := {t}\n"));
+        let mbarriers = self.mbarriers_lean();
         // The places of the waited items: each item's, and the one under its guard, where a way comes to that.
         let early = self.early.as_ref().map_or_else(String::new, |(waits, items)| {
             let places = self.edges.keys().flat_map(|&(from, to)| [from, to]).collect::<BTreeSet<usize>>();
@@ -358,7 +447,7 @@ impl Certificate {
              \x20 conditions := {conditions}\n\
              \x20 laid := {laid}\n\
              \x20 whole := {whole}\n{rows}\
-             \x20 numbers := {}\n{together}{early}  }}\n\n\
+             \x20 numbers := {}\n{together}{early}{mbarriers}  }}\n\n\
              /- Where this reports nothing, the checks hold, and `Grid.sound` says that then the kernel is safe.\n\
              Lean's compiler runs them: what it says is trusted as the compiler is, and no theorem of Lean's\n\
              kernel states it. -/\n\
@@ -524,9 +613,130 @@ impl Certificate {
         )
     }
 
-    /// What holds at place `at`.
-    fn held(&self, at: usize) -> &[Number] {
+    /// What holds at place `at`, as far as the compares say.
+    pub fn held(&self, at: usize) -> &[Number] {
         self.facts.iter().find(|(place, _)| *place == at).map_or(&[], |(_, held)| held)
+    }
+
+    /// The places that a way comes to or goes from, and the entry.
+    fn places(&self) -> BTreeSet<usize> {
+        self.edges.keys().flat_map(|&(from, to)| [from, to]).chain([0]).collect()
+    }
+
+    /// The places of the kernel's accesses of shared memory, each with the variable it reaches, by its place among the
+    /// kernel's memory.
+    pub fn shared_places(&self) -> impl Iterator<Item = (usize, usize)> + '_ {
+        self.shared.iter().map(|a| (a.place, a.reach.array))
+    }
+
+    /// The ways out of place `from`, each by the place it goes to.
+    pub fn ways_out(&self, from: usize) -> impl Iterator<Item = usize> + '_ {
+        self.edges.keys().filter(move |&&(u, _)| u == from).map(|&(_, w)| w)
+    }
+
+    /// The places that a way out of `from` comes before on every way to each, of the ways that the first thread of a
+    /// block may take if `first`: none that says what its index, 0 along each axis, does not hold.
+    pub fn after(&self, from: impl Fn(usize, usize) -> bool, first: bool) -> BTreeSet<usize> {
+        let ways: Vec<(usize, usize)> =
+            self.edges.iter().filter(|(_, says)| !first || !says.iter().any(fails_first)).map(|(&e, _)| e).collect();
+        let mut after: BTreeSet<usize> = self.places().into_iter().filter(|&p| p != 0).collect();
+        loop {
+            let out: Vec<usize> = ways
+                .iter()
+                .filter(|&&(u, w)| after.contains(&w) && !from(u, w) && !after.contains(&u))
+                .map(|&(_, w)| w)
+                .collect();
+            if out.is_empty() {
+                return after;
+            }
+            for w in out {
+                after.remove(&w);
+            }
+        }
+    }
+
+    /// The places that a way out of `from` comes before on some way to each, on which no way that `stop` says is after
+    /// it.
+    pub fn later(&self, from: impl Fn(usize, usize) -> bool, stop: impl Fn(usize, usize) -> bool) -> BTreeSet<usize> {
+        let mut later = BTreeSet::new();
+        loop {
+            let new: Vec<usize> = self
+                .edges
+                .keys()
+                .filter(|&&(u, w)| !later.contains(&w) && (from(u, w) || later.contains(&u)) && !stop(u, w))
+                .map(|&(_, w)| w)
+                .collect();
+            if new.is_empty() {
+                return later;
+            }
+            later.extend(new);
+        }
+    }
+
+    /// What the ways of the kernel say of mbarrier `m`, whose block waits at the barriers at places `barriers`: see
+    /// [`Flowed`].
+    pub fn flowed(&self, m: &Mbarrier, barriers: &BTreeSet<usize>) -> Flowed {
+        let inited = self.after(|u, _| m.inits.contains(&u), true);
+        let fenced = self.after(|u, _| m.fences.contains(&u) && inited.contains(&u), true);
+        let ready = self.after(|u, _| barriers.contains(&u) && fenced.contains(&u), false);
+        let done = self.after(|u, w| m.completes.contains(&(u, w)), false);
+        let copies: BTreeSet<usize> = m.copies.iter().map(|c| c.place).collect();
+        let flight = self.later(|u, _| copies.contains(&u), |u, w| m.completes.contains(&(u, w)));
+        let later = m
+            .inits
+            .iter()
+            .chain(&m.arrives)
+            .chain(&copies)
+            .map(|&p| (p, self.later(|u, _| u == p, |_, _| false)))
+            .collect();
+        Flowed { inited, fenced, ready, done, flight, later }
+    }
+
+    /// The mbarriers of the kernel, each with what [`flowed`](Certificate::flowed) found of it.
+    pub fn mbarriers(&mut self, mbarriers: Vec<(Mbarrier, Flowed)>) {
+        self.mbarriers = mbarriers;
+    }
+
+    /// The mbarriers, as Lean writes them, if the kernel has any.
+    fn mbarriers_lean(&self) -> String {
+        if self.mbarriers.is_empty() {
+            return String::new();
+        }
+        let set = |s: &BTreeSet<usize>| numbers(&s.iter().copied().collect::<Vec<_>>());
+        let pairs = |ws: &[(usize, usize)]| {
+            let ws: Vec<String> = ws.iter().map(|(u, w)| format!("({u}, {w})")).collect();
+            format!("[{}]", ws.join(", "))
+        };
+        let each = self.mbarriers.iter().map(|(m, f)| {
+            let copies: Vec<String> = m
+                .copies
+                .iter()
+                .map(|c| format!("⟨{}, {}, {}, {}, {}, {}⟩", c.place, c.array, c.offset, c.bytes, c.size, c.align))
+                .collect();
+            let later: Vec<String> = f.later.iter().map(|(p, after)| format!("({p}, {})", set(after))).collect();
+            format!(
+                "{{\n      array := {}, offset := {}, inits := {}, fences := {}, arrives := {}, expects := {},\n      \
+                 copies := [{}], waits := {}, completes := {}, ends := {},\n      inited := {}, fenced := {}, \
+                 ready := {}, done := {}, flight := {},\n      later := [{}] }}",
+                m.array,
+                integer(m.offset),
+                numbers(&m.inits),
+                numbers(&m.fences),
+                numbers(&m.arrives),
+                integer(m.expects),
+                copies.join(", "),
+                numbers(&m.waits),
+                pairs(&m.completes),
+                numbers(&m.ends),
+                set(&f.inited),
+                set(&f.fenced),
+                set(&f.ready),
+                set(&f.done),
+                set(&f.flight),
+                later.join(", ")
+            )
+        });
+        format!("  mbarriers := [{}]\n", each.collect::<Vec<_>>().join(",\n    "))
     }
 
     /// `p`, a number of the kernel's, as Lean writes it: each loop and each number of its own by the item it is of.
@@ -576,6 +786,13 @@ pub fn integer(n: i128) -> String {
 fn numbers(places: &[usize]) -> String {
     let places: Vec<String> = places.iter().map(usize::to_string).collect();
     format!("[{}]", places.join(", "))
+}
+
+/// Whether no thread whose index is 0 along each axis meets `f`: each term of it has a thread's index or no atom, and
+/// the constant is below 0.
+fn fails_first(f: &Number) -> bool {
+    let index = |t: &Term<Atom>| matches!(t, Term::Its(Atom::Thread(_)));
+    f.terms().all(|(k, _)| k.is_empty() || k.iter().any(index)) && f.split().1 < 0
 }
 
 /// A way from place `from` to place `to` that says `said`; of two ways between them, what both say holds.

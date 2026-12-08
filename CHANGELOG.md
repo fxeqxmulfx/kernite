@@ -29,6 +29,16 @@ release gives it its version.
   `lean/Kernite/Copies.lean`, that the copies a thread has in flight are those the certificate says, that a thread ends
   with none, and that no access of another thread between the same barriers, nor of its own, meets one. kernite refused
   `cp.async`.
+- A safe GPU kernel may copy global memory to its block's shared memory in bulk, `cp.async.bulk`, which completes at
+  an mbarrier: the first thread of a block sets it up for one arrival, `mbarrier.init`, fences before a barrier of the
+  block, arrives expecting the bytes of the copies, `mbarrier.arrive.expect_tx`, and copies; each thread waits for its
+  first phase, `mbarrier.try_wait.parity`, before it reaches what they write. A GPU's access is at a multiple of all it
+  moves, or of 16 bytes where it moves a multiple of 16, as `gpu_safe` of `lean/Kernite/Grid.lean` says now. Lean
+  proves, in `lean/Kernite/Mbarriers.lean`, what the ways of each thread then are, and checks the mbarriers of each
+  certificate. kernite refused mbarriers and `cp.async.bulk`.
+- A thread that ends at the end of a kernel's body, at the `ret` that the compiler puts there, ends with no copy,
+  `cp.async`, in flight, as at a `ret` of the kernel's own. kernite proved a kernel that ended so, where Lean's check of
+  its certificate refused it.
 - A safe GPU kernel may wait at a barrier of any number from 0 to 15, `bar.sync(15)`, with no count of threads: each
   waits for every thread of the block, which pass the same barriers in turn. The refusal of one in a register, or of a
   count, says "waits at a barrier that no constant names", where it said "at another barrier than 0".

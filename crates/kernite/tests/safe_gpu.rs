@@ -2475,8 +2475,9 @@ fn rows(wait: &[&str]) -> String {
 /// A copy, `cp.async`, that a read may meet in flight is refused at the read: by another thread of its block, before
 /// the barrier after its thread waits for it, or with no barrier, or after a wait under a guard, which counts for
 /// nothing, or before the wait for its group; and by its own thread before it waits, as is a copy of the next round of
-/// a loop to where the last may still write. A thread may not end with a copy in flight, nor copy from memory the
-/// kernel may write, or part of an element, or at an address that is not a multiple of what it copies.
+/// a loop to where the last may still write. A thread may not end with a copy in flight, by a `ret` of its own or the
+/// one that ends the kernel's body, nor copy from memory the kernel may write, or part of an element, or at an address
+/// that is not a multiple of what it copies.
 #[test]
 fn a_copy_that_a_read_may_meet_in_flight_is_refused() -> Result {
     let meets = "`ld.shared.f32` reaches a word of shared memory that a copy of another thread of its block, \
@@ -2501,6 +2502,23 @@ fn a_copy_that_a_read_may_meet_in_flight_is_refused() -> Result {
     let ends = copying(&["ret();"]);
     let flight = "`ret` ends its thread with a copy, `cp.async`, in flight: `cp.async.wait_all` waits for it";
     refused(&ends, "ret();", flight)?;
+    // The `ret` that ends the kernel's body, at its name, ends a thread as one of the kernel's own does.
+    let fell = [
+        "let tile: shared<[f32; 256], 16>;",
+        "let (i, t, base, mine): (u32, u32, u32, u32);",
+        "global_index(i);",
+        "mov.u32(t, tid.x);",
+        "mov.u32(base, tile);",
+        "mad.lo.u32(mine, t, 4, base);",
+        "let at_x: u64;",
+        "mad.wide.u32(at_x, i, 4, x);",
+        "let inside: pred;",
+        "setp.lt.u32(inside, i, n);",
+        "if inside {",
+        "    cp.async.ca.shared.global([mine], [at_x], 4);",
+        "}",
+    ];
+    refused(&module("", &kernel("x: *const f32, n: u32", &fell)), "k(", flight)?;
     let waited = copying(&["cp.async.wait_all();", "bar.sync(0);"]);
     let writable = waited.replace("x: *const f32", "x: *mut f32");
     let written = "`cp.async.ca.shared.global` copies from memory the kernel may write, a `*mut` pointer's, at a time \
@@ -2801,5 +2819,364 @@ fn blocks_that_each_do_a_part_under_a_compare_of_their_index_keep_apart() -> Res
     let writes = "`st.global.f32` writes at an address that is not only its thread's";
     let want = format!("{}: {}", place(&src, "[at], 2.0")?, cannot(writes));
     assert_eq!(requires(&src, "k").err().ok_or("requires gave Ok")?, want);
+    Ok(())
+}
+
+/// Kernel `k`, in which the first thread of each block sets up the mbarrier `bar` for one arrival, fences, and after
+/// the block's barrier arrives at it, expecting 1024 bytes, and copies the block's 256 floats of `x` to `tile`,
+/// `cp.async.bulk`, which completes at it; then each thread waits for it, and does `lines`, which store at `y[i]`
+/// what it reads of `tile` into `v`.
+fn bulk(lines: &[&str]) -> String {
+    let head = [
+        "let tile: shared<[f32; 256], 16>;",
+        "let bar: shared<[u64; 1], 8>;",
+        "let (i, t, b, base, mine): (u32, u32, u32, u32, u32);",
+        "global_index(i);",
+        "mov.u32(t, tid.x);",
+        "mov.u32(b, ctaid.x);",
+        "let (at_x, at_y): (u64, u64);",
+        "mad.wide.u32(at_x, b, 1024, x);",
+        "mad.wide.u32(at_y, i, 4, y);",
+        "mov.u32(base, tile);",
+        "mad.lo.u32(mine, t, 4, base);",
+        "let first: pred;",
+        "setp.lt.u32(first, t, 1);",
+        "if first {",
+        "    mbarrier.init.shared__cta.b64([bar], 1);",
+        "}",
+        "fence.proxy.async.shared__cta();",
+        "bar.sync(0);",
+        "if first {",
+        "    mbarrier.arrive.expect_tx.shared__cta.b64(_, [bar], 1024);",
+        "}",
+        "if first {",
+        "    cp.async.bulk.shared__cta.global.mbarrier__complete_tx__bytes([tile], [at_x], 1024, [bar]);",
+        "}",
+        "let done: pred;",
+        "label(wait);",
+        "mbarrier.try_wait.parity.shared__cta.b64(done, [bar], 0);",
+        "if !done {",
+        "    bra(wait);",
+        "}",
+        "let v: f32;",
+    ];
+    let lines: Vec<&str> = head.iter().chain(lines).copied().collect();
+    module("", &kernel("x: *const f32, y: *mut f32, n: u32", &lines))
+}
+
+/// [`bulk`] of blocks of rows, along y: each thread stores at `y[ty * n + i]`, where `ty` is its index along y.
+fn bulk_rows(lines: &[&str]) -> String {
+    let src = bulk(lines);
+    let index = ["mov.u32(t, tid.x);", "let (ty, row): (u32, u32);", "mov.u32(ty, tid.y);"];
+    let src = swap(&src, &["mov.u32(t, tid.x);"], &index);
+    swap(&src, &["mad.wide.u32(at_y, i, 4, y);"], &["mad.lo.u32(row, ty, n, i);", "mad.wide.u32(at_y, row, 4, y);"])
+}
+
+/// `src` with the lines `to` in place of the lines `from` of its kernel, each as [`kernel`] indents it.
+fn swap(src: &str, from: &[&str], to: &[&str]) -> String {
+    let lines = |ls: &[&str]| ls.iter().map(|l| format!("    {l}\n")).collect::<String>();
+    let (from, to) = (lines(from), lines(to));
+    assert!(src.contains(&from), "no {from:?} in {src}");
+    src.replacen(&from, &to, 1)
+}
+
+/// What [`bulk`] does after the wait: each thread reads its float of `tile`, and stores it at `y[i]` if `i < n`.
+const READS: [&str; 6] = [
+    "ld.shared.f32(v, [mine]);",
+    "let inside: pred;",
+    "setp.lt.u32(inside, i, n);",
+    "if inside {",
+    "    st.global.f32([at_y], v);",
+    "}",
+];
+
+/// The lines of [`bulk`] that set up the mbarrier, fence, arrive at it, copy, and wait for it.
+const INIT: [&str; 3] = ["if first {", "    mbarrier.init.shared__cta.b64([bar], 1);", "}"];
+const FENCE: [&str; 1] = ["fence.proxy.async.shared__cta();"];
+const ARRIVE: [&str; 3] = ["if first {", "    mbarrier.arrive.expect_tx.shared__cta.b64(_, [bar], 1024);", "}"];
+const COPY: [&str; 3] = [
+    "if first {",
+    "    cp.async.bulk.shared__cta.global.mbarrier__complete_tx__bytes([tile], [at_x], 1024, [bar]);",
+    "}",
+];
+const WAIT: [&str; 1] = ["mbarrier.try_wait.parity.shared__cta.b64(done, [bar], 0);"];
+const LOOP: [&str; 3] = ["if !done {", "    bra(wait);", "}"];
+
+/// A copy of global memory to shared memory that completes at an mbarrier, `cp.async.bulk`, is safe where the first
+/// thread of each block sets the mbarrier up for one arrival and fences before the block's barrier, arrives at it
+/// expecting the bytes that its copies write, and copies; and each thread waits for it to complete before it reads what
+/// they wrote. So it is past a jump that keeps the others from setting it up, with `.acquire.cta` and `.release.cta`,
+/// with `fence.mbarrier_init.release.cluster`, by two copies of half the bytes, out of the wait's loop by a jump that
+/// its result takes, and in a block of rows whose rows past the first jump past what the first thread does. The
+/// launch's `x` has a whole tile for each block, at a multiple of 16 bytes, and the PTX is that of the kernel with
+/// `unsafe`.
+#[test]
+fn a_bulk_copy_that_each_thread_waits_for_at_an_mbarrier_is_safe() -> Result {
+    let src = bulk(&READS);
+    let want = [
+        "-1*Threads(0) + 256 >= 0 (SharedInside)",
+        "-256*Blocks(0) + 1*Len(0) >= 0 (Inside(0))",
+        "-1*Param(2) + 1*Len(1) >= 0 (Inside(1))",
+        "Aligned(0, 16)",
+    ];
+    assert_eq!(requires(&src, "k")?, want);
+    proved(&src)?;
+    let jumped = [
+        "let later: pred;",
+        "setp.gt.u32(later, t, 0);",
+        "if later {",
+        "    bra(set);",
+        "}",
+        "mbarrier.init.shared__cta.b64([bar], 1);",
+        "label(set);",
+    ];
+    let halves = [
+        "if first {",
+        "    cp.async.bulk.shared__cta.global.mbarrier__complete_tx__bytes([tile], [at_x], 512, [bar]);",
+        "}",
+        "if first {",
+        "    cp.async.bulk.shared__cta.global.mbarrier__complete_tx__bytes([tile + 512], [at_x + 512], 512, [bar]);",
+        "}",
+    ];
+    let out = ["if done {", "    bra(read);", "}", "bra(wait);", "label(read);"];
+    // In a block of rows, the rows past the first jump past what the first thread alone does.
+    let set = [
+        &["let later: pred;", "setp.gt.u32(later, ty, 0);", "if later {", "    bra(set);", "}"][..],
+        &INIT,
+        &["label(set);"],
+    ];
+    let rows = swap(&bulk_rows(&READS), &INIT, &set.concat());
+    let sent = [&["if later {", "    bra(sent);", "}"][..], &ARRIVE, &COPY, &["label(sent);"]].concat();
+    proved(&swap(&rows, &[&ARRIVE[..], &COPY].concat(), &sent))?;
+    for (from, to) in [
+        (&INIT[..], &jumped[..]),
+        (&WAIT, &["mbarrier.try_wait.parity.acquire.cta.shared__cta.b64(done, [bar], 0);"]),
+        (&ARRIVE, &["if first {", "    mbarrier.arrive.expect_tx.release.cta.shared__cta.b64(_, [bar], 1024);", "}"]),
+        (&FENCE, &["fence.mbarrier_init.release.cluster();"]),
+        (&COPY, &halves),
+        (&LOOP, &out),
+    ] {
+        proved(&swap(&src, from, to))?;
+    }
+    Ok(())
+}
+
+/// A bulk copy and its mbarrier are refused where kernite cannot prove them safe: where an mbarrier may be reached
+/// before the first thread of its block has set it up and fenced past a barrier, or by more than it is set up for, or
+/// may complete before what its copies write is there; where a thread reaches what a copy writes on a way with no wait
+/// that saw it complete, or ends with one in flight; and where a copy reaches outside its memory, or what another
+/// writes, or an mbarrier's.
+#[test]
+fn a_bulk_copy_or_an_mbarrier_that_kernite_cannot_prove_safe_is_refused() -> Result {
+    let src = bulk(&READS);
+    let copy = "`cp.async.bulk.shared::cta.global.mbarrier::complete_tx::bytes`";
+    let init = "`mbarrier.init.shared::cta.b64`";
+    let arrive = "`mbarrier.arrive.expect_tx.shared::cta.b64`";
+    let wait = "`mbarrier.try_wait.parity.shared::cta.b64`";
+    let first = |line: &str| vec!["if first {".to_string(), format!("    {line}"), "}".to_string()];
+    let copying = |to: &str, from: &str, bytes: u32| {
+        first(&format!(
+            "cp.async.bulk.shared__cta.global.mbarrier__complete_tx__bytes([{to}], [{from}], {bytes}, [bar]);"
+        ))
+    };
+    let swapped =
+        |src: &str, from: &[&str], to: &[String]| swap(src, from, &to.iter().map(String::as_str).collect::<Vec<_>>());
+    let arrived = |bytes: u32| first(&format!("mbarrier.arrive.expect_tx.shared__cta.b64(_, [bar], {bytes});"));
+    let two = |a: &[String], b: &[String]| [a, b].concat();
+    let ready = "reaches an mbarrier on a way where no barrier comes after the first thread of its block sets it up, \
+                 `mbarrier.init`, and fences, `fence.proxy.async.shared::cta`";
+    let unwaited = "reaches shared memory that a bulk copy writes, `cp.async.bulk`, on a way where no wait that saw \
+                    its mbarrier complete comes before it";
+    let flight = "ends its thread with a bulk copy, `cp.async.bulk`, in flight: a wait that sees its mbarrier complete \
+                  comes before";
+    let looped = [
+        "let (r, more): (u32, pred);",
+        "mov.u32(r, 0);",
+        "label(again);",
+        "if first {",
+        "    mbarrier.init.shared__cta.b64([bar], 1);",
+        "}",
+        "add.u32(r, r, 1);",
+        "setp.lt.u32(more, r, 2);",
+        "if more {",
+        "    bra(again);",
+        "}",
+    ];
+    let wide = src.replace("let bar: shared<[u64; 1], 8>;", "let bar: shared<[u64; 2], 16>;");
+    let inits = two(&INIT.map(String::from), &first("mbarrier.init.shared__cta.b64([bar + 0], 1);"));
+    let cases: Vec<(String, &str, String)> = vec![
+        (
+            swap(&src, &WAIT, &["mbarrier.try_wait.parity.relaxed.cta.shared__cta.b64(done, [bar], 0);"]),
+            "b64(done",
+            "`mbarrier.try_wait.parity.relaxed.cta.shared::cta.b64` has `.relaxed`, which one that kernite proves safe \
+             has not"
+                .into(),
+        ),
+        (
+            swapped(&src, &ARRIVE, &first("mbarrier.arrive.expect_tx.shared__cta.b64(_, [bar], t);")),
+            "t);",
+            format!("{arrive} takes a number that kernite does not know"),
+        ),
+        (
+            swap(&src, &WAIT, &[
+                "let at: u32;",
+                "mov.u32(at, bar);",
+                "mad.lo.u32(at, t, 8, at);",
+                "mbarrier.try_wait.parity.shared__cta.b64(done, [at], 0);",
+            ]),
+            "[at], 0",
+            format!("{wait} reaches an mbarrier at an address that is no constant place of a variable of the kernel's"),
+        ),
+        (
+            swap(&wide, &WAIT, &[
+                "let at: u32;",
+                "mov.u32(at, bar);",
+                "add.u32(at, at, 4);",
+                "mbarrier.try_wait.parity.shared__cta.b64(done, [at], 0);",
+            ]),
+            "[at], 0",
+            format!("{wait} reaches an mbarrier outside its variable, or at an address that is no multiple of 8 bytes"),
+        ),
+        (
+            swapped(&src, &INIT, &first("mbarrier.init.shared__cta.b64([bar], 7);")),
+            "7);",
+            format!("{init} sets up an mbarrier for more arrivals than one"),
+        ),
+        (
+            swap(&src, &WAIT, &["mbarrier.try_wait.parity.shared__cta.b64(done, [bar], 0x1);"]),
+            "0x1",
+            format!("{wait} waits for another phase of its mbarrier than the first"),
+        ),
+        (
+            swapped(&src, &COPY, &copying("tile", "at_x", 0)),
+            "0, [bar]",
+            format!("{copy} copies no bytes"),
+        ),
+        (
+            swapped(&src, &COPY, &copying("mine", "at_x", 1024)),
+            "[mine], [at_x]",
+            format!(
+                "{copy} copies to an address that is no constant place of a variable of the kernel's shared \
+                 memory"
+            ),
+        ),
+        (
+            swapped(&src, &COPY, &copying("tile + 8", "at_x", 1008)),
+            "[tile + 8]",
+            format!("{copy} copies to bytes outside its variable, or at an address that is no multiple of 16 bytes"),
+        ),
+        (
+            swapped(&src, &COPY, &copying("tile", "z", 1024)).replace("n: u32)", "n: u32, z: u64)"),
+            "[z], 1024",
+            format!("{copy} copies from an address that kernite cannot follow to a pointer of the kernel's"),
+        ),
+        (
+            src.replace("x: *const f32", "x: *mut f32"),
+            "[at_x], 1024",
+            format!(
+                "{copy} copies from memory the kernel may write, a `*mut` pointer's, at a time kernite does not \
+                 know"
+            ),
+        ),
+        (
+            swapped(&src, &COPY, &copying("tile", "at_x + 4", 1008)),
+            "[at_x + 4]",
+            format!("{copy} copies from an address that is not a multiple of 16 bytes from its pointer"),
+        ),
+        (
+            swap(&src, &ARRIVE, &[
+                "let odd: pred;",
+                "and.pred(odd, first, first);",
+                "if odd {",
+                "    mbarrier.arrive.expect_tx.shared__cta.b64(_, [bar], 1024);",
+                "}",
+            ]),
+            "b64(_, [bar], 1024",
+            format!("{arrive} runs under a guard that kernite does not follow"),
+        ),
+        (
+            swapped(&src, &INIT, &inits),
+            "b64([bar + 0]",
+            format!("{init} sets up an mbarrier that another instruction sets up as well"),
+        ),
+        (
+            swapped(
+                &src,
+                &ARRIVE,
+                &two(&arrived(512), &first("mbarrier.arrive.expect_tx.shared__cta.b64(_, [bar + 0], 512);")),
+            ),
+            "b64(_, [bar + 0]",
+            format!("{arrive} arrives at an mbarrier that another instruction arrives at as well"),
+        ),
+        (
+            swap(&src, &INIT, &[]),
+            "b64(_, [bar], 1024",
+            format!("{arrive} reaches an mbarrier that no instruction sets up, `mbarrier.init`"),
+        ),
+        (
+            swap(&src, &ARRIVE, &[]),
+            "mbarrier__complete_tx__bytes([tile]",
+            format!("{copy} reaches an mbarrier that no instruction arrives at, `mbarrier.arrive.expect_tx`"),
+        ),
+        (
+            swapped(&src, &ARRIVE, &arrived(512)),
+            "512);",
+            format!("{arrive} expects 512 bytes of the copies that complete at its mbarrier, which copy 1024"),
+        ),
+        (
+            swap(&src, &ARRIVE, &["mbarrier.arrive.expect_tx.shared__cta.b64(_, [bar], 1024);"]),
+            "b64(_, [bar], 1024",
+            format!(
+                "{arrive} may run on another thread than the first of its block, of index 0 along each axis, which \
+                 alone sets up an mbarrier, arrives at it and copies"
+            ),
+        ),
+        (swap(&src, &INIT, &looped), "b64([bar], 1)", format!("{init} may run again on a thread's way, round a loop")),
+        // A block of rows has threads of index 0 along x past the first row.
+        (
+            bulk_rows(&READS),
+            "b64([bar], 1)",
+            format!(
+                "{init} may run on another thread than the first of its block, of index 0 along each axis, which \
+                 alone sets up an mbarrier, arrives at it and copies"
+            ),
+        ),
+        (swap(&src, &FENCE, &[]), "b64(_, [bar], 1024", format!("{arrive} {ready}")),
+        (swap(&src, &["bar.sync(0);"], &[]), "b64(_, [bar], 1024", format!("{arrive} {ready}")),
+        (
+            swap(&src, &WAIT, &["let w: f32;", "ld.shared.f32(w, [mine]);", WAIT[0]]),
+            "[mine]);",
+            format!("`ld.shared.f32` {unwaited}"),
+        ),
+        (
+            swap(&bulk(&["ret();"]), &[&WAIT[..], &LOOP].concat(), &[]),
+            "ret();",
+            format!("`ret` {flight}"),
+        ),
+        // The `ret` that ends the kernel's body, at its name, ends a thread as one of the kernel's own does.
+        (swap(&bulk(&[]), &[&WAIT[..], &LOOP].concat(), &[]), "k(", format!("`ret` {flight}")),
+        (
+            swap(&src, &READS[..1], &["let w: u64;", "ld.shared.u64(w, [bar + 0]);", "ld.shared.f32(v, [mine]);"]),
+            "[bar + 0]",
+            "`ld.shared.u64` reaches the memory of an mbarrier, which the instructions of an mbarrier alone may reach"
+                .into(),
+        ),
+        (
+            swapped(&wide, &COPY, &two(&copying("tile", "at_x", 1008), &copying("bar", "at_x + 1008", 16))),
+            "[bar], [at_x + 1008]",
+            format!(
+                "{copy} copies to the memory of an mbarrier, which the instructions of an mbarrier alone may \
+                 reach"
+            ),
+        ),
+        (
+            swapped(&src, &COPY, &two(&copying("tile", "at_x", 512), &copying("tile + 256", "at_x + 512", 512))),
+            "[tile + 256]",
+            format!("{copy} copies to bytes of shared memory that another bulk copy writes"),
+        ),
+    ];
+    for (src, needle, error) in cases {
+        refused(&src, needle, &error)?;
+    }
     Ok(())
 }

@@ -132,8 +132,9 @@ structure Proved {Place : Type} (k : Kernel Place) (l : Launch) where
 structure GpuProved {Place : Type} (k : Kernel Place) (l : Launch) extends Proved k l where
   /-- GUIDE.md, "A safe GPU kernel": "of whole elements, one for each of its scalars". -/
   elements : ∀ x, k.accesses x → (k.pointers x.pointer).size ∣ x.bytes
-  /-- A GPU's access is at a multiple of all that it moves. -/
-  whole : ∀ x, k.accesses x → x.need = x.bytes
+  /-- A GPU's access is at a multiple of all that it moves; or of 16 bytes, where it moves a multiple of them, as a bulk
+  copy, `cp.async.bulk`, reads: GUIDE.md, "A safe kernel's bulk copies". -/
+  whole : ∀ x, k.accesses x → x.need = x.bytes ∨ x.need = 16 ∧ 16 ∣ x.bytes
 
 /-- The same thread of the grid: the same block of it and the same index there, along each axis. -/
 def SameThread (v w : Env) : Prop := ∀ d, v (.block d) = w (.block d) ∧ v (.thread d) = w (.thread d)
@@ -253,15 +254,20 @@ theorem grid_safe (proved : Proved k l) (memory : Lent k l) {v w : Env} {x y : A
   ⟨grid_inside proved first, grid_aligned proved memory first,
     fun others writes => grid_race_free proved memory first second others writes⟩
 
-/-- A safe GPU kernel does too, each access at a multiple of the bytes it moves. -/
+/-- A safe GPU kernel does too, each access at a multiple of the bytes it moves, or of 16 bytes where it moves a
+multiple of them. -/
 theorem gpu_safe (proved : GpuProved k l) (memory : Lent k l) {v w : Env} {x y : Access Place}
     (first : Reaches k l v x) (second : Reaches k l w y) :
     (l.base x.pointer ≤ x.address l v ∧ x.address l v + x.bytes ≤ l.base x.pointer + l.bytes k x.pointer)
-    ∧ x.address l v % x.bytes = 0
+    ∧ (x.address l v % x.bytes = 0 ∨ x.address l v % 16 = 0 ∧ 16 ∣ x.bytes)
     ∧ (¬SameThread v w → x.write = true ∨ y.write = true →
         (x.address l v + x.bytes ≤ y.address l w ∨ y.address l w + y.bytes ≤ x.address l v)
         ∨ (x.atomic = true ∧ y.atomic = true ∧ Whole k x.pointer (x.address l v) x.bytes
-          ∧ Whole k y.pointer (y.address l w) y.bytes)) :=
-  proved.whole x first.access ▸ grid_safe proved.toProved memory first second
+          ∧ Whole k y.pointer (y.address l w) y.bytes)) := by
+  obtain ⟨inside, aligned, apart⟩ := grid_safe proved.toProved memory first second
+  refine ⟨inside, ?_, apart⟩
+  rcases proved.whole x first.access with same | sixteen
+  · exact Or.inl (same ▸ aligned)
+  · exact Or.inr ⟨sixteen.1 ▸ aligned, sixteen.2⟩
 
 end Kernite

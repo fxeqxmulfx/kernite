@@ -12,6 +12,7 @@ import Kernite.Grid
 import Kernite.Phases
 import Kernite.Copies
 import Kernite.Waited
+import Kernite.Mbarriers
 
 namespace Kernite.Certificate
 open Kernite Poly Check
@@ -114,6 +115,49 @@ structure Together where
 /-- Whether there is a barrier, an instruction of a warp's or shared memory to keep. -/
 def Together.used (t : Together) : Bool := !(t.accesses.isEmpty && t.waits.isEmpty && t.warps.isEmpty)
 
+/-- A copy of global memory to shared memory that completes at an mbarrier, `cp.async.bulk`: its place, and the bytes
+it writes of a variable of shared memory, by its place among the kernel's, from `offset` bytes from its start; and the
+variable's bytes, and what its address is a multiple of. `Bulk` of `crates/compile/src/certificate.rs`. -/
+structure Bulk where
+  place : Nat
+  array : Nat
+  offset : Int
+  bytes : Int
+  size : Int
+  align : Int
+
+/-- An mbarrier of a block's and the places of what reaches it, and what kernite found of the ways to them: `Mbarrier`
+and `Flowed` of `crates/compile/src/certificate.rs`. The places that set it up, that fence what set up any, that arrive
+at it expecting `expects` bytes, its copies, and the waits for it; the ways a thread takes once a wait saw it complete,
+and the places that end a thread. Then, on the ways that the first thread of a block may take, the places that it is
+set up before, `inited`, and then fenced, `fenced`; on every way, those that a barrier that the first thread comes to
+fenced comes before, `ready`, and a wait that saw it complete, `done`; those a copy of it may be in flight at; and for
+each place that sets it up, arrives at it or copies, those that come after it on some way. -/
+structure Mbarrier where
+  array : Nat
+  offset : Int
+  inits : List Nat
+  fences : List Nat
+  arrives : List Nat
+  expects : Int
+  copies : List Bulk
+  waits : List Nat
+  completes : List (Nat × Nat)
+  ends : List Nat
+  inited : List Nat
+  fenced : List Nat
+  ready : List Nat
+  done : List Nat
+  flight : List Nat
+  later : List (Nat × List Nat)
+
+/-- The places that the first thread of a block alone runs, each at most once on its way: those that set the mbarrier
+up, arrive at it and copy. -/
+def Mbarrier.pinned (m : Mbarrier) : List Nat := m.inits ++ m.arrives ++ m.copies.map (·.place)
+
+/-- The places that reach the mbarrier once it is ready. -/
+def Mbarrier.uses (m : Mbarrier) : List Nat := m.arrives ++ m.copies.map (·.place) ++ m.waits
+
 /-- A certificate of a grid's kernel. Item `i` of its program is place `2 * i`, and what runs under its guard, if it is
 an access with one, place `2 * i + 1`. -/
 structure Grid where
@@ -139,6 +183,8 @@ structure Grid where
   /-- Where the kernel waits for the grids before it before each access of global memory, the places that a wait comes
   before on every way to each: GUIDE.md, "A safe kernel's early start". -/
   waited : Option (List Nat) := none
+  /-- The mbarriers: GUIDE.md, "A safe kernel's bulk copies". -/
+  mbarriers : List Mbarrier := []
 
 /-- The atoms that get new values on the way from place `u` to place `w`: kernite gives the number of its own that item
 `at` gave variable `var` as `.moving (at * 2 ^ 32 + var)`. A loop's rounds change on each way to its head, the item
@@ -703,7 +749,8 @@ def claims (gpu : Bool) (a : Access) : List (String × Bool) :=
     !p.atomic || (a.atomic && decide (p.size ∣ a.need) && decide (p.size ∣ a.bytes)))] ++
   if gpu then
     [(s!"{a.name} moves whole elements", decide (p.size ∣ a.bytes)),
-     (s!"{a.name} is at a multiple of all it moves", decide (a.need = a.bytes))]
+     (s!"{a.name} is at a multiple of all it moves, or of 16 bytes where it moves a multiple of them",
+      decide (a.need = a.bytes ∨ a.need = 16 ∧ 16 ∣ a.bytes))]
   else []
 
 def wraps (n : Worked) : List (String × Bool) :=
@@ -861,11 +908,69 @@ def earlyOk : Bool :=
       c.edges.all (fun e => !ws.contains e.dst || c.grids.contains e.src || ws.contains e.src) &&
       c.accesses.all fun a => ws.contains a.place
 
+/-- Whether the first thread of a block, of index 0 along each axis, may take the way `e`: it says nothing that fails
+for it. -/
+def firstMay (e : Edge) : Bool := !e.says.any failsFirst
+
+/-- Whether no way comes back to place `p` once a way leaves it, as the places after it on some way, which the
+certificate says, show. -/
+def onceAt (m : Mbarrier) (p : Nat) : Bool :=
+  match m.later.lookup p with
+  | some after =>
+    !after.contains p && c.edges.all fun e => !(e.src == p || after.contains e.src) || after.contains e.dst
+  | none => false
+
+/-- What the certificate claims of mbarrier `m`, each by what it is, and whether it holds. -/
+def mbarrierClaims (m : Mbarrier) : List (String × Bool) :=
+  let named := s!"the mbarrier at byte {m.offset} of variable {m.array}"
+  [(s!"{named} is set up at one place, and arrived at at one", m.inits.length == 1 && m.arrives.length == 1),
+   (s!"{named}'s arrival expects the bytes its copies write", m.expects == (m.copies.map (·.bytes)).sum),
+   (s!"{named} is set up, arrived at and copied to by the first thread of a block alone",
+    m.pinned.all fun p => (List.finRange 3).all fun d => proves (c.factsAt p) c.conditions (neg (atom (.thread d)))),
+   (s!"{named} is set up, arrived at and copied to at most once on a thread's way", m.pinned.all (c.onceAt m)),
+   (s!"on the first thread's ways, {named} is set up before each place it says",
+    !m.inited.contains c.entry && c.edges.all fun e =>
+      !firstMay e || !m.inited.contains e.dst || m.inits.contains e.src || m.inited.contains e.src),
+   (s!"on the first thread's ways, {named} is set up and then fenced before each place it says",
+    !m.fenced.contains c.entry && c.edges.all fun e =>
+      !firstMay e || !m.fenced.contains e.dst || (m.fences.contains e.src && m.inited.contains e.src) ||
+        m.fenced.contains e.src),
+   (s!"{named} is reached after a barrier that the first thread comes to fenced, on every way",
+    !m.ready.contains c.entry && (c.edges.all fun e =>
+      !m.ready.contains e.dst || (c.wait e.src && m.fenced.contains e.src) || m.ready.contains e.src) &&
+      m.uses.all m.ready.contains),
+   (s!"each access of what {named}'s copies write is after a wait that saw it complete, on every way",
+    !m.done.contains c.entry && (c.edges.all fun e =>
+      !m.done.contains e.dst || m.completes.contains (e.src, e.dst) || m.done.contains e.src) &&
+      c.together.accesses.all fun a => !(m.copies.any (·.array == a.reach.array)) || m.done.contains a.place),
+   (s!"no thread ends with a copy that completes at {named} in flight",
+    (c.edges.all fun e => !(m.copies.any (·.place == e.src) || m.flight.contains e.src) ||
+      m.completes.contains (e.src, e.dst) || m.flight.contains e.dst) &&
+      (m.flight ++ m.copies.map (·.place)).all fun p => !m.ends.contains p && c.edges.any (·.src == p)),
+   (s!"{named}'s copies are inside their variables, at a multiple of 16 bytes",
+    m.copies.all fun b => decide (0 ≤ b.offset ∧ b.offset + b.bytes ≤ b.size ∧ 16 ∣ b.offset ∧ 16 ∣ b.align ∧
+      0 < b.bytes ∧ 16 ∣ b.bytes)),
+   (s!"no access but {named}'s reaches its variable",
+    (c.together.accesses.all fun a => a.reach.array != m.array) &&
+      c.mbarriers.all fun n => n.copies.all (·.array != m.array))]
+
+/-- The copies that complete at the mbarriers. -/
+def bulks : List Bulk := c.mbarriers.flatMap (·.copies)
+
+/-- Whether two copies write no byte both. -/
+def bulksApart (a b : Bulk) : Bool :=
+  a.array != b.array || decide (a.offset + a.bytes ≤ b.offset) || decide (b.offset + b.bytes ≤ a.offset)
+
+/-- What the certificate claims of its mbarriers. -/
+def mbarrierChecks : List (String × Bool) :=
+  c.mbarriers.flatMap c.mbarrierClaims ++
+    [("no two bulk copies write one byte", decide (c.bulks.Pairwise fun a b => bulksApart a b = true))]
+
 /-- Each claim of the certificate, by what it is, and whether it holds. -/
 def checks (gpu : Bool) : List (String × Bool) :=
   [("the facts are those that every way says", c.factsOk), ("each thread's part holds", c.partsOk),
     ("each access of global memory is after a wait for the grids before the kernel, on every way", c.earlyOk)] ++
-    c.accesses.flatMap (c.claims gpu) ++ c.numbers.flatMap c.wraps ++
+    c.mbarrierChecks ++ c.accesses.flatMap (c.claims gpu) ++ c.numbers.flatMap c.wraps ++
     (if c.together.used then c.barrierChecks ++ c.copyChecks ++ c.together.accesses.flatMap c.sharedClaims else [])
 
 /-- What the certificate assumes of each guard that parts its threads: those for which the numbers it compares are the
@@ -1472,6 +1577,204 @@ theorem safe_together {c : Grid} (facts : Facts c.flow c.factsAt) (ok : c.barrie
     simp only [atomic, Bool.not_true, Bool.false_or, decide_eq_true_eq] at this
     exact this
 
+/-- What the first thread of a block does on each of its ways from the entry to place `b`: it passes a place that sets
+the mbarrier up and goes on, and then a place that fences, and goes on. -/
+def FirstFenced (c : Grid) (m : Mbarrier) (b : Nat) : Prop :=
+  ∀ run : List (Nat × Env), Walk c.flow run → ∀ v, run.head? = some (c.entry, v) → (∀ d, v (.thread d) = 0) →
+    (run.map Prod.fst).getLast? = some b →
+    ∃ s y t, run.map Prod.fst = s ++ y :: t ∧ t ≠ [] ∧ y ∈ m.fences ∧ ∃ x w, [x, w] <:+: s ++ [y] ∧ x ∈ m.inits
+
+/-- What a certificate says of an mbarrier: GUIDE.md, "A safe kernel's bulk copies". Each thread's way is as
+`Mbarriers.lean` takes it; and by PTX's mbarrier, as its header says, the first thread of a block sets it up and fences
+before the barrier before each use of it, which by `Barriers.in_turn` every thread of the block passes, one arrival
+expects the bytes that its copies write, and a wait that sees it complete sees them. -/
+structure MbarrierSafe (c : Grid) (m : Mbarrier) : Prop where
+  /-- One place sets it up, and one arrives at it, expecting the bytes that its copies write. -/
+  one : m.inits.length = 1 ∧ m.arrives.length = 1 ∧ m.expects = (m.copies.map (·.bytes)).sum
+  /-- The first thread of a block alone sets it up, arrives at it and copies. -/
+  first : ∀ l, c.Meets l → ∀ p ∈ m.pinned, ∀ v, Run c.flow p v → l.Gives v → ∀ d, v (.thread d) = 0
+  /-- Each of those at most once on a thread's way. -/
+  once : ∀ p ∈ m.pinned, ∀ pre post, Path c.flow (pre ++ p :: post) → p ∉ post
+  /-- On a thread's way from the entry, a barrier comes before each use of it, one that the first thread comes to
+  after it set it up and fenced. -/
+  ready : ∀ pre p post, Path c.flow (pre ++ p :: post) → (pre ++ [p]).head? = some c.entry → p ∈ m.uses →
+    ∃ b w, [b, w] <:+: pre ++ [p] ∧ c.wait b = true ∧ FirstFenced c m b
+  /-- On a thread's way from the entry, a wait that saw it complete comes before each access of what its copies
+  write. -/
+  complete : ∀ run, Path c.flow run → run.head? = some c.entry → ∀ a ∈ c.together.accesses,
+    run.getLast? = some a.place → (∃ b ∈ m.copies, b.array = a.reach.array) →
+      ∃ u w, [u, w] <:+: run ∧ (u, w) ∈ m.completes
+  /-- And after each copy, on a thread's way to where it ends. -/
+  waited : ∀ b ∈ m.copies, ∀ pre post, Path c.flow (pre ++ b.place :: post) →
+    (∀ q, (b.place :: post).getLast? = some q → (∀ w, ¬c.flow.way q w) ∨ q ∈ m.ends) →
+      ∃ u w, [u, w] <:+: b.place :: post ∧ (u, w) ∈ m.completes
+  /-- Its copies are inside their variables, at a multiple of 16 bytes. -/
+  inside : ∀ b ∈ m.copies, 0 ≤ b.offset ∧ b.offset + b.bytes ≤ b.size ∧ 16 ∣ b.offset ∧ 16 ∣ b.align ∧
+    0 < b.bytes ∧ 16 ∣ b.bytes
+  /-- No access of shared memory reaches its variable, nor does a copy write it. -/
+  alone : (∀ a ∈ c.together.accesses, a.reach.array ≠ m.array) ∧
+    ∀ n ∈ c.mbarriers, ∀ b ∈ n.copies, b.array ≠ m.array
+
+/-- No way of a grid's changes a thread's index. -/
+theorem Grid.still (c : Grid) : ∀ u w d, ¬c.flow.changes u w (.thread d) := fun u w d changed => by
+  simp [Grid.flow, changes] at changed
+
+/-- A way that one edge says fails for the first thread of a block is one that it does not take. -/
+theorem Grid.first_may {c : Grid} {u w : Nat} (may : FirstMay c.flow u w) {e : Edge} (he : e ∈ c.edges)
+    (src : e.src = u) (dst : e.dst = w) : Grid.firstMay e = true := by
+  simp only [Grid.firstMay, Bool.not_eq_true', List.any_eq_false]
+  intro f hf
+  have : f ∈ c.flow.says u w := by
+    simp only [Grid.flow, List.mem_flatMap, List.mem_filter, Bool.and_eq_true, beq_iff_eq]
+    exact ⟨e, ⟨he, src, dst⟩, hf⟩
+  simp [may f this]
+
+theorem head_prefix {α : Type} {s t : List α} {y : α} {l : List α} (eq : s ++ y :: t = l) :
+    (s ++ [y]).head? = l.head? := by
+  subst eq
+  cases s <;> simp
+
+theorem mbarrier_safe {c : Grid} (facts : Facts c.flow c.factsAt) {m : Mbarrier}
+    (claims : ∀ claim ∈ c.mbarrierClaims m, claim.2 = true) : MbarrierSafe c m := by
+  simp only [Grid.mbarrierClaims, List.forall_mem_cons] at claims
+  obtain ⟨one, expects, first, once, inited, fenced, ready, done, flight, inside, alone, -⟩ := claims
+  simp only [Bool.and_eq_true] at one expects first once inited fenced ready done flight inside alone
+  -- The ways of the first thread, and of every thread, as `Mbarriers.lean` takes them.
+  let ik : After c.flow (FirstMay c.flow) := {
+    wait := fun u _ => m.inits.contains u = true
+    after := m.inited.contains
+    entry := by simpa [Grid.flow] using inited.1
+    closed := fun u w way may after => by
+      obtain ⟨e, he, rfl, rfl⟩ := way
+      have after : m.inited.contains e.dst = true := after
+      have := List.all_eq_true.1 inited.2 e he
+      rw [Grid.first_may may he rfl rfl, after] at this
+      simpa using this }
+  let fk : After c.flow (FirstMay c.flow) := {
+    wait := fun u _ => m.fences.contains u = true ∧ m.inited.contains u = true
+    after := m.fenced.contains
+    entry := by simpa [Grid.flow] using fenced.1
+    closed := fun u w way may after => by
+      obtain ⟨e, he, rfl, rfl⟩ := way
+      have after : m.fenced.contains e.dst = true := after
+      have := List.all_eq_true.1 fenced.2 e he
+      rw [Grid.first_may may he rfl rfl, after] at this
+      simpa using this }
+  let rk : After c.flow (fun _ _ => True) := {
+    wait := fun u _ => c.wait u = true ∧ m.fenced.contains u = true
+    after := m.ready.contains
+    entry := by simpa [Grid.flow] using ready.1.1
+    closed := fun u w way _ after => by
+      obtain ⟨e, he, rfl, rfl⟩ := way
+      have after : m.ready.contains e.dst = true := after
+      have := List.all_eq_true.1 ready.1.2 e he
+      rw [after] at this
+      simpa using this }
+  let dk : After c.flow (fun _ _ => True) := {
+    wait := fun u w => m.completes.contains (u, w) = true
+    after := m.done.contains
+    entry := by simpa [Grid.flow] using done.1.1
+    closed := fun u w way _ after => by
+      obtain ⟨e, he, rfl, rfl⟩ := way
+      have after : m.done.contains e.dst = true := after
+      have := List.all_eq_true.1 done.1.2 e he
+      rw [after] at this
+      simpa using this }
+  refine ⟨⟨by simpa using one.1, by simpa using one.2, by simpa using expects⟩, ?_, ?_, ?_, ?_, ?_,
+    fun b hb => of_decide_eq_true (List.all_eq_true.1 inside b hb), ?_⟩
+  · intro l meets p hp v run gives d
+    have proven := List.all_eq_true.1 (List.all_eq_true.1 first p hp) d (List.mem_finRange d)
+    obtain ⟨r, least, is⟩ := bounded meets proven
+    obtain ⟨valid, held⟩ := facts_hold facts run
+    have below := least_le valid held least
+    have := is v gives
+    have := valid.nonneg (.thread d)
+    simp only [eval_neg, eval_atom] at below
+    omega
+  · intro p hp pre post path
+    have ok := List.all_eq_true.1 once p hp
+    simp only [Grid.onceAt] at ok
+    split at ok
+    · rename_i after _
+      simp only [Bool.and_eq_true] at ok
+      let k : Later c.flow := {
+        start := fun u _ => u = p
+        stop := fun _ _ => False
+        later := after.contains
+        closed := fun u w way from_ _ => by
+          obtain ⟨e, he, rfl, rfl⟩ := way
+          have := List.all_eq_true.1 ok.2 e he
+          have from' : (e.src == p || after.contains e.src) = true := by
+            rcases from_ with is | later
+            · simp [is]
+            · have later : after.contains e.src = true := later
+              simp only [later, Bool.or_true]
+          rw [from'] at this
+          simpa using this }
+      exact k.once (fun _ => rfl) (fun _ _ stop => stop) (show after.contains p = false by simpa using ok.1) path
+    · cases ok
+  · intro pre p post path start use
+    have path' : Path c.flow ((pre ++ [p]) ++ post) := by simpa using path
+    obtain ⟨b, w, inf, wait, fenced_b⟩ :=
+      rk.before (Takes.prefix (Path.takes path')) start (by simp) (List.all_eq_true.1 ready.2 p use)
+    refine ⟨b, w, inf, wait, fun run walk v head zero last => ?_⟩
+    have takes := Walk.takes c.still walk v (by simp [head]) zero
+    have start' : (run.map Prod.fst).head? = some c.entry := by simp [head]
+    obtain ⟨y, z, ⟨s, t, eq⟩, fence, inited_y⟩ := fk.before takes start' last fenced_b
+    have whole : (s ++ [y]) ++ z :: t = run.map Prod.fst := by rw [← eq]; simp
+    have head' : (s ++ [y]).head? = some c.entry := by
+      rw [head_prefix (show s ++ y :: (z :: t) = run.map Prod.fst by rw [← whole]; simp), start']
+    rw [← whole] at takes
+    obtain ⟨x, x', inf', init⟩ := ik.before (Takes.prefix takes) head' (by simp) inited_y
+    have init : m.inits.contains x = true := init
+    exact ⟨s, y, z :: t, by rw [← whole]; simp, by simp, by simpa using fence, x, x', inf', by simpa using init⟩
+  · intro run path start a ha last copied
+    have this := List.all_eq_true.1 done.2 a ha
+    have copies : (m.copies.any fun b => b.array == a.reach.array) = true := by
+      obtain ⟨b, hb, same⟩ := copied
+      exact List.any_eq_true.2 ⟨b, hb, by simp [same]⟩
+    rw [copies] at this
+    obtain ⟨u, w, inf, wait⟩ :=
+      dk.before (Path.takes path) start last (show m.done.contains a.place = true by simpa using this)
+    have wait : m.completes.contains (u, w) = true := wait
+    exact ⟨u, w, inf, by simpa using wait⟩
+  · intro b hb pre post path ends
+    let k : Later c.flow := {
+      start := fun u _ => (m.copies.any fun b => b.place == u) = true
+      stop := fun u w => m.completes.contains (u, w) = true
+      later := m.flight.contains
+      closed := fun u w way from_ stop => by
+        obtain ⟨e, he, rfl, rfl⟩ := way
+        have := List.all_eq_true.1 flight.1 e he
+        have from' : ((m.copies.any fun b => b.place == e.src) || m.flight.contains e.src) = true := by
+          rcases from_ with is | later
+          · simp [is]
+          · have later : m.flight.contains e.src = true := later
+            simp only [later, Bool.or_true]
+        have stop' : m.completes.contains (e.src, e.dst) = false := by simpa using stop
+        rw [from', stop'] at this
+        simpa using this }
+    obtain ⟨u, w, inf, wait⟩ :=
+      k.waited (fun _ => List.any_eq_true.2 ⟨b, hb, by simp⟩) path fun q last => by
+        have away : q ∈ m.flight ++ m.copies.map (·.place) → False := fun mem => by
+          have := List.all_eq_true.1 flight.2 q mem
+          simp only [Bool.and_eq_true, Bool.not_eq_true'] at this
+          obtain ⟨e, he, src⟩ := List.any_eq_true.1 this.2
+          rcases ends q last with none | is
+          · exact none e.dst ⟨e, he, by simpa using src, rfl⟩
+          · have mem : m.ends.contains q = true := List.contains_iff_mem.2 is
+            rw [mem] at this
+            simp at this
+        refine ⟨?_, fun same => away (List.mem_append_right _ (List.mem_map.2 ⟨b, hb, same.symm⟩))⟩
+        show m.flight.contains q = false
+        cases is : m.flight.contains q
+        · rfl
+        · exact absurd (List.mem_append_left _ (by simpa using is)) away
+    have wait : m.completes.contains (u, w) = true := wait
+    exact ⟨u, w, inf, by simpa using wait⟩
+  · refine ⟨fun a ha => by simpa using List.all_eq_true.1 alone.1 a ha, fun n hn b hb => ?_⟩
+    simpa using List.all_eq_true.1 (List.all_eq_true.1 alone.2 n hn) b hb
+
 /-- What a certificate says of a launch that holds what the launcher checks: its accesses are as `Grid.lean` asks, and
 no number it works out wraps. -/
 structure Safe (c : Grid) (gpu : Bool) : Prop where
@@ -1484,6 +1787,9 @@ structure Safe (c : Grid) (gpu : Bool) : Prop where
   thread's way from the entry. -/
   early : c.waited.isSome = true → ∀ run, Path c.flow run → run.head? = some c.entry → ∀ i (h : i < run.length),
     (∃ a ∈ c.accesses, a.place = run[i]) → ∃ j, ∃ hj : j < i, c.grids.contains (run[j]'(Nat.lt_trans hj h)) = true
+  /-- GUIDE.md, "A safe kernel's bulk copies": each mbarrier is as `MbarrierSafe` says, and no two of the copies that
+  complete at them write one byte. -/
+  mbarriers : (∀ m ∈ c.mbarriers, MbarrierSafe c m) ∧ c.bulks.Pairwise fun a b => Grid.bulksApart a b = true
 
 /-- The waits of a certificate that says the kernel waits for the grids before it, as `Waited.lean` takes them. -/
 def Grid.waits (c : Grid) (ws : List Nat) (ok : c.earlyOk = true) (is : c.waited = some ws) : Waited c.flow where
@@ -1591,8 +1897,17 @@ theorem Grid.sound (c : Grid) (gpu : Bool) (holds : (c.checks gpu).all Prod.snd 
       rw [← place]
       exact List.all_eq_true.1 ok'.2 a ha
     exact (c.waits ws ok is).waited_before path start i h at_
+  have mbarriers : (∀ m ∈ c.mbarriers, MbarrierSafe c m) ∧ c.bulks.Pairwise fun a b => Grid.bulksApart a b = true := by
+    have member : ∀ claim ∈ c.mbarrierChecks, claim.2 = true := fun claim hc => all claim (by
+      simp only [Grid.checks, List.mem_append]
+      exact Or.inl (Or.inl (Or.inl (Or.inr hc))))
+    refine ⟨fun m hm => mbarrier_safe facts fun claim hc => member claim ?_, ?_⟩
+    · simp only [Grid.mbarrierChecks, List.mem_append, List.mem_flatMap]
+      exact Or.inl ⟨m, hm, hc⟩
+    · have := member _ (List.mem_append_right _ (List.mem_singleton_self _))
+      simpa using this
   refine ⟨fun l meets => ⟨(proved l meets).choose⟩, fun is l meets => ?_, fun l meets n hn v run gives => ?_,
-    together, early⟩
+    together, early, mbarriers⟩
   · obtain ⟨base, _⟩ := proved l meets
     refine ⟨{ base with elements := fun x hx => ?_, whole := fun x hx => ?_ }⟩
     all_goals obtain ⟨a, ha, rfl⟩ := hx
