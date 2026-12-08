@@ -7,6 +7,12 @@ release gives it its version.
 
 ## Unreleased
 
+- kernite-cuda page-locks memory that the host reads while the GPU does: `Cuda::freeze(owner, view)` locks the slice
+  that `view` gives of what `owner` holds, where it is, an `Arc` of memory on a NUMA node say, and keeps `owner` until
+  the drop has unlocked it. A `Frozen` is `Memory` but no `MemoryMut`, so nothing writes it, and threads read it
+  through the `Arc`'s other clones with no wait, as copies from it run at the bus's speed: twice that of pageable memory
+  here. `register` lends the GPU a slice that the host may not touch until it is dropped.
+
 - kernite-cuda's `Part` gives parts of itself, of its range, `part.part(1..4)` and `part.part_mut(1..4)`, of a buffer
   and of unified memory, the second borrowing it mutably as a buffer's `part_mut` borrows the buffer; and says its
   `len`. A call of kernite-graph's is lent a `Part` of what its access names, so a call whose elements are known only

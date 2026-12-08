@@ -106,7 +106,7 @@ pub use half::{bf16, f16};
 pub use kernite_launch::{Quantity, Requirement, Why};
 pub use safe::{Memory, MemoryMut, Part, holds};
 pub use stream::Stream;
-pub use unified::{Advice, Atomic, Location, Placement, Unified};
+pub use unified::{Advice, Atomic, Frozen, Location, Placement, Unified};
 
 /// What every function of the driver returns: 0, or what went wrong.
 type CuResult = c_int;
