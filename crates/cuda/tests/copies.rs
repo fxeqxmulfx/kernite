@@ -196,7 +196,7 @@ fn a_copy_beside_runs_after_the_null_streams_work_before_it_and_beside_a_kernel_
     // while the kernel is held, and the words the zeroing left are the copy's.
     hold(&module, flag.ptr(), out.ptr())?;
     landing.zero()?;
-    let copy = cuda.copy_beside(landing, staged, 1..WORDS - 1)?;
+    let copy = cuda.copy_beside(landing, staged, &[(1, 1..WORDS - 1)])?;
     assert!(!copy.done()?, "the copy beside was done before the work the null stream was given before it");
     poke(&mut flag, 1);
     let (landing, staged) = copy.wait()?;
@@ -207,7 +207,7 @@ fn a_copy_beside_runs_after_the_null_streams_work_before_it_and_beside_a_kernel_
     // A kernel the null stream is given after it does not hold it: it is done while the kernel waits. And the host
     // writes what it held while the kernel waits, as no work reaches it.
     poke(&mut flag, 0);
-    let copy = cuda.copy_beside(landing, staged.into_inner(), 0..WORDS)?;
+    let copy = cuda.copy_beside(landing, staged.into_inner(), &[(0, 0..WORDS)])?;
     hold(&module, flag.ptr(), out.ptr())?;
     until("the copy beside a kernel that the null stream holds", || Ok(copy.done()?))?;
     let (landing, mut staged) = copy.wait()?;
@@ -216,6 +216,35 @@ fn a_copy_beside_runs_after_the_null_streams_work_before_it_and_beside_a_kernel_
     cuda.sync()?;
     assert_eq!(peek(&mut out), SEEN, "the kernel after the copy beside did not see its flag");
     assert!(landing.into_inner().read()? == want, "the copy beside did not copy bit for bit");
+    Ok(())
+}
+
+/// A join gives back what a copy beside holds with no wait of the host's, while the kernel that the copy comes after
+/// is held, and a copy the null stream is given after it reads what the copy beside wrote: its pieces, each from its
+/// own elements to its own, and nothing past them. The copy beside is from an `Rc`, which the host holds as well.
+#[test]
+fn a_copy_after_a_join_comes_after_the_copy_beside_of_pieces_that_the_host_did_not_wait_for() -> Result {
+    let Some((cuda, _alone)) = cuda() else { return Ok(()) };
+    let module = load(&cuda)?;
+    let (mut flag, mut out, mut seen) = (cuda.pinned::<u32>(1)?, cuda.pinned::<u32>(1)?, cuda.pinned::<u32>(WORDS)?);
+    let (want, mut staged, mut landing) = (words(WORDS, 5), cuda.pinned::<u32>(WORDS)?, cuda.alloc::<u32>(WORDS)?);
+    staged.host_mut()?.copy_from_slice(&want);
+    let staged = std::rc::Rc::new(staged);
+    landing.write(&vec![5; WORDS])?;
+    let (half, quarter) = (WORDS / 2, WORDS / 4);
+    hold(&module, flag.ptr(), out.ptr())?;
+    let copy = cuda.copy_beside(landing, std::rc::Rc::clone(&staged), &[(0, half..WORDS), (half, 0..quarter)])?;
+    // The host does not wait for the copy, which waits for the kernel that the flag holds.
+    let (landing, _staged) = copy.join()?;
+    cuda.copy(&mut seen, &landing)?;
+    assert_eq!(peek(&mut out), 0, "the kernel the copy beside comes after was done before the flag was written");
+    poke(&mut flag, 1);
+    cuda.sync()?;
+    let got = seen.host()?;
+    assert!(got[..half] == want[half..], "the copy after the join did not read the first piece");
+    assert!(got[half..half + quarter] == want[..quarter], "the copy after the join did not read the second piece");
+    assert!(got[half + quarter..].iter().all(|&w| w == 5), "the copy beside wrote past its pieces");
+    assert!(staged.host()? == want, "the copy beside wrote what it copied from");
     Ok(())
 }
 

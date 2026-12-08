@@ -3316,23 +3316,25 @@ mod tests {
     }
 
     /// A copy beside goes to a stream apart of its own, which first waits for what the null stream was given before,
-    /// whichever stream is current, and an event recorded after it says when it is done: the copy is of the range of
-    /// elements alone, and holds its memory until `wait` gives it back, or a drop waits for it. A range past the end
-    /// of either memory is refused, and the driver is not asked.
+    /// whichever stream is current, and an event recorded after it says when it is done: the copy is of its pieces
+    /// alone, each from its elements of the one memory to its own of the other, and holds the memory until `wait`
+    /// gives it back, or `join` has the current stream wait for it with no wait of the host's, or a drop waits for it.
+    /// A piece past the end of either memory is refused, and the driver is not asked.
     #[test]
     fn a_copy_beside_waits_for_the_null_stream_on_a_stream_of_its_own_and_holds_its_memory_until_done() -> Result {
         let cuda = gpu()?;
-        let (from, to, current) = (cuda.alloc::<u32>(4)?, cuda.alloc::<u32>(4)?, cuda.stream()?);
-        let (first, second) = (from.ptr().addr() + 4, to.ptr().addr() + 4);
+        let (from, to, current) = (cuda.alloc::<u32>(4)?, cuda.alloc::<u32>(8)?, cuda.stream()?);
+        let (first, second) = (from.ptr().addr(), to.ptr().addr());
         asked();
-        let copy = running(&current, || cuda.copy_beside(to, from, 1..3))?;
+        let copy = running(&current, || cuda.copy_beside(to, from, &[(1, 1..3), (6, 0..2)]))?;
         let want = [
             "create 0x200 with flags 1 at 0 in 1".to_string(),
             "create event 0x1000 with flags 2 in 1".into(),
             "create event 0x2000 with flags 2 in 1".into(),
             "record 0x1000 on 0x0 in 1".into(),
             "0x200 waits for 0x1000 with flags 0 in 1".into(),
-            format!("copy 8 bytes from {first:#x} to {second:#x} on 0x200 in 1"),
+            format!("copy 8 bytes from {:#x} to {:#x} on 0x200 in 1", first + 4, second + 4),
+            format!("copy 8 bytes from {first:#x} to {:#x} on 0x200 in 1", second + 24),
             "record 0x2000 on 0x200 in 1".into(),
             // The stream waits for what the event stood for when it was asked to, which a destroy leaves.
             "destroy event 0x1000 in 1".into(),
@@ -3343,19 +3345,56 @@ mod tests {
         let (to, from) = (to.into_inner(), from.into_inner());
         let want = ["query 0x2000 in 1", "sync event 0x2000 in 1", "destroy event 0x2000 in 1", "destroy 0x200 in 1"];
         assert_eq!(asked(), want);
+        // A join has the current stream wait for the copy's event, and the host does not.
+        let copy = cuda.copy_beside(to, from, &[(0, 0..4)])?;
+        asked();
+        let (to, from) = running(&current, || copy.join())?;
+        let want = ["0x100 waits for 0x4000 with flags 0 in 1", "destroy event 0x4000 in 1", "destroy 0x300 in 1"];
+        assert_eq!(asked(), want);
         // A drop waits for the copy, and then drops the memory.
-        drop(cuda.copy_beside(to, from, 0..4)?);
+        drop(cuda.copy_beside(to, from, &[(4, 0..4)])?);
         let dropped = asked();
-        let synced = dropped.iter().position(|a| a == "sync event 0x4000 in 1");
+        let synced = dropped.iter().position(|a| a == "sync event 0x6000 in 1");
         let freed = dropped.iter().position(|a| a.starts_with("free"));
         assert!(synced.is_some() && synced < freed, "{dropped:?}");
-        let (from, to) = (cuda.alloc::<u32>(4)?, cuda.alloc::<u32>(2)?);
+        let refusals = [
+            ((1, 1..3), "elements 1..3 of memory of 2 elements"),
+            ((0, 3..5), "elements 3..5 of memory of 4 elements"),
+            ((usize::MAX, 0..2), "elements 18446744073709551615..18446744073709551615 of memory of 2 elements"),
+        ];
+        for (piece, why) in refusals {
+            let (from, to) = (cuda.alloc::<u32>(4)?, cuda.alloc::<u32>(2)?);
+            asked();
+            let said = cuda.copy_beside(to, from, &[(0, 0..1), piece]).err().map(|e| e.to_string());
+            assert_eq!(said, Some(format!("cuMemcpyAsync: {why}")));
+            // The memory is dropped, and nothing queued.
+            let refused = asked();
+            assert!(refused.iter().all(|a| a.starts_with("free")), "{refused:?}");
+        }
+        Ok(())
+    }
+
+    /// A copy beside from an `Rc` of memory, which others read meanwhile: a copy of another `Rc` of it reads it at its
+    /// address, and it is freed once the last is dropped, after the copy beside is done.
+    #[test]
+    fn a_copy_beside_from_an_rc_holds_it_while_others_read_it_and_it_is_freed_after_the_copy() -> Result {
+        let cuda = gpu()?;
+        let (from, to, mut other) = (std::rc::Rc::new(cuda.alloc::<u32>(4)?), cuda.alloc::<u32>(4)?, cuda.alloc(4)?);
+        let at = from.ptr().addr();
+        let copy = cuda.copy_beside(to, std::rc::Rc::clone(&from), &[(0, 0..4)])?;
         asked();
-        let said = cuda.copy_beside(to, from, 1..3).err().map(|e| e.to_string());
-        assert_eq!(said.as_deref(), Some("cuMemcpyAsync: elements 1..3 of memory of 2 elements"));
-        // The memory is dropped, and nothing queued.
-        let refused = asked();
-        assert!(refused.iter().all(|a| a.starts_with("free")), "{refused:?}");
+        cuda.copy(&mut other, &from)?;
+        let to = other.ptr().addr();
+        assert_eq!(asked(), [format!("copy 16 bytes from {at:#x} to {to:#x} on 0x0 in 1")]);
+        drop(from);
+        assert!(asked().is_empty(), "the memory was freed while a copy beside held it");
+        drop(copy);
+        let dropped = asked();
+        let (synced, freed) = (
+            dropped.iter().position(|a| a.starts_with("sync event")),
+            dropped.iter().position(|a| a == &format!("free {at:#x}")),
+        );
+        assert!(synced.is_some() && synced < freed, "{dropped:?}");
         Ok(())
     }
 
