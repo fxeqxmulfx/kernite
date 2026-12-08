@@ -645,8 +645,18 @@ fn what_kernite_cannot_prove_safe_is_refused_unless_the_kernel_is_unsafe() -> Re
             "",
             "s: u32, y: *mut f32",
             &["cp.r#async.ca.shared.global([s], [y], 4);"],
-            "global([s]",
-            cannot("`cp.async.ca.shared.global` reaches memory that other threads reach at once"),
+            "[y], 4",
+            cannot(
+                "`cp.async.ca.shared.global` copies from memory the kernel may write, a `*mut` pointer's, at a time \
+                 kernite does not know",
+            ),
+        ),
+        case(
+            "",
+            "y: *mut f32",
+            &["cp.r#async.bulk.prefetch.L2.global([y], 16);"],
+            "global([y]",
+            cannot("`cp.async.bulk.prefetch.L2.global` reaches memory that other threads reach at once"),
         ),
         case(
             "",
@@ -2239,6 +2249,215 @@ fn an_access_of_one_shared_variable_meets_none_of_another() -> Result {
     let apart = src.replace("ld.shared.u32(v, [at + 4]);", "ld.shared.u32(v, [at]);");
     requires(&apart, "k")?;
     Ok(())
+}
+
+/// Kernel `k`, in which each thread below `n` copies its float of `x` to its word of `tile`, `cp.async`, and then does
+/// `lines`; after them it reads the word of the thread across its block, `j`, into `v`, and stores it at `y[i]`.
+fn copying(lines: &[&str]) -> String {
+    let head = [
+        "let tile: shared<[f32; 256], 16>;",
+        "let (i, t, s, mine, j, base): (u32, u32, u32, u32, u32, u32);",
+        "global_index(i);",
+        "mov.u32(t, tid.x);",
+        "mov.u32(s, ntid.x);",
+        "let (at_x, at_y): (u64, u64);",
+        "mad.wide.u32(at_x, i, 4, x);",
+        "mad.wide.u32(at_y, i, 4, y);",
+        "mov.u32(base, tile);",
+        "mad.lo.u32(mine, t, 4, base);",
+        "sub.u32(j, s, t);",
+        "sub.u32(j, j, 1);",
+        "mad.lo.u32(j, j, 4, base);",
+        "let inside: pred;",
+        "setp.lt.u32(inside, i, n);",
+        "if inside {",
+        "    cp.async.ca.shared.global([mine], [at_x], 4);",
+        "}",
+    ];
+    let tail = ["let v: f32;", "ld.shared.f32(v, [j]);", "if inside {", "    st.global.f32([at_y], v);", "}"];
+    let lines: Vec<&str> = head.iter().chain(lines).chain(&tail).copied().collect();
+    module("", &kernel("x: *const f32, y: *mut f32, n: u32", &lines))
+}
+
+/// Kernel `k`, in which each thread below `n` copies `x[i]` to its word of `a0` and `x[i + n]` to its word of `a1`, in
+/// two groups, and then does `lines`, which read the words of the thread across its block, `j0` and `j1`, into `v` and
+/// `w`; and stores their sum at `y[i]`.
+fn double(lines: &[&str]) -> String {
+    let head = [
+        "let a0: shared<[f32; 256], 16>;",
+        "let a1: shared<[f32; 256], 16>;",
+        "let (i, t, s, i1, b0, b1, m0, m1, j0, j1): (u32, u32, u32, u32, u32, u32, u32, u32, u32, u32);",
+        "global_index(i);",
+        "mov.u32(t, tid.x);",
+        "mov.u32(s, ntid.x);",
+        "let (at_x, at_x1, at_y): (u64, u64, u64);",
+        "mad.wide.u32(at_x, i, 4, x);",
+        "add.u32(i1, i, n);",
+        "mad.wide.u32(at_x1, i1, 4, x);",
+        "mad.wide.u32(at_y, i, 4, y);",
+        "mov.u32(b0, a0);",
+        "mov.u32(b1, a1);",
+        "mad.lo.u32(m0, t, 4, b0);",
+        "mad.lo.u32(m1, t, 4, b1);",
+        "sub.u32(j0, s, t);",
+        "sub.u32(j0, j0, 1);",
+        "mad.lo.u32(j1, j0, 4, b1);",
+        "mad.lo.u32(j0, j0, 4, b0);",
+        "let inside: pred;",
+        "setp.lt.u32(inside, i, n);",
+        "if inside {",
+        "    cp.async.ca.shared.global([m0], [at_x], 4);",
+        "}",
+        "cp.async.commit_group();",
+        "if inside {",
+        "    cp.async.ca.shared.global([m1], [at_x1], 4);",
+        "}",
+        "cp.async.commit_group();",
+        "let (v, w): (f32, f32);",
+    ];
+    let tail = ["add.rn.f32(v, v, w);", "if inside {", "    st.global.f32([at_y], v);", "}"];
+    let lines: Vec<&str> = head.iter().chain(lines).chain(&tail).copied().collect();
+    module("", &kernel("x: *const f32, y: *mut f32, n: u32", &lines))
+}
+
+/// A copy of global memory to shared memory, `cp.async`, is safe where its thread waits for it before the barrier
+/// before another reads what it wrote: by `cp.async.wait_all`, or a commit and `cp.async.wait_group`, which may leave
+/// a later group in flight while a thread reads what an earlier one copied; to `.shared::cta`, which is `.shared`; and
+/// in each round of a loop. A copy of 16 bytes asks the launch for memory at a multiple of them, as a load of 16 bytes
+/// does; and the PTX is that of the kernel with `unsafe`.
+#[test]
+fn a_copy_to_shared_memory_that_its_thread_waits_for_before_a_barrier_is_safe() -> Result {
+    let global = ["-1*Param(2) + 1*Len(0) >= 0 (Inside(0))", "-1*Param(2) + 1*Len(1) >= 0 (Inside(1))"];
+    let shared = "-1*Threads(0) + 256 >= 0 (SharedInside)";
+    for waits in [
+        &["cp.async.wait_all();", "bar.sync(0);"][..],
+        &["cp.async.commit_group();", "cp.async.wait_group(0);", "bar.sync(0);"],
+    ] {
+        let src = copying(waits);
+        assert_eq!(requires(&src, "k")?, [&[shared][..], &global].concat(), "{src}");
+        proved(&src)?;
+    }
+    let both = ["cp.async.wait_group(1);", "bar.sync(0);", "ld.shared.f32(v, [j0]);", "cp.async.wait_group(0);"];
+    let src = double(&[&both[..], &["bar.sync(0);", "ld.shared.f32(w, [j1]);"]].concat());
+    proved(&src)?;
+    let wide = copying(&["cp.async.wait_all();", "bar.sync(0);"])
+        .replace("mad.wide.u32(at_x, i, 4, x);", "mad.wide.u32(at_x, i, 16, x);")
+        .replace("mad.lo.u32(mine, t, 4, base);", "mad.lo.u32(mine, t, 16, base);")
+        .replace("cp.async.ca.shared.global([mine], [at_x], 4);", "cp.async.cg.shared.global([mine], [at_x], 16);");
+    let mut asked = requires(&wide, "k")?;
+    asked.sort();
+    let want = [
+        "-1*Param(2) + 1*Len(1) >= 0 (Inside(1))",
+        "-1*Threads(0) + 256 >= 0 (SharedInside)",
+        "-1*Threads(0) + 64 >= 0 or -1*Param(2) + 64 >= 0 (SharedInside)",
+        "-4*Param(2) + 1*Len(0) >= 0 (Inside(0))",
+        "Aligned(0, 16)",
+    ];
+    assert_eq!(asked, want, "{wide}");
+    proved(&wide)?;
+    let cta = "cp.async.ca.shared__cta.global([mine], [at_x], 4);";
+    proved(
+        &copying(&["cp.async.wait_all();", "bar.sync(0);"])
+            .replace("cp.async.ca.shared.global([mine], [at_x], 4);", cta),
+    )?;
+    proved(&rows(&[]))
+}
+
+/// Kernel `k`, whose threads below `n` sum, over the rows `k` below `m`, the floats `x[k * n + j]` of the thread across
+/// their block, `j`, into `y[i]`: in each round each copies its own, waits for it, and meets the block at a barrier
+/// before it reads, and again after; `wait` is the lines it waits by.
+fn rows(wait: &[&str]) -> String {
+    let wait = if wait.is_empty() { &["cp.async.wait_all();"][..] } else { wait };
+    let head = [
+        "let tile: shared<[f32; 256], 16>;",
+        "let (i, t, s, mine, j, base, k, row): (u32, u32, u32, u32, u32, u32, u32, u32);",
+        "global_index(i);",
+        "mov.u32(t, tid.x);",
+        "mov.u32(s, ntid.x);",
+        "mov.u32(base, tile);",
+        "mad.lo.u32(mine, t, 4, base);",
+        "sub.u32(j, s, t);",
+        "sub.u32(j, j, 1);",
+        "mad.lo.u32(j, j, 4, base);",
+        "let inside: pred;",
+        "setp.lt.u32(inside, i, n);",
+        "let (sum, v): (f32, f32);",
+        "mov.f32(sum, 0.0);",
+        "mov.u32(k, 0);",
+        "let past: pred;",
+        "label(top);",
+        "setp.ge.u32(past, k, m);",
+        "if past {",
+        "    bra(done);",
+        "}",
+        "mad.lo.u32(row, k, n, i);",
+        "let at_x: u64;",
+        "mad.wide.u32(at_x, row, 4, x);",
+        "if inside {",
+        "    cp.async.ca.shared.global([mine], [at_x], 4);",
+        "}",
+    ];
+    let tail = [
+        "bar.sync(0);",
+        "ld.shared.f32(v, [j]);",
+        "add.rn.f32(sum, sum, v);",
+        "bar.sync(0);",
+        "add.u32(k, k, 1);",
+        "bra(top);",
+        "label(done);",
+        "let at_y: u64;",
+        "mad.wide.u32(at_y, i, 4, y);",
+        "if inside {",
+        "    st.global.f32([at_y], sum);",
+        "}",
+    ];
+    let lines: Vec<&str> = head.iter().chain(wait).chain(&tail).copied().collect();
+    module("", &kernel("x: *const f32, y: *mut f32, n: u32, m: u32", &lines))
+}
+
+/// A copy, `cp.async`, that a read may meet in flight is refused at the read: by another thread of its block, before
+/// the barrier after its thread waits for it, or with no barrier, or after a wait under a guard, which counts for
+/// nothing, or before the wait for its group; and by its own thread before it waits, as is a copy of the next round of
+/// a loop to where the last may still write. A thread may not end with a copy in flight, nor copy from memory the
+/// kernel may write, or part of an element, or at an address that is not a multiple of what it copies.
+#[test]
+fn a_copy_that_a_read_may_meet_in_flight_is_refused() -> Result {
+    let meets = "`ld.shared.f32` reaches a word of shared memory that a copy of another thread of its block, \
+                 `cp.async`, may write before the barrier after that thread waits for it";
+    let race = "`ld.shared.f32` reads a word of shared memory that another thread of its block may write between the \
+                same barriers";
+    let own = "`ld.shared.f32` reaches shared memory that a copy of its own thread, `cp.async`, may still write: \
+               `cp.async.wait_group` waits for it";
+    let read = "[j]);";
+    refused(&copying(&["bar.sync(0);", "cp.async.wait_all();"]), read, meets)?;
+    refused(&copying(&["cp.async.wait_all();"]), read, race)?;
+    refused(&copying(&["if inside {", "    cp.async.wait_all();", "}", "bar.sync(0);"]), read, meets)?;
+    refused(&copying(&["cp.async.commit_group();", "cp.async.wait_group(1);", "bar.sync(0);"]), read, meets)?;
+    let early = ["let w: f32;", "ld.shared.f32(w, [mine]);", "cp.async.wait_all();", "bar.sync(0);"];
+    refused(&copying(&early), "[mine]);", own)?;
+    let back = ["cp.async.commit_group();", "cp.async.wait_group(1);"];
+    let again = "`cp.async.ca.shared.global` reaches shared memory that a copy of its own thread, `cp.async`, may \
+                 still write: `cp.async.wait_group` waits for it";
+    refused(&rows(&back), "[mine], [at_x]", again)?;
+    let second = ["cp.async.wait_group(1);", "bar.sync(0);", "ld.shared.f32(v, [j0]);", "ld.shared.f32(w, [j1]);"];
+    refused(&double(&second), "[j1]);", meets)?;
+    let ends = copying(&["ret();"]);
+    let flight = "`ret` ends its thread with a copy, `cp.async`, in flight: `cp.async.wait_all` waits for it";
+    refused(&ends, "ret();", flight)?;
+    let waited = copying(&["cp.async.wait_all();", "bar.sync(0);"]);
+    let writable = waited.replace("x: *const f32", "x: *mut f32");
+    let written = "`cp.async.ca.shared.global` copies from memory the kernel may write, a `*mut` pointer's, at a time \
+                   kernite does not know";
+    refused(&writable, "[at_x], 4", written)?;
+    let part = waited
+        .replace("x: *const f32", "x: *const f64")
+        .replace("mad.wide.u32(at_x, i, 4, x);", "mad.wide.u32(at_x, i, 8, x);");
+    let half = "`cp.async.ca.shared.global` copies part of an element, 4 bytes of what its pointer is to, of 8";
+    refused(&part, "[at_x], 4", half)?;
+    let start = "mad.wide.u32(at_x, i, 4, x);";
+    let off = waited.replace(start, &format!("{start}\n    add.u64(at_x, at_x, 2);"));
+    let odd = "`cp.async.ca.shared.global` copies from an address that is not a multiple of 4 bytes from its pointer";
+    refused(&off, "[at_x], 4", odd)
 }
 
 /// Compares that each take out of a number what another put in, as many of one loop's count with another's as a kernel

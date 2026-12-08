@@ -297,6 +297,45 @@ pub(crate) fn meets_at<Op>(p: &Program<Op>, split: usize, leaves: &[usize]) -> R
     Ok(meet.and_then(|meet| blocks.get(meet)).map(|meet| meet.items.start))
 }
 
+/// The copies that may be in flight before an item, each by the item that started it, with the fewest groups that may
+/// have been committed after its own: `-1` where it is in none yet. PTX's `cp.async.wait_group n` waits for every
+/// group but the last `n`, so a copy of `n` or more is done after it.
+pub type Pending = BTreeMap<usize, i64>;
+
+/// For each item of `p`'s body, the copies that may be in flight before it, as [`Pending`] says: `None` for one that no
+/// way comes to, or that is no instruction. `copy` says which items start a copy, `commit` which commit the copies
+/// started since the last to a group, and `wait` which wait for the groups but the last that many: `cp.async.wait_all`
+/// commits and then waits for all. Where two ways meet, a copy is in flight if it is on either, with the fewer groups
+/// after it. It fails as [`forward`] does.
+pub fn pending<Op>(
+    p: &Program<Op>,
+    copy: impl Fn(usize) -> bool,
+    commit: impl Fn(usize) -> bool,
+    wait: impl Fn(usize) -> Option<i64>,
+) -> Result<Vec<Option<Pending>>, Error> {
+    let step = |at: usize, _: &Inst<Op, VReg>, now: &mut Pending| {
+        let before = now.clone();
+        if copy(at) {
+            now.insert(at, -1);
+        }
+        if commit(at) {
+            now.values_mut().for_each(|groups| *groups += 1);
+        }
+        if let Some(n) = wait(at) {
+            now.retain(|_, groups| *groups < n);
+        }
+        before
+    };
+    let meet = |a: &Pending, b: &Pending, _| {
+        let mut both = a.clone();
+        for (&c, &groups) in b {
+            both.entry(c).and_modify(|g| *g = (*g).min(groups)).or_insert(groups);
+        }
+        both
+    };
+    forward(p, Pending::new(), meet, step, |_, _, _| {})
+}
+
 /// For each item of `p`'s body, whether one of the instructions that `wait` says comes before it on every way from the
 /// top: `None` for one that no way comes to, or that is no instruction. It fails as [`forward`] does.
 pub fn waited<Op>(p: &Program<Op>, wait: impl Fn(usize) -> bool) -> Result<Vec<Option<bool>>, Error> {

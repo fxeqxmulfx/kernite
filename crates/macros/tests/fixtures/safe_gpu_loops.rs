@@ -2,8 +2,8 @@
 //! row of a matrix with a vector, a store only where what the thread loaded says, a gather of rows at the indices the
 //! threads load, the sums of each warp's floats by shuffles, rounds that exchange a block's numbers through its shared
 //! memory between barriers, one of which reads all of a block's in a loop, a histogram and a block's sums by atomics,
-//! and a chain of kernels that each wait for the one before on their own. Each is held to a scalar reference, bit for
-//! bit, on the GPU.
+//! a chain of kernels that each wait for the one before on their own, and tiles of shared memory that copies fill.
+//! Each is held to a scalar reference, bit for bit, on the GPU.
 
 #![forbid(unsafe_code)]
 
@@ -360,11 +360,64 @@ pub mod early {
     }
 }
 
+/// A kernel that copies global memory to shared memory, `cp.async`, and waits for the copies before the barrier before
+/// it reads what other threads copied. A module of its own, as `cp.async` needs `sm_80`.
+#[kernite_macros::kernels]
+pub mod copies {
+    /// `y[i] = x[j] + x[j + n]` for each `i < n`, where `j` is the index of the thread across the block from `i`'s:
+    /// each thread copies its two floats to two tiles of shared memory, in two groups, and reads the first tile while
+    /// the second may be in flight.
+    pub extern "ptx-kernel" fn across(x: *const f32, y: *mut f32, n: u32) {
+        let first: shared<[f32; 256], 16>;
+        let second: shared<[f32; 256], 16>;
+        let (i, block, size, thread, i1): (u32, u32, u32, u32, u32);
+        mov.u32(block, ctaid.x);
+        mov.u32(size, ntid.x);
+        mov.u32(thread, tid.x);
+        mad.lo.u32(i, block, size, thread);
+        let (at_x, at_x1, at_y): (u64, u64, u64);
+        mad.wide.u32(at_x, i, 4, x);
+        add.u32(i1, i, n);
+        mad.wide.u32(at_x1, i1, 4, x);
+        mad.wide.u32(at_y, i, 4, y);
+        let (b0, b1, m0, m1, j0, j1): (u32, u32, u32, u32, u32, u32);
+        mov.u32(b0, first);
+        mov.u32(b1, second);
+        mad.lo.u32(m0, thread, 4, b0);
+        mad.lo.u32(m1, thread, 4, b1);
+        sub.u32(j0, size, thread);
+        sub.u32(j0, j0, 1);
+        mad.lo.u32(j1, j0, 4, b1);
+        mad.lo.u32(j0, j0, 4, b0);
+        let inside: pred;
+        setp.lt.u32(inside, i, n);
+        if inside {
+            cp.r#async.ca.shared.global([m0], [at_x], 4);
+        }
+        cp.r#async.commit_group();
+        if inside {
+            cp.r#async.ca.shared.global([m1], [at_x1], 4);
+        }
+        cp.r#async.commit_group();
+        let (v, w): (f32, f32);
+        cp.r#async.wait_group(1);
+        bar.sync(0);
+        ld.shared.f32(v, [j0]);
+        cp.r#async.wait_group(0);
+        bar.sync(0);
+        ld.shared.f32(w, [j1]);
+        add.rn.f32(v, v, w);
+        if inside {
+            st.global.f32([at_y], v);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use kernite_cuda::{Cuda, Grid};
 
-    use super::{early, gpu};
+    use super::{copies, early, gpu};
 
     type Result<T = (), E = Box<dyn std::error::Error + Send + Sync>> = std::result::Result<T, E>;
 
@@ -592,6 +645,32 @@ mod tests {
         total.read_into(&mut all)?;
         assert_eq!(got, want);
         assert_eq!(all[0], want.iter().sum::<u32>());
+        Ok(())
+    }
+
+    /// Each thread adds two floats that the thread across its block copied to shared memory: the waits and the barriers
+    /// keep each read after the copy of what it reads.
+    #[test]
+    fn a_kernel_that_copies_to_shared_memory_is_its_reference_bit_for_bit() -> Result {
+        if Cuda::count()? == 0 {
+            eprintln!("no GPU: skipped");
+            return Ok(());
+        }
+        let cuda = Cuda::new()?;
+        let kernels = copies::Kernels::load(&cuda)?;
+        let n = 1 << 20;
+        let x = floats(2 * n, 13);
+        let mut y = cuda.alloc::<f32>(n)?;
+        kernels.across(Grid::new(n as u32 / 256, 256), &cuda.upload(&x)?, &mut y, n as u32)?;
+        let want: Vec<f32> = (0..n)
+            .map(|i| {
+                let j = i / 256 * 256 + 255 - i % 256;
+                x[j] + x[j + n]
+            })
+            .collect();
+        let mut got = vec![0.0; n];
+        y.read_into(&mut got)?;
+        assert_eq!(bits(&got), bits(&want));
         Ok(())
     }
 

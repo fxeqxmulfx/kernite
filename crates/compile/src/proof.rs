@@ -14,7 +14,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use kernite_core::{Flow, Inst, Program, VReg};
 
 use crate::Error;
-use crate::cfg::{forward, parted};
+use crate::cfg::{Pending, forward, parted};
 use crate::numbers::{Poly, Term, gcd};
 
 /// A number a launch fixes, which a condition on the launch is over.
@@ -1024,6 +1024,14 @@ const MEETS_WRITE: &str =
 const MEETS_READ: &str =
     "reads a word of shared memory that another thread of its block may write between the same barriers";
 
+/// Why an access of shared memory may meet another thread's copy in flight.
+const MEETS_COPY: &str = "reaches a word of shared memory that a copy of another thread of its block, `cp.async`, may \
+                          write before the barrier after that thread waits for it";
+
+/// Why an access of shared memory may meet a copy of its own thread in flight.
+const OWN_COPY: &str = "reaches shared memory that a copy of its own thread, `cp.async`, may still write: \
+                        `cp.async.wait_group` waits for it";
+
 /// Why a barrier is refused where [`unequal`] says that some thread of its block may not reach it as often as the rest:
 /// it comes after a guard that ends some threads and not others, `ends`, or it is on the way of a jump that the threads
 /// do not take alike.
@@ -1192,16 +1200,7 @@ pub fn races<Op>(
     barrier: impl Fn(usize) -> bool,
     single: [bool; 3],
 ) -> Result<Option<(usize, &'static str)>, Error> {
-    // The barriers that a thread may have passed last before each item, the top of the kernel as one past the items.
-    let step = |at: usize, _: &Inst<Op, VReg>, now: &mut BTreeSet<usize>| {
-        let before = now.clone();
-        if barrier(at) {
-            *now = BTreeSet::from([at]);
-        }
-        before
-    };
-    let top = BTreeSet::from([p.body.len()]);
-    let since = forward(p, top, |a, b, _| a | b, step, |_, _, _| {})?;
+    let since = phases(p, barrier)?;
     let since = |at: usize| since.get(at).and_then(Option::as_ref);
     Ok(reaches.iter().find_map(|(&at, new)| {
         let from = since(at)?;
@@ -1213,6 +1212,80 @@ pub fn races<Op>(
         });
         met.then_some((at, if new.write { MEETS_WRITE } else { MEETS_READ }))
     }))
+}
+
+/// The barriers that a thread may have passed last before each item of `p`, of those `barrier` says are, the top of the
+/// kernel as one past the items: `None` for an item that no way comes to.
+fn phases<Op>(p: &Program<Op>, barrier: impl Fn(usize) -> bool) -> Result<Vec<Option<BTreeSet<usize>>>, Error> {
+    let step = |at: usize, _: &Inst<Op, VReg>, now: &mut BTreeSet<usize>| {
+        let before = now.clone();
+        if barrier(at) {
+            *now = BTreeSet::from([at]);
+        }
+        before
+    };
+    let top = BTreeSet::from([p.body.len()]);
+    forward(p, top, |a, b, _| a | b, step, |_, _, _| {})
+}
+
+/// The first item of `p` at which an access of `reaches` may meet a copy of shared memory in flight, `cp.async`, and
+/// why: one of another thread of its block in a phase the copy may be in flight in, or one of its own thread's in
+/// flight before it. A copy is an access of `reaches` too, by the item that starts it, and `pending` says which copies
+/// may be in flight before each item, as [`pending`](crate::pending) gives them. A copy writes its bytes at any time
+/// while it is in flight; its thread sees them once it waits for it, and another thread past a barrier after that.
+/// `barrier` and `single` are as [`races`] takes them.
+///
+/// # Errors
+///
+/// As [`forward`] says.
+pub fn copies_meet<Op>(
+    p: &Program<Op>,
+    reaches: &BTreeMap<usize, Reach>,
+    pending: &[Option<Pending>],
+    barrier: impl Fn(usize) -> bool,
+    single: [bool; 3],
+) -> Result<Option<(usize, &'static str)>, Error> {
+    let since = phases(p, barrier)?;
+    let since = |at: usize| since.get(at).and_then(Option::as_ref);
+    // The phases each copy may be in flight in.
+    let mut flight: BTreeMap<usize, BTreeSet<usize>> = BTreeMap::new();
+    for (at, held) in pending.iter().enumerate() {
+        let (Some(held), Some(phase)) = (held, since(at)) else { continue };
+        for &copy in held.keys() {
+            flight.entry(copy).or_default().extend(phase);
+        }
+    }
+    let copies: Vec<(usize, &Reach, &BTreeSet<usize>)> =
+        flight.iter().filter_map(|(&c, phases)| Some((c, reaches.get(&c)?, phases))).collect();
+    for (&at, r) in reaches {
+        // Another thread's copy in flight in this access's phase, or, for a copy, in one this one may be in flight in:
+        // what it reads where it starts, it reads from global memory.
+        let phase = flight.get(&at).or_else(|| since(at));
+        if phase.is_some_and(|phase| copies.iter().any(|(_, copy, ps)| !ps.is_disjoint(phase) && meet(copy, r, single)))
+        {
+            return Ok(Some((at, MEETS_COPY)));
+        }
+        // A copy of its own thread's in flight before it.
+        let held = pending.get(at).and_then(Option::as_ref);
+        let own = held.into_iter().flat_map(|held| held.keys()).filter_map(|c| reaches.get(c));
+        if own.into_iter().any(|copy| !own_apart(copy, r)) {
+            return Ok(Some((at, OWN_COPY)));
+        }
+    }
+    Ok(None)
+}
+
+/// Whether one thread's `a` and `b` reach apart wherever it makes each: of two variables, or at addresses a constant
+/// apart that no loop moves, and the thread's index alike in both.
+fn own_apart(a: &Reach, b: &Reach) -> bool {
+    if a.array != b.array {
+        return true;
+    }
+    if [a, b].iter().any(|r| r.at.terms().any(|(k, _)| moving(k))) {
+        return false;
+    }
+    let d = a.at.sub(&b.at).and_then(|d| d.constant());
+    d.is_some_and(|d| d >= b.bytes || d + a.bytes <= 0)
 }
 
 /// A jump that a guard decides, or a guarded end of a thread, at the item `at`, and what its guard compares: `None` for

@@ -9,7 +9,7 @@ use std::fmt::Write;
 use kernite_core::{Flow, Item, Program};
 
 use crate::Error;
-use crate::cfg::{self, meets_at};
+use crate::cfg::{self, Pending, meets_at};
 use crate::numbers::{Poly, Term};
 use crate::proof::{Atom, Proof, Quantity, Reach, Requirement, Split, Why, affine, constants};
 
@@ -89,6 +89,14 @@ struct Together {
     parted: Vec<usize>,
     /// Where the ways of each guarded jump meet again, if they do.
     joins: BTreeMap<usize, Option<usize>>,
+    /// The copies of shared memory, `cp.async`, by their items, each with whether a guard is on it.
+    copies: BTreeMap<usize, bool>,
+    /// The items that commit the copies started since the last to a group, and those that wait for the groups but the
+    /// last that many.
+    commits: Vec<usize>,
+    groups: Vec<(usize, i64)>,
+    /// The copies that may be in flight before each item, as [`pending`](crate::pending) gives them.
+    pending: Vec<Option<Pending>>,
 }
 
 impl Certificate {
@@ -199,8 +207,23 @@ impl Certificate {
             decides.extend(split.compared.clone().map(|compared| (split.at, compared)));
         }
         let parted = apart.iter().enumerate().filter_map(|(i, split)| split.map(|_| i)).collect();
-        self.together = Together { waits, warps, decides, loops: loops.to_vec(), parted, joins };
+        // What `copies` said is kept.
+        let copies = std::mem::take(&mut self.together);
+        self.together = Together { waits, warps, decides, loops: loops.to_vec(), parted, joins, ..copies };
         Ok(())
+    }
+
+    /// The copies of shared memory, `cp.async`, at the items `copies`, each with whether a guard is on it; the items
+    /// that commit them to groups, `commits`, and that wait for groups but the last that many, `groups`; and the copies
+    /// that may be in flight before each item, `pending`.
+    pub fn copies(
+        &mut self,
+        copies: BTreeMap<usize, bool>,
+        (commits, groups): (Vec<usize>, Vec<(usize, i64)>),
+        pending: Vec<Option<Pending>>,
+    ) {
+        let t = &mut self.together;
+        (t.copies, t.commits, t.groups, t.pending) = (copies, commits, groups, pending);
     }
 
     /// That the kernel waits for the grids before it at the items `waits`, and that one of them comes before each access
@@ -410,7 +433,7 @@ impl Certificate {
         let warps: Vec<usize> = t.warps.iter().map(|i| 2 * i).collect();
         Some(format!(
             "{{\n    accesses := [{}]\n    waits := {}\n    warps := {}\n    decides := [{}]\n    loops := [{}]\n    \
-             parted := {}\n    jumps := [{}]\n    since := [{}] }}",
+             parted := {}\n    jumps := [{}]\n    since := [{}]{} }}",
             accesses.join(",\n      "),
             numbers(&waits),
             numbers(&warps),
@@ -418,8 +441,37 @@ impl Certificate {
             loops.join(", "),
             numbers(&parted),
             jumps.join(", "),
-            since.join(", ")
+            since.join(", "),
+            self.flight()
         ))
+    }
+
+    /// The copies of shared memory in flight, as Lean writes them, if the kernel has any: each copy by the place of
+    /// its access, the places that commit and wait, and the copies at each place that a way comes to, which are those
+    /// before its item.
+    fn flight(&self) -> String {
+        let t = &self.together;
+        if t.copies.is_empty() {
+            return String::new();
+        }
+        let copy = |item: usize| 2 * item + usize::from(t.copies.get(&item).copied().unwrap_or(false));
+        let copies: Vec<usize> = t.copies.keys().map(|&c| copy(c)).collect();
+        let commits: Vec<usize> = t.commits.iter().map(|i| 2 * i).collect();
+        let groups: Vec<String> = t.groups.iter().map(|(i, n)| format!("({}, {n})", 2 * i)).collect();
+        let places: BTreeSet<usize> = self.edges.keys().flat_map(|&(from, to)| [from, to]).collect();
+        let pending = places.iter().filter_map(|&place| {
+            let held = t.pending.get(place / 2)?.as_ref().filter(|held| !held.is_empty())?;
+            let held: Vec<String> =
+                held.iter().map(|(&c, &n)| format!("({}, {})", copy(c), integer(i128::from(n)))).collect();
+            Some(format!("({place}, [{}])", held.join(", ")))
+        });
+        format!(
+            "\n    copies := {}\n    commits := {}\n    groups := [{}]\n    pending := [{}]",
+            numbers(&copies),
+            numbers(&commits),
+            groups.join(", "),
+            pending.collect::<Vec<_>>().join(", ")
+        )
     }
 
     /// One access of shared memory, as Lean writes it: the address is what is the same for the threads of a block and
