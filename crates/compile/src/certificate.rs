@@ -240,7 +240,7 @@ impl Certificate {
             .map(|(pointer, f)| {
                 let axes: Vec<String> =
                     f.axes.iter().map(|(t, b)| format!("⟨{}, {}⟩", self.poly(t), self.poly(b))).collect();
-                let order: Vec<String> = f.order.iter().map(u8::to_string).collect();
+                let order: Vec<String> = f.order.iter().map(|(d, block)| format!("({d}, {block})")).collect();
                 let pin = |&(index, at): &(Atom, i128)| format!("({}, {})", self.atom(Term::Its(index)), integer(at));
                 let pins: Vec<String> = f.pins.iter().map(pin).collect();
                 let (shift, axes, order, pins) =

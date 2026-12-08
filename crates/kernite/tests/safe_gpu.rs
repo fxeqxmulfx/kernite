@@ -2141,6 +2141,44 @@ fn within(width: &str) -> [String; 2] {
 /// step that is the grid's width, `ntid.x * nctaid.x`. The launch holds that no index wraps and the memory is as long
 /// as the kernel reaches, and the PTX is that of the kernel with `unsafe`.
 #[test]
+fn a_blocks_digit_may_be_past_those_of_other_axes() -> Result {
+    // Each block along x a token whose rows are along y, 32 a block, a thread a row: token `ctaid.x`'s row
+    // `32 ctaid.y + tid.x` at `ctaid.x per + row`, which a compare keeps below `per`. The block's digit along x is past
+    // the block's along y, which is past the thread's along x.
+    let lines = [
+        "let (t, token, row, at): (u32, u32, u32, u32);",
+        "mov.u32(t, tid.x); mov.u32(token, ctaid.x); mov.u32(row, ctaid.y);",
+        "let past: pred;",
+        "setp.ge.u32(past, t, 32); if past { ret(); }",
+        "mad.lo.u32(row, row, 32, t);",
+        "setp.ge.u32(past, row, per); if past { ret(); }",
+        "mad.lo.u32(at, token, per, row);",
+        "let pc: u64;",
+        "mad.wide.u32(pc, at, 4, c);",
+        "st.global.f32([pc], 1.0);",
+    ];
+    let src = kernel("c: *mut f32, per: u32", &lines);
+    assert_eq!(
+        requires(&src, "k")?,
+        [
+            "-1*Threads(0) + -1*Blocks(0)*Param(1) + -32*Blocks(1) + 1*Param(1) + 4294967328 >= 0 (Fits)",
+            "-1*Threads(0) + -32*Blocks(1) + 4294967328 >= 0 (Fits)",
+            "-1*Threads(1) + 1 >= 0 (Apart(0))",
+            "-1*Threads(0) + -1*Blocks(0)*Param(1) + -32*Blocks(1) + 1*Param(1) + 1*Len(0) + 32 >= 0 or \
+             -1*Blocks(0)*Param(1) + -32*Blocks(1) + 1*Param(1) + 1*Len(0) >= 0 or -1*Blocks(0)*Param(1) + 1*Len(0) >= 0 \
+             (Inside(0))",
+            "Along(3)",
+        ]
+    );
+    assert_eq!(kernite::ptx_str(&src)?, kernite::ptx_str(&trusted(&src))?);
+    // Not where the rows may reach the next token's.
+    let src = src.replace("setp.ge.u32(past, row, per); if past { ret(); }", "");
+    let said = cannot("`st.global.f32` writes at an address that is not only its thread's");
+    assert_eq!(requires(&src, "k"), Err(format!("{}: {said}", place(&src, "[pc], 1.0")?)), "{src}");
+    Ok(())
+}
+
+#[test]
 fn a_kernel_of_a_matrix_is_proved_along_each_of_its_axes() -> Result {
     let bounds = within("cols");
     let bounds: Vec<&str> = bounds.iter().map(String::as_str).collect();

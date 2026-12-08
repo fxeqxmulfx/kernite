@@ -37,9 +37,10 @@ def saxpy : Kernel Bool where
 /-- An axis an offset has no index of. -/
 def unused : Axis := ⟨0, 0, true, true, none, none⟩
 
-/-- Each thread's part of `y` is its float: a digit along x. -/
+/-- Each thread's part of `y` is its float: a digit of the thread's index along x, and one of the block's. -/
 def part (l : Launch) : Frame :=
-  ⟨0, fun d => if d = 0 then ⟨4, 4 * l.numbers (.threads 0), false, false, none, none⟩ else unused, [0]⟩
+  ⟨0, fun d => if d = 0 then ⟨4, 4 * l.numbers (.threads 0), false, false, none, none⟩ else unused,
+    [(0, false), (0, true)]⟩
 
 /-- A launch that holds what the launcher checks: `x.len() >= n` and `y.len() >= n`, and a grid along x alone. -/
 structure Holds (l : Launch) : Prop where
@@ -52,19 +53,17 @@ theorem part_holds {l : Launch} (holds : Holds l) :
   axes d := by
     by_cases x : d = 0
     · subst x
-      refine ⟨by simp [part], by simp [part], by simp [part], fun _ _ => ?_⟩
-      simp only [part, ↓reduceIte]
-      omega
+      exact ⟨by simp [part], by simp [part]⟩
     · have is : (part l).axes d = unused := by simp [part, x]
       rw [is]
-      exact ⟨fun _ => ⟨rfl, Or.inl (holds.along d x).1⟩, fun _ => ⟨rfl, Or.inl (holds.along d x).2⟩, by decide,
-        by simp [unused]⟩
+      exact ⟨fun _ => ⟨rfl, Or.inl (holds.along d x).1⟩, fun _ => ⟨rfl, Or.inl (holds.along d x).2⟩⟩
   once := by simp [part]
-  used d := by
+  used := by
+    rintro ⟨d, block⟩
     by_cases x : d = 0
     · subst x
-      simp [part, Axis.used]
-    · simp [part, x, unused, Axis.used]
+      cases block <;> simp [part, Axis.has]
+    · cases block <;> simp [part, x, unused, Axis.has]
 
 def room (p : Nat) : Poly := mul (const 4) (sub (atom (.launch (.len p))) (atom (.launch (.param 0))))
 
@@ -112,22 +111,31 @@ def proved {l : Launch} (holds : Holds l) : GpuProved saxpy l where
     · exact inside holds 1 (Or.inr rfl)
   apart x access writable := by
     have part4 : ∃ start, (part l).Within start 4 ∧ ∀ v : Env, v.Valid → l.Gives v →
-        (∀ f ∈ (if true then [below] else []), 0 ≤ eval v f) → ∃ loops : Fin 3 → Int,
-          (∀ d ∈ (part l).order, ((part l).axes d).Moves (l.numbers (.threads d)) (l.numbers (.blocks d)) (loops d))
+        (∀ f ∈ (if true then [below] else []), 0 ≤ eval v f) → ∃ loops : Digit → Int,
+          (part l).Moves (fun d => l.numbers (.threads d)) (fun d => l.numbers (.blocks d)) loops
           ∧ (part l).Stacked ((part l).adds (fun d => v (.block d)) (fun d => v (.thread d)) loops)
           ∧ eval v offset
             = (part l).address start ((part l).adds (fun d => v (.block d)) (fun d => v (.thread d)) loops) := by
-      refine ⟨0, fun first head => ?_, fun v _ gives _ => ⟨fun _ => 0, fun _ _ => ⟨0, by simp⟩, ?_, ?_⟩⟩
+      refine ⟨0, fun first head => ?_, fun v valid gives _ => ⟨fun _ => 0, fun _ _ => ⟨0, by simp⟩, ?_, ?_⟩⟩
       · cases head
-        simp [part, Axis.step]
-      · -- It has one digit, which nothing is before.
-        intro first before d after head is
+        simp [part, Frame.step, Axis.step]
+      · -- Before the block's digit is the thread's, which stays within a block's step.
+        intro first before g after head is
         cases head
-        cases before with
-        | nil => cases is; simp
-        | cons _ rest => cases rest <;> simp [part] at is
-      · simp only [offset, index, part, Frame.address, Frame.adds, Axis.digit, eval_mul, eval_const, eval_cons,
-          eval_nil, product, gives (.threads 0), List.map_cons, List.map_nil, List.sum_cons, List.sum_nil, ↓reduceIte]
+        have below := valid.thread_lt 0
+        have least := valid.nonneg (.thread 0)
+        rw [gives (.threads 0)] at below
+        match before, is with
+        | [], is => cases is; simp
+        | [_], is =>
+          cases is
+          simp only [part, Frame.adds, Frame.step, Axis.step, Digit.index, List.map_cons, List.map_nil,
+            List.sum_cons, List.sum_nil, ↓reduceIte, Bool.false_eq_true]
+          omega
+        | _ :: _ :: rest, is => cases rest <;> simp [part] at is
+      · simp only [offset, index, part, Frame.address, Frame.adds, Frame.step, Axis.step, Digit.index, eval_mul,
+          eval_const, eval_cons, eval_nil, product, gives (.threads 0), List.map_cons, List.map_nil, List.sum_cons,
+          List.sum_nil, ↓reduceIte, Bool.false_eq_true]
         grind
     rcases access with rfl | rfl | rfl <;> exact Or.inr part4
 
@@ -158,7 +166,7 @@ def tiled (l : Launch) : Frame :=
   ⟨0, fun d => if d = 0 then ⟨4, 4 * l.numbers (.threads 0), false, false, none, none⟩
     else if d = 1 then
       ⟨4 * l.numbers (.param 0), 4 * l.numbers (.param 0) * l.numbers (.threads 1), false, false, none, none⟩
-    else unused, [0, 1]⟩
+    else unused, [(0, false), (0, true), (1, false), (1, true)]⟩
 
 /-- A launch that holds what the launcher checks: `y.len() >= rows * cols`, and a grid along x and y alone. -/
 structure Fits (l : Launch) : Prop where
@@ -171,20 +179,14 @@ theorem tiled_holds {l : Launch} (fits : Fits l) :
   axes d := by
     have cases : d = 0 ∨ d = 1 ∨ d = 2 := by omega
     rcases cases with rfl | rfl | rfl
-    · refine ⟨by simp [tiled], by simp [tiled], by simp [tiled], fun _ _ => ?_⟩
-      simp only [tiled, ↓reduceIte]
-      omega
-    · have := fits.cols
-      refine ⟨by simp [tiled], by simp [tiled], by simp [tiled]; omega, fun _ _ => ?_⟩
-      have eq : l.numbers (.threads 1) * (4 * l.numbers (.param 0))
-          = 4 * l.numbers (.param 0) * l.numbers (.threads 1) := by grind
-      exact Int.le_of_eq eq
-    · exact ⟨fun _ => ⟨rfl, Or.inl fits.along.1⟩, fun _ => ⟨rfl, Or.inl fits.along.2⟩, Int.le_refl 0,
-        by simp [tiled, unused]⟩
+    · exact ⟨by simp [tiled], by simp [tiled]⟩
+    · exact ⟨by simp [tiled], by simp [tiled]⟩
+    · exact ⟨fun _ => ⟨rfl, Or.inl fits.along.1⟩, fun _ => ⟨rfl, Or.inl fits.along.2⟩⟩
   once := by simp [tiled]
-  used d := by
+  used := by
+    rintro ⟨d, block⟩
     have cases : d = 0 ∨ d = 1 ∨ d = 2 := by omega
-    rcases cases with rfl | rfl | rfl <;> simp [tiled, unused, Axis.used]
+    rcases cases with rfl | rfl | rfl <;> cases block <;> simp [tiled, unused, Axis.has]
 
 /-- What a column's digit is within: a row's step, as `col < cols` keeps it, which `always` proves. -/
 theorem column_in_row {v : Env} (valid : v.Valid) (held : ∀ f ∈ [in_cols, in_rows], 0 ≤ eval v f) :
@@ -243,31 +245,52 @@ theorem matrix_proved {l : Launch} (fits : Fits l) : Nonempty (GpuProved matrix 
       refine Or.inr ⟨0, fun first head => ?_, fun v valid gives held =>
         ⟨fun _ => 0, fun _ _ => ⟨0, by simp⟩, ?_, ?_⟩⟩
       · cases head
-        simp [tiled, Axis.step]
-      · -- Before the row's digit is the column's, which stays within a row.
-        intro first before d after head is
+        simp [tiled, Frame.step, Axis.step]
+      · -- Before the block's digit along x is the thread's, and before the row's the column's, which stays within a
+        -- row, as `col < cols` keeps it.
+        intro first before g after head is
         cases head
+        have := column_in_row valid held
+        rw [eval_mul, eval_const, gives (.param 0)] at this
+        have column : eval v column = v (.block 0) * l.numbers (.threads 0) + v (.thread 0) := by
+          simp only [Example.column, index, eval_cons, eval_nil, product, gives (.threads 0)]
+          grind
+        have t0 := valid.thread_lt 0
+        have t1 := valid.thread_lt 1
+        have n0 := valid.nonneg (.thread 0)
+        have n1 := valid.nonneg (.thread 1)
+        rw [gives (.threads 0)] at t0
+        rw [gives (.threads 1)] at t1
+        have cols := fits.cols
         match before, is with
         | [], is => cases is; simp
         | [_], is =>
           cases is
-          have := column_in_row valid held
-          rw [eval_mul, eval_const, gives (.param 0)] at this
-          have column : eval v column = v (.block 0) * l.numbers (.threads 0) + v (.thread 0) := by
-            simp only [Example.column, index, eval_cons, eval_nil, product, gives (.threads 0)]
-            grind
-          have eq : (tiled l).adds (fun d => v (.block d)) (fun d => v (.thread d)) (fun _ => 0) 0
-              = 4 * eval v Example.column := by
-            simp only [Frame.adds, Axis.digit, tiled, ↓reduceIte, column]
-            grind
-          have steps : ((tiled l).axes 1).step - ((tiled l).axes 0).step = 4 * l.numbers (.param 0) - 4 := by
-            simp [tiled, Axis.step]
-          simp only [List.map_cons, List.map_nil, List.sum_cons, List.sum_nil, Int.add_zero, eq, steps]
-          exact this
-        | _ :: _ :: rest, is => simp [tiled] at is
-      · simp only [element, row, Example.column, index, tiled, Frame.address, Frame.adds, Axis.digit, eval_mul,
-          eval_add, eval_const, eval_atom, eval_cons, eval_nil, product, gives (.threads 0), gives (.threads 1),
-          gives (.param 0), List.map_cons, List.map_nil, List.sum_cons, List.sum_nil, ↓reduceIte]
+          simp only [tiled, Frame.adds, Frame.step, Axis.step, Digit.index, List.map_cons, List.map_nil,
+            List.sum_cons, List.sum_nil, ↓reduceIte, Bool.false_eq_true]
+          omega
+        | [_, _], is =>
+          cases is
+          simp only [tiled, Frame.adds, Frame.step, Axis.step, Digit.index, List.map_cons, List.map_nil,
+            List.sum_cons, List.sum_nil, ↓reduceIte, Bool.false_eq_true, column] at this ⊢
+          have nb := valid.nonneg (.block 0)
+          have := Int.mul_nonneg (show 0 ≤ 4 * l.numbers (.threads 0) by omega) nb
+          grind
+        | [_, _, _], is =>
+          cases is
+          simp only [tiled, Frame.adds, Frame.step, Axis.step, Digit.index, List.map_cons, List.map_nil,
+            List.sum_cons, List.sum_nil, ↓reduceIte, Bool.false_eq_true, column] at this ⊢
+          have nb := valid.nonneg (.block 0)
+          have := Int.mul_nonneg (show 0 ≤ 4 * l.numbers (.threads 0) by omega) nb
+          have := Int.mul_nonneg (show 0 ≤ 4 * l.numbers (.param 0) by omega) n1
+          have := Int.mul_le_mul_of_nonneg_left (show v (.thread 1) ≤ l.numbers (.threads 1) - 1 by omega)
+            (show 0 ≤ 4 * l.numbers (.param 0) by omega)
+          grind
+        | _ :: _ :: _ :: _ :: rest, is => cases rest <;> simp [tiled] at is
+      · simp only [element, row, Example.column, index, tiled, Frame.address, Frame.adds, Frame.step, Axis.step,
+          Digit.index, eval_mul, eval_add, eval_const, eval_atom, eval_cons, eval_nil, product, gives (.threads 0),
+          gives (.threads 1), gives (.param 0), List.map_cons, List.map_nil, List.sum_cons, List.sum_nil, ↓reduceIte,
+          Bool.false_eq_true]
         simp
         grind }⟩
 

@@ -7,6 +7,13 @@ release gives it its version.
 
 ## Unreleased
 
+- A safe kernel keeps its threads apart by a digit for each index of an address, the thread's along an axis and the
+  block's, each anywhere among the rest: a kernel whose blocks along x are tokens, and whose threads along x are the
+  columns of a token's rows, `ctaid.x * per_token + z * rows + row + tid.x`, is safe where the compares keep the rest
+  below `per_token`. kernite took the thread's and the block's index along an axis for one digit, the block's step past
+  all its threads, so that every other axis was past both, and refused such a kernel. That a block's step holds its
+  threads is now what the launch holds where no compare says it, as before. Lean proves the rule, in
+  `lean/Kernite/Apart.lean`, and checks each certificate by it.
 - kernite-graph's `Graph::replace(&mut x, memory)` drops the calls, as `clear` does, then what `x` was, and `x` is
   `memory` from then, of its own length: a buffer made larger for a long input, and smaller after, say. Another
   graph's memory is an error that changes nothing. Lean proves, in `lean/Kernite/Graph.lean`, that whatever a program

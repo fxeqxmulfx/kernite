@@ -1,12 +1,16 @@
 /-
 The rule by which kernite's proof keeps the threads of a grid apart (`Proof::apart` of `crates/compile/src/proof.rs`):
 each thread has a part of its own of a pointer's memory, the same for every access to it. Its offset is a number of one
-digit for each axis whose indices it has, as in a number written in several bases, and the loops move it by whole grids
-along an axis. GUIDE.md, "A safe GPU kernel": "kernite tells such an address as a number of one digit for each axis, as
-in a number written in several bases".
+digit for each index whose step it has, the thread's along an axis or the block's, as in a number written in several
+bases, and the loops move it by whole grids of a digit. GUIDE.md, "A safe GPU kernel": "kernite tells such an address as
+a number of one digit for each index".
 -/
 
 namespace Kernite
+
+/-- A digit of a thread's part of a pointer's memory: of the thread's index in its block along axis `.1`, or of the
+block's in its grid where `.2`. -/
+abbrev Digit := Fin 3 × Bool
 
 /-- One axis of a thread's part of a pointer's memory, on one launch: what multiplies the thread's index in its block
 along it, and the block's in its grid. `noThread` and `noBlock` say that kernite has the number 0 there, not a number
@@ -21,30 +25,20 @@ structure Axis where
   threadAt : Option Int
   blockAt : Option Int
 
-/-- Whether the offset has an index along the axis. -/
-def Axis.used (a : Axis) : Bool := !(a.noThread && a.noBlock)
+/-- The step of its digit of the block's index, where `block`, or of the thread's: what one more of the index adds. -/
+def Axis.step (a : Axis) (block : Bool) : Int := if block then a.block else a.thread
 
-/-- The smallest step along it: a thread's, or a block's where the offset has no thread. -/
-def Axis.step (a : Axis) : Int := if a.noThread then a.block else a.thread
-
-/-- All that the threads of a grid of `blocks` blocks of `threads` along it reach. -/
-def Axis.grid (a : Axis) (threads blocks : Int) : Int := if a.noBlock then a.thread * threads else a.block * blocks
-
-/-- What the thread at `t` of its block, and the block at `b`, adds to the offset along the axis, with what the loops
-move there. -/
-def Axis.digit (a : Axis) (b t loops : Int) : Int := a.thread * t + a.block * b + loops
+/-- Whether the offset has the index of the digit, the block's where `block`, or the thread's. -/
+def Axis.has (a : Axis) (block : Bool) : Bool := if block then !a.noBlock else !a.noThread
 
 /-- What a launch holds along an axis. GUIDE.md, "A safe GPU kernel": "along each axis the threads of a block are apart
-as along x, and a block's step holds theirs". -/
+as along x". -/
 structure Axis.Holds (a : Axis) (threads blocks : Int) : Prop where
   /-- A block has one thread along an axis whose thread's index the offset has not, or the compares keep the threads
   that reach the memory to one index there. -/
   no_thread : a.noThread = true → a.thread = 0 ∧ (threads ≤ 1 ∨ a.threadAt.isSome)
   /-- And the grid one block along one whose block's index it has not, or the compares keep them to one. -/
   no_block : a.noBlock = true → a.block = 0 ∧ (blocks ≤ 1 ∨ a.blockAt.isSome)
-  /-- A thread's step is not less than 0 whatever the launch is. -/
-  nonneg : 0 ≤ a.thread
-  room : a.noThread = false → a.noBlock = false → threads * a.thread ≤ a.block
 
 /-- The thread at `t` of its block and the block at `b` are at the indices that the compares keep them to. -/
 def Axis.Pinned (a : Axis) (b t : Int) : Prop := (∀ c, a.threadAt = some c → t = c) ∧ (∀ c, a.blockAt = some c → b = c)
@@ -63,9 +57,6 @@ theorem Axis.Holds.same {a : Axis} {threads blocks b t b' t' : Int} (holds : a.H
     · omega
     · obtain ⟨c, is⟩ := Option.isSome_iff_exists.1 some_
       rw [pin.2 c is, pin'.2 c is]
-
-/-- GUIDE.md, "A safe GPU kernel": "A loop moves a thread's part by whole grids along one axis". -/
-def Axis.Moves (a : Axis) (threads blocks loops : Int) : Prop := ∃ k, loops = a.grid threads blocks * k
 
 /-- A number between `-radix` and `radix` that with a multiple of `radix` makes 0 is 0, as the multiple is. -/
 theorem digits {radix d k : Int} (low : -radix < d) (high : d < radix) (zero : d + radix * k = 0) :
@@ -98,75 +89,9 @@ theorem one_index {step count i i' k k' : Int} (positive : 0 < step) (low : 0 �
   · have := step_or_more (Int.le_of_lt positive) zero
     exact ⟨fun none => by omega, Or.inr (by omega)⟩
 
-/-- Along an axis whose smallest step is above 0, what two threads of the grid add to the offset is the same only where
-they are at one place along it, and else differs by that step or more, whatever their loops move. -/
-theorem Axis.apart {a : Axis} {threads blocks b t b' t' loops loops' : Int} (holds : a.Holds threads blocks)
-    (positive : 0 < a.step) (b_low : 0 ≤ b) (b_high : b < blocks) (t_low : 0 ≤ t) (t_high : t < threads)
-    (b'_low : 0 ≤ b') (b'_high : b' < blocks) (t'_low : 0 ≤ t') (t'_high : t' < threads)
-    (pin : a.Pinned b t) (pin' : a.Pinned b' t')
-    (moves : a.Moves threads blocks loops) (moves' : a.Moves threads blocks loops') :
-    (a.digit b t loops = a.digit b' t' loops' → b = b' ∧ t = t')
-      ∧ (a.digit b t loops = a.digit b' t' loops' ∨ a.step ≤ a.digit b t loops - a.digit b' t' loops'
-        ∨ a.step ≤ a.digit b' t' loops' - a.digit b t loops) := by
-  have same := holds.same pin pin' b_low b_high t_low t_high b'_low b'_high t'_low t'_high
-  obtain ⟨k, rfl⟩ := moves
-  obtain ⟨k', rfl⟩ := moves'
-  unfold Axis.digit Axis.grid
-  unfold Axis.step at positive ⊢
-  cases noThread : a.noThread with
-  | true =>
-    -- The threads have one index along it, so the blocks differ, by a block's step.
-    have zero := (holds.no_thread noThread).1
-    have one := same.1 noThread
-    simp only [noThread, ↓reduceIte] at positive ⊢
-    have noBlock : a.noBlock = false := by
-      cases is : a.noBlock with
-      | false => rfl
-      | true => have := (holds.no_block is).1; omega
-    simp only [noBlock, Bool.false_eq_true, ↓reduceIte, zero, Int.zero_mul, Int.zero_add]
-    have eq : a.block * b + a.block * blocks * k - (a.block * b' + a.block * blocks * k')
-        = a.block * ((b - b') + blocks * (k - k')) := by grind
-    have := one_index positive b_low b_high b'_low b'_high eq
-    exact ⟨fun same => ⟨this.1 (by omega), by omega⟩, by omega⟩
-  | false =>
-    simp only [noThread, Bool.false_eq_true, ↓reduceIte] at positive ⊢
-    cases noBlock : a.noBlock with
-    | true =>
-      -- The blocks have one index along it, so the threads differ, by a thread's step.
-      have zero := (holds.no_block noBlock).1
-      have one := same.2 noBlock
-      simp only [↓reduceIte, zero, Int.zero_mul, Int.add_zero]
-      have eq : a.thread * t + a.thread * threads * k - (a.thread * t' + a.thread * threads * k')
-          = a.thread * ((t - t') + threads * (k - k')) := by grind
-      have := one_index positive t_low t_high t'_low t'_high eq
-      exact ⟨fun same => ⟨by omega, this.1 (by omega)⟩, by omega⟩
-    | false =>
-      simp only [Bool.false_eq_true, ↓reduceIte]
-      have room := holds.room noThread noBlock
-      have block_nonneg : 0 ≤ a.block := Int.le_trans (Int.mul_nonneg (by omega) (by omega)) room
-      -- How many blocks apart the two are, with the rounds of the grid.
-      have eq : a.thread * t + a.block * b + a.block * blocks * k
-            - (a.thread * t' + a.block * b' + a.block * blocks * k')
-          = a.thread * (t - t') + a.block * ((b - b') + blocks * (k - k')) := by grind
-      by_cases same_block : (b - b') + blocks * (k - k') = 0
-      · have blocks_same := (digits (by omega) (by omega) same_block).1
-        rw [same_block, Int.mul_zero, Int.add_zero] at eq
-        by_cases same_thread : t - t' = 0
-        · rw [same_thread, Int.mul_zero] at eq
-          exact ⟨fun _ => ⟨by omega, by omega⟩, by omega⟩
-        · have := step_or_more (Int.le_of_lt positive) same_thread
-          exact ⟨fun same => by omega, by omega⟩
-      · -- A block's step holds all that its threads add, and the step of one of them more.
-        have apart := step_or_more block_nonneg same_block
-        have most := Int.mul_le_mul_of_nonneg_left (show t - t' ≤ threads - 1 by omega) (Int.le_of_lt positive)
-        have least := Int.mul_le_mul_of_nonneg_left (show -(threads - 1) ≤ t - t' by omega) (Int.le_of_lt positive)
-        rw [Int.mul_neg] at least
-        have all : a.thread * (threads - 1) = threads * a.thread - a.thread := by grind
-        exact ⟨fun same => by omega, by omega⟩
-
 /-- Two numbers written in digits along the same steps, whose lower digits stay within each step with room for the
 bytes after them, are apart where they differ in a digit: by the highest that differs, which is by its step or more. -/
-theorem nested {step add add' : Fin 3 → Int} {bytes bytes' : Int} (axes : List (Fin 3)) :
+theorem nested {α : Type} {step add add' : α → Int} {bytes bytes' : Int} (axes : List α) :
     ∀ lower lower' : Int,
     (∀ before d after, axes = before ++ d :: after →
       0 ≤ lower + (before.map add).sum ∧ lower + (before.map add).sum + bytes ≤ step d) →
@@ -209,11 +134,14 @@ theorem nested {step add add' : Fin 3 → Int} {bytes bytes' : Int} (axes : List
       omega
 
 /-- The part of a pointer's memory that a thread has for itself, on one launch: its offset is `shift`, the same for each
-thread, and a digit for each axis of `order`, which is from the axis whose steps are the smallest. -/
+thread, and a digit for each index of `order`, which is from the digit whose step is the smallest. -/
 structure Frame where
   shift : Int
   axes : Fin 3 → Axis
-  order : List (Fin 3)
+  order : List Digit
+
+/-- The step of digit `g`: what one more of its index adds. -/
+def Frame.step (f : Frame) (g : Digit) : Int := (f.axes g.1).step g.2
 
 /-- What a launch holds for each thread to have a part of its own, on a grid of `blocks d` blocks of `threads d` along
 each axis `d`. An axis the offset has no index of has one thread: GUIDE.md, "A safe GPU kernel": "An address with no
@@ -221,48 +149,63 @@ index along an axis that another address has keeps its threads along that axis t
 structure Frame.Holds (f : Frame) (threads blocks : Fin 3 → Int) : Prop where
   axes : ∀ d, (f.axes d).Holds (threads d) (blocks d)
   once : f.order.Nodup
-  used : ∀ d, d ∈ f.order ↔ (f.axes d).used = true
+  used : ∀ g : Digit, g ∈ f.order ↔ (f.axes g.1).has g.2 = true
 
-/-- That the `bytes` at `start` bytes into a part are within the smallest step of its first axis, if it has one. -/
+/-- That the `bytes` at `start` bytes into a part are within the step of its first digit, if it has one. -/
 def Frame.Within (f : Frame) (start bytes : Int) : Prop :=
-  ∀ first, f.order.head? = some first → 0 ≤ start ∧ start + bytes ≤ (f.axes first).step
+  ∀ first, f.order.head? = some first → 0 ≤ start ∧ start + bytes ≤ f.step first
 
-/-- GUIDE.md, "A safe GPU kernel": "and what the axes before one add stays within one step of it": from 0 to its step
-less the first's. -/
-def Frame.Stacked (f : Frame) (add : Fin 3 → Int) : Prop :=
-  ∀ first before d after, f.order.head? = some first → f.order = before ++ d :: after →
-    0 ≤ (before.map add).sum ∧ (before.map add).sum ≤ (f.axes d).step - (f.axes first).step
+/-- GUIDE.md, "A safe GPU kernel": "and what the digits before one add stays within its step": from 0 to its step less
+the first's. -/
+def Frame.Stacked (f : Frame) (add : Digit → Int) : Prop :=
+  ∀ first before g after, f.order.head? = some first → f.order = before ++ g :: after →
+    0 ≤ (before.map add).sum ∧ (before.map add).sum ≤ f.step g - f.step first
 
 /-- Where the thread whose digits are `add` reaches, `start` bytes into its part. -/
-def Frame.address (f : Frame) (start : Int) (add : Fin 3 → Int) : Int := f.shift + start + (f.order.map add).sum
+def Frame.address (f : Frame) (start : Int) (add : Digit → Int) : Int := f.shift + start + (f.order.map add).sum
 
 /-- The thread at `t d` of its block and the block at `b d` are at the indices that the compares keep them to. -/
 def Frame.Pinned (f : Frame) (b t : Fin 3 → Int) : Prop := ∀ d, (f.axes d).Pinned (b d) (t d)
 
-/-- What the thread at `t d` of its block, and the block at `b d`, adds to the offset along each axis `d`, with what the
-loops move there. -/
-def Frame.adds (f : Frame) (b t loops : Fin 3 → Int) : Fin 3 → Int := fun d => (f.axes d).digit (b d) (t d) (loops d)
+/-- The index of digit `g` of the thread at `t d` of its block, and the block at `b d`, along each axis `d`. -/
+def Digit.index (b t : Fin 3 → Int) (g : Digit) : Int := if g.2 then b g.1 else t g.1
 
-/-- Two threads that differ along an axis differ in one the offset has, as they have one index along each other. -/
+/-- How many indices digit `g` has, on a grid of `blocks d` blocks of `threads d` along each axis `d`. -/
+def Digit.count (threads blocks : Fin 3 → Int) (g : Digit) : Int := if g.2 then blocks g.1 else threads g.1
+
+/-- What the thread at `t d` of its block, and the block at `b d`, adds to the offset by each digit, with what the loops
+move there. -/
+def Frame.adds (f : Frame) (b t : Fin 3 → Int) (loops : Digit → Int) : Digit → Int :=
+  fun g => f.step g * Digit.index b t g + loops g
+
+/-- GUIDE.md, "A safe GPU kernel": "A loop moves a thread's part by whole grids of one digit". -/
+def Frame.Moves (f : Frame) (threads blocks : Fin 3 → Int) (loops : Digit → Int) : Prop :=
+  ∀ g ∈ f.order, ∃ k, loops g = f.step g * Digit.count threads blocks g * k
+
+/-- Two threads that differ along an axis differ in a digit the offset has, as they have one index along each other. -/
 theorem Frame.Holds.differ_used {f : Frame} {threads blocks : Fin 3 → Int} (holds : f.Holds threads blocks) {d : Fin 3}
     {b t b' t' : Int} (range : 0 ≤ b ∧ b < blocks d ∧ 0 ≤ t ∧ t < threads d)
     (range' : 0 ≤ b' ∧ b' < blocks d ∧ 0 ≤ t' ∧ t' < threads d) (pin : (f.axes d).Pinned b t)
-    (pin' : (f.axes d).Pinned b' t') (differ : b ≠ b' ∨ t ≠ t') : d ∈ f.order := by
-  refine (holds.used d).2 (Classical.byContradiction fun not => ?_)
-  simp only [Axis.used, Bool.not_eq_true, Bool.not_eq_false', Bool.and_eq_true] at not
+    (pin' : (f.axes d).Pinned b' t') (differ : b ≠ b' ∨ t ≠ t') :
+    ∃ block, (d, block) ∈ f.order ∧ (if block then b else t) ≠ (if block then b' else t') := by
   have same := (holds.axes d).same pin pin' range.1 range.2.1 range.2.2.1 range.2.2.2 range'.1 range'.2.1 range'.2.2.1
     range'.2.2.2
-  have := same.1 not.1
-  have := same.2 not.2
-  omega
+  rcases differ with differ | differ
+  · refine ⟨true, (holds.used (d, true)).2 ?_, by simpa using differ⟩
+    cases none : (f.axes d).noBlock
+    · simp [Axis.has, none]
+    · exact absurd (same.2 none) differ
+  · refine ⟨false, (holds.used (d, false)).2 ?_, by simpa using differ⟩
+    cases none : (f.axes d).noThread
+    · simp [Axis.has, none]
+    · exact absurd (same.1 none) differ
 
 /-- Two threads of a grid, each reaching bytes within its own part, reach no byte in common, whatever their loops
 add. -/
-theorem apart_sound {f : Frame} {threads blocks b t loops b' t' loops' : Fin 3 → Int}
+theorem apart_sound {f : Frame} {threads blocks b t b' t' : Fin 3 → Int} {loops loops' : Digit → Int}
     {start start' bytes bytes' : Int} (holds : f.Holds threads blocks) (moved : 0 < bytes')
     (inside : f.Within start bytes) (inside' : f.Within start' bytes')
-    (moves : ∀ d ∈ f.order, (f.axes d).Moves (threads d) (blocks d) (loops d))
-    (moves' : ∀ d ∈ f.order, (f.axes d).Moves (threads d) (blocks d) (loops' d))
+    (moves : f.Moves threads blocks loops) (moves' : f.Moves threads blocks loops')
     (stacked : f.Stacked (f.adds b t loops)) (stacked' : f.Stacked (f.adds b' t' loops'))
     (range : ∀ d, 0 ≤ b d ∧ b d < blocks d ∧ 0 ≤ t d ∧ t d < threads d)
     (range' : ∀ d, 0 ≤ b' d ∧ b' d < blocks d ∧ 0 ≤ t' d ∧ t' d < threads d)
@@ -270,40 +213,48 @@ theorem apart_sound {f : Frame} {threads blocks b t loops b' t' loops' : Fin 3 �
     f.address start (f.adds b t loops) + bytes ≤ f.address start' (f.adds b' t' loops')
       ∨ f.address start' (f.adds b' t' loops') + bytes' ≤ f.address start (f.adds b t loops) := by
   obtain ⟨d, differ⟩ := others
-  have used := holds.differ_used (range d) (range' d) (pin d) (pin' d) differ
+  obtain ⟨block, used, differs⟩ := holds.differ_used (range d) (range' d) (pin d) (pin' d) differ
   obtain ⟨first, head⟩ : ∃ first, f.order.head? = some first := by
     cases order : f.order with
     | nil => rw [order] at used; simp at used
     | cons first _ => exact ⟨first, rfl⟩
   have at_first := inside first head
   have at_first' := inside' first head
-  -- Each axis's smallest step is the first's or more, which holds the bytes of an access.
-  have steps : ∀ e ∈ f.order, 0 < (f.axes e).step := by
-    intro e he
-    obtain ⟨before, after, is⟩ := List.append_of_mem he
-    have := stacked first before e after head is
+  -- Each digit's step is the first's or more, which holds the bytes of an access.
+  have steps : ∀ g ∈ f.order, 0 < f.step g := by
+    intro g hg
+    obtain ⟨before, after, is⟩ := List.append_of_mem hg
+    have := stacked first before g after head is
     omega
-  have each : ∀ e ∈ f.order,
-      (f.adds b t loops e = f.adds b' t' loops' e → b e = b' e ∧ t e = t' e)
-      ∧ (f.adds b t loops e = f.adds b' t' loops' e
-        ∨ (f.axes e).step ≤ f.adds b t loops e - f.adds b' t' loops' e
-        ∨ (f.axes e).step ≤ f.adds b' t' loops' e - f.adds b t loops e) := by
-    intro e he
-    obtain ⟨b_low, b_high, t_low, t_high⟩ := range e
-    obtain ⟨b'_low, b'_high, t'_low, t'_high⟩ := range' e
-    exact Axis.apart (holds.axes e) (steps e he) b_low b_high t_low t_high b'_low b'_high t'_low t'_high
-      (pin e) (pin' e) (moves e he) (moves' e he)
-  have fits : ∀ (add : Fin 3 → Int) (start bytes : Int), f.Stacked add →
-      (0 ≤ start ∧ start + bytes ≤ (f.axes first).step) → ∀ before e after, f.order = before ++ e :: after →
-      0 ≤ start + (before.map add).sum ∧ start + (before.map add).sum + bytes ≤ (f.axes e).step := by
-    intro add start bytes stacked at_first before e after is
-    have := stacked first before e after head is
+  have each : ∀ g ∈ f.order,
+      (f.adds b t loops g = f.adds b' t' loops' g → Digit.index b t g = Digit.index b' t' g)
+      ∧ (f.adds b t loops g = f.adds b' t' loops' g
+        ∨ f.step g ≤ f.adds b t loops g - f.adds b' t' loops' g
+        ∨ f.step g ≤ f.adds b' t' loops' g - f.adds b t loops g) := by
+    rintro ⟨e, blk⟩ hg
+    obtain ⟨k, hk⟩ := moves _ hg
+    obtain ⟨k', hk'⟩ := moves' _ hg
+    have low_high : 0 ≤ Digit.index b t (e, blk) ∧ Digit.index b t (e, blk) < Digit.count threads blocks (e, blk)
+        ∧ 0 ≤ Digit.index b' t' (e, blk) ∧ Digit.index b' t' (e, blk) < Digit.count threads blocks (e, blk) := by
+      obtain ⟨b_low, b_high, t_low, t_high⟩ := range e
+      obtain ⟨b'_low, b'_high, t'_low, t'_high⟩ := range' e
+      cases blk <;> simp only [Digit.index, Digit.count, Bool.false_eq_true, ↓reduceIte] <;> omega
+    have eq : f.adds b t loops (e, blk) - f.adds b' t' loops' (e, blk) = f.step (e, blk)
+        * ((Digit.index b t (e, blk) - Digit.index b' t' (e, blk))
+          + Digit.count threads blocks (e, blk) * (k - k')) := by
+      simp only [Frame.adds, hk, hk']
+      grind
+    have := one_index (steps _ hg) low_high.1 low_high.2.1 low_high.2.2.1 low_high.2.2.2 eq
+    exact ⟨fun same => this.1 (by omega), by omega⟩
+  have fits : ∀ (add : Digit → Int) (start bytes : Int), f.Stacked add →
+      (0 ≤ start ∧ start + bytes ≤ f.step first) → ∀ before g after, f.order = before ++ g :: after →
+      0 ≤ start + (before.map add).sum ∧ start + (before.map add).sum + bytes ≤ f.step g := by
+    intro add start bytes stacked at_first before g after is
+    have := stacked first before g after head is
     omega
-  have := nested (step := fun e => (f.axes e).step) f.order start start' (fits _ start bytes stacked at_first)
-    (fits _ start' bytes' stacked' at_first') (fun e he => (each e he).2)
-    ⟨d, used, fun same => by
-      have := (each d used).1 same
-      omega⟩
+  have := nested (step := f.step) f.order start start' (fits _ start bytes stacked at_first)
+    (fits _ start' bytes' stacked' at_first') (fun g hg => (each g hg).2)
+    ⟨(d, block), used, fun same => differs ((each (d, block) used).1 same)⟩
   unfold Frame.address
   omega
 

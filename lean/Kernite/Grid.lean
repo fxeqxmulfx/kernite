@@ -107,9 +107,8 @@ structure Proved {Place : Type} (k : Kernel Place) (l : Launch) where
   `col < cols` here, or the steps themselves do". -/
   apart : ∀ x, k.accesses x → (k.pointers x.pointer).writable = true →
     (frame x.pointer).order = [] ∨ ∃ start, (frame x.pointer).Within start x.bytes
-      ∧ ∀ v, v.Valid → l.Gives v → (∀ f ∈ facts x.place, 0 ≤ eval v f) → ∃ loops : Fin 3 → Int,
-        (∀ d ∈ (frame x.pointer).order,
-          ((frame x.pointer).axes d).Moves (l.numbers (.threads d)) (l.numbers (.blocks d)) (loops d))
+      ∧ ∀ v, v.Valid → l.Gives v → (∀ f ∈ facts x.place, 0 ≤ eval v f) → ∃ loops : Digit → Int,
+        (frame x.pointer).Moves (fun d => l.numbers (.threads d)) (fun d => l.numbers (.blocks d)) loops
         ∧ (frame x.pointer).Stacked ((frame x.pointer).adds (fun d => v (.block d)) (fun d => v (.thread d)) loops)
         ∧ eval v x.offset = (frame x.pointer).address start
           ((frame x.pointer).adds (fun d => v (.block d)) (fun d => v (.thread d)) loops)
@@ -184,7 +183,10 @@ theorem grid_race_free (proved : Proved k l) (memory : Lent k l) {v w : Env} {x 
     rw [← same] at pin'
     have used := (proved.frames _ writable).differ_used (range v valid first.launch d)
       (range w valid' second.launch d) (pin d) (pin' d) differ
-    have order : (proved.frame x.pointer).order ≠ [] := fun none => by rw [none] at used; simp at used
+    have order : (proved.frame x.pointer).order ≠ [] := fun none => by
+      obtain ⟨_, used, _⟩ := used
+      rw [none] at used
+      simp at used
     obtain ⟨start, within, at_x⟩ := (proved.apart x first.access writable).resolve_left order
     obtain ⟨start', within', at_y⟩ := (proved.apart y second.access writable').resolve_left (same ▸ order)
     obtain ⟨loops, moves, stacked, eq⟩ := at_x v valid first.launch held
