@@ -15,12 +15,12 @@ use std::fs::{File, OpenOptions};
 use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
-use std::sync::MutexGuard;
+use std::sync::{Arc, MutexGuard};
 
-use kernite_cuda::{Advice, Cuda, Error, Grid, Location, Module, Ptr, Unified, arg};
+use kernite_cuda::{Advice, Cuda, Error, Grid, Location, Memory, Module, Ptr, Unified, arg};
 
 mod common;
-use common::{NO_ADVICE, NO_PAGEABLE, PAGE, first_page, managed_or_skip, or_skip, register_or_skip};
+use common::{NO_ADVICE, NO_PAGEABLE, PAGE, first_page, locked_or_skip, managed_or_skip, or_skip, register_or_skip};
 mod gpu;
 use gpu::{HANG, peek, poke, ptx, release_while};
 
@@ -464,6 +464,32 @@ fn two_parts_of_a_vec_are_registered_at_once_and_each_is_unlocked_by_its_own_dro
     // Both are the host's again, and the driver takes each once more.
     let (left, right) = v.split_at_mut(150);
     let _both = (cuda.register(left)?, cuda.register(right)?);
+    Ok(())
+}
+
+/// A frozen slice of a `Vec` that an `Arc` holds is copied from where it is, while threads read the `Vec` through
+/// other clones; it is the host's alone again once dropped, and the driver takes it once more. The driver refuses to
+/// freeze memory that is page-locked already.
+#[test]
+fn a_frozen_slice_is_copied_from_while_threads_read_it_and_is_unlocked_when_dropped() -> Result {
+    let Some((cuda, _, _alone)) = setup()? else { return Ok(()) };
+    let n = 1_000_003;
+    let shared = Arc::new(words(n, 9));
+    let Some(frozen) = locked_or_skip(cuda.freeze(shared.clone(), |w| &w[1..]))? else { return Ok(()) };
+    assert_eq!((frozen.len(), Memory::ptr(&frozen).addr()), (n - 1, shared[1..].as_ptr() as u64));
+    let mut landing = cuda.alloc::<u32>(n - 3)?;
+    cuda.copy(&mut landing, &frozen.part(2..).ok_or("past the end")?)?;
+    let sums = std::thread::scope(|s| {
+        let readers: Vec<_> = (0..4).map(|_| s.spawn(|| shared.iter().map(|&w| u64::from(w)).sum::<u64>())).collect();
+        readers.into_iter().map(|r| r.join()).collect::<Vec<_>>()
+    });
+    assert!(sums.iter().all(|s| s.as_ref().ok() == sums[0].as_ref().ok()), "the threads read the same words");
+    assert_eq!(landing.read()?, shared[3..], "the copy is of the elements from the part on");
+    let e = cuda.freeze(shared.clone(), |w| &w[..]).err().ok_or("freeze of locked memory gave Ok")?;
+    assert_eq!(e.call, "cuMemHostRegister");
+    drop(frozen);
+    let mut copy = Arc::try_unwrap(shared).map_err(|_| "the frozen slice let its clone go")?;
+    assert!(register_or_skip(&cuda, &mut copy)?.is_some(), "the driver takes it once more");
     Ok(())
 }
 

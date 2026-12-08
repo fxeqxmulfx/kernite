@@ -572,6 +572,9 @@ write, and Rust calls it with no `unsafe`. The driver here is NVIDIA's 620.70.10
   which are `unsafe`; `cuda.lend(&mut xs)`, a `Vec`'s or a `Box`'s slice reached where it is; and
   `cuda.register(&mut xs)`, page-locked where it is. A kernel is given `ptr()`; the host reads `host()` and
   `host_mut()`, which wait for every kernel of the GPU. Each asks the GPU first. Lend no array on a thread's stack.
+- `cuda.freeze(owner, |o| &o[..])` page-locks the slice of what `owner` holds where it is, and keeps `owner` boxed until
+  its drop has waited and unlocked it: `Memory` and no `MemoryMut`, so copies and safe kernels read it, or its
+  `part(..)`, while threads read it through other clones of an `Arc`, with no wait.
 - Without waiting: `memory.atomics()` gives the memory as atomics of each element's size, for a hand-over with a running
   kernel by `st.release.sys` and `ld.acquire.sys`; `unsafe { host_now() }` and `host_now_mut()` lend slices with no
   wait. [`hand_off.rs`](examples/my-app/src/hand_off.rs) has a GPU kernel hand jobs to a CPU grid while it runs.

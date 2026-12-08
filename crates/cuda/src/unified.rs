@@ -329,6 +329,122 @@ impl Cuda {
     }
 }
 
+impl Cuda {
+    /// The slice that `view` gives of what `owner` holds, page-locked where it is for the GPU to read while the host
+    /// reads it too: a `Vec` or memory on a NUMA node behind an `Arc`, whose other clones threads read as copies over
+    /// the bus run. Nothing writes it: it is [`Memory`] but no [`MemoryMut`], and the host reaches it through `owner`
+    /// alone, which it keeps, boxed, until the drop has waited for the GPU and unlocked it. A slice of a shared borrow
+    /// of `owner` is not written for as long as `owner` lives unmoved, and no one has it mutably: so for the slice that
+    /// `view` gave, as the box keeps `owner` where it was. The GPU must page-lock memory the host has and reach it at
+    /// the host's addresses, and the errors are those of [`register`](Cuda::register), as are the driver's refusals.
+    ///
+    /// ```no_run
+    /// # use kernite_cuda::Cuda;
+    /// # use std::sync::Arc;
+    /// let cuda = Cuda::new()?;
+    /// let weights = Arc::new(vec![1.0f32; 1 << 20]);
+    /// let frozen = cuda.freeze(weights.clone(), |w| &w[..])?;
+    /// let mut landing = cuda.alloc::<f32>(1024)?;
+    /// cuda.copy(&mut landing, &frozen.part(..1024).ok_or("past the end")?)?;
+    /// // Threads read `weights` while the copy runs.
+    /// assert_eq!(weights[1023], 1.0);
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    ///
+    /// A copy to it, or a kernel that writes it, is refused:
+    ///
+    /// ```compile_fail,E0277
+    /// # let cuda = kernite_cuda::Cuda::new()?;
+    /// fn launch(_: &mut impl kernite_cuda::MemoryMut<f32>) {}
+    /// launch(&mut cuda.freeze(vec![1.0f32; 4], |w| &w[..])?);
+    /// # Ok::<(), kernite_cuda::Error>(())
+    /// ```
+    pub fn freeze<O, T: Plain>(&self, owner: O, view: fn(&O) -> &[T]) -> Result<Frozen<O, T>, Error> {
+        let cannot = "the GPU cannot page-lock memory the host has";
+        self.driver.require("cuMemHostRegister", HOST_REGISTER_SUPPORTED, cannot)?;
+        let cannot = "the GPU cannot reach page-locked memory the host has at the host's addresses";
+        self.driver.require("cuMemHostRegister", HOST_POINTER_FOR_REGISTERED_MEM, cannot)?;
+        let owner = Box::new(owner);
+        let slice = view(&owner);
+        let (ptr, len, bytes) = (slice.as_ptr(), slice.len(), size_of_val(slice));
+        if bytes != 0 {
+            let api = self.driver.current()?;
+            // SAFETY: the slice is `bytes` bytes at `ptr`, which `owner` holds. 2 is CU_MEMHOSTREGISTER_DEVICEMAP. It
+            // is unregistered once, by the drop of the `Frozen`, before `owner` goes.
+            api.check("cuMemHostRegister", unsafe { (api.register)(ptr.cast_mut().cast(), bytes, 2) })?;
+        }
+        Ok(Frozen { driver: self.driver.clone(), ptr, len, _owner: owner })
+    }
+}
+
+/// A slice of what an owner holds, page-locked where it is, that the GPU reads while the host does, and that nothing
+/// writes: [`Cuda::freeze`] makes it. A copy and a safe kernel read it, or a [`part`](Frozen::part) of it.
+pub struct Frozen<O, T: Plain> {
+    driver: Rc<Driver>,
+    /// The slice's address, the host's and the GPU's, and its elements.
+    ptr: *const T,
+    len: usize,
+    /// What holds the slice, where it stays, as long as it is locked.
+    _owner: Box<O>,
+}
+
+impl<O, T: Plain> Frozen<O, T> {
+    /// How many elements it has.
+    pub fn len(&self) -> usize {
+        self.len
+    }
+
+    /// Whether it has none.
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    /// Its elements in `range`, for a copy and a safe kernel to read that part alone. `None` if `range` ends past the
+    /// end or before it starts.
+    pub fn part(&self, range: impl RangeBounds<usize>) -> Option<Part<&Frozen<O, T>>> {
+        let (from, len) = bounds(range, self.len)?;
+        Some(Part::new(self, Ptr::<T>::element(self.ptr.addr() as u64, self.len, from)?, len))
+    }
+}
+
+impl<O, T: Plain> sealed::Sealed for Frozen<O, T> {}
+
+impl<O, T: Plain> Memory<T> for Frozen<O, T> {
+    fn ptr(&self) -> Ptr<T> {
+        Ptr::new(self.ptr.addr() as u64)
+    }
+
+    fn is_on(&self, cuda: &Cuda) -> bool {
+        self.driver.is(&cuda.driver)
+    }
+
+    fn lend(&self, module: &super::Module) -> Result<(Ptr<T>, usize), Error> {
+        module.reaches(&self.driver)?;
+        Ok((Memory::ptr(self), self.len))
+    }
+
+    fn reach(&self, cuda: &Cuda) -> Result<(Ptr<T>, usize, usize), Error> {
+        cuda.reaches(&self.driver)?;
+        Ok((Memory::ptr(self), self.len, self.len))
+    }
+}
+
+impl<O, T: Plain> Drop for Frozen<O, T> {
+    fn drop(&mut self) {
+        // The driver waits for the work that uses the memory before it unlocks it, and the owner goes after.
+        if self.len * size_of::<T>() != 0 {
+            // SAFETY: the slice was registered once, at this address, and is unlocked once, here.
+            self.driver.give_back(|api| unsafe { (api.unregister)(self.ptr.cast_mut().cast()) });
+        }
+    }
+}
+
+impl<O, T: Plain> fmt::Debug for Frozen<O, T> {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        write!(f, "Frozen({} elements at {:#x})", self.len, self.ptr.addr())
+    }
+}
+
 /// What made the memory, which is how it is let go.
 enum Kind {
     /// `cuMemAllocManaged` did: `cuMemFree` frees it.
@@ -1284,6 +1400,46 @@ pub(crate) mod tests {
         drop(none);
         assert!(REGISTERED.with_borrow(Vec::is_empty) && UNREGISTERED.with_borrow(Vec::is_empty));
         assert_eq!(SYNCHRONIZED.get(), 0, "the drop did not wait for the kernels");
+        Ok(())
+    }
+
+    /// A frozen slice is page-locked where its owner holds it, once, for the GPU to reach, and unlocked once, at the
+    /// same address, when it is dropped, before its owner goes; one with no elements is neither. A GPU that does not
+    /// page-lock memory the host has, or reach it at the host's addresses, is refused it, as `register` refuses it.
+    #[test]
+    fn a_frozen_slice_is_registered_once_where_its_owner_has_it_and_unregistered_before_the_owner_goes() -> Result {
+        thread_local! {
+            static GONE_AFTER: Cell<bool> = const { Cell::new(false) };
+        }
+        struct Owner(Vec<u32>);
+        impl Drop for Owner {
+            fn drop(&mut self) {
+                GONE_AFTER.set(UNREGISTERED.with_borrow(|u| u.len() == 1));
+            }
+        }
+        let cuda = registering(&[HOST_REGISTER_SUPPORTED, HOST_POINTER_FOR_REGISTERED_MEM], register)?;
+        let owner = Owner(vec![1, 2, 3]);
+        let at = owner.0.as_ptr().addr();
+        let frozen = cuda.freeze(owner, |o| &o.0[1..])?;
+        assert_eq!((frozen.len(), Memory::ptr(&frozen).addr()), (2, (at + 4) as u64));
+        // 2 is CU_MEMHOSTREGISTER_DEVICEMAP.
+        assert_eq!(REGISTERED.take(), [(at + 4, 8, 2)]);
+        let part = frozen.part(1..).ok_or("past the end")?;
+        assert_eq!((part.len(), Memory::ptr(&part).addr()), (1, (at + 8) as u64));
+        assert!(frozen.part(3..).is_none());
+        assert!(UNREGISTERED.with_borrow(Vec::is_empty), "it is locked until it is dropped");
+        drop(frozen);
+        assert_eq!(UNREGISTERED.take(), [at + 4]);
+        assert!(GONE_AFTER.get(), "the owner went after the slice was unlocked");
+        let none = cuda.freeze(Vec::<u64>::new(), |v| &v[..])?;
+        assert!(none.is_empty());
+        drop(none);
+        assert!(REGISTERED.with_borrow(Vec::is_empty) && UNREGISTERED.with_borrow(Vec::is_empty));
+        let cannot = "cuMemHostRegister: the GPU cannot reach page-locked memory the host has at the host's addresses: \
+                      its CU_DEVICE_ATTRIBUTE_CAN_USE_HOST_POINTER_FOR_REGISTERED_MEM is 0";
+        let e = registering(&[HOST_REGISTER_SUPPORTED], register)?.freeze(vec![1u32], |v| &v[..]).err();
+        assert_eq!(e.ok_or("freeze gave Ok")?.to_string(), cannot);
+        assert!(REGISTERED.with_borrow(Vec::is_empty), "the driver was not asked");
         Ok(())
     }
 

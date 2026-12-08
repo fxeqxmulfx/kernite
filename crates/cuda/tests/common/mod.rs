@@ -81,7 +81,13 @@ pub fn or_skip<T>(made: Result<T, Error>, refusal: &str) -> Option<T> {
 /// `cuda.register(slice)`; or `None` where the GPU cannot, after it says so in one of kernite's words, and the test is
 /// skipped, as for a machine with no GPU.
 pub fn register_or_skip<'a>(cuda: &Cuda, slice: &'a mut [u32]) -> Result<Option<Unified<'a, u32>>, Error> {
-    match cuda.register(slice) {
+    locked_or_skip(cuda.register(slice))
+}
+
+/// `made`, memory page-locked where the host has it, by `register` or `freeze`; or `None` where the GPU cannot, as
+/// [`register_or_skip`] says.
+pub fn locked_or_skip<T>(made: Result<T, Error>) -> Result<Option<T>, Error> {
+    match made {
         Err(e) if NO_REGISTER.contains(&e.to_string().as_str()) => {
             eprintln!("the GPU cannot: skipped. {e}");
             Ok(None)
