@@ -56,12 +56,15 @@ pub enum Why {
     /// The threads of each warp work together, every one of the 32 of them: each block has whole warps, a multiple of
     /// 32 threads.
     Warps,
+    /// The threads of each warp take one way from a compare of their index along x with a multiple of 32: each block
+    /// has whole warps along x, a multiple of 32 threads, so that each warp is of one row.
+    Rows,
 }
 
 /// A condition on a launch of a kernel that is no `unsafe fn`, which the host checks before the kernel runs: one at
 /// least of its sums is not negative. A sum is of terms, each a factor and the quantities multiplied by it, none for a
-/// number alone. One that is `Why::Aligned`, `Why::Along` or `Why::Warps` has no sum: it says where the memory is,
-/// which axes the grid runs along, or that a block has whole warps.
+/// number alone. One that is `Why::Aligned`, `Why::Along`, `Why::Warps` or `Why::Rows` has no sum: it says where the
+/// memory is, which axes the grid runs along, or that a block has whole warps, or whole warps along x.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Requirement {
     /// The sums: of each, its terms, each a factor and the quantities multiplied by it.
@@ -299,8 +302,9 @@ pub struct Conditions {
     /// The axes along which a write of shared memory does not move, bit `d` for axis `d`, and that no compare keeps to
     /// one index of the threads that make it: two threads along one write one byte, but where the block has one.
     unmoved: u8,
-    /// Whether the threads of its warps work together.
+    /// Whether the threads of its warps work together, and whether a compare parts a block's threads by warps.
     warps: bool,
+    rows: bool,
 }
 
 impl Default for Conditions {
@@ -311,7 +315,8 @@ impl Default for Conditions {
             (grid, (most, Why::Fits))
         });
         let (either, aligned, along, parted) = (BTreeMap::new(), BTreeMap::new(), 0, BTreeMap::new());
-        Conditions { needs: BTreeMap::from(needs), either, aligned, along, parted, unmoved: 0, warps: false }
+        let (unmoved, warps, rows) = (0, false, false);
+        Conditions { needs: BTreeMap::from(needs), either, aligned, along, parted, unmoved, warps, rows }
     }
 }
 
@@ -391,6 +396,12 @@ impl Conditions {
         self.warps = true;
     }
 
+    /// Makes each launch give its blocks whole warps along x, for a compare of the index along x with a multiple of 32
+    /// parts the threads of a block by warps, which each take one way.
+    pub fn rows(&mut self) {
+        self.rows = true;
+    }
+
     /// Notes the axes whose index `a`, an address of the kernel's, has.
     fn note(&mut self, a: &Number) {
         for atom in a.terms().flat_map(|(atoms, _)| atoms) {
@@ -436,6 +447,7 @@ impl Conditions {
             self.aligned.into_iter().map(|(i, bytes)| Requirement { sums: vec![], why: Why::Aligned(i, bytes) });
         let axes = (along != 1).then(|| Requirement { sums: vec![], why: Why::Along(along) });
         let warps = self.warps.then(|| Requirement { sums: vec![], why: Why::Warps });
+        let rows = self.rows.then(|| Requirement { sums: vec![], why: Why::Rows });
         self.needs
             .into_iter()
             .filter(|(p, (c, _))| !skip.iter().any(|skip| (p, *c) == (&skip.0, skip.1)))
@@ -445,6 +457,7 @@ impl Conditions {
             .chain(aligned)
             .chain(axes)
             .chain(warps)
+            .chain(rows)
             .collect()
     }
 }
@@ -1032,14 +1045,21 @@ const MEETS_COPY: &str = "reaches a word of shared memory that a copy of another
 const OWN_COPY: &str = "reaches shared memory that a copy of its own thread, `cp.async`, may still write: \
                         `cp.async.wait_group` waits for it";
 
-/// Why a barrier is refused where [`unequal`] says that some thread of its block may not reach it as often as the rest:
-/// it comes after a guard that ends some threads and not others, `ends`, or it is on the way of a jump that the threads
-/// do not take alike.
-pub fn not_reached(ends: bool) -> &'static str {
-    match ends {
-        true => "comes after a guard that ends some threads of a block and not others, which would not reach it",
-        false => {
+/// Why a barrier, or an instruction of a warp's where `warp`, is refused where [`unequal`] says that some thread of its
+/// block, or of its warp, may not reach it as often as the rest: it comes after a guard that ends some threads and not
+/// others, `ends`, or it is on the way of a jump that the threads do not take alike.
+pub fn not_reached(ends: bool, warp: bool) -> &'static str {
+    match (ends, warp) {
+        (true, false) => {
+            "comes after a guard that ends some threads of a block and not others, which would not reach it"
+        }
+        (true, true) => "comes after a guard that ends some threads of a warp and not others, which would not reach it",
+        (false, false) => {
             "is on the way of a jump that not every thread of its block takes alike, so that they may not all reach \
+             it as often"
+        }
+        (false, true) => {
+            "is on the way of a jump that not every thread of its warp takes alike, so that they may not all reach \
              it as often"
         }
     }
@@ -1298,17 +1318,37 @@ pub struct Split {
     pub ends: bool,
     /// The two numbers it compares.
     pub compared: Option<[Number; 2]>,
+    /// What one of its ways says, a number not below 0 there, which is below 0 on the other.
+    pub fact: Option<Number>,
 }
 
-/// For each item of `p`'s body that the threads of a block may not all run as often, the item of `splits` that makes
-/// it so: one whose compare is not the same for each of them. What a thread runs from it until the first place that
-/// every way from it runs, where they come together again, is theirs alone. A loop that has such an item is one they
-/// may not go round as often, and so is each number that counts its rounds.
+/// What a compare whose one way says `fact`, a number not below 0, compares, if it parts no warp of one row, of a block
+/// with whole warps along x: `fact` where it is of numbers that the threads of such a warp have the same, the launch's,
+/// the block's and the index along y and z; or the number, `fact` or what the other way says not below 0, `-1 - fact`,
+/// that is the index along x and a multiple of 32 of those numbers, in which the threads of the warp are on one side of
+/// 0: `Warp.side` of `lean/Kernite/Phases.lean`.
+pub fn by_warps(fact: &Number) -> Option<Number> {
+    let x = [Term::Its(Atom::Thread(0))];
+    let row = |a: &Term<Atom>| matches!(a, Term::Its(Atom::Block(_) | Atom::Launch(_) | Atom::Thread(1 | 2)));
+    if fact.terms().all(|(atoms, _)| atoms.iter().all(row)) {
+        return Some(fact.clone());
+    }
+    [Some(fact.clone()), Poly::int(-1).sub(fact)].into_iter().flatten().find(|f| {
+        f.terms().any(|(atoms, c)| atoms == x && c == 1)
+            && f.terms().all(|(atoms, c)| atoms == x || atoms.iter().all(row) && c % 32 == 0)
+    })
+}
+
+/// For each item of `p`'s body that the threads of a block, or of a warp of one row where `warps`, may not all run as
+/// often, the item of `splits` that makes it so: one whose compare is not the same for each of them, and for a warp's
+/// threads, one that is not [`by_warps`]. What a thread runs from it until the first place that every way from it runs,
+/// where they come together again, is theirs alone. A loop that has such an item is one they may not go round as
+/// often, and so is each number that counts its rounds.
 ///
 /// # Errors
 ///
 /// As [`forward`] says.
-pub fn unequal<Op>(p: &Program<Op>, splits: &[Split]) -> Result<Vec<Option<usize>>, Error> {
+pub fn unequal<Op>(p: &Program<Op>, splits: &[Split], warps: bool) -> Result<Vec<Option<usize>>, Error> {
     let leaves: Vec<usize> = splits.iter().filter(|s| s.ends).map(|s| s.at).collect();
     let mut apart: Vec<Option<usize>> = vec![None; p.body.len()];
     loop {
@@ -1320,7 +1360,8 @@ pub fn unequal<Op>(p: &Program<Op>, splits: &[Split]) -> Result<Vec<Option<usize
                 Term::Round(head) | Term::Rounds(head) => apart.get(*head).is_some_and(Option::is_none),
             })
         };
-        let splitting = splits.iter().filter(|s| !s.compared.as_ref().is_some_and(|c| c.iter().all(alike)));
+        let rows = |s: &Split| warps && s.fact.as_ref().and_then(by_warps).is_some();
+        let splitting = splits.iter().filter(|s| !rows(s) && !s.compared.as_ref().is_some_and(|c| c.iter().all(alike)));
         let next = parted(p, &splitting.map(|s| s.at).collect::<Vec<_>>(), &leaves)?;
         // What parts an item is what was first found to, before what it made a loop of.
         let mut grown = false;

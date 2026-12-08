@@ -16,7 +16,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use kernite_compile::{
-    Certificate, Lent, Proof, Quantity, Reach, Split, facts, launch, not_reached, races, unequal, wraps,
+    Certificate, Lent, Proof, Quantity, Reach, Split, by_warps, facts, launch, not_reached, races, unequal, wraps,
 };
 use kernite_core::VReg;
 use kernite_lang::{Fault, Operand as Given};
@@ -256,11 +256,28 @@ pub(crate) fn prove(
                     Some(Val::Cmp { left, right, .. }) => Some([left, right]),
                     _ => None,
                 };
-                Split { at, ends, compared }
+                let [taken, on] = says(at);
+                Split { at, ends, compared, fact: taken.or(on) }
             })
         })
         .collect();
-    let apart = unequal(&traced.program, &splits).map_err(whole)?;
+    let apart = unequal(&traced.program, &splits, false).map_err(whole)?;
+    // The threads of a warp part where those of a block do, but at a compare of the index along x with a multiple of
+    // 32, which parts no warp of one row: where an instruction of a warp's is after one, the launch gives each block
+    // whole warps along x.
+    let warping = |at| instruction(records, at).is_some_and(|step| warp(step.bound.form.op));
+    let warping: Vec<usize> = records.keys().copied().filter(|&at| warping(at)).collect();
+    let parted = warping.iter().any(|&at| apart.get(at).copied().flatten().is_some());
+    let by_rows = match parted {
+        true => unequal(&traced.program, &splits, true).map_err(whole)?,
+        false => apart.clone(),
+    };
+    if parted {
+        numbers.conditions.rows();
+        let jumps = splits.iter().filter(|s| !s.ends);
+        let compares = jumps.filter_map(|s| Some((s.at, by_warps(s.fact.as_ref()?)?)));
+        certificate.warps(&by_rows, compares.collect());
+    }
     let mut proof = Proof::default();
     let mut reaches: BTreeMap<usize, Reach> = BTreeMap::new();
     // The copies of shared memory, each with whether a guard that the proof follows is on it, which gives it a place
@@ -285,7 +302,7 @@ pub(crate) fn prove(
         } else if warp(step.bound.form.op) {
             numbers.conditions.warps();
             proof.facts.clone_from(held);
-            together(records, step, apart.get(at).copied().flatten()).and_then(|()| {
+            together(records, step, by_rows.get(at).copied().flatten()).and_then(|()| {
                 if !matches!(step.bound.form.op, "ldmatrix" | "stmatrix") {
                     return Ok(());
                 }
@@ -380,8 +397,6 @@ pub(crate) fn prove(
     let waited = records.keys().filter_map(|&at| Some((at, groups(at)?))).collect();
     certificate.copies(copies, (commits, waited), pending);
     let waiting: Vec<usize> = records.keys().copied().filter(|&at| waiting(at)).collect();
-    let warping = |at| instruction(records, at).is_some_and(|step| warp(step.bound.form.op));
-    let warping: Vec<usize> = records.keys().copied().filter(|&at| warping(at)).collect();
     let together = (waiting, warping);
     certificate.barriers(&traced.program, together, &splits, &apart, &traced.followed.loops).map_err(whole)?;
     // Where the kernel waits for the grids before it: a wait that a guard may skip waits for nothing that kernite
@@ -427,12 +442,12 @@ fn barrier(records: &BTreeMap<usize, Record>, i: &Step, apart: Option<usize>) ->
         return Err(cannot(&i.name, "runs under a guard, so that a thread of its block may not reach it"));
     }
     let Some(split) = apart.and_then(|split| instruction(records, split)) else { return Ok(()) };
-    Err(cannot(&i.name, not_reached(ENDS.contains(&split.bound.form.op))))
+    Err(cannot(&i.name, not_reached(ENDS.contains(&split.bound.form.op), false)))
 }
 
-/// An instruction at which the threads of a warp work together, `i`, which the threads of a block may not run as often
+/// An instruction at which the threads of a warp work together, `i`, which the threads of a warp may not run as often
 /// where `apart` says what parts them: one that takes every lane of the warp, `0xffffffff` where it takes a mask of
-/// them, and that every thread of its block reaches, as a barrier.
+/// them, and that every thread of its warp reaches, as often, in turn.
 fn together(records: &BTreeMap<usize, Record>, i: &Step, apart: Option<usize>) -> Result<(), Fault> {
     if let Some(at) = i.bound.form.operands.iter().position(|spec| spec.lanes)
         && !matches!(i.args.get(at), Some(Given::Int(-1 | 0xffff_ffff)))
@@ -445,7 +460,7 @@ fn together(records: &BTreeMap<usize, Record>, i: &Step, apart: Option<usize>) -
         return Err(cannot(&i.name, "runs under a guard, so that a thread of its warp may not reach it"));
     }
     let Some(split) = apart.and_then(|split| instruction(records, split)) else { return Ok(()) };
-    Err(cannot(&i.name, not_reached(ENDS.contains(&split.bound.form.op))))
+    Err(cannot(&i.name, not_reached(ENDS.contains(&split.bound.form.op), true)))
 }
 
 /// The rows of a matrix that `ldmatrix` or `stmatrix`, `i` at item `at`, loads or stores as the threads of a warp

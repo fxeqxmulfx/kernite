@@ -826,13 +826,27 @@ pub extern "ptx-kernel" fn reverse(x: *const f32, y: *mut f32, n: u32) {
 
 A safe kernel may work on a warp's registers together: `shfl.sync`, `vote.sync`, `match.sync`, `redux.sync` and
 `elect.sync` of mask `0xffffffff`; `mma.sync` and `movmatrix`; `ldmatrix` and `stmatrix` of `.m8n8` of `.b16` in shared
-memory. Each is proved as a barrier is, so every thread of its block reaches it, as it reaches a barrier: unguarded,
-after no thread may have ended, on no way that parts the block. The launch gives whole warps, a multiple of 32 threads a
-block, else ``cuLaunchKernel: `warp_sums` works on the registers of the threads of a warp together, [..]: `grid.threads`
-is [48, 1, 1]``. A thread past `n` works on with its warp, adding 0, and stores nothing (`warp_sums` of
-`fixtures/safe_gpu_loops.rs`). Each row `ldmatrix` and `stmatrix` move is its thread's own access of shared memory, and
-the addresses `.x1` and `.x2` do not use are held inside too. Lean checks from the certificate that no block parts at
-one and that the launch gives whole warps.
+memory. Each is proved as a barrier is, of the threads of its warp: every thread of its warp reaches it, as often, in
+turn: unguarded, after no thread of the warp may have ended, on no way that parts the warp. The launch gives whole
+warps, a multiple of 32 threads a block, else ``cuLaunchKernel: `warp_sums` works on the registers of the threads of a
+warp together, [..]: `grid.threads` is [48, 1, 1]``. A thread past `n` works on with its warp, adding 0, and stores
+nothing (`warp_sums` of `fixtures/safe_gpu_loops.rs`). Each row `ldmatrix` and `stmatrix` move is its thread's own
+access of shared memory, and the addresses `.x1` and `.x2` do not use are held inside too.
+
+A compare parts a block by warps, and no warp, where each warp is of one row: a compare of the index along x with a
+multiple of 32 of what is the same for the threads of such a warp, as `setp.ge.u32(later, t, 32)` where `t` is `tid.x`;
+or a compare of what is the same for them alone, as of `tid.y`. Past it, the warps that take one way work together as
+every thread of a block does: the first warp of a block adds the warps' sums while the others jump past it
+(`block_reduce` of `fixtures/safe_gpu_loops.rs`). The launch then gives whole warps along x, a multiple of 32 threads,
+else ``cuLaunchKernel: `reduce` parts the threads of a block by warps, [..]: `grid.threads` is [16, 2, 1]``. A compare
+with 16, or one that is not of the index, parts a warp: `` `shfl.sync.bfly.b32` is on the way of a jump that not every
+thread of its warp takes alike, [..] ``. A barrier past such a compare is still refused, as a thread of its block does
+not reach it.
+
+Lean proves, in `lean/Kernite/Phases.lean`, that two threads of a warp of one row are on one side of 0 in such a
+compare, so take one way from it, and that the warp's threads then pass the instructions of a warp's, with the
+barriers, in turn, as a block's threads pass the barriers; it checks from the certificate the compares, where a warp
+parts, and that the launch gives whole warps, along x where a compare parts a block by warps.
 
 ### A safe kernel's atomics
 

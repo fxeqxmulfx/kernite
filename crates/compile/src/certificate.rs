@@ -87,6 +87,10 @@ struct Together {
     loops: Vec<Vec<usize>>,
     /// The items the threads of a block may not all run as often.
     parted: Vec<usize>,
+    /// The items the threads of a warp may not all run as often, where they are not those of a block's, and the
+    /// guarded jumps that part a block by warps, each with what it compares, as [`by_warps`](crate::by_warps) gives it.
+    warp_parted: Option<Vec<usize>>,
+    splits: Vec<(usize, Number)>,
     /// Where the ways of each guarded jump meet again, if they do.
     joins: BTreeMap<usize, Option<usize>>,
     /// The copies of shared memory, `cp.async`, by their items, each with whether a guard is on it.
@@ -213,6 +217,14 @@ impl Certificate {
         Ok(())
     }
 
+    /// That the threads of each warp of one row part at the items `apart` alone, as [`unequal`](crate::unequal) says of
+    /// them, where those of a block part at more: at the guarded jumps `splits` too, each with what it compares, as
+    /// [`by_warps`](crate::by_warps) gives it.
+    pub fn warps(&mut self, apart: &[Option<usize>], splits: Vec<(usize, Number)>) {
+        let parted = apart.iter().enumerate().filter_map(|(i, split)| split.map(|_| i)).collect();
+        (self.together.warp_parted, self.together.splits) = (Some(parted), splits);
+    }
+
     /// The copies of shared memory, `cp.async`, at the items `copies`, each with whether a guard is on it; the items
     /// that commit them to groups, `commits`, and that wait for groups but the last that many, `groups`; and the copies
     /// that may be in flight before each item, `pending`.
@@ -309,6 +321,10 @@ impl Certificate {
             .collect();
         let (conditions, laid) = conditions(requires);
         let whole = requires.iter().any(|r| r.why == Why::Warps);
+        let rows = match requires.iter().any(|r| r.why == Why::Rows) {
+            true => "  rows := true\n",
+            false => "",
+        };
         let numbers: Vec<String> = self
             .numbers
             .iter()
@@ -341,7 +357,7 @@ impl Certificate {
              \x20 parts := {}\n\
              \x20 conditions := {conditions}\n\
              \x20 laid := {laid}\n\
-             \x20 whole := {whole}\n\
+             \x20 whole := {whole}\n{rows}\
              \x20 numbers := {}\n{together}{early}  }}\n\n\
              /- Where this reports nothing, the checks hold, and `Grid.sound` says that then the kernel is safe.\n\
              Lean's compiler runs them: what it says is trusted as the compiler is, and no theorem of Lean's\n\
@@ -410,6 +426,13 @@ impl Certificate {
         let jumps: Vec<String> = jumps.collect();
         let bodies = guarded.iter().map(|u| u + 1);
         let parted: Vec<usize> = t.parted.iter().map(|i| 2 * i).chain(bodies.clone()).collect();
+        // Where a warp's threads part at fewer places than a block's, the guarded bodies are parted for them too.
+        let by_warps = t.warp_parted.as_ref().map_or_else(String::new, |apart| {
+            let apart: Vec<usize> = apart.iter().map(|i| 2 * i).chain(bodies.clone()).collect();
+            let splits: Vec<String> =
+                t.splits.iter().map(|(at, f)| format!("({}, {})", 2 * at, self.poly(f))).collect();
+            format!("\n    warpParted := some {}\n    splits := [{}]", numbers(&apart), splits.join(", "))
+        });
         let mut loops: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
         for (item, heads) in t.loops.iter().enumerate() {
             for &head in heads {
@@ -433,7 +456,7 @@ impl Certificate {
         let warps: Vec<usize> = t.warps.iter().map(|i| 2 * i).collect();
         Some(format!(
             "{{\n    accesses := [{}]\n    waits := {}\n    warps := {}\n    decides := [{}]\n    loops := [{}]\n    \
-             parted := {}\n    jumps := [{}]\n    since := [{}]{} }}",
+             parted := {}{by_warps}\n    jumps := [{}]\n    since := [{}]{} }}",
             accesses.join(",\n      "),
             numbers(&waits),
             numbers(&warps),
@@ -602,7 +625,7 @@ fn conditions(requires: &[Requirement]) -> (String, String) {
     for r in requires {
         match r.why {
             Why::Aligned(pointer, bytes) => laid.push(format!("({pointer}, {bytes})")),
-            Why::Along(_) | Why::Warps => {}
+            Why::Along(_) | Why::Warps | Why::Rows => {}
             _ => match r.sums.as_slice() {
                 [one] => sums.push(sum(one)),
                 many => either.push(format!("[{}]", many.iter().map(|s| sum(s)).collect::<Vec<_>>().join(", "))),
