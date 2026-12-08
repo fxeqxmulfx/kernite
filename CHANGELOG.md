@@ -63,6 +63,18 @@ release gives it its version.
   `lean/Kernite/Certificate.lean` proves `ClusterSafe` of each certificate whose checks hold. `grid_atom` takes a
   special register's whole name, `cluster_ctarank` say, where it took its two parts. kernite refused `mapa`,
   `ld.shared::cluster` and the barriers in a safe kernel.
+- A safe GPU kernel's mbarrier may go round after round, as a pipeline of bulk copies needs: each round the first
+  thread arrives, `mbarrier.arrive.expect_tx`, expecting the bytes of the round's copies, and copies, and each thread
+  waits at the parity of the arrivals it passed, 0 then 1, round a loop that goes round two rounds. An arrival or a copy
+  arms the next round only past a barrier that comes after the wait that saw the last complete, with no access of what
+  the copies write between; every thread of the block comes to each arrival and copy as often, in turn, and to where a
+  wait goes on, which no other way comes to. The copies of one round write apart. Lean's `lean/Kernite/Rounds.lean`
+  proves that a thread's way takes the machine of an mbarrier's rounds from the entry through the rounds the
+  certificate says at each place, which its checks show closed over the ways, and `MbarrierSafe` says so of each
+  mbarrier, with the turns among the places its block's `Barriers` wait at. kernite refused a second arrival at an
+  mbarrier, and an arrival or a copy round a loop; a wait of the wrong parity says "waits for parity 1 of its
+  mbarrier, where the round it waits for is of parity 0", where it said "waits for another phase of its mbarrier than
+  the first".
 - A safe GPU kernel may wait at a barrier of any number from 0 to 15, `bar.sync(15)`, with no count of threads: each
   waits for every thread of the block, which pass the same barriers in turn. The refusal of one in a register, or of a
   count, says "waits at a barrier that no constant names", where it said "at another barrier than 0".

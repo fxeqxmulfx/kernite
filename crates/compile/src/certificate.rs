@@ -107,11 +107,20 @@ pub struct Bulk {
     pub align: i128,
 }
 
+/// An arrival at an mbarrier, `mbarrier.arrive.expect_tx`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Arrival {
+    /// Its place.
+    pub place: usize,
+    /// The bytes it expects of the copies of its round.
+    pub bytes: i128,
+}
+
 /// An mbarrier of a block's, at a number of bytes from the start of a variable of its shared memory, and the places of
 /// what reaches it, by its items' or under their guards: those that set it up, `mbarrier.init`, and that fence what
-/// set it up, of any mbarrier, those that arrive at it and expect bytes of the copies that complete at it,
-/// `mbarrier.arrive.expect_tx`, those copies, and those that wait for it, `mbarrier.try_wait.parity`; and the ways out
-/// of a jump that a thread takes once a wait saw the mbarrier complete, and the places that end a thread.
+/// set it up, of any mbarrier, its arrivals, those copies that complete at it, and those that wait for it,
+/// `mbarrier.try_wait.parity`; and the ways out of a jump that a thread takes once a wait saw a round of the mbarrier
+/// complete, each with the parity the wait gave, and the places that end a thread.
 #[derive(Clone, Debug, Default)]
 pub struct Mbarrier {
     /// The variable, by its place among the kernel's memory.
@@ -122,25 +131,23 @@ pub struct Mbarrier {
     pub inits: Vec<usize>,
     /// The places that fence what set up any mbarrier.
     pub fences: Vec<usize>,
-    /// The places that arrive at it.
-    pub arrives: Vec<usize>,
-    /// The bytes the arrivals expect, together.
-    pub expects: i128,
+    /// Its arrivals.
+    pub arrives: Vec<Arrival>,
     /// The copies that complete at it.
     pub copies: Vec<Bulk>,
     /// The places that wait for it.
     pub waits: Vec<usize>,
-    /// The ways a thread takes once a wait saw it complete.
-    pub completes: Vec<(usize, usize)>,
+    /// The ways a thread takes once a wait saw a round of it complete, each with the parity the wait gave.
+    pub completes: Vec<(usize, usize, u32)>,
     /// The places that end a thread.
     pub ends: Vec<usize>,
 }
 
 /// What [`Certificate::flowed`] finds of an mbarrier: on the first thread's ways, the places that it is set up before,
 /// `inited`, and then fenced, `fenced`; on every way, the places that a barrier the first thread comes to after both
-/// comes before, `ready`, and a wait that saw it complete, `done`; on some way, the places a copy of it may be in
-/// flight at, `flight`; and for each place that sets it up, arrives at it or copies, those that come after it on some
-/// way.
+/// comes before, `ready`; the rounds a thread may be in at each place, `rounds`; on some way, the places a copy of it
+/// may be in flight at, `flight`; for each place that sets it up, arrives at it or copies, those that come after it on
+/// some way; and whether it has one round alone.
 #[derive(Clone, Debug, Default)]
 pub struct Flowed {
     /// Places on the first thread's ways that it is set up before.
@@ -149,12 +156,111 @@ pub struct Flowed {
     pub fenced: BTreeSet<usize>,
     /// Places that a barrier the first thread comes to fenced comes before, on every way.
     pub ready: BTreeSet<usize>,
-    /// Places that a wait that saw it complete comes before, on every way.
-    pub done: BTreeSet<usize>,
+    /// The rounds a thread may be in at each place.
+    pub rounds: BTreeMap<usize, BTreeSet<Round>>,
     /// Places that a copy of it may be in flight at.
     pub flight: BTreeSet<usize>,
     /// For each place that sets it up, arrives at it or copies, those after it on some way.
     pub later: BTreeMap<usize, BTreeSet<usize>>,
+    /// Whether it has one round: one arrival, which runs at most once on a thread's way, as each copy does.
+    pub single: bool,
+}
+
+/// Where a thread is in the rounds of an mbarrier, as `Stage` of `lean/Kernite/Rounds.lean` has it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Stage {
+    /// Before its first arrival or copy.
+    Fresh,
+    /// With a round armed: the arrival that came, by its index, if one did, and the copies that did, a bit of each by
+    /// its index.
+    Armed {
+        /// The arrival that came.
+        arrival: Option<usize>,
+        /// The copies that came.
+        issued: u64,
+    },
+    /// Past a wait that saw the round complete.
+    Done,
+    /// Past a barrier after that.
+    Spent {
+        /// Whether the thread reached what the copies write since the barrier.
+        reached: bool,
+    },
+}
+
+/// A thread's stage in the rounds of an mbarrier.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Round {
+    /// Whether the thread passed an odd number of the mbarrier's arrivals.
+    pub odd: bool,
+    /// Its stage.
+    pub stage: Stage,
+}
+
+/// What a way does of an mbarrier's rounds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Event {
+    /// Arrives at it, by the arrival's index.
+    Arrives(usize),
+    /// Copies, by the copy's index.
+    Copies(usize),
+    /// Goes on from a wait that saw a round complete, of the parity that the wait gave.
+    Completes(u32),
+    /// Passes a barrier of the block.
+    Barrier,
+    /// Comes from an access of what its copies write.
+    Reaches,
+}
+
+/// A way that the rules of an mbarrier's rounds refuse.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Stuck {
+    /// The place it comes from.
+    pub from: usize,
+    /// The place it goes to.
+    pub to: usize,
+    /// The round a thread may take it in.
+    pub round: Round,
+    /// What it does.
+    pub event: Event,
+}
+
+impl Mbarrier {
+    /// The round a thread is in past a way that does `event` from `round`, if the rules let it take the way, of an
+    /// mbarrier of one round if `single`: as `Round.step` of `lean/Kernite/Rounds.lean` has it. An mbarrier
+    /// of one round, of an arrival that runs at most once on a thread's way, as each of its copies does, completes no
+    /// round but the first, of parity 0, which a thread may wait for though it passed no arrival.
+    pub fn step(&self, round: Round, event: Option<Event>, single: bool) -> Option<Round> {
+        let Round { odd, stage } = round;
+        let bytes = |issued: u64| -> i128 {
+            self.copies.iter().enumerate().filter(|&(i, _)| i < 64 && issued >> i & 1 == 1).map(|(_, c)| c.bytes).sum()
+        };
+        let armed = |odd, arrival, issued| Some(Round { odd, stage: Stage::Armed { arrival, issued } });
+        let fresh = matches!(stage, Stage::Fresh | Stage::Spent { reached: false });
+        match (event, stage) {
+            (None, _) => Some(round),
+            (Some(Event::Arrives(i)), _) if fresh => armed(!odd, Some(i), 0),
+            (Some(Event::Arrives(i)), Stage::Armed { arrival: None, issued }) => armed(!odd, Some(i), issued),
+            (Some(Event::Copies(i)), _) if fresh && i < 64 => armed(odd, None, 1 << i),
+            (Some(Event::Copies(i)), Stage::Armed { arrival, issued }) if i < 64 && issued >> i & 1 == 0 => {
+                armed(odd, arrival, issued | 1 << i)
+            }
+            (Some(Event::Completes(parity)), Stage::Armed { arrival: Some(a), issued })
+                if self.arrives.get(a).is_some_and(|a| a.bytes == bytes(issued)) && (parity == 0) == odd =>
+            {
+                Some(Round { odd, stage: Stage::Done })
+            }
+            (Some(Event::Completes(parity)), Stage::Done) if (parity == 0) == odd => Some(round),
+            (Some(Event::Completes(0)), Stage::Fresh) if single => Some(Round { odd, stage: Stage::Done }),
+            (Some(Event::Barrier), Stage::Fresh | Stage::Armed { .. }) => Some(round),
+            (Some(Event::Barrier), Stage::Done | Stage::Spent { .. }) => {
+                Some(Round { odd, stage: Stage::Spent { reached: false } })
+            }
+            (Some(Event::Reaches), Stage::Done) => Some(round),
+            (Some(Event::Reaches), Stage::Spent { .. }) => Some(Round { odd, stage: Stage::Spent { reached: true } }),
+            _ => None,
+        }
+    }
 }
 
 /// An access of a variable of shared memory.
@@ -766,6 +872,11 @@ impl Certificate {
         self.edges.keys().filter(move |&&(u, _)| u == from).map(|&(_, w)| w)
     }
 
+    /// The ways into place `to`, each by the place it comes from.
+    pub fn ways_in(&self, to: usize) -> impl Iterator<Item = usize> + '_ {
+        self.edges.keys().filter(move |&&(_, w)| w == to).map(|&(u, _)| u)
+    }
+
     /// The places that a way out of `from` comes before on every way to each, of the ways that the first thread of a
     /// block may take if `first`: none that says what its index, 0 along each axis, does not hold.
     pub fn after(&self, from: impl Fn(usize, usize) -> bool, first: bool) -> BTreeSet<usize> {
@@ -806,22 +917,67 @@ impl Certificate {
     }
 
     /// What the ways of the kernel say of mbarrier `m`, whose block waits at the barriers at places `barriers`: see
-    /// [`Flowed`].
-    pub fn flowed(&self, m: &Mbarrier, barriers: &BTreeSet<usize>) -> Flowed {
+    /// [`Flowed`]. The ways that the rules of its rounds refuse, each in each round a thread may take it in.
+    pub fn flowed(&self, m: &Mbarrier, barriers: &BTreeSet<usize>) -> (Flowed, Vec<Stuck>) {
         let inited = self.after(|u, _| m.inits.contains(&u), true);
         let fenced = self.after(|u, _| m.fences.contains(&u) && inited.contains(&u), true);
         let ready = self.after(|u, _| barriers.contains(&u) && fenced.contains(&u), false);
-        let done = self.after(|u, w| m.completes.contains(&(u, w)), false);
+        let completes = |u, w| m.completes.iter().any(|&(a, b, _)| (a, b) == (u, w));
         let copies: BTreeSet<usize> = m.copies.iter().map(|c| c.place).collect();
-        let flight = self.later(|u, _| copies.contains(&u), |u, w| m.completes.contains(&(u, w)));
-        let later = m
-            .inits
-            .iter()
-            .chain(&m.arrives)
-            .chain(&copies)
-            .map(|&p| (p, self.later(|u, _| u == p, |_, _| false)))
-            .collect();
-        Flowed { inited, fenced, ready, done, flight, later }
+        let flight = self.later(|u, _| copies.contains(&u), completes);
+        let armed = m.arrives.iter().map(|a| a.place).chain(copies.iter().copied());
+        let later: BTreeMap<usize, BTreeSet<usize>> =
+            m.inits.iter().copied().chain(armed).map(|p| (p, self.later(|u, _| u == p, |_, _| false))).collect();
+        let once = |p: &usize| later.get(p).is_none_or(|after| !after.contains(p));
+        let single = m.arrives.len() == 1 && m.arrives.iter().map(|a| a.place).chain(copies).all(|p| once(&p));
+        let (rounds, stuck) = self.rounds(m, barriers, single);
+        (Flowed { inited, fenced, ready, rounds, flight, later, single }, stuck)
+    }
+
+    /// The rounds of mbarrier `m` that a thread may be in at each place, from the entry, where its block waits at the
+    /// barriers at places `barriers`; and the ways that the rules refuse, in order.
+    fn rounds(
+        &self,
+        m: &Mbarrier,
+        barriers: &BTreeSet<usize>,
+        single: bool,
+    ) -> (BTreeMap<usize, BTreeSet<Round>>, Vec<Stuck>) {
+        let item = |p: usize| p / 2 * 2;
+        let copied = |array: usize| m.copies.iter().any(|c| c.array == array);
+        let event = |u: usize, w: usize| {
+            if let Some(i) = m.arrives.iter().position(|a| item(a.place) == u) {
+                Some(Event::Arrives(i))
+            } else if let Some(i) = m.copies.iter().position(|c| item(c.place) == u) {
+                Some(Event::Copies(i))
+            } else if let Some(&(.., parity)) = m.completes.iter().find(|&&(a, b, _)| (a, b) == (u, w)) {
+                Some(Event::Completes(parity))
+            } else if barriers.contains(&u) {
+                Some(Event::Barrier)
+            } else {
+                self.shared.iter().any(|a| a.place == u && copied(a.reach.array)).then_some(Event::Reaches)
+            }
+        };
+        let mut out: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+        for &(u, w) in self.edges.keys() {
+            out.entry(u).or_default().push(w);
+        }
+        let start = Round { odd: false, stage: Stage::Fresh };
+        let mut rounds: BTreeMap<usize, BTreeSet<Round>> = BTreeMap::from([(0, BTreeSet::from([start]))]);
+        let mut stuck = BTreeSet::new();
+        let mut work = vec![(0, start)];
+        while let Some((u, round)) = work.pop() {
+            for &w in out.get(&u).into_iter().flatten() {
+                let event = event(u, w);
+                match (m.step(round, event, single), event) {
+                    (Some(next), _) if rounds.entry(w).or_default().insert(next) => work.push((w, next)),
+                    (Some(_), _) | (None, None) => {}
+                    (None, Some(event)) => {
+                        stuck.insert(Stuck { from: u, to: w, round, event });
+                    }
+                }
+            }
+        }
+        (rounds, stuck.into_iter().collect())
     }
 
     /// The mbarriers of the kernel, each with what [`flowed`](Certificate::flowed) found of it.
@@ -861,9 +1017,19 @@ impl Certificate {
             return String::new();
         }
         let set = |s: &BTreeSet<usize>| numbers(&s.iter().copied().collect::<Vec<_>>());
-        let pairs = |ws: &[(usize, usize)]| {
-            let ws: Vec<String> = ws.iter().map(|(u, w)| format!("({u}, {w})")).collect();
+        let ways = |ws: &[(usize, usize, u32)]| {
+            let ws: Vec<String> = ws.iter().map(|(u, w, parity)| format!("({u}, {w}, {parity})")).collect();
             format!("[{}]", ws.join(", "))
+        };
+        let round = |r: &Round| {
+            let stage = match r.stage {
+                Stage::Fresh => ".fresh".to_string(),
+                Stage::Armed { arrival: None, issued } => format!(".armed none {issued}"),
+                Stage::Armed { arrival: Some(a), issued } => format!(".armed (some {a}) {issued}"),
+                Stage::Done => ".done".to_string(),
+                Stage::Spent { reached } => format!(".spent {reached}"),
+            };
+            format!("⟨{}, {stage}⟩", r.odd)
         };
         let each = self.mbarriers.iter().map(|(m, f)| {
             let copies: Vec<String> = m
@@ -872,26 +1038,32 @@ impl Certificate {
                 .map(|c| format!("⟨{}, {}, {}, {}, {}, {}⟩", c.place, c.array, c.offset, c.bytes, c.size, c.align))
                 .collect();
             let later: Vec<String> = f.later.iter().map(|(p, after)| format!("({p}, {})", set(after))).collect();
+            let arrives: Vec<String> =
+                m.arrives.iter().map(|a| format!("⟨{}, {}⟩", a.place, integer(a.bytes))).collect();
+            let rounds: Vec<String> = f
+                .rounds
+                .iter()
+                .map(|(p, rs)| format!("({p}, [{}])", rs.iter().map(round).collect::<Vec<_>>().join(", ")))
+                .collect();
             format!(
-                "{{\n      array := {}, offset := {}, inits := {}, fences := {}, arrives := {}, expects := {},\n      \
+                "{{\n      array := {}, offset := {}, inits := {}, fences := {}, arrives := [{}],\n      \
                  copies := [{}], waits := {}, completes := {}, ends := {},\n      inited := {}, fenced := {}, \
-                 ready := {}, done := {}, flight := {},\n      later := [{}] }}",
+                 ready := {}, flight := {},\n      later := [{}],\n      rounds := [{}] }}",
                 m.array,
                 integer(m.offset),
                 numbers(&m.inits),
                 numbers(&m.fences),
-                numbers(&m.arrives),
-                integer(m.expects),
+                arrives.join(", "),
                 copies.join(", "),
                 numbers(&m.waits),
-                pairs(&m.completes),
+                ways(&m.completes),
                 numbers(&m.ends),
                 set(&f.inited),
                 set(&f.fenced),
                 set(&f.ready),
-                set(&f.done),
                 set(&f.flight),
-                later.join(", ")
+                later.join(", "),
+                rounds.join(",\n        ")
             )
         });
         format!("  mbarriers := [{}]\n", each.collect::<Vec<_>>().join(",\n    "))

@@ -3079,7 +3079,7 @@ fn a_bulk_copy_or_an_mbarrier_that_kernite_cannot_prove_safe_is_refused() -> Res
         (
             swap(&src, &WAIT, &["mbarrier.try_wait.parity.shared__cta.b64(done, [bar], 0x1);"]),
             "0x1",
-            format!("{wait} waits for another phase of its mbarrier than the first"),
+            format!("{wait} waits for parity 1 of its mbarrier, where the round it waits for is of parity 0"),
         ),
         (
             swapped(&src, &COPY, &copying("tile", "at_x", 0)),
@@ -3140,7 +3140,7 @@ fn a_bulk_copy_or_an_mbarrier_that_kernite_cannot_prove_safe_is_refused() -> Res
                 &two(&arrived(512), &first("mbarrier.arrive.expect_tx.shared__cta.b64(_, [bar + 0], 512);")),
             ),
             "b64(_, [bar + 0]",
-            format!("{arrive} arrives at an mbarrier that another instruction arrives at as well"),
+            format!("{arrive} arrives at its mbarrier again before a wait saw its round complete"),
         ),
         (
             swap(&src, &INIT, &[]),
@@ -3209,6 +3209,15 @@ fn a_bulk_copy_or_an_mbarrier_that_kernite_cannot_prove_safe_is_refused() -> Res
             format!("{copy} copies to bytes of shared memory that another bulk copy writes"),
         ),
     ];
+    let mut wrong = Vec::new();
+    for (src, needle, error) in &cases {
+        let got = requires(src, "k").err().unwrap_or_else(|| "proved".into());
+        let want = format!("{}: {}", place(src, needle).unwrap_or_default(), cannot(error));
+        if got != want {
+            wrong.push(format!("want {want}\n got {got}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n\n"));
     for (src, needle, error) in cases {
         refused(&src, needle, &error)?;
     }
@@ -3683,5 +3692,262 @@ fn a_barrier_of_a_cluster_or_a_load_of_another_blocks_shared_memory_that_kernite
     for (src, needle, error) in cases {
         refused(&src, needle, &error)?;
     }
+    Ok(())
+}
+
+/// The lines of [`rounding`] that arm the first round of an iteration and the second, wait for each, and read the tile.
+const ARM_A: [&str; 6] = [
+    "if first {",
+    "    mbarrier.arrive.expect_tx.shared__cta.b64(_, [bar], 1024);",
+    "}",
+    "if first {",
+    "    cp.async.bulk.shared__cta.global.mbarrier__complete_tx__bytes([tile], [at_x], 1024, [bar]);",
+    "}",
+];
+const ARM_B: [&str; 6] = [
+    "if first {",
+    "    mbarrier.arrive.expect_tx.release.cta.shared__cta.b64(_, [bar], 1024);",
+    "}",
+    "if first {",
+    "    cp.async.bulk.shared__cta.global.mbarrier__complete_tx__bytes([tile], [at_z], 1024, [bar]);",
+    "}",
+];
+const WAIT_A: [&str; 5] = [
+    "label(wait0);",
+    "mbarrier.try_wait.parity.shared__cta.b64(done, [bar], 0);",
+    "if !done {",
+    "    bra(wait0);",
+    "}",
+];
+const WAIT_B: [&str; 5] = [
+    "label(wait1);",
+    "mbarrier.try_wait.parity.shared__cta.b64(done, [bar], 1);",
+    "if !done {",
+    "    bra(wait1);",
+    "}",
+];
+const READ_A: [&str; 1] = ["ld.shared.f32(v, [mine]);"];
+const READ_B: [&str; 1] = ["ld.shared.f32(w, [mine]);"];
+const MIDDLE: [&str; 1] = ["bar.sync(1);"];
+
+/// Kernel `k`, whose blocks each go round a loop `n` times, each time over two tiles of 256 floats of `x`: the first
+/// thread arms one mbarrier for a round, arriving and copying tile `2 * (b * n + r)` in bulk, every thread waits for
+/// the round, of parity 0, reads its float of the tile, and waits at a barrier; then the same for the next tile, of
+/// parity 1; and each thread stores the sum of its two floats in `y`, at its index in the grid past `r` times the grid's
+/// threads, if that is below `m`. Then each thread does `lines`.
+fn rounding(lines: &[&str]) -> String {
+    let head = [
+        "let tile: shared<[f32; 256], 16>;",
+        "let bar: shared<[u64; 1], 8>;",
+        "let (t, b, base, mine, r, q, k, e): (u32, u32, u32, u32, u32, u32, u32, u32);",
+        "mov.u32(t, tid.x);",
+        "mov.u32(b, ctaid.x);",
+        "mov.u32(base, tile);",
+        "mad.lo.u32(mine, t, 4, base);",
+        "let first: pred;",
+        "setp.lt.u32(first, t, 1);",
+        "if first {",
+        "    mbarrier.init.shared__cta.b64([bar], 1);",
+        "}",
+        "fence.proxy.async.shared__cta();",
+        "bar.sync(0);",
+        "let (at_x, at_z, at_y): (u64, u64, u64);",
+        "let (v, w): (f32, f32);",
+        "let (done, stop, inside): (pred, pred, pred);",
+        "let (i, j, step, threads, blocks): (u32, u32, u32, u32, u32);",
+        "global_index(i);",
+        "mov.u32(threads, ntid.x);",
+        "mov.u32(blocks, nctaid.x);",
+        "mul.lo.u32(step, threads, blocks);",
+        "mov.u32(j, i);",
+        "mov.u32(r, 0);",
+        "label(round);",
+        "setp.ge.u32(stop, r, n);",
+        "if stop {",
+        "    bra(end);",
+        "}",
+        "mad.lo.u32(q, b, n, r);",
+        "add.u32(k, q, q);",
+        "mad.wide.u32(at_x, k, 1024, x);",
+        "add.u32(e, k, 1);",
+        "mad.wide.u32(at_z, e, 1024, x);",
+    ];
+    let tail = [
+        "bar.sync(2);",
+        "mad.wide.u32(at_y, j, 4, y);",
+        "add.rn.f32(v, v, w);",
+        "setp.lt.u32(inside, j, m);",
+        "if inside {",
+        "    st.global.f32([at_y], v);",
+        "}",
+        "add.u32(j, j, step);",
+        "add.u32(r, r, 1);",
+        "bra(round);",
+        "label(end);",
+    ];
+    let lines: Vec<&str> =
+        [&head[..], &ARM_A, &WAIT_A, &READ_A, &MIDDLE, &ARM_B, &WAIT_B, &READ_B, &tail, lines].concat();
+    module("", &kernel("x: *const f32, y: *mut f32, n: u32, m: u32", &lines))
+}
+
+/// An mbarrier may go round after round in a loop: each round the first thread arms it, arriving and copying, and each
+/// thread waits for it at the parity of its arrivals so far, 0 for the first round and 1 for the next, reads what the
+/// copies wrote, and waits at a barrier before the next round's arrival or copy. The loop goes round two rounds, so a
+/// wait has the same parity whichever round of the loop it is. The PTX is that of the kernel with `unsafe`.
+#[test]
+fn an_mbarrier_may_go_round_after_round_with_a_barrier_between() -> Result {
+    let src = rounding(&[]);
+    let want = [
+        "-1*Threads(0) + 256 >= 0 (SharedInside)",
+        "-1*Threads(0)*Blocks(0) + -1*Threads(0)*Blocks(0)*Param(2) + 4294967296 >= 0 (Fits)",
+        "-512*Blocks(0)*Param(2) + 1*Len(0) >= 0 (Inside(0))",
+        "-1*Blocks(0)*Param(2) + 2147483648 >= 0 (Fits)",
+        "-1*Param(2) + 4294967295 >= 0 (Fits)",
+        "-1*Param(3) + 1*Len(1) >= 0 (Inside(1))",
+        "Aligned(0, 16)",
+    ];
+    assert_eq!(requires(&src, "k")?, want);
+    proved(&src)?;
+    Ok(())
+}
+
+/// Where `word` is in the first line of `src` that has `line`, as `line:column`.
+fn at(src: &str, line: &str, word: &str) -> String {
+    let (n, text) = src.lines().enumerate().find(|(_, l)| l.contains(line)).unwrap_or_default();
+    format!("{}:{}", n + 1, text.find(word).map_or(0, |c| c + 1))
+}
+
+/// An mbarrier of rounds is refused where kernite cannot prove it safe: where an arrival or a copy arms it for another
+/// round with no barrier after the wait that saw the last complete, or with a read of what its copies write after the
+/// last barrier; where a copy runs twice in one round; where a wait gives another parity than its round's, or its
+/// round may be of either, or no arrival came in it, or a wait saw it complete before; where not every thread of the
+/// block comes to an arrival, or to the way on from a wait, as often, or another way comes there.
+#[test]
+fn an_mbarrier_of_rounds_that_kernite_cannot_prove_safe_is_refused() -> Result {
+    let src = rounding(&[]);
+    let again = "arms its mbarrier for another round on a way where";
+    let (arrive_b, wait_b) = ("release.cta.shared__cta", "(done, [bar], 1)");
+    let arrival = "`mbarrier.arrive.expect_tx.release.cta.shared::cta.b64`";
+    let wait = "`mbarrier.try_wait.parity.shared::cta.b64`";
+    let swapped = |from: &[&str], to: &[&str]| swap(&src, from, to);
+    let twice = [
+        "if first {",
+        "    mbarrier.arrive.expect_tx.shared__cta.b64(_, [bar], 512);",
+        "}",
+        "let (c, more): (u32, pred);",
+        "mov.u32(c, 0);",
+        "label(twice);",
+        "if first {",
+        "    cp.async.bulk.shared__cta.global.mbarrier__complete_tx__bytes([tile], [at_x], 512, [bar]);",
+        "}",
+        "add.u32(c, c, 1);",
+        "setp.lt.u32(more, c, 2);",
+        "if more {",
+        "    bra(twice);",
+        "}",
+    ];
+    let split = [
+        &["let later: pred;", "setp.gt.u32(later, t, 0);", "if later {", "    bra(other);", "}"][..],
+        &WAIT_B,
+        &["bra(joined);", "label(other);", "label(wait3);"],
+        &["mbarrier.try_wait.parity.shared__cta.b64(done, [bar], 1);", "if !done {", "    bra(wait3);", "}"],
+        &["label(joined);"],
+    ]
+    .concat();
+    let skipped = [
+        &["let skip: pred;", "setp.gt.u32(skip, r, 5);", "if skip {", "    bra(read);", "}"][..],
+        &WAIT_B,
+        &["label(read);"],
+    ]
+    .concat();
+    let later = ["let later: pred;", "setp.gt.u32(later, t, 0);", "if later {", "    bra(armed);", "}"];
+    let parted = [&later[..], &ARM_B, &["label(armed);"]].concat();
+    let late = [&ARM_B[3..], &WAIT_B, &ARM_B[..3]].concat();
+    let rewait = [
+        "label(wait2);",
+        "mbarrier.try_wait.parity.shared__cta.b64(done, [bar], 0x0);",
+        "if !done {",
+        "    bra(wait2);",
+        "}",
+    ];
+    let one = ["mov.f32(w, 0.0);"];
+    // Each case: its kernel, the line and the word of it where kernite refuses it, and why.
+    let cases: Vec<(String, (&str, &str), String)> = vec![
+        (
+            swapped(&MIDDLE, &[]),
+            (arrive_b, "b64(_"),
+            format!("{arrival} {again} no barrier comes after the wait that saw the last complete"),
+        ),
+        (
+            swapped(&MIDDLE, &["bar.sync(1);", "ld.shared.f32(w, [mine]);"]),
+            (arrive_b, "b64(_"),
+            format!("{arrival} {again} a thread reaches what its copies write after the last barrier"),
+        ),
+        (
+            swapped(&ARM_A, &twice),
+            ("[at_x], 512", "mbarrier__complete_tx__bytes("),
+            "`cp.async.bulk.shared::cta.global.mbarrier::complete_tx::bytes` copies twice in one round of its mbarrier"
+                .into(),
+        ),
+        (
+            swapped(&WAIT_B[1..2], &["mbarrier.try_wait.parity.shared__cta.b64(done, [bar], 0x0);"]),
+            ("0x0", "0x0"),
+            format!("{wait} waits for parity 0 of its mbarrier, where the round it waits for is of parity 1"),
+        ),
+        (
+            swapped(&[&MIDDLE[..], &ARM_B, &WAIT_B, &READ_B].concat(), &one),
+            ("(done, [bar], 0)", "0);"),
+            format!(
+                "{wait} waits for a round of its mbarrier that may be of parity 0 or 1, as an odd or an even number of \
+                 its arrivals came before on a thread's way"
+            ),
+        ),
+        (
+            swapped(&[&ARM_B[..], &WAIT_B].concat(), &late),
+            (wait_b, "b64("),
+            format!(
+                "{wait} waits for a round of its mbarrier on a way where no arrival comes before it in the round, \
+                 `mbarrier.arrive.expect_tx`"
+            ),
+        ),
+        (
+            swapped(&MIDDLE, &[&MIDDLE[..], &rewait].concat()),
+            ("0x0", "b64("),
+            format!("{wait} waits again for a round of its mbarrier that a wait saw complete"),
+        ),
+        (
+            swapped(&ARM_B, &parted),
+            (arrive_b, "b64(_"),
+            format!(
+                "{arrival} is on the way of a jump that not every thread of its block takes alike, so that they may \
+                 not all reach it as often"
+            ),
+        ),
+        (
+            swapped(&WAIT_B, &split),
+            (wait_b, "b64("),
+            format!(
+                "{wait} goes on, once it sees a round of its mbarrier complete, where not every thread of its block \
+                 comes as often"
+            ),
+        ),
+        (
+            swapped(&WAIT_B, &skipped),
+            (wait_b, "b64("),
+            format!(
+                "{wait} goes on, once it sees a round of its mbarrier complete, to where another way comes as well"
+            ),
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for (src, (line, word), error) in &cases {
+        let got = requires(src, "k").err().unwrap_or_else(|| "proved".into());
+        let want = format!("{}: {}", at(src, line, word), cannot(error));
+        if got != want {
+            wrong.push(format!("want {want}\n got {got}"));
+        }
+        assert_eq!(requires(&trusted(src), "k")?, Vec::<String>::new(), "{src}");
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n\n"));
     Ok(())
 }

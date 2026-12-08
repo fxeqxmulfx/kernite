@@ -16,8 +16,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use kernite_compile::{
-    Bulk, Certificate, Lent, Mbarrier, Peers, Pending, Proof, Quantity, Reach, Split, Store, by_warps, facts, launch,
-    not_reached, races, unequal, wraps,
+    Arrival, Bulk, Certificate, Event, Flowed, Lent, Mbarrier, Peers, Pending, Proof, Quantity, Reach, Split, Stage,
+    Store, Stuck, by_warps, facts, launch, not_reached, races, unequal, wraps,
 };
 use kernite_core::{Flow, Item, VReg};
 use kernite_lang::{Fault, Operand as Given};
@@ -116,14 +116,14 @@ enum Bulking {
 type Key = (usize, i128);
 
 /// What an instruction of an mbarrier's does, once kernite follows its operands: as [`bulk`] says, of the mbarrier it
-/// reaches; and of a copy, its read of global memory and what it writes of a variable of shared memory, and of an
-/// arrival, the bytes it expects.
+/// reaches; and of a copy, its read of global memory and what it writes of a variable of shared memory, of an arrival,
+/// the bytes it expects, and of a wait, the parity it waits for.
 enum Found {
     Inits(Key),
     Fences,
     Arrives(Key, i128),
     Copies(Key, Box<Lent>, Bulk),
-    Waits(Key),
+    Waits(Key, u32),
 }
 
 /// What the instruction `name` does of copies that kernite proves safe, if it is one of them, and whether of copies in
@@ -400,14 +400,14 @@ pub(crate) fn prove(
             proof.facts = held.iter().cloned().chain(own.clone()).collect();
             mbarrier(&mut proof, numbers, traced, memory, (at, step), kind).and_then(|found| {
                 let counted = step.guard.is_none() || own.is_some();
-                if !counted && !matches!(found, Found::Fences | Found::Waits(_)) {
+                if !counted && !matches!(found, Found::Fences | Found::Waits(..)) {
                     return Err(cannot(&step.name, "runs under a guard that kernite does not follow"));
                 }
                 let place = certificate.place(at, own.as_ref(), skips.as_ref());
                 if let Found::Copies(_, lent, _) = &found {
                     certificate.access(Lent { guard: own.clone(), ..(**lent).clone() });
                 }
-                if counted && (step.guard.is_none() || !matches!(found, Found::Waits(_))) {
+                if counted && (step.guard.is_none() || !matches!(found, Found::Waits(..))) {
                     bulks.insert(at, (found, place));
                 }
                 Ok(())
@@ -576,7 +576,8 @@ pub(crate) fn prove(
     certificate.bulk(stores.keys().copied().collect(), (commits(true), waited(true)));
     certificate.copies(copies, (commits(false), waited(false)), pending);
     if !unbulked
-        && let Err((at, fault)) = mbarriers(&mut certificate, records, traced, &bulks, numbers.conditions.single())
+        && let Err((at, fault)) =
+            mbarriers(&mut certificate, records, traced, &bulks, (numbers.conditions.single(), &apart))
         && first.as_ref().is_none_or(|(first, _)| at < *first)
     {
         first = Some((at, fault));
@@ -1000,8 +1001,11 @@ fn mbarrier(
         }
         Bulking::Arrives => Ok(Found::Arrives(barrier(1)?, known(2)?)),
         Bulking::Waits => match known(2)? {
-            0 => Ok(Found::Waits(barrier(1)?)),
-            _ => Err(Fault { arg: Some(2), ..cannot(name, "waits for another phase of its mbarrier than the first") }),
+            parity @ (0 | 1) => Ok(Found::Waits(barrier(1)?, parity as u32)),
+            n => Err(Fault {
+                arg: Some(2),
+                ..cannot(name, &format!("waits for parity {n} of its mbarrier, of 0 and 1"))
+            }),
         },
         Bulking::Fences => Ok(Found::Fences),
         Bulking::Copies => {
@@ -1061,7 +1065,7 @@ fn mbarriers(
     records: &BTreeMap<usize, Record>,
     traced: &Traced,
     bulks: &BTreeMap<usize, (Found, usize)>,
-    single: [bool; 3],
+    (single, apart): ([bool; 3], &[Option<usize>]),
 ) -> Result<(), (usize, Fault)> {
     if bulks.is_empty() {
         return Ok(());
@@ -1081,7 +1085,7 @@ fn mbarriers(
     let mut items: BTreeMap<Key, Vec<usize>> = BTreeMap::new();
     for (&at, (found, place)) in bulks {
         let key = match found {
-            Found::Inits(key) | Found::Arrives(key, _) | Found::Copies(key, ..) | Found::Waits(key) => *key,
+            Found::Inits(key) | Found::Arrives(key, _) | Found::Copies(key, ..) | Found::Waits(key, _) => *key,
             Found::Fences => continue,
         };
         let m = all.entry(key).or_insert_with(|| Mbarrier {
@@ -1096,33 +1100,31 @@ fn mbarriers(
             Found::Inits(_) if !m.inits.is_empty() => {
                 return Err(refuse(at, None, "sets up an mbarrier that another instruction sets up as well"));
             }
-            Found::Arrives(..) if !m.arrives.is_empty() => {
-                return Err(refuse(at, None, "arrives at an mbarrier that another instruction arrives at as well"));
-            }
             Found::Inits(_) => m.inits.push(*place),
-            Found::Arrives(_, bytes) => {
-                m.arrives.push(*place);
-                m.expects = *bytes;
-            }
+            Found::Arrives(_, bytes) => m.arrives.push(Arrival { place: *place, bytes: *bytes }),
             Found::Copies(_, _, bulk) => m.copies.push(Bulk { place: *place, ..bulk.clone() }),
-            Found::Waits(_) => m.waits.push(*place),
+            Found::Waits(..) => m.waits.push(*place),
             Found::Fences => {}
         }
     }
-    // The ways a thread takes once a wait saw its mbarrier complete: out of a jump whose guard holds what the wait
-    // gave, which it takes where the wait saw it, and goes on past where it did not.
+    // The ways a thread takes once a wait saw a round of its mbarrier complete: out of a jump whose guard holds what
+    // the wait gave, which it takes where the wait saw it, and goes on past where it did not. Each by its wait's item.
+    let mut waited: BTreeMap<(usize, usize), usize> = BTreeMap::new();
     for (&at, record) in records {
         let Record::Inst { step, .. } = record else { continue };
         let Some((p, negated)) = step.guard.filter(|_| step.bound.form.op == "bra") else { continue };
         let Some((set, _)) = traced.before(at).and_then(|known| known.own(p.id)) else { continue };
-        let Some((Found::Waits(key), _)) = bulks.get(&set) else { continue };
+        let Some((Found::Waits(key, parity), _)) = bulks.get(&set) else { continue };
         let Some(m) = all.get_mut(key) else { continue };
         let on = 2 * at + 2;
         let way = match negated {
             true => certificate.ways_out(2 * at).find(|&w| w == on),
             false => certificate.ways_out(2 * at).find(|&w| w != on),
         };
-        m.completes.extend(way.map(|w| (2 * at, w)));
+        if let Some(w) = way {
+            m.completes.push((2 * at, w, *parity));
+            waited.insert((2 * at, w), set);
+        }
     }
     let mut flowed = vec![];
     let mut arrays: BTreeSet<usize> = BTreeSet::new();
@@ -1137,17 +1139,11 @@ fn mbarriers(
             let use_ = m.copies.iter().map(|c| c.place).chain(m.waits.iter().copied()).min().unwrap_or_default();
             return Err(refuse(at(use_), None, what));
         }
-        let copied: i128 = m.copies.iter().map(|c| c.bytes).sum();
-        if let Some(&arrive) = m.arrives.first()
-            && m.expects != copied
-        {
-            let what =
-                format!("expects {} bytes of the copies that complete at its mbarrier, which copy {copied}", m.expects);
-            return Err(refuse(at(arrive), Some(2), &what));
+        if let Some(c) = m.copies.get(64) {
+            return Err(refuse(at(c.place), None, "copies to an mbarrier that 64 copies complete at"));
         }
-        let pinned: Vec<usize> =
-            m.inits.iter().chain(&m.arrives).copied().chain(m.copies.iter().map(|c| c.place)).collect();
-        for &place in &pinned {
+        let armed: Vec<usize> = m.arrives.iter().map(|a| a.place).chain(m.copies.iter().map(|c| c.place)).collect();
+        for &place in m.inits.iter().chain(&armed) {
             let mut proof = Proof::default();
             proof.facts = certificate.held(place).to_vec();
             if !proof.first(single) {
@@ -1156,26 +1152,44 @@ fn mbarriers(
                 return Err(refuse(at(place), None, what));
             }
         }
-        let f = certificate.flowed(&m, &barriers);
-        for &place in &pinned {
+        let (f, stuck) = certificate.flowed(&m, &barriers);
+        for &place in &m.inits {
             if f.later.get(&place).is_some_and(|later| later.contains(&place)) {
                 return Err(refuse(at(place), None, "may run again on a thread's way, round a loop"));
             }
         }
-        let uses = m.arrives.iter().chain(&m.waits).copied().chain(m.copies.iter().map(|c| c.place));
+        // An mbarrier of rounds: every thread of the block comes to each arrival and copy as often, in turn, and to the
+        // way on from each wait that saw a round complete, which no other way comes to. The first thread runs each
+        // arrival and copy where it comes to it: the compares that keep a thread to the first, facts of its index
+        // alone, say on the way past it what the first does not hold, as its certificate shows.
+        if !f.single {
+            for &place in &armed {
+                let split = apart.get(at(place)).copied().flatten().and_then(|s| instruction(records, s));
+                if let Some(split) = split {
+                    let what = not_reached(ENDS.contains(&split.bound.form.op), Peers::Block);
+                    return Err(refuse(at(place), None, what));
+                }
+            }
+            for &(u, w, _) in &m.completes {
+                let what = if apart.get(at(w)).copied().flatten().is_some() {
+                    PARTED
+                } else if certificate.ways_in(w).any(|v| !m.completes.iter().any(|&(a, b, _)| (a, b) == (v, w))) {
+                    JOINED
+                } else {
+                    continue;
+                };
+                return Err(refuse(waited.get(&(u, w)).copied().unwrap_or(u / 2), None, what));
+            }
+        }
+        let uses = armed.iter().chain(&m.waits).copied();
         if let Some(place) = uses.filter(|p| !f.ready.contains(p)).min() {
             let what = "reaches an mbarrier on a way where no barrier comes after the first thread of its block sets \
                         it up, `mbarrier.init`, and fences, `fence.proxy.async.shared::cta`";
             return Err(refuse(at(place), None, what));
         }
-        let written: BTreeSet<usize> = m.copies.iter().map(|c| c.array).collect();
-        if let Some((place, _)) =
-            certificate.shared_places().filter(|(p, a)| written.contains(a) && !f.done.contains(p)).min()
+        if let Some(fault) = stuck.iter().map(|s| self::stuck(records, traced, &m, &f, &waited, s)).min_by_key(|f| f.0)
         {
-            let what = "reaches shared memory that a bulk copy writes, `cp.async.bulk`, on a way where no wait that \
-                        saw its mbarrier complete comes before it";
-            let arg = instruction(records, at(place)).and_then(Step::memory).map(|(arg, _)| arg);
-            return Err(refuse(at(place), arg, what));
+            return Err(fault);
         }
         if let Some(&place) =
             f.flight.iter().find(|&&p| m.ends.contains(&p) || certificate.ways_out(p).next().is_none())
@@ -1187,25 +1201,127 @@ fn mbarriers(
         arrays.insert(m.array);
         flowed.push((m, f));
     }
-    // No access but an mbarrier's reaches its memory, and no two copies write one byte.
+    // No access but an mbarrier's reaches its memory, and no two copies write one byte: of one mbarrier, those of one
+    // round, which a wait sees complete together.
     if let Some((place, _)) = certificate.shared_places().filter(|(_, a)| arrays.contains(a)).min() {
         let what = "reaches the memory of an mbarrier, which the instructions of an mbarrier alone may reach";
         let arg = instruction(records, place / 2).and_then(Step::memory).map(|(arg, _)| arg);
         return Err(refuse(place / 2, arg, what));
     }
-    let copies: Vec<&Bulk> = flowed.iter().flat_map(|(m, _)| &m.copies).collect();
-    for (n, c) in copies.iter().enumerate() {
+    let copies: Vec<(usize, usize, &Bulk)> = flowed
+        .iter()
+        .enumerate()
+        .flat_map(|(k, (m, _))| m.copies.iter().enumerate().map(move |(i, c)| (k, i, c)))
+        .collect();
+    for (n, &(k, i, c)) in copies.iter().enumerate() {
         if arrays.contains(&c.array) {
             let what = "copies to the memory of an mbarrier, which the instructions of an mbarrier alone may reach";
             return Err(refuse(c.place / 2, Some(0), what));
         }
-        let meets = |d: &&&Bulk| d.array == c.array && d.offset < c.offset + c.bytes && c.offset < d.offset + d.bytes;
+        let together = |j: usize| {
+            flowed.get(k).is_some_and(|(m, f)| {
+                m.completes.iter().any(|(u, ..)| {
+                    f.rounds.get(u).into_iter().flatten().any(|r| match r.stage {
+                        Stage::Armed { issued, .. } => issued >> i & 1 == 1 && issued >> j & 1 == 1,
+                        _ => false,
+                    })
+                })
+            })
+        };
+        let meets = |&&(l, j, d): &&(usize, usize, &Bulk)| {
+            d.array == c.array
+                && d.offset < c.offset + c.bytes
+                && c.offset < d.offset + d.bytes
+                && (l != k || together(j))
+        };
         if copies.iter().take(n).any(|d| meets(&d)) {
             return Err(refuse(c.place / 2, Some(0), "copies to bytes of shared memory that another bulk copy writes"));
         }
     }
     certificate.mbarriers(flowed);
     Ok(())
+}
+
+/// What is wrong with a wait for an mbarrier of rounds whose way on not every thread of the block takes as often.
+const PARTED: &str = "goes on, once it sees a round of its mbarrier complete, where not every thread of its block comes \
+                      as often";
+
+/// What is wrong with one whose way on another way joins.
+const JOINED: &str = "goes on, once it sees a round of its mbarrier complete, to where another way comes as well";
+
+/// Why the rules of the rounds of mbarrier `m`, whose ways [`Certificate::flowed`] found to be `f`, refuse the way
+/// `stuck`, at the item of the instruction it is of, as [`mbarriers`] says: `waited` gives the wait of each way on
+/// from one that saw a round complete.
+fn stuck(
+    records: &BTreeMap<usize, Record>,
+    traced: &Traced,
+    m: &Mbarrier,
+    f: &Flowed,
+    waited: &BTreeMap<(usize, usize), usize>,
+    stuck: &Stuck,
+) -> (usize, Fault) {
+    let refuse =
+        |at: usize, arg: Option<usize>, what: &str| (at, Fault { arg, ..cannot(named(records, traced, at), what) });
+    let again = |at: usize, stage: Stage| {
+        let what = match stage {
+            Stage::Done => {
+                "arms its mbarrier for another round on a way where no barrier comes after the wait that saw the last \
+                 complete"
+            }
+            Stage::Spent { reached: true } => {
+                "arms its mbarrier for another round on a way where a thread reaches what its copies write after the \
+                 last barrier"
+            }
+            _ => "arrives at its mbarrier again before a wait saw its round complete",
+        };
+        refuse(at, None, what)
+    };
+    let Stuck { from, to, round, event } = *stuck;
+    let arrival = |i: usize| m.arrives.get(i).copied().unwrap_or(Arrival { place: from, bytes: 0 });
+    let copy = |i: usize| m.copies.get(i).map_or(from, |c| c.place) / 2;
+    match (event, round.stage) {
+        (Event::Arrives(i), stage) => again(arrival(i).place / 2, stage),
+        (Event::Copies(i), Stage::Armed { .. }) => refuse(copy(i), None, "copies twice in one round of its mbarrier"),
+        (Event::Copies(i), stage) => again(copy(i), stage),
+        (Event::Completes(parity), Stage::Armed { arrival: Some(a), issued }) => {
+            let wait = waited.get(&(from, to)).copied().unwrap_or(from / 2);
+            let rounds = f.rounds.get(&from).into_iter().flatten();
+            let copied: i128 =
+                m.copies.iter().enumerate().filter(|&(i, _)| issued >> i & 1 == 1).map(|(_, c)| c.bytes).sum();
+            let Arrival { place, bytes } = arrival(a);
+            if bytes != copied {
+                let what =
+                    format!("expects {bytes} bytes of the copies that complete at its mbarrier, which copy {copied}");
+                refuse(place / 2, Some(2), &what)
+            } else if rounds.map(|r| r.odd).collect::<BTreeSet<bool>>().len() == 2 {
+                let what = "waits for a round of its mbarrier that may be of parity 0 or 1, as an odd or an even number \
+                            of its arrivals came before on a thread's way";
+                refuse(wait, Some(2), what)
+            } else {
+                let what = format!(
+                    "waits for parity {parity} of its mbarrier, where the round it waits for is of parity {}",
+                    1 - parity
+                );
+                refuse(wait, Some(2), &what)
+            }
+        }
+        (Event::Completes(_), Stage::Armed { arrival: None, .. } | Stage::Fresh) => {
+            let wait = waited.get(&(from, to)).copied().unwrap_or(from / 2);
+            let what = "waits for a round of its mbarrier on a way where no arrival comes before it in the round, \
+                        `mbarrier.arrive.expect_tx`";
+            refuse(wait, None, what)
+        }
+        (Event::Completes(_), _) => {
+            let wait = waited.get(&(from, to)).copied().unwrap_or(from / 2);
+            refuse(wait, None, "waits again for a round of its mbarrier that a wait saw complete")
+        }
+        (Event::Reaches | Event::Barrier, _) => {
+            let what = "reaches shared memory that a bulk copy writes, `cp.async.bulk`, on a way where no wait that saw \
+                        its mbarrier complete comes before it";
+            let arg = instruction(records, from / 2).and_then(Step::memory).map(|(arg, _)| arg);
+            refuse(from / 2, arg, what)
+        }
+    }
 }
 
 /// That the copies in bulk of shared memory to global memory, `stores`, each by its item with its place, the pointer

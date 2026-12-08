@@ -25,7 +25,7 @@ mod proof;
 mod spill;
 
 pub use allocated::{Allocated, Frame};
-pub use certificate::{Bulk, Certificate, Flowed, Lent, Mbarrier, Store, integer};
+pub use certificate::{Arrival, Bulk, Certificate, Event, Flowed, Lent, Mbarrier, Round, Stage, Store, Stuck, integer};
 pub use cfg::{Pending, Sources, derived, edges, forward, on_every_path, pending, waited};
 pub use error::Error;
 use kernite_core::{Arg, Inst, Item, PReg, Program};
