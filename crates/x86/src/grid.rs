@@ -270,7 +270,7 @@ pub(crate) fn prove(
             Some(Split { at, ends: false, compared: compared.map(|(left, right, _)| [left, right]), fact: None })
         })
         .collect();
-    let Ok(apart) = unequal(p, &splits, Peers::Block) else { return Ok((vec![], None)) };
+    let Ok(apart) = unequal(p, &splits, Peers::Block, &BTreeSet::new()) else { return Ok((vec![], None)) };
     let (mut conditions, mut proof) = (Conditions::default(), Proof::default());
     let mut reaches = BTreeMap::new();
     let proved = (|| {

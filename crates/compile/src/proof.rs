@@ -1456,12 +1456,18 @@ pub enum Peers {
 /// so: one whose compare is not the same for each of them, and for a warp's threads, one that is not [`by_warps`]. What
 /// a thread runs from it until the first place that every way from it runs, where they come together again, is theirs
 /// alone. A loop that has such an item is one they may not go round as often, and so is each number that counts its
-/// rounds.
+/// rounds. The threads of a block, and of a warp, have the same each number of its own, [`Term::Opaque`], that
+/// `common` has by its item and its variable.
 ///
 /// # Errors
 ///
 /// As [`forward`] says.
-pub fn unequal<Op>(p: &Program<Op>, splits: &[Split], peers: Peers) -> Result<Vec<Option<usize>>, Error> {
+pub fn unequal<Op>(
+    p: &Program<Op>,
+    splits: &[Split],
+    peers: Peers,
+    common: &BTreeSet<(usize, u32)>,
+) -> Result<Vec<Option<usize>>, Error> {
     let leaves: Vec<usize> = splits.iter().filter(|s| s.ends).map(|s| s.at).collect();
     let mut apart: Vec<Option<usize>> = vec![None; p.body.len()];
     loop {
@@ -1472,7 +1478,7 @@ pub fn unequal<Op>(p: &Program<Op>, splits: &[Split], peers: Peers) -> Result<Ve
                     !matches!(a, Atom::Thread(_) | Atom::Loaded(..))
                         && (peers != Peers::Cluster || !matches!(a, Atom::Block(_) | Atom::Rank))
                 }
-                Term::Opaque { .. } => false,
+                Term::Opaque { at, var } => peers != Peers::Cluster && common.contains(&(*at, *var)),
                 Term::Round(head) | Term::Rounds(head) => apart.get(*head).is_some_and(Option::is_none),
             })
         };

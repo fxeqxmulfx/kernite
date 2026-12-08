@@ -854,6 +854,35 @@ compare, so take one way from it, and that the warp's threads then pass the inst
 barriers, in turn, as a block's threads pass the barriers; it checks from the certificate the compares, where a warp
 parts, and that the launch gives whole warps, along x where a compare parts a block by warps.
 
+### A safe kernel's common numbers
+
+A jump on a number that kernite does not work out parts the threads of a block, as each may have its own, and a
+barrier past it is refused. One that every thread of the block has the same does not part them. kernite takes for such
+a number, a common one,
+
+- a plain load of the block's shared memory, `ld.shared`, at a place of its variable that is the same for its threads:
+  a constant, or what is worked out from the block's index, the launch's numbers and common numbers;
+- what an instruction on registers alone, as `div` or `mul.hi`, works out from such numbers;
+
+where every thread of the block, and of its warp, runs it as often, in the same round of each loop around it:
+unguarded, and on no way that parts them. The first thread loads a count of the block's work and puts it in shared
+memory; past a barrier, each thread loads it there, and goes round a loop as often as it says, with a barrier in each
+round (`counted_exchange` of `fixtures/safe_gpu_loops.rs`). A load at a place of each thread's own, a strong one,
+`.relaxed`, one under a guard, or one on a way that parts the block gives a number of each thread's own, and a barrier
+past a jump on it is refused as before: `` `bar.sync` is on the way of a jump that not every thread of its block takes
+alike, [..] ``. kernite follows the kernel again where it took a number for a common one and its threads do not all
+run the instruction that gives it as often.
+
+Between two barriers no thread of a block writes what another reads (A safe kernel's shared memory), so the threads
+that load one place there load the same bytes, and an instruction on registers gives the same for the same numbers.
+That is what kernite trusts, as it trusts what a jump's compare is worked out from: `Grid.Decided` of
+`lean/Kernite/Certificate.lean` takes threads of one block for which the numbers a common number is worked out from,
+and the rounds of each loop around where it is given, are the same, to have it the same. Lean proves the rest, in
+`lean/Kernite/Phases.lean`: that the threads of a block, or of a warp, run each instruction that gives one as often,
+in turn, with the same numbers it is worked out from, so that they have it the same, and that a jump on it then takes
+them one way, as a jump on the block's index does. It checks from the certificate where each is given, and what it is
+worked out from.
+
 ### A safe kernel's atomics
 
 A safe kernel may reach memory by atomics: `atom` and `red` of global or shared memory, and `ld` and `st` that are
@@ -1020,8 +1049,10 @@ clusterlaunchcontrol.query_cancel.is_canceled.pred.b128(canceled, r);
 - A thread asks at most once on its way, as PTX leaves another ask undefined once one failed: else `` [..] may ask to
   cancel a launch again on a thread's way, round a loop, which PTX leaves undefined once an ask failed ``.
 - `clusterlaunchcontrol.query_cancel.is_canceled.pred.b128` asks the answer, in a register, whether the ask canceled a
-  launch: it writes its predicate alone. kernite does not yet follow `clusterlaunchcontrol.query_cancel.get_first_ctaid`,
-  which gives the index of the block whose launch the ask canceled.
+  launch: it writes its predicate alone. The threads of a block that load the answer have it the same, and so whether
+  it canceled one, so a jump on it may pass a barrier (A safe kernel's common numbers). kernite does not yet follow
+  `clusterlaunchcontrol.query_cancel.get_first_ctaid`, which gives the index of the block whose launch the ask
+  canceled.
 
 PTX completes the mbarrier's phase once the arrival it expects has come and the copies have written the bytes it
 expected, and a wait that sees it complete, `.acquire`, sees what they wrote. Its phases are of parity 0 and 1 in turn,

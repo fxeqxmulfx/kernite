@@ -80,6 +80,9 @@ pub(crate) enum Val {
     Remote { memory: usize, offset: Poly, rank: Poly },
     /// What `setp` compared: `left` and `right` are whole numbers.
     Cmp { left: Poly, cmp: Cmp, right: Poly },
+    /// A predicate worked out from the number alone, of which kernite knows nothing more: whether the answer of
+    /// `clusterlaunchcontrol.try_cancel` says it canceled a launch.
+    Of(Poly),
     /// Nothing: where it comes from is none that kernite follows, as the words say, which end what the variable is
     /// worked out from: `a value loaded from memory`.
     Lost(String),
@@ -91,6 +94,7 @@ impl Val {
         match self {
             Val::Num(p) | Val::Addr { offset: p, .. } | Val::Declared { offset: p, .. } => loaded(p),
             Val::Remote { offset, rank, .. } => loaded(offset) || loaded(rank),
+            Val::Of(p) => loaded(p),
             Val::Cmp { .. } | Val::Lost(_) => false,
         }
     }
@@ -113,7 +117,7 @@ impl Val {
             Val::Remote { memory, offset, rank } => {
                 offset.add(&its(Atom::Mapped(*memory)))?.add(&rank.mul(&its(Atom::Window))?)
             }
-            Val::Cmp { .. } | Val::Lost(_) => None,
+            Val::Cmp { .. } | Val::Of(_) | Val::Lost(_) => None,
         }
     }
 }
@@ -210,6 +214,9 @@ pub(crate) struct Traced {
     /// Each number that arithmetic works out for a variable that is followed, by the item of the instruction: the
     /// number, which must not wrap, and its bits.
     pub(crate) worked: BTreeMap<usize, (Poly, u32)>,
+    /// The numbers of their own that the threads of a block have the same each time they run the instruction that
+    /// gives them, [`Term::Opaque`] by its item and its variable, each with the numbers it is worked out from.
+    pub(crate) common: BTreeMap<(usize, u32), Vec<Poly>>,
     /// Whether the kernel is one to prove safe.
     proved: bool,
 }
@@ -233,7 +240,7 @@ pub(crate) fn trace(
     p: &Program<Op>,
     numbers: &Numbers,
     records: &BTreeMap<usize, Record>,
-    proved: bool,
+    (proved, parted): (bool, &BTreeSet<usize>),
 ) -> Result<Result<Traced, usize>, kernite_compile::Error> {
     let mut program = p.clone();
     // The rest hold nothing that anything asks for, and `follow` keeps what each variable holds before each item.
@@ -246,7 +253,9 @@ pub(crate) fn trace(
         }
     }
     let worked = RefCell::new(BTreeMap::new());
+    let common = RefCell::new(BTreeMap::new());
     let followed = follow(&program, numbers.start.clone(), |at, _, vars, followed, var| {
+        common.borrow_mut().remove(&(at, var.id));
         let why = match records.get(&at) {
             Some(Record::Inst { step, .. }) => {
                 let known = Known { vars, followed, proved };
@@ -267,7 +276,15 @@ pub(crate) fn trace(
                     }
                     LOADED.into()
                 } else {
-                    known.why_lost(step)
+                    let why = known.why_lost(step);
+                    // What the threads of a block have the same, where kernite proves the kernel safe, at an item
+                    // that every thread of the block runs as often, which none of `parted` is.
+                    let same = proved && step.guard.is_none() && !parted.contains(&at) && any(&why);
+                    let from = same.then(|| known.common(step, &common.borrow())).flatten();
+                    if let Some(from) = from {
+                        common.borrow_mut().insert((at, var.id), from);
+                    }
+                    why
                 }
             }
             Some(Record::Call { .. }) | None => "what a function returns".into(),
@@ -275,8 +292,8 @@ pub(crate) fn trace(
         worked.borrow_mut().remove(&at);
         Err(why)
     })?;
-    let worked = worked.into_inner();
-    Ok(followed.map(|followed| Traced { program, followed, worked, proved }))
+    let (worked, common) = (worked.into_inner(), common.into_inner());
+    Ok(followed.map(|followed| Traced { program, followed, worked, common, proved }))
 }
 
 /// The variables that the kernel's numbers are asked about: those of the addresses of its instructions, of what `setp`
@@ -445,6 +462,45 @@ impl Known<'_> {
         Some((memory, offset.add(&Poly::int(m.disp.into()))?))
     }
 
+    /// The numbers that what `i` gives is worked out from, if the threads of a block have it the same each time they
+    /// run it, as `common` says of the numbers of their own that it is worked out from: a plain load of the block's
+    /// shared memory at a place of a variable that is the same for them, its offset there; or an instruction on
+    /// registers alone of numbers that they have the same, those numbers. Where they run it is for
+    /// [`crate::safety::Parts::uncommon`] to check.
+    fn common(&self, i: &Step, common: &BTreeMap<(usize, u32), Vec<Poly>>) -> Option<Vec<Poly>> {
+        let same = |p: &Poly| {
+            p.terms().flat_map(|(atoms, _)| atoms).all(|a| match a {
+                Term::Its(a) => matches!(a, Atom::Block(_) | Atom::Launch(_) | Atom::Rank),
+                Term::Opaque { at, var } => common.contains_key(&(*at, *var)),
+                Term::Round(_) | Term::Rounds(_) => true,
+            })
+        };
+        let op = i.bound.form.op;
+        if op == "ld" {
+            let ordered = |w: &str| matches!(w, "volatile" | "relaxed" | "acquire" | "mmio" | "shared::cluster");
+            if i.bound.spaces().first() != Some(&Space::Shared) || i.bound.words().any(ordered) {
+                return None;
+            }
+            let (_, offset) = self.variable(i.memory()?.1)?;
+            return same(&offset).then(|| vec![offset]);
+        }
+        if !pure(op) {
+            return None;
+        }
+        let mut from = vec![];
+        for a in i.args.iter().skip(1) {
+            match a {
+                Given::Var(Var::Reg { .. }) | Given::Special(_) => match self.val(a)? {
+                    Val::Num(p) if same(&p) => from.push(p),
+                    _ => return None,
+                },
+                Given::Var(_) | Given::Mem(_) => return None,
+                _ => {}
+            }
+        }
+        Some(from)
+    }
+
     /// Whether `i` is a load that the threads of a warp make at one address, which `tid` is no part of, and so load
     /// the same: `ld` or `ldu` of global, shared or constant memory, or at a generic address of a pointer's, which is
     /// of global memory. What a thread loads of local memory is its own.
@@ -551,6 +607,9 @@ pub(crate) fn value(known: &Known, i: &Step) -> Option<(u32, Val, Option<u32>)> 
             whole(num(a)?.scale(1 << k)?, bits)?
         }
         (["cvt", "u64", "u32"], [Some(v @ Val::Num(_))]) if !cut => (v.clone(), None),
+        (["clusterlaunchcontrol", "query_cancel", "is_canceled", "pred", "b128"], [Some(Val::Num(p))]) => {
+            (Val::Of(p.clone()), None)
+        }
         (["setp", cmp, "u32" | "u64"], [a, b]) => {
             let cmp = match *cmp {
                 "lt" => Cmp::Lt,

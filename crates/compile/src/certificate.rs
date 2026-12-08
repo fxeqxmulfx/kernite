@@ -63,6 +63,9 @@ pub struct Certificate {
     mbarriers: Vec<(Mbarrier, Flowed)>,
     /// The places of the copies of the mbarriers that ask to cancel a launch, `clusterlaunchcontrol.try_cancel`.
     cancels: Vec<usize>,
+    /// The numbers of their own that the threads of a block have the same, by item and variable, each with the numbers
+    /// it is worked out from and the rounds of each loop around it.
+    common: BTreeMap<(usize, u32), Vec<Number>>,
     /// The copies of shared memory to global memory in bulk.
     stores: Vec<Store>,
     /// The loads of the shared memory of a block of the cluster, each with the block's rank in the cluster and the
@@ -365,6 +368,7 @@ impl Certificate {
             early: None,
             mbarriers: vec![],
             cancels: vec![],
+            common: BTreeMap::new(),
             stores: vec![],
             remote: vec![],
         }
@@ -644,10 +648,23 @@ impl Certificate {
         out
     }
 
+    /// The numbers of their own that the threads of a block have the same, by item and variable, each with the numbers
+    /// it is worked out from and the rounds of each loop around it: `Grid.Decided` of `lean/Kernite/Certificate.lean`
+    /// takes threads of one block for which these are the same to have it the same.
+    pub fn common(&mut self, common: BTreeMap<(usize, u32), Vec<Number>>) {
+        self.common = common;
+    }
+
+    /// Whether the kernel has barriers or accesses of shared memory, which the threads of a block reach together.
+    fn shares(&self) -> bool {
+        let t = &self.together;
+        !(self.shared.is_empty() && t.waits.is_empty() && t.warps.is_empty() && self.remote.is_empty())
+    }
+
     /// The barriers and the accesses of shared memory, as Lean writes them, if the kernel has any.
     fn together(&self) -> Option<String> {
         let t = &self.together;
-        if self.shared.is_empty() && t.waits.is_empty() && t.warps.is_empty() && self.remote.is_empty() {
+        if !self.shares() {
             return None;
         }
         // The places after each, and the bodies that run under a guard.
@@ -697,6 +714,14 @@ impl Certificate {
         }
         let loops: Vec<String> = loops.iter().map(|(head, places)| format!("({head}, {})", numbers(places))).collect();
         let decides: Vec<String> = t.decides.iter().map(|(at, c)| format!("({}, {})", 2 * at, self.polys(c))).collect();
+        let commons = match self.common.is_empty() {
+            true => String::new(),
+            false => {
+                let each =
+                    self.common.iter().map(|(&(at, var), from)| format!("({}, {})", own(at, var), self.polys(from)));
+                format!("\n    commons := [{}]", each.collect::<Vec<_>>().join(", "))
+            }
+        };
         let accesses: Vec<String> = self.shared.iter().map(|a| self.shared_access(a)).collect();
         let since = self.since_lean(&waits);
         // The barriers of the cluster, and the loads of another block's shared memory.
@@ -727,7 +752,7 @@ impl Certificate {
         let warps: Vec<usize> = t.warps.iter().map(|i| 2 * i).collect();
         Some(format!(
             "{{\n    accesses := [{}]\n    waits := {}\n    warps := {}\n    decides := [{}]\n    loops := [{}]\n    \
-             parted := {}{by_warps}\n    jumps := [{}]\n    since := {}{}{cluster} }}",
+             parted := {}{by_warps}\n    jumps := [{}]\n    since := {}{}{cluster}{commons} }}",
             accesses.join(",\n      "),
             numbers(&waits),
             numbers(&warps),
@@ -1097,8 +1122,12 @@ impl Certificate {
 
     fn atom(&self, a: Term<Atom>) -> String {
         // A number of its own is told from every other by its item and its variable: `Kernite.Certificate.changes`
-        // finds the item in it.
-        let own = |item: usize, var: u32| format!(".moving {}", (item as u128) << 32 | u128::from(var));
+        // finds the item in it. One that the threads of a block have the same is of the barriers they pass together.
+        let common = |item: usize, var: u32| self.shares() && self.common.contains_key(&(item, var));
+        let own = |item: usize, var: u32| match common(item, var) {
+            true => format!(".common {}", own(item, var)),
+            false => format!(".moving {}", own(item, var)),
+        };
         // A number that a machine's atom gives, which no way changes: one kernite does not follow, past every item.
         let still = |kind: usize, i: usize| own(self.items * 2 + kind, i as u32);
         match a {
@@ -1115,6 +1144,12 @@ impl Certificate {
             Term::Round(head) | Term::Rounds(head) => format!(".rounds {head}"),
         }
     }
+}
+
+/// The number that a number of its own, which item `item` gave variable `var`, is told by among the atoms: Lean's
+/// `Atom.moving` and `Atom.common` of it.
+fn own(item: usize, var: u32) -> u128 {
+    (item as u128) << 32 | u128::from(var)
 }
 
 /// `n` as Lean writes it where a number of it goes: in parentheses if it is below 0.

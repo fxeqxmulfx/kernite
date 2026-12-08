@@ -81,6 +81,14 @@ release gives it its version.
   `clusterlaunchcontrol.query_cancel.is_canceled` asks the answer whether it canceled one. Lean's `Safe.cancels` says
   each is a copy of an mbarrier's, which a thread passes at most once, of each certificate whose checks hold, and a
   certificate says where they are. kernite refused `clusterlaunchcontrol`.
+- A jump of a safe GPU kernel on a number that every thread of its block has the same, a common one, takes them one
+  way, so a barrier may be past it: a plain load of shared memory at a place that is the same for them, and what an
+  instruction on registers works out from such numbers, where they all run it as often, in the same round of each loop
+  around it. A block may go round a loop with barriers in it as often as a count its first thread loads and shares,
+  and jump on whether its ask to cancel a launch did. Lean's atom `.common` is such a number, which a certificate's
+  `commons` says where each is given and what it is worked out from; `Grid.Decided` takes threads of one block that
+  have those numbers the same to have it the same, and `Barriers.common` of `Phases.lean` proves the rest. kernite
+  took each such number for one of each thread's own. kernite-compile's `unequal` takes the common numbers.
 - A safe GPU kernel may wait at a barrier of any number from 0 to 15, `bar.sync(15)`, with no count of threads: each
   waits for every thread of the block, which pass the same barriers in turn. The refusal of one in a register, or of a
   count, says "waits at a barrier that no constant names", where it said "at another barrier than 0".

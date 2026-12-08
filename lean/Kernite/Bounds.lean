@@ -43,6 +43,7 @@ theorem le_upper {v : Env} (h : v.Valid) {a : Atom} : v a ≤ eval v (upper a) :
   | launch q => simp [upper]
   | rounds h => simp [upper]
   | moving k => simp [upper]
+  | common k => simp [upper]
   | rank => have := h.rank_lt; simp [upper]; omega
 
 theorem product_le_uppers {v : Env} (h : v.Valid) (as : List Atom) : product v as ≤ eval v (uppers as) := by
@@ -253,6 +254,7 @@ theorem eval_launchOnly {v w : Env} (same : SameLaunch v w) {p : Poly} (only : L
   | rounds h => exact absurd (only m hm _ ha) (by simp [Atom.varies])
   | moving k => exact absurd (only m hm _ ha) (by simp [Atom.varies])
   | rank => exact absurd (only m hm _ ha) (by simp [Atom.varies])
+  | common k => exact absurd (only m hm _ ha) (by simp [Atom.varies])
 
 /-- `g * q + c >= 0` is `q + floor(c / g) >= 0`: how kernite writes each condition once. -/
 theorem need_divided {g q c : Int} (hg : 0 < g) : 0 ≤ g * q + c ↔ 0 ≤ q + c / g := by

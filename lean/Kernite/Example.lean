@@ -324,6 +324,7 @@ def waits : Barriers reverse where
   counted u _ way := by
     have : (0 : Fin 4).val = u.val + 1 := way
     simp at this
+  common _ _ _ _ _ changed := changed.elim
   meets _ _ _ differ := absurd trivial differ
   parts _ _ differ := absurd trivial differ
   restarts _ _ differ := absurd trivial differ
@@ -417,6 +418,9 @@ def counted : Barriers counting where
   fixed _ _ a changed := by
     obtain ⟨_, rfl⟩ := changed
     rfl
+  common _ _ _ _ _ changed := by
+    obtain ⟨_, is⟩ := changed
+    cases is
   counted u loop way := by
     by_cases first : loop = 0
     · simp [counting, first]
