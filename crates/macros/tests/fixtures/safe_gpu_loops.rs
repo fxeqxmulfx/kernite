@@ -1,8 +1,8 @@
 //! GPU kernels that are no `unsafe fn` and jump: a loop whose step is the grid's threads, a thread's dot product of its
 //! row of a matrix with a vector, a store only where what the thread loaded says, a gather of rows at the indices the
-//! threads load, the sums of each warp's floats by shuffles, and rounds that exchange a block's numbers through its
-//! shared memory between barriers, one of which reads all of a block's in a loop. Each is held to a scalar reference,
-//! bit for bit, on the GPU.
+//! threads load, the sums of each warp's floats by shuffles, rounds that exchange a block's numbers through its shared
+//! memory between barriers, one of which reads all of a block's in a loop, and a histogram and a block's sums by
+//! atomics. Each is held to a scalar reference, bit for bit, on the GPU.
 
 #![forbid(unsafe_code)]
 
@@ -262,6 +262,63 @@ pub mod gpu {
         }
     }
 
+    /// `counts[b]` gains 1 for each `i < n` where `x[i]` is `b`, below `bins`: threads that load one bin add to it
+    /// together, by an atomic, as nothing but atomics reach `counts`.
+    pub extern "ptx-kernel" fn histogram(x: *const u32, counts: *mut u32, n: u32, bins: u32) {
+        let i: u32;
+        global_index(i);
+        let past: pred;
+        setp.ge.u32(past, i, n);
+        if past {
+            ret();
+        }
+        let (at_x, at_c): (u64, u64);
+        mad.wide.u32(at_x, i, 4, x);
+        let b: u32;
+        ld.global.nc.u32(b, [at_x]);
+        let out: pred;
+        setp.ge.u32(out, b, bins);
+        if out {
+            ret();
+        }
+        mad.wide.u32(at_c, b, 4, counts);
+        red.global.add.u32([at_c], 1);
+    }
+
+    /// `sums[b]`, the sum of `x[i]` for each `i < n` of block `b`, which its threads add into a word of shared memory
+    /// by atomics between two barriers; and `total[0]` gains it, by an atomic of the block's first thread.
+    pub extern "ptx-kernel" fn block_sums(x: *const u32, sums: *mut u32, total: *mut u32, n: u32) {
+        let tile: shared<[u32; 1], 4>;
+        let (i, t, v): (u32, u32, u32);
+        global_index(i);
+        mov.u32(t, tid.x);
+        let (later, inside): (pred, pred);
+        setp.gt.u32(later, t, 0);
+        setp.lt.u32(inside, i, n);
+        if later {
+            bra(zeroed);
+        }
+        st.shared.u32([tile], 0);
+        label(zeroed);
+        bar.sync(0);
+        mov.u32(v, 0);
+        let at: u64;
+        mad.wide.u32(at, i, 4, x);
+        if inside {
+            ld.global.nc.u32(v, [at]);
+        }
+        red.shared.add.u32([tile], v);
+        bar.sync(0);
+        if later {
+            ret();
+        }
+        ld.shared.u32(v, [tile]);
+        mov.u32(t, ctaid.x);
+        mad.wide.u32(at, t, 4, sums);
+        st.global.u32([at], v);
+        red.global.add.u32([total], v);
+    }
+
     /// This thread's index among all the grid's.
     fn global_index(i: u32) {
         let (block, size, thread): (u32, u32, u32);
@@ -466,6 +523,44 @@ mod tests {
         let (a, x, mut y) = (cuda.alloc::<f32>(59)?, cuda.alloc::<f32>(6)?, cuda.alloc::<f32>(10)?);
         let error = kernels.matvec(Grid::new(1, 32), &a, &x, &mut y, 10, 6).err().ok_or("launched")?;
         assert!(error.to_string().contains("`a.len()` is 59"), "{error}");
+        Ok(())
+    }
+
+    #[test]
+    fn a_histogram_by_atomics_is_its_reference() -> Result {
+        let Some((cuda, kernels)) = first_gpu()? else { return Ok(()) };
+        let bins = 37u32;
+        // Many threads of a warp add to one bin, and some values are past the bins.
+        let x: Vec<u32> = (0..100_000u32).map(|t| t.wrapping_mul(2_654_435_761) >> 26).collect();
+        let mut want = vec![0u32; bins as usize];
+        for &b in x.iter().filter(|&&b| b < bins) {
+            want[b as usize] += 1;
+        }
+        let (xs, mut counts) = (cuda.upload(&x)?, cuda.upload(&vec![0u32; bins as usize])?);
+        kernels.histogram(Grid::new((x.len() as u32).div_ceil(256), 256), &xs, &mut counts, x.len() as u32, bins)?;
+        let mut got = vec![0u32; bins as usize];
+        counts.read_into(&mut got)?;
+        assert_eq!(got, want);
+        let error = kernels.histogram(Grid::new(1, 32), &xs, &mut counts, 32, bins + 1).err().ok_or("launched")?;
+        assert!(error.to_string().contains("`counts.len()` is 37"), "{error}");
+        Ok(())
+    }
+
+    #[test]
+    fn sums_by_atomics_of_shared_and_global_memory_are_their_reference() -> Result {
+        let Some((cuda, kernels)) = first_gpu()? else { return Ok(()) };
+        let (n, threads) = (10_000u32, 128u32);
+        let blocks = n.div_ceil(threads);
+        let x: Vec<u32> = (0..n).map(|t| t.wrapping_mul(2_654_435_761) >> 20).collect();
+        let want: Vec<u32> = x.chunks(threads as usize).map(|c| c.iter().sum()).collect();
+        let (xs, mut sums) = (cuda.upload(&x)?, cuda.upload(&vec![0u32; blocks as usize])?);
+        let mut total = cuda.upload(&[0u32])?;
+        kernels.block_sums(Grid::new(blocks, threads), &xs, &mut sums, &mut total, n)?;
+        let (mut got, mut all) = (vec![0u32; blocks as usize], [0u32]);
+        sums.read_into(&mut got)?;
+        total.read_into(&mut all)?;
+        assert_eq!(got, want);
+        assert_eq!(all[0], want.iter().sum::<u32>());
         Ok(())
     }
 }

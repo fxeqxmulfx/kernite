@@ -606,16 +606,9 @@ fn what_kernite_cannot_prove_safe_is_refused_unless_the_kernel_is_unsafe() -> Re
             "y: *mut f32",
             &["bar.arrive(1, 32);"],
             "arrive",
-            cannot("`bar.arrive` makes threads wait for each other, or orders what they write"),
+            cannot("`bar.arrive` makes threads wait for each other, or for a grid before them"),
         ),
-        // An atomic of shared memory, local memory, and the rest of what makes threads wait or orders what they write.
-        case(
-            "",
-            "y: *mut f32",
-            &["let tile: shared<[u32]>;", "let v: u32;", "atom.shared.add.u32(v, [tile], 1);"],
-            "u32(v,",
-            cannot("`atom.shared.add.u32` reaches memory that other threads reach at once"),
-        ),
+        // Local memory, and a fence of what is at an address.
         case(
             "",
             "y: *mut f32",
@@ -625,17 +618,13 @@ fn what_kernite_cannot_prove_safe_is_refused_unless_the_kernel_is_unsafe() -> Re
         ),
         case(
             "",
-            "y: *mut f32",
-            &["membar.gl();"],
-            "gl()",
-            cannot("`membar.gl` makes threads wait for each other, or orders what they write"),
-        ),
-        case(
-            "",
-            "y: *mut f32",
-            &["fence.sc.gpu();"],
-            "gpu()",
-            cannot("`fence.sc.gpu` makes threads wait for each other, or orders what they write"),
+            "x: *const u8",
+            &["fence.proxy.tensormap__generic.acquire.gpu([x], 128);"],
+            "gpu([x]",
+            cannot(
+                "`fence.proxy.tensormap::generic.acquire.gpu` orders what is at an address, which kernite does not \
+                 follow",
+            ),
         ),
         // A matrix that a warp's threads load from memory together, `cp.async`, which another thread's copy may race, a
         // texture and a surface.
@@ -684,13 +673,6 @@ fn what_kernite_cannot_prove_safe_is_refused_unless_the_kernel_is_unsafe() -> Re
             ),
         ),
         case(
-            "",
-            "y: *mut u32",
-            &["red.global.add.u32([y], 1);"],
-            "u32([y]",
-            cannot("`red.global.add.u32` reaches memory that other threads reach at once"),
-        ),
-        case(
             "static COUNTS: global<[u32; 16]>;\n",
             "y: *mut u32",
             &["let at: u64;", "mov.u64(at, COUNTS);"],
@@ -700,15 +682,7 @@ fn what_kernite_cannot_prove_safe_is_refused_unless_the_kernel_is_unsafe() -> Re
                 .into(),
         ),
         case(ONE, "n: u32", &["let r: u32;", "call(r, one, (n));"], "call(r", cannot("`call` calls a function")),
-        // An atomic, a jump through a table, a vote of a warp's threads after some of them ended, and a conversion of
-        // an address.
-        case(
-            "",
-            "y: *mut u32",
-            &["let old: u32;", "atom.global.add.u32(old, [y], 1);"],
-            "u32(old",
-            cannot("`atom.global.add.u32` reaches memory that other threads reach at once"),
-        ),
+        // A jump through a table, a vote of a warp's threads after some of them ended, and a conversion of an address.
         case(
             "",
             "y: *mut u32, n: u32",
@@ -934,6 +908,166 @@ fn what_kernite_cannot_prove_safe_is_refused_unless_the_kernel_is_unsafe() -> Re
         assert_eq!(requires(&src, "k").err().ok_or("requires gave Ok")?, want, "{src}");
         // As an `unsafe fn` the kernel is what it is without this, and a launch holds nothing for it.
         assert_eq!(requires(&trusted(&src), "k")?, Vec::<String>::new(), "{src}");
+    }
+    Ok(())
+}
+
+/// Atomics of a pointer that atomics alone reach may reach one element together: of `.gpu` or `.sys`, at any element
+/// the compares keep inside, an atomic load and store too, and a vector as an atomic of each element. Of shared
+/// memory, atomics of as many bytes may reach one word between the same barriers. A fence orders and reaches nothing.
+#[test]
+fn atomics_may_reach_one_element_together_where_atomics_alone_reach_its_memory() -> Result {
+    let index = ["let (b, at): (u32, u64);", "ld.global.u32(b, [x]);", "let out: pred;", "setp.ge.u32(out, b, bins);"];
+    let counted = [&index[..], &["if out {", "    ret();", "}", "mad.wide.u32(at, b, 4, y);"]].concat();
+    let sums = [
+        "let tile: shared<[u32; 1], 4>;",
+        "let (t, v, at): (u32, u32, u64);",
+        "mov.u32(t, tid.x);",
+        "let other: pred;",
+        "setp.gt.u32(other, t, 0);",
+        "if other {",
+        "    bra(zeroed);",
+        "}",
+        "st.shared.u32([tile], 0);",
+        "label(zeroed);",
+        "bar.sync(0);",
+        "red.shared.add.u32([tile], t);",
+        "bar.sync(0);",
+        "if other {",
+        "    ret();",
+        "}",
+        "ld.shared.u32(v, [tile]);",
+        "mov.u32(t, ctaid.x);",
+        "mad.wide.u32(at, t, 4, y);",
+        "st.global.u32([at], v);",
+    ];
+    let cases: [(&str, Vec<&str>, Vec<&str>); 6] = [
+        (
+            "y: *mut u32, x: *const u32, bins: u32",
+            [&counted[..], &["let old: u32;", "atom.global.add.u32(old, [at], 1);"]].concat(),
+            vec!["-1*Param(2) + 1*Len(0) >= 0 (Inside(0))", "1*Len(1) + -1 >= 0 (Inside(1))"],
+        ),
+        (
+            "y: *mut u32, x: *const u32, bins: u32",
+            [&counted[..], &["let v: u32;", "ld.relaxed.gpu.global.u32(v, [at]);", "red.sys.global.max.u32([y], v);"]]
+                .concat(),
+            vec![
+                "-1*Param(2) + 1*Len(0) >= 0 (Inside(0))",
+                "1*Len(0) + -1 >= 0 (Inside(0))",
+                "1*Len(1) + -1 >= 0 (Inside(1))",
+            ],
+        ),
+        (
+            "y: *mut f32, a: f32",
+            vec!["red.global.add.f32([y], a);", "fence.sc.gpu();", "membar.gl();"],
+            vec!["1*Len(0) + -1 >= 0 (Inside(0))"],
+        ),
+        (
+            "y: *mut f32, n: u32",
+            below_n(&[
+                "let at: u64;",
+                "mad.wide.u32(at, i, 16, y);",
+                "red.global.add.v4.f32([at], (1.0, 1.0, 1.0, 1.0));",
+            ]),
+            vec!["-4*Param(1) + 1*Len(0) >= 0 (Inside(0))", "Aligned(0, 16)"],
+        ),
+        ("y: *mut u32", sums.to_vec(), vec!["-1*Blocks(0) + 1*Len(0) >= 0 (Inside(0))"]),
+        (
+            "y: *mut u64",
+            vec!["let old: u64;", "atom.global.cas.b64(old, [y], 0, 1);"],
+            vec!["1*Len(0) + -1 >= 0 (Inside(0))"],
+        ),
+    ];
+    for (params, lines, want) in cases {
+        let src = module("", &kernel(params, &lines));
+        assert_eq!(requires(&src, "k")?, want, "{src}");
+        assert_eq!(requires(&trusted(&src), "k")?, Vec::<String>::new(), "{src}");
+    }
+    Ok(())
+}
+
+/// An atomic is refused where another thread may reach its element but by an atomic, or where it is atomic among fewer
+/// threads than reach the memory: a plain load or store of memory an atomic reaches, an atomic of a block's or a
+/// cluster's scope of global memory, of another state space, of a device's registers, `.async`, or through a `*const`
+/// pointer, and a plain access of shared memory, or an atomic of other bytes, between the same barriers as an atomic of
+/// it.
+#[test]
+fn an_atomic_that_another_thread_may_race_is_refused() -> Result {
+    let plain = below_n(&[
+        "let at: u64;",
+        "mad.wide.u32(at, i, 4, y);",
+        "red.global.add.u32([y], 1);",
+        "st.global.u32([at], 0);",
+    ]);
+    let read = below_n(&[
+        "let at: u64;",
+        "mad.wide.u32(at, i, 4, y);",
+        "red.global.add.u32([y], 1);",
+        "let v: u32;",
+        "ld.global.u32(v, [at]);",
+    ]);
+    let raced = [
+        "let tile: shared<[u32; 1], 4>;",
+        "let v: u32;",
+        "red.shared.add.u32([tile], 1);",
+        "ld.shared.u32(v, [tile]);",
+    ];
+    let sizes = ["let tile: shared<[u64; 1], 8>;", "red.shared.add.u32([tile], 2);", "red.shared.add.u64([tile], 1);"];
+    let other = "which another thread's atomic may write at once";
+    let cases = [
+        ("y: *mut u32, n: u32", plain, "[at], 0", format!("`st.global.u32` writes memory that atomics reach too, {other}")),
+        ("y: *mut u32, n: u32", read, "[at]);", format!("`ld.global.u32` reads memory that atomics reach too, {other}")),
+        (
+            "y: *mut u32",
+            vec!["red.cta.global.add.u32([y], 1);"],
+            "u32([y]",
+            "`red.cta.global.add.u32` is atomic among the threads of its block or cluster alone, where threads of other \
+             blocks reach global memory too: an atomic kernite proves safe is of `.gpu` or `.sys`"
+                .into(),
+        ),
+        (
+            "y: *mut u32",
+            vec!["let tile: shared<[u32; 1], 4>;", "red.shared__cluster.add.u32([tile], 1);"],
+            "u32([tile]",
+            "`red.shared::cluster.add.u32` has `.shared::cluster`, which an atomic that kernite proves safe has not".into(),
+        ),
+        (
+            "y: *mut u32",
+            vec!["let v: u32;", "ld.mmio.relaxed.sys.global.u32(v, [y]);"],
+            "u32(v",
+            "`ld.mmio.relaxed.sys.global.u32` has `.mmio`, which an atomic that kernite proves safe has not".into(),
+        ),
+        (
+            "y: *mut u32",
+            vec!["st.async.release.gpu.global.u32([y], 1);"],
+            "u32([y]",
+            "`st.async.release.gpu.global.u32` has `.async`, which an atomic that kernite proves safe has not".into(),
+        ),
+        (
+            "y: *const u32",
+            vec!["red.global.add.u32([y], 1);"],
+            "[y], 1",
+            "`red.global.add.u32` writes through a `*const` pointer, memory lent to be read".into(),
+        ),
+        (
+            "y: *mut u32",
+            raced.to_vec(),
+            "[tile]);",
+            "`ld.shared.u32` reads a word of shared memory that another thread of its block may write between the same \
+             barriers"
+                .into(),
+        ),
+        (
+            "y: *mut u32",
+            sizes.to_vec(),
+            "[tile], 1",
+            "`red.shared.add.u64` writes a word of shared memory that another thread of its block may reach between \
+             the same barriers"
+                .into(),
+        ),
+    ];
+    for (params, lines, needle, error) in cases {
+        refused(&module("", &kernel(params, &lines)), needle, &error)?;
     }
     Ok(())
 }
@@ -1446,7 +1580,7 @@ fn each_rule_of_a_safe_kernels_shared_memory_holds() -> Result {
                 kernel's";
     let outside = "`st.shared.f32` reaches memory before it starts, or past where it ends, whatever the launch is";
     let multiple = "`st.shared.v2.f32` reaches shared memory at an address that may be no multiple of 8 bytes";
-    let red = "`bar.red.popc.u32` makes threads wait for each other, or orders what they write";
+    let red = "`bar.red.popc.u32` makes threads wait for each other, or for a grid before them";
     for (lines, needle, error) in [
         (&number[..], "[mine]", lost),
         (&before[..], "[mine - 4]", outside),
@@ -1717,7 +1851,7 @@ fn what_kernite_cannot_prove_of_a_loop_is_refused_unless_the_kernel_is_unsafe() 
         &["let at: u64;", "mad.wide.u32(at, j, 4, y);", "st.global.f32([at], 1.0);"],
     ]);
     // An instruction that kernite does not follow is refused where it is, before what the whole kernel cannot prove.
-    let barrier = lines(&[&own, &store, &["membar.gl();"]]);
+    let barrier = lines(&[&own, &store, &["bar.arrive(1, 32);"]]);
     // Of two that kernite cannot prove, the error is at the first.
     let twice = lines(&[
         &own,
@@ -1729,11 +1863,11 @@ fn what_kernite_cannot_prove_of_a_loop_is_refused_unless_the_kernel_is_unsafe() 
     let no_compare = "reaches an element at an index that no compare keeps below the memory's length";
     let lost = "reaches memory at an address that kernite cannot follow to a pointer of the kernel's";
     let not_only = "at an address that is not only its thread's";
-    let waits = "makes threads wait for each other, or orders what they write";
+    let waits = "makes threads wait for each other, or for a grid before them";
     let cases = [
         (params, twice, "[at], 1.0", format!("`st.global.f32` writes {not_only}")),
         (params, two_ways, "[at], 1.0", format!("`st.global.f32` {lost}")),
-        (params, barrier, "gl()", format!("`membar.gl` {waits}")),
+        (params, barrier, "arrive(", format!("`bar.arrive` {waits}")),
         (params, after, "[at], 1.0", format!("`st.global.f32` {no_compare}")),
         (params, one_way, "[at], 1.0", format!("`st.global.f32` {no_compare}")),
         (params, by_block, "[at], 1.0", format!("`st.global.f32` writes {not_only}")),

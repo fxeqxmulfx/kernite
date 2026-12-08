@@ -1,8 +1,8 @@
-//! What proves a kernel with no `unsafe` safe: each load and store of global memory reaches whole elements, one for
-//! each of its scalars, inside its memory at its alignment, no two threads write one address, and none reads what
-//! another writes; each of the kernel's shared memory is inside its variable at its alignment, and no two threads of a
-//! block reach one byte between the same barriers, one writing; and every thread of a block reaches each `bar.sync(0)`
-//! as often.
+//! What proves a kernel with no `unsafe` safe: each load, store and atomic of global memory reaches whole elements,
+//! one for each of its scalars, inside its memory at its alignment, no two threads write one address, and none reads
+//! what another writes, but by atomics of a pointer that atomics alone reach; each of the kernel's shared memory is
+//! inside its variable at its alignment, and no two threads of a block reach one byte between the same barriers, one
+//! writing, but by two atomics of as many bytes; and every thread of a block reaches each `bar.sync(0)` as often.
 //!
 //! An instruction that it does not follow is refused where it is written. The rest it proves once the kernel is all in,
 //! of what [`Traced`] has of the kernel's variables through its jumps: the thread's and the launch's numbers, the
@@ -13,7 +13,7 @@
 //! number wraps. What no launch can mend, or the kernel's instructions are none that it follows, is an error at the
 //! instruction.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use kernite_compile::{
     Certificate, Lent, Proof, Quantity, Reach, Split, facts, launch, not_reached, races, unequal, wraps,
@@ -32,18 +32,22 @@ use crate::var::Var;
 /// as a barrier, and every lane of its warp takes part, and the launch gives each block whole warps.
 const WARP: &str = "shfl vote match redux elect mma ldmatrix stmatrix movmatrix";
 
+/// The instructions that reach memory atomically: kernite proves one safe as a load or a store, but that two threads'
+/// atomics may reach one element, of shared memory between the same barriers, or of a pointer that atomics alone reach.
+const ATOMIC: &str = "atom red";
+
+/// The instructions that order what threads reach and wait for nothing: they reach no memory, so each is safe.
+const ORDERS: &str = "membar fence";
+
 /// What the instructions that are neither [`PURE`] nor a plain load or store, nor the end of a thread, do, which
 /// kernite cannot prove safe; `call` and `grid` are the language's, and no instruction of the table.
 const REFUSED: &[(&str, &str)] = &[
-    (
-        "bar barrier membar fence mbarrier grid griddepcontrol",
-        "makes threads wait for each other, or orders what they write",
-    ),
+    ("bar barrier mbarrier grid griddepcontrol", "makes threads wait for each other, or for a grid before them"),
     (
         "wmma",
         "loads, stores and multiplies matrices as the threads of a warp together, at addresses kernite does not follow",
     ),
-    ("atom red cp sured multimem", "reaches memory that other threads reach at once"),
+    ("cp sured multimem", "reaches memory that other threads reach at once"),
     ("tex tld4 txq istypep suld sust suq", "reaches a texture or a surface"),
     ("brx", "jumps through a table of labels"),
     ("call", "calls a function"),
@@ -65,7 +69,7 @@ pub(crate) fn follows(name: &str, op: &str) -> bool {
 /// Why the proof does not follow the instruction `op`, `None` for one it does.
 fn why_not(op: &str) -> Option<&'static str> {
     let has = |list: &str| list.split_whitespace().any(|o| o == op);
-    if matches!(op, "ld" | "st" | "bra") || ENDS.contains(&op) || has(PURE) || warp(op) {
+    if matches!(op, "ld" | "st" | "bra") || ENDS.contains(&op) || [PURE, WARP, ATOMIC, ORDERS].into_iter().any(has) {
         return None;
     }
     Some(
@@ -103,6 +107,40 @@ pub(crate) fn memory(a: &Given<Var>) -> Option<usize> {
 /// Whether `op` is one of the instructions at which the threads of a warp work together.
 fn warp(op: &str) -> bool {
     WARP.split_whitespace().any(|o| o == op)
+}
+
+/// Whether `i` is an atomic, an atomic load or an atomic store: `atom`, `red`, and `ld` or `st` that is `.relaxed`,
+/// `.acquire` or `.release`, which PTX's memory model calls strong.
+fn atomic(i: &Step) -> bool {
+    ATOMIC.split_whitespace().any(|o| o == i.bound.form.op)
+        || i.bound.words().any(|w| matches!(w, "relaxed" | "acquire" | "release"))
+}
+
+/// Whether `word` of an atomic's name is one that a plain load or store has not, which leaves it an atomic that kernite
+/// proves safe: how it orders what threads reach, which threads it is atomic among, and what it works out.
+fn atomic_word(word: &str) -> bool {
+    matches!(
+        word,
+        "relaxed"
+            | "acquire"
+            | "release"
+            | "acq_rel"
+            | "cta"
+            | "cluster"
+            | "gpu"
+            | "sys"
+            | "and"
+            | "or"
+            | "xor"
+            | "add"
+            | "inc"
+            | "dec"
+            | "min"
+            | "max"
+            | "exch"
+            | "cas"
+            | "noftz"
+    )
 }
 
 /// Whether the instruction `name` is a barrier of a block's threads: `bar.sync` or `barrier.sync`, each with `.cta` or
@@ -162,8 +200,19 @@ pub(crate) fn prove(
     };
     let held = facts(&traced.program, says).map_err(whole)?;
     let mut certificate = Certificate::new(&traced.program, says, &held);
+    // The pointers whose memory an atomic writes, or may read while another thread's atomic writes it: atomics alone
+    // reach it.
+    let atomics: BTreeSet<usize> = records
+        .keys()
+        .filter_map(|&at| {
+            let step = instruction(records, at).filter(|step| atomic(step))?;
+            let (_, m) = step.memory().filter(|_| step.bound.spaces().first() == Some(&Space::Global))?;
+            let (pointer, _) = traced.before(at)?.address(m).ok()?;
+            numbers.pointers.get(&pointer).filter(|p| p.writable).map(|_| pointer)
+        })
+        .collect();
     for (&i, p) in numbers.pointers.iter().filter(|(_, p)| p.bytes > 0) {
-        certificate.pointer(i, p.bytes, p.bytes, p.writable);
+        certificate.pointer(i, p.bytes, p.bytes, p.writable, atomics.contains(&i));
     }
     // Which instructions the threads of a block may not all run as often: after a jump or an end they take apart.
     let splits: Vec<Split> = records
@@ -204,17 +253,20 @@ pub(crate) fn prove(
                 Ok(())
             })
         } else {
-            let checked = if matches!(step.bound.form.op, "ld" | "st") {
+            let op = step.bound.form.op;
+            let checked = if matches!(op, "ld" | "st" | "atom" | "red") {
                 // The instruction runs only where its guard holds.
                 let own = step.guard.and_then(|(p, negated)| compare(records, traced, at, p, !negated));
                 proof.facts = held.iter().cloned().chain(own.clone()).collect();
-                access(&mut proof, numbers, traced, memory, at, step).map(|reached| match reached {
+                access(&mut proof, numbers, traced, memory, &atomics, (at, step)).map(|reached| match reached {
                     Reached::Global(lent) => certificate.access(Lent { guard: own, ..lent }),
                     Reached::Shared { name, reach, size, align } => {
                         certificate.shared(name, at, own.as_ref(), reach.clone(), (size, align), true);
                         reaches.insert(at, reach);
                     }
                 })
+            } else if ORDERS.split_whitespace().any(|o| o == op) && step.memory().is_some() {
+                Err(cannot(&step.name, "orders what is at an address, which kernite does not follow"))
             } else {
                 Ok(())
             };
@@ -324,29 +376,37 @@ fn rows(
     if i.bound.spaces().first() != Some(&Space::Shared) {
         return Err(cannot(&i.name, "reaches memory by a generic address, which may be global or local memory"));
     }
-    shared(proof, numbers, traced, memory, (at, i), 16, i.bound.form.op == "stmatrix")
+    shared(proof, numbers, traced, memory, (at, i), 16, (i.bound.form.op == "stmatrix", false))
 }
 
-/// A load or a store, `i` at item `at`: each of its checks is an error at the instruction, or a condition on the
-/// launch. One of shared memory is also an access that no other may race with. What it reaches says no guard.
+/// A load, a store or an atomic, `i` at item `at`: each of its checks is an error at the instruction, or a condition on
+/// the launch. One of shared memory is also an access that no other may race with, and one of a pointer of `atomics`,
+/// whose memory atomics alone reach, an atomic. What it reaches says no guard.
 fn access(
     proof: &mut Proof,
     numbers: &mut Numbers,
     traced: &Traced,
     memory: &[Memory],
-    at: usize,
-    i: &Step,
+    atomics: &BTreeSet<usize>,
+    (at, i): (usize, &Step),
 ) -> Result<Reached, Fault> {
     let name = &i.name;
-    if let Some(w) = i.bound.words().find(|w| !plain(w) && *w != "nc") {
-        return Err(cannot(name, &format!("has `.{w}`, which a plain load or store has not")));
+    let (strong, op) = (atomic(i), i.bound.form.op);
+    if let Some(w) = i.bound.words().find(|w| !plain(w) && *w != "nc" && !(strong && atomic_word(w))) {
+        let what = if strong { "an atomic that kernite proves safe" } else { "a plain load or store" };
+        return Err(cannot(name, &format!("has `.{w}`, which {what} has not")));
     }
+    let write = matches!(op, "st" | "atom" | "red");
     match i.bound.spaces().first().copied().unwrap_or(Space::Generic) {
+        Space::Global if strong && i.bound.words().any(|w| matches!(w, "cta" | "cluster")) => {
+            let scope = "is atomic among the threads of its block or cluster alone, where threads of other blocks reach \
+                         global memory too: an atomic kernite proves safe is of `.gpu` or `.sys`";
+            return Err(cannot(name, scope));
+        }
         Space::Global => {}
         Space::Shared => {
-            let write = i.bound.form.op == "st";
             let (name, reach, size, align) =
-                shared(proof, numbers, traced, memory, (at, i), i128::from(i.reach), write)?;
+                shared(proof, numbers, traced, memory, (at, i), i128::from(i.reach), (write, strong))?;
             return Ok(Reached::Shared { name, reach, size, align });
         }
         Space::Generic => {
@@ -369,7 +429,6 @@ fn access(
         return Err(lost());
     };
     let said = format!("`{name}` of `{parameter}`");
-    let write = i.bound.form.op == "st";
     if write && !writable {
         return Err(here("writes through a `*const` pointer, memory lent to be read"));
     }
@@ -398,7 +457,16 @@ fn access(
         return Err(here(&what));
     }
     proof.inside(&mut numbers.conditions, pointer, target, &a, bytes).map_err(here)?;
-    if writable {
+    // Memory that atomics reach, each thread at any element, is reached by atomics alone, so that no two threads
+    // reach one element but by two atomics, which PTX orders.
+    let shared_by_atomics = writable && atomics.contains(&pointer);
+    if shared_by_atomics && !strong {
+        return Err(here(&format!(
+            "{} memory that atomics reach too, which another thread's atomic may write at once",
+            if write { "writes" } else { "reads" }
+        )));
+    }
+    if writable && !shared_by_atomics {
         proof.apart(&mut numbers.conditions, pointer, &a, bytes, write).map_err(here)?;
     }
     // The memory of a pointer is at a multiple of the bytes of what it points to, as Rust lays it out, and no more: an
@@ -406,12 +474,13 @@ fn access(
     if bytes > target {
         numbers.conditions.align(pointer, i.reach);
     }
-    let lent = Lent { name: said, at, guard: None, pointer, offset: a, bytes, need: bytes, write };
+    let atomic = shared_by_atomics;
+    let lent = Lent { name: said, at, guard: None, pointer, offset: a, bytes, need: bytes, write, atomic };
     Ok(Reached::Global(lent))
 }
 
-/// A load or a store of the kernel's shared memory, `i` at item `at`, of `bytes` that it writes if `write`: whole bytes
-/// inside a variable of it, at an address that is a multiple of them.
+/// A load, a store or an atomic of the kernel's shared memory, `i` at item `at`, of `bytes` that it writes if `moves.0`,
+/// atomically if `moves.1`: whole bytes inside a variable of it, at an address that is a multiple of them.
 fn shared(
     proof: &Proof,
     numbers: &mut Numbers,
@@ -419,7 +488,7 @@ fn shared(
     memory: &[Memory],
     (at, i): (usize, &Step),
     bytes: i128,
-    write: bool,
+    moves: (bool, bool),
 ) -> Result<Rows, Fault> {
     let name = &i.name;
     let Some((arg, m)) = i.memory() else {
@@ -436,7 +505,7 @@ fn shared(
         return Err(here(&format!("reaches shared memory at an address that may be no multiple of {bytes} bytes")));
     }
     let size = array.bytes.map_or_else(|| launch(Quantity::Shared), |bytes| Poly::int(bytes.into()));
-    let reach = proof.shared(&mut numbers.conditions, j, &size, &a, bytes, write).map_err(here)?;
+    let reach = proof.shared(&mut numbers.conditions, j, &size, &a, bytes, moves).map_err(here)?;
     let name = format!("`{name}` of `{}`", array.name);
     Ok((name, reach, size, array.align.into()))
 }
@@ -461,7 +530,8 @@ mod tests {
     /// The instructions the proof sorts, each by the list it is in.
     fn sorted() -> Vec<&'static str> {
         let words = |list: &'static str| list.split_whitespace().collect::<Vec<_>>();
-        let mut sorted = [words(PURE), words(WARP), vec!["ld", "st", "bra"], ENDS.to_vec()].concat();
+        let mut sorted =
+            [words(PURE), words(WARP), words(ATOMIC), words(ORDERS), vec!["ld", "st", "bra"], ENDS.to_vec()].concat();
         sorted.extend(REFUSED.iter().flat_map(|(ops, _)| words(ops)));
         sorted
     }
@@ -483,14 +553,15 @@ mod tests {
 
     #[test]
     fn the_proof_follows_the_instructions_that_use_no_memory_but_a_pointers_and_refuses_the_rest() {
-        for op in ["add", "mad", "setp", "mov", "cvt", "ld", "st", "bra", "ret", "exit", "trap", "shfl", "mma"] {
+        let followed = ["add", "mad", "setp", "mov", "cvt", "ld", "st", "bra", "ret", "exit", "trap", "shfl", "mma"];
+        for op in followed.into_iter().chain(["atom", "red", "membar", "fence"]) {
             assert_eq!(why_not(op), None, "{op}");
         }
-        for op in ["bar", "atom", "red", "tex", "brx", "cvta", "call", "grid", "wmma"] {
+        for op in ["bar", "cp", "tex", "brx", "cvta", "call", "grid", "wmma"] {
             assert!(why_not(op).is_some(), "{op}");
         }
         let refused = refused("bar.arrive", "bar").message;
-        let what = "makes threads wait for each other, or orders what they write";
+        let what = "makes threads wait for each other, or for a grid before them";
         let end = "and kernite cannot prove that this is safe, so a kernel that does is an `unsafe fn`";
         assert_eq!(refused, format!("`bar.arrive` {what}, {end}"));
         for name in ["bar.sync", "bar.cta.sync", "barrier.sync", "barrier.cta.sync.aligned"] {

@@ -7,6 +7,15 @@ release gives it its version.
 
 ## Unreleased
 
+- A safe GPU kernel may reach memory by atomics: `atom` and `red` of global or shared memory, and `ld` and `st` that
+  are `.relaxed`, `.acquire` or `.release`, of scope `.gpu` or `.sys` in global memory; and order by `membar` and
+  `fence`. A pointer whose memory an atomic reaches is reached by atomics alone, each of whole elements, at a multiple
+  of an element's bytes, so the threads may reach one element together: a histogram's bin. In shared memory two
+  atomics of as many bytes may reach one word between the same barriers. Lean proves, in `lean/Kernite/Grid.lean` and
+  `lean/Kernite/Phases.lean`, that two accesses of one byte, one writing, are then atomics that each reach its element
+  whole, as PTX's memory model asks of two morally strong, and the certificate says which accesses are atomic.
+  kernite refused every atomic and fence. The refusal of a barrier but 0 says "makes threads wait for each other, or
+  for a grid before them".
 - A safe kernel keeps its threads apart by a digit for each index of an address, the thread's along an axis and the
   block's, each anywhere among the rest: a kernel whose blocks along x are tokens, and whose threads along x are the
   columns of a token's rows, `ctaid.x * per_token + z * rows + row + tid.x`, is safe where the compares keep the rest

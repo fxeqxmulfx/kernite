@@ -294,10 +294,11 @@ pub(crate) fn prove(
                 if a.writable {
                     proof.apart(&mut conditions, a.param, &address, bytes, a.write).map_err(wrong)?;
                 }
-                certificate.pointer(a.param, size, a.align.into(), a.writable);
+                certificate.pointer(a.param, size, a.align.into(), a.writable, false);
                 let name = format!("`{}` of `{}`", a.name, slice);
                 let (pointer, need, write) = (a.param, a.need.into(), a.write);
-                certificate.access(Lent { name, at, guard: None, pointer, offset: address, bytes, need, write });
+                let offset = address;
+                certificate.access(Lent { name, at, guard: None, pointer, offset, bytes, need, write, atomic: false });
             }
             for a in reached.iter().filter(|a| a.at == at) {
                 let wrong = |what: &str| (at, a.operand, cannot(&a.name, what));
@@ -310,7 +311,8 @@ pub(crate) fn prove(
                 }
                 let size = a.bytes.map_or_else(|| launch(Quantity::Shared), |bytes| Number::int(bytes.into()));
                 proof.facts.clone_from(held);
-                let reach = proof.shared(&mut conditions, a.array, &size, &address, bytes, a.write).map_err(wrong)?;
+                let moves = (a.write, false);
+                let reach = proof.shared(&mut conditions, a.array, &size, &address, bytes, moves).map_err(wrong)?;
                 let name = format!("`{}` of `{}`", a.name, a.memory);
                 certificate.shared(name, at, None, reach.clone(), (size, a.align.into()), a.aligned);
                 reaches.insert(at, reach);
