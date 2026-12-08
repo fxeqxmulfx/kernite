@@ -473,12 +473,15 @@ theorem start_le {b : Reach} {v : Env} (valid : v.Valid) (of : b.Of v) : eval v 
 /-- The threads of a block along `d`: a number of the launch's. -/
 def threadsAlong (d : Fin 3) : Poly := atom (.launch (.threads d))
 
-/-- `meet` says no: two variables, or addresses that no loop moves, apart for each two threads by their distance, or by
+/-- `meet` says no: two variables; one thread that makes both, as along each axis a block has one thread or both
+accesses are made at one index; or addresses that no loop moves, apart for each two threads by their distance, or by
 their ranges. The distance is along an index that has, along each axis, a step that is past all that the threads of
 a block add along the axes of smaller ones, as the launch holds, `holds` says, and along an axis of no step, one
 thread, or one index both accesses are made at. -/
 inductive Apart (holds : Poly → Prop) (a b : Reach) : Prop where
   | variables (differ : a.array ≠ b.array)
+  | one (along : ∀ e, holds (sub (const 1) (threadsAlong e)) ∨
+      (a.pinned e = true ∧ b.pinned e = true ∧ a.least.get e = b.least.get e))
   | distance (still : a.Still ∧ b.Still) (d u : Int) (k : Axes Int) (steps : a.steps = b.steps)
       (flat : flat a.steps = some (u, k)) (is : ∀ v, eval v a.shift - eval v b.shift = d)
       (nest : ∀ e f, e ≠ f → 0 < k.get e → k.get e ≤ k.get f →
@@ -509,6 +512,24 @@ theorem shared_apart {holds : Poly → Prop} {a b : Reach} {v w : Env} (apart : 
     simp only [Reach.start, Reach.along, eval_add, eval_mul, eval_const, shifts r still, far]
   cases apart with
   | variables differ => exact absurd same differ
+  | one along =>
+    obtain ⟨e, differ⟩ := others
+    refine absurd ?_ differ
+    rcases along e with one | ⟨pa, pb, least⟩
+    · have := launch _ one
+      simp only [eval_sub, eval_const, threadsAlong, eval_atom] at this
+      have := valid.thread_lt e
+      have := valid'.thread_lt e
+      have := valid.nonneg (.thread e)
+      have := valid'.nonneg (.thread e)
+      have := threads e
+      omega
+    · simp only [Reach.pinned, beq_iff_eq] at pa pb
+      have := of.least e
+      have := of.most e _ pa
+      have := of'.least e
+      have := of'.most e _ pb
+      omega
   | distance still d u k steps flat' is nest fixed apart =>
     obtain ⟨scaled, nonneg⟩ := flat_sound flat'
     have unequal : index k v ≠ index k w := by

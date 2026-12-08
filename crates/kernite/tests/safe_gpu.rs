@@ -1505,7 +1505,8 @@ fn reverse(memory: &str) -> String {
 /// Threads of a block that each write their own words of shared memory, wait at `bar.sync(0)`, and then read what the
 /// others wrote are safe, in memory the kernel declares and in what the launch gives: the launch holds that the shared
 /// memory has a float for each thread of a block, and the PTX is that of the kernel with `unsafe`. A barrier of another
-/// number to 15, with no count, waits for every thread of the block as well.
+/// number to 15, with no count, waits for every thread of the block as well. The first thread alone, as a compare
+/// keeps it, may write a word at an address of its index and read it back at a constant one between the same barriers.
 #[test]
 fn threads_that_write_their_own_shared_words_and_wait_before_they_read_are_safe() -> Result {
     let global = ["-1*Param(2) + 1*Len(0) >= 0 (Inside(0))", "-1*Param(2) + 1*Len(1) >= 0 (Inside(1))"];
@@ -1523,6 +1524,25 @@ fn threads_that_write_their_own_shared_words_and_wait_before_they_read_are_safe(
         let src = reverse("shared<[f32; 256], 16>").replacen("bar.sync(0);", named, 1);
         assert_eq!(requires(&src, "k")?, [&shared[..], &global].concat(), "{named}");
     }
+    let first = [
+        "st.shared.f32([mine], v);",
+        "let (first, w, at): (pred, f32, u32);",
+        "setp.lt.u32(first, t, 1);",
+        "mov.u32(at, own);",
+        "mad.lo.u32(at, t, 4, at);",
+        "if first {",
+        "    st.shared.f32([at], v);",
+        "}",
+        "if first {",
+        "    ld.shared.f32(w, [own]);",
+        "}",
+    ];
+    let src = reverse("shared<[f32; 256], 16>").replacen(
+        "let tile: shared<[f32; 256], 16>;",
+        "let tile: shared<[f32; 256], 16>;\n    let own: shared<[f32; 256], 16>;",
+        1,
+    );
+    proved(&swap(&src, &["st.shared.f32([mine], v);"], &first))?;
     Ok(())
 }
 
@@ -2379,9 +2399,10 @@ fn double(lines: &[&str]) -> String {
 
 /// A copy of global memory to shared memory, `cp.async`, is safe where its thread waits for it before the barrier
 /// before another reads what it wrote: by `cp.async.wait_all`, or a commit and `cp.async.wait_group`, which may leave
-/// a later group in flight while a thread reads what an earlier one copied; to `.shared::cta`, which is `.shared`; and
-/// in each round of a loop. A copy of 16 bytes asks the launch for memory at a multiple of them, as a load of 16 bytes
-/// does; and the PTX is that of the kernel with `unsafe`.
+/// a later group in flight while a thread reads what an earlier one copied; to `.shared::cta`, which is `.shared`; past
+/// a jump that keeps the threads past `n` from it, in flight at its label; and in each round of a loop. A copy of 16
+/// bytes asks the launch for memory at a multiple of them, as a load of 16 bytes does; and the PTX is that of the
+/// kernel with `unsafe`.
 #[test]
 fn a_copy_to_shared_memory_that_its_thread_waits_for_before_a_barrier_is_safe() -> Result {
     let global = ["-1*Param(2) + 1*Len(0) >= 0 (Inside(0))", "-1*Param(2) + 1*Len(1) >= 0 (Inside(1))"];
@@ -2417,6 +2438,17 @@ fn a_copy_to_shared_memory_that_its_thread_waits_for_before_a_barrier_is_safe() 
         &copying(&["cp.async.wait_all();", "bar.sync(0);"])
             .replace("cp.async.ca.shared.global([mine], [at_x], 4);", cta),
     )?;
+    let jumped = [
+        "let outside: pred;",
+        "setp.ge.u32(outside, i, n);",
+        "if outside {",
+        "    bra(copied);",
+        "}",
+        "cp.async.ca.shared.global([mine], [at_x], 4);",
+        "label(copied);",
+    ];
+    let copy = ["if inside {", "    cp.async.ca.shared.global([mine], [at_x], 4);", "}"];
+    proved(&swap(&copying(&["cp.async.wait_all();", "bar.sync(0);"]), &copy, &jumped))?;
     proved(&rows(&[]))
 }
 
@@ -3175,6 +3207,252 @@ fn a_bulk_copy_or_an_mbarrier_that_kernite_cannot_prove_safe_is_refused() -> Res
             format!("{copy} copies to bytes of shared memory that another bulk copy writes"),
         ),
     ];
+    for (src, needle, error) in cases {
+        refused(&src, needle, &error)?;
+    }
+    Ok(())
+}
+
+/// Kernel `k`, whose blocks' threads each put twice their float of `x`, or 0 past its `n`, in `tile`, fence and wait at
+/// a barrier; then the first thread of the block copies the block's tile to its 256 floats of `y` in bulk, and each
+/// thread waits for the reads of the group, and then does `lines`.
+fn storing(lines: &[&str]) -> String {
+    let head = [
+        "let tile: shared<[f32; 256], 16>;",
+        "let (i, t, b, base, mine): (u32, u32, u32, u32, u32);",
+        "global_index(i);",
+        "mov.u32(t, tid.x);",
+        "mov.u32(b, ctaid.x);",
+        "let (at_x, at_y): (u64, u64);",
+        "mad.wide.u32(at_x, i, 4, x);",
+        "mad.wide.u32(at_y, b, 1024, y);",
+        "mov.u32(base, tile);",
+        "mad.lo.u32(mine, t, 4, base);",
+        "let (v, inside): (f32, pred);",
+        "mov.f32(v, 0.0);",
+        "setp.lt.u32(inside, i, n);",
+        "if inside {",
+        "    ld.global.nc.f32(v, [at_x]);",
+        "}",
+        "add.rn.f32(v, v, v);",
+        "st.shared.f32([mine], v);",
+        "fence.proxy.async.shared__cta();",
+        "bar.sync(0);",
+        "let first: pred;",
+        "setp.lt.u32(first, t, 1);",
+        "if first {",
+        "    cp.async.bulk.global.shared__cta.bulk_group([at_y], [tile], 1024);",
+        "}",
+        "cp.async.bulk.commit_group();",
+        "cp.async.bulk.wait_group.read(0);",
+    ];
+    let lines: Vec<&str> = head.iter().chain(lines).copied().collect();
+    module("", &kernel("x: *const f32, y: *mut f32, n: u32", &lines))
+}
+
+/// The lines of [`storing`] that copy the tile to `y`, commit the copy, wait for its group, and fence.
+const STORE: [&str; 3] = ["if first {", "    cp.async.bulk.global.shared__cta.bulk_group([at_y], [tile], 1024);", "}"];
+const COMMIT: [&str; 1] = ["cp.async.bulk.commit_group();"];
+const READ: [&str; 1] = ["cp.async.bulk.wait_group.read(0);"];
+
+/// A copy of `cp.async` of each thread's float of `x` to its word of `tile`, and the first thread's write of its word.
+const COPIED: [&str; 3] = ["if inside {", "    cp.async.ca.shared.global([mine], [at_x], 4);", "}"];
+const OWN: [&str; 3] = ["if first {", "    st.shared.f32([mine], w);", "}"];
+
+/// A copy in bulk of shared memory to global memory, `cp.async.bulk.global.shared::cta.bulk_group`, is safe where it
+/// writes memory lent to be written that nothing else of the kernel reaches, apart from what other threads write, at
+/// most once on a thread's way; where each write of the shared memory it reads has a fence of the async proxy of its
+/// thread's, `fence.proxy.async`, after it, before the block's barrier and the copy; and where its thread waits for
+/// the reads of its group, `cp.async.bulk.wait_group.read`, before it ends, and before the barrier past which a thread
+/// writes what it reads. So it is with `cp.async.bulk.wait_group`, which waits for its writes as well, with the fence
+/// of the async proxy of each state space, past a jump that keeps the other threads from it, with the other threads
+/// reading what it reads while it is in flight, with its thread writing it past the wait, and with each thread writing
+/// it again past a barrier after the wait. The launch's `y` has a whole tile for each block, at a multiple of 16 bytes,
+/// and the PTX is that of the kernel with `unsafe`; where each thread copies the tile, a block has one thread.
+#[test]
+fn a_bulk_copy_to_global_memory_that_its_thread_waits_for_is_safe() -> Result {
+    let src = storing(&[]);
+    let want = [
+        "-1*Threads(0) + 256 >= 0 (SharedInside)",
+        "-256*Blocks(0) + 1*Len(1) >= 0 (Inside(1))",
+        "-1*Param(2) + 1*Len(0) >= 0 (Inside(0))",
+        "Aligned(1, 16)",
+    ];
+    assert_eq!(requires(&src, "k")?, want);
+    proved(&src)?;
+    let jumped = [
+        "let later: pred;",
+        "setp.gt.u32(later, t, 0);",
+        "if later {",
+        "    bra(sent);",
+        "}",
+        "cp.async.bulk.global.shared__cta.bulk_group([at_y], [tile], 1024);",
+        "label(sent);",
+    ];
+    for (from, to) in
+        [(&READ[..], &["cp.async.bulk.wait_group(0);"][..]), (&FENCE, &["fence.proxy.async();"]), (&STORE, &jumped)]
+    {
+        proved(&swap(&src, from, to))?;
+    }
+    proved(&storing(&["let w: f32;", "ld.shared.f32(w, [mine]);"]))?;
+    proved(&storing(&["if first {", "    st.shared.f32([mine], v);", "}"]))?;
+    proved(&storing(&["bar.sync(0);", "st.shared.f32([mine], v);"]))?;
+    let each = swap(&src, &STORE, &["cp.async.bulk.global.shared__cta.bulk_group([at_y], [tile], 1024);"]);
+    assert_eq!(requires(&each, "k")?.first().map(String::as_str), Some("-1*Threads(0) + 1 >= 0 (Apart(1))"));
+    proved(&each)?;
+    Ok(())
+}
+
+/// A copy in bulk of shared memory to global memory is refused where kernite cannot prove it safe: where it copies a
+/// number of bytes that kernite does not know, or none; where it writes where kernite cannot follow it, or memory lent
+/// to be read, or at an address that is no multiple of 16 bytes from its pointer, or what another thread writes, or
+/// memory that the kernel reaches elsewhere; where it reads shared memory where kernite cannot follow it, or at an
+/// address that may be no multiple of 16 bytes, or outside its variable, or that a copy writes, of `cp.async` or in
+/// bulk to shared memory; where it may run again; where a write of what it reads has no fence of its thread's after it before the barrier or the copy; where
+/// another thread writes what it reads between the same barriers, or past a barrier before its thread waits for it, or
+/// its own thread does before it waits; and where its thread ends with it in flight, as after a wait for all groups but
+/// the last, or with the commit and the wait of `cp.async`, whose groups it is not in, as a copy of `cp.async` is in
+/// none of a bulk copy's.
+#[test]
+fn a_bulk_copy_to_global_memory_that_kernite_cannot_prove_safe_is_refused() -> Result {
+    let src = storing(&[]);
+    let store = "`cp.async.bulk.global.shared::cta.bulk_group`";
+    let first = |line: String| vec!["if first {".to_string(), format!("    {line}"), "}".to_string()];
+    let copy = |to: &str, from: &str, bytes: &str| {
+        first(format!("cp.async.bulk.global.shared__cta.bulk_group([{to}], [{from}], {bytes});"))
+    };
+    let swapped =
+        |src: &str, from: &[&str], to: &[String]| swap(src, from, &to.iter().map(String::as_str).collect::<Vec<_>>());
+    let lines = |ls: &[&str]| ls.iter().map(|l| l.to_string()).collect::<Vec<_>>();
+    let unfenced = "copies from shared memory that a thread may write with no fence of its own after the write, \
+                    `fence.proxy.async.shared::cta`, before a barrier or this copy";
+    let flight = "`ret` ends its thread with a bulk copy, `cp.async.bulk`, in flight: \
+                  `cp.async.bulk.wait_group.read` waits for it";
+    let looped = [
+        "let (r, more): (u32, pred);",
+        "mov.u32(r, 0);",
+        "label(again);",
+        "if first {",
+        "    cp.async.bulk.global.shared__cta.bulk_group([at_y], [tile], 1024);",
+        "}",
+        "add.u32(r, r, 1);",
+        "setp.lt.u32(more, r, 2);",
+        "if more {",
+        "    bra(again);",
+        "}",
+    ];
+    let write = "st.shared.f32([mine], v);";
+    let outside = "reaches memory before it starts, or past where it ends, whatever the launch is";
+    let again = ["let w: f32;", "mov.f32(w, 1.0);", "st.shared.f32([mine], w);"];
+    let cases: Vec<(String, &str, String)> = vec![
+        (
+            swapped(
+                &src,
+                &STORE,
+                &[lines(&["let size: u32;", "mov.u32(size, 1024);"]), copy("at_y", "tile", "size")].concat(),
+            ),
+            "size);",
+            format!("{store} takes a number that kernite does not know"),
+        ),
+        (swapped(&src, &STORE, &copy("at_y", "tile", "0x0")), "0x0", format!("{store} copies no bytes")),
+        (
+            swapped(&src, &STORE, &copy("z", "tile", "1024")).replace("n: u32)", "n: u32, z: u64)"),
+            "[z]",
+            format!("{store} copies to an address that kernite cannot follow to a pointer of the kernel's"),
+        ),
+        (
+            src.replace("y: *mut f32", "y: *const f32"),
+            "[at_y], [tile]",
+            format!("{store} writes through a `*const` pointer, memory lent to be read"),
+        ),
+        (
+            swapped(&src, &STORE, &copy("at_y + 4", "tile", "1008")),
+            "[at_y + 4]",
+            format!("{store} copies to an address that is not a multiple of 16 bytes from its pointer"),
+        ),
+        (
+            storing(&["let w: f32;", "if first {", "    ld.global.f32(w, [at_y]);", "}"]),
+            "[at_y]);",
+            "`ld.global.f32` reaches memory that a bulk copy, `cp.async.bulk`, writes, which that copy alone may reach"
+                .into(),
+        ),
+        (
+            swapped(&src, &STORE, &[lines(&["let s: u32;", "mov.u32(s, t);"]), copy("at_y", "s", "1024")].concat()),
+            "[s]",
+            format!(
+                "{store} reaches shared memory at an address that kernite cannot follow to a variable of the kernel's"
+            ),
+        ),
+        (
+            swapped(&src, &STORE, &copy("at_y", "tile + 4", "1008")),
+            "[tile + 4]",
+            format!("{store} reaches shared memory at an address that may be no multiple of 16 bytes"),
+        ),
+        (swapped(&src, &STORE, &copy("at_y", "tile + 16", "1024")), "[tile + 16]", format!("{store} {outside}")),
+        (
+            swap(&src, &[write], &[&COPIED[..], &["cp.async.wait_all();"]].concat()),
+            "[tile], 1024",
+            format!("{store} copies from shared memory that a copy writes as well, which kernite does not follow"),
+        ),
+        (
+            swap(&src, &STORE, &looped),
+            "bulk_group([at_y]",
+            format!("{store} may run again on a thread's way, round a loop"),
+        ),
+        (swap(&src, &FENCE, &[]), "[tile], 1024", format!("{store} {unfenced}")),
+        (swap(&src, &[write, FENCE[0]], &[FENCE[0], write]), "[tile], 1024", format!("{store} {unfenced}")),
+        (
+            storing(&again),
+            "[mine], w",
+            "`st.shared.f32` writes a word of shared memory that another thread of its block may reach between the \
+             same barriers"
+                .into(),
+        ),
+        (
+            swap(&src, &COMMIT, &[&COMMIT[..], &["bar.sync(0);"], &again].concat()),
+            "[mine], w",
+            "`st.shared.f32` writes a word of shared memory that a bulk copy of another thread of its block, \
+             `cp.async.bulk`, may read before the barrier after that thread waits for it"
+                .into(),
+        ),
+        (
+            swap(&src, &COMMIT, &[&COMMIT[..], &["let w: f32;", "mov.f32(w, 1.0);"], &OWN].concat()),
+            "[mine], w",
+            "`st.shared.f32` writes shared memory that a bulk copy of its own thread, `cp.async.bulk`, may still read: \
+             `cp.async.bulk.wait_group.read` waits for it"
+                .into(),
+        ),
+        (swap(&src, &READ, &[]), "k(", flight.into()),
+        (swap(&src, &READ, &["cp.async.bulk.wait_group.read(1);"]), "k(", flight.into()),
+        (
+            src.replace("shared<[f32; 256], 16>", "shared<[f32; 256], 4>"),
+            "[tile], 1024",
+            format!("{store} reaches shared memory at an address that may be no multiple of 16 bytes"),
+        ),
+        (
+            bulk(&[&["let at_z: u64;", "mad.wide.u32(at_z, b, 1024, y);"][..], &STORE, &COMMIT, &READ].concat())
+                .replace("([at_y], [tile]", "([at_z], [tile]"),
+            "[tile], 1024",
+            format!("{store} copies from shared memory that a copy writes as well, which kernite does not follow"),
+        ),
+        (
+            copying(&["cp.async.bulk.commit_group();", "cp.async.bulk.wait_group(0);", "bar.sync(0);"]),
+            "[j]);",
+            "`ld.shared.f32` reaches a word of shared memory that a copy of another thread of its block, `cp.async`, \
+             may write before the barrier after that thread waits for it"
+                .into(),
+        ),
+        (swap(&src, &[COMMIT[0], READ[0]], &["cp.async.commit_group();", "cp.async.wait_all();"]), "k(", flight.into()),
+    ];
+    let mut wrong = Vec::new();
+    for (src, needle, error) in &cases {
+        let got = requires(src, "k").err().unwrap_or_else(|| "proved".into());
+        let want = format!("{}: {}", place(src, needle).unwrap_or_default(), cannot(error));
+        if got != want {
+            wrong.push(format!("want {want}\n got {got}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n\n"));
     for (src, needle, error) in cases {
         refused(&src, needle, &error)?;
     }

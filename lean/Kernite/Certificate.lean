@@ -111,6 +111,11 @@ structure Together where
   groups : List (Nat × Nat) := []
   /-- The copies that may be in flight at each place, each by its place with the fewest groups after its own. -/
   pending : List (Nat × List (Nat × Int)) := []
+  /-- The places of the copies of shared memory to global memory in bulk, `cp.async.bulk`, among `copies`, and those
+  with no guard that commit their groups and wait for them. -/
+  bulk : List Nat := []
+  bulkCommits : List Nat := []
+  bulkGroups : List (Nat × Nat) := []
 
 /-- Whether there is a barrier, an instruction of a warp's or shared memory to keep. -/
 def Together.used (t : Together) : Bool := !(t.accesses.isEmpty && t.waits.isEmpty && t.warps.isEmpty)
@@ -158,6 +163,18 @@ def Mbarrier.pinned (m : Mbarrier) : List Nat := m.inits ++ m.arrives ++ m.copie
 /-- The places that reach the mbarrier once it is ready. -/
 def Mbarrier.uses (m : Mbarrier) : List Nat := m.arrives ++ m.copies.map (·.place) ++ m.waits
 
+/-- A copy of shared memory to global memory in bulk, `cp.async.bulk.global.shared::cta.bulk_group`, at `place`, which
+writes the memory of pointer `pointer` and reads shared variable `array`: GUIDE.md, "A safe kernel's bulk stores".
+`later` are the places that come after it on some way; `fences` the places of the fences of the async proxy,
+`fence.proxy.async`; and `unfenced` the places that come after a write of `array` on some way with no fence between. -/
+structure Store where
+  place : Nat
+  pointer : Nat
+  array : Nat
+  later : List Nat
+  fences : List Nat
+  unfenced : List Nat
+
 /-- A certificate of a grid's kernel. Item `i` of its program is place `2 * i`, and what runs under its guard, if it is
 an access with one, place `2 * i + 1`. -/
 structure Grid where
@@ -185,6 +202,8 @@ structure Grid where
   waited : Option (List Nat) := none
   /-- The mbarriers: GUIDE.md, "A safe kernel's bulk copies". -/
   mbarriers : List Mbarrier := []
+  /-- The copies of shared memory to global memory in bulk: GUIDE.md, "A safe kernel's bulk stores". -/
+  stores : List Store := []
 
 /-- The atoms that get new values on the way from place `u` to place `w`: kernite gives the number of its own that item
 `at` gave variable `var` as `.moving (at * 2 ^ 32 + var)`. A loop's rounds change on each way to its head, the item
@@ -566,6 +585,8 @@ def fixedAlong (sums : List Poly) (a b : Reach) (k : Axes Int) : Bool :=
 says no. -/
 def apart (sums : List Poly) (a b : Reach) : Bool :=
   a.array != b.array ||
+    (axes.all fun e => implied sums (sub (const 1) (threadsAlong e)) ||
+      (a.pinned e && b.pinned e && a.least.get e == b.least.get e)) ||
     (still a && still b &&
       ((decide (a.steps = b.steps) && (flat a.steps).any fun (u, k) => nested sums k && fixedAlong sums a b k &&
           (constant (norm (sub a.shift b.shift))).any fun d => distanceApart (a.line u k) (b.line u k) d) ||
@@ -579,8 +600,14 @@ theorem still_of {r : Reach} (h : still r = true) : r.Still := by
 theorem apart_sound {sums : List Poly} {a b : Reach} (h : apart sums a b = true) :
     Apart (fun p => implied sums p = true) a b := by
   simp only [apart, Bool.or_eq_true, bne_iff_ne, Bool.and_eq_true, decide_eq_true_eq] at h
-  rcases h with differ | ⟨⟨stilla, stillb⟩, how⟩
+  rcases h with (differ | one) | ⟨⟨stilla, stillb⟩, how⟩
   · exact .variables differ
+  · refine .one fun e => ?_
+    have := List.all_eq_true.1 one e (mem_axes e)
+    simp only [Bool.or_eq_true, Bool.and_eq_true, beq_iff_eq] at this
+    rcases this with one | ⟨⟨pa, pb⟩, least⟩
+    · exact Or.inl one
+    · exact Or.inr ⟨pa, pb, least⟩
   have stills : a.Still ∧ b.Still := ⟨still_of stilla, still_of stillb⟩
   rcases how with (⟨steps, distance⟩ | below) | above
   · obtain ⟨⟨u, k⟩, flat', both⟩ := any_get distance
@@ -855,6 +882,9 @@ def copying : Copying Nat where
   copy := c.isCopy
   commit p := c.together.commits.contains p
   wait p := c.together.groups.lookup p
+  bulk p := c.together.bulk.contains p
+  bulkCommit p := c.together.bulkCommits.contains p
+  bulkWait p := c.together.bulkGroups.lookup p
 
 /-- The barriers that may be passed last where the copy at `x` may be in flight. -/
 def flightSince (x : Nat) : List (Option Nat) :=
@@ -863,22 +893,27 @@ def flightSince (x : Nat) : List (Option Nat) :=
 /-- GUIDE.md, "A safe kernel's copies", one by one. -/
 def copyChecks : List (String × Bool) :=
   [("a copy is in flight after it until its thread waits for it, as every way says",
-      c.edges.all fun e => (c.copying.step e.src e.src (c.pendingAt e.src)).all fun x =>
+      c.edges.all fun e => (c.copying.step id e.src e.src (c.pendingAt e.src)).all fun x =>
         (c.pendingAt e.dst).any fun y => y.1 == x.1 && decide (y.2 ≤ x.2)),
    ("a thread has no copy in flight where it ends",
       c.together.pending.all fun e => e.2.isEmpty || !(c.successors e.1).isEmpty),
    ("no copy is where a thread ends", c.together.copies.all fun p => !(c.successors p).isEmpty),
    ("each copy in flight is a copy", c.together.pending.all fun e => e.2.all fun x => c.isCopy x.1),
-   ("each copy writes the shared memory it says", c.together.copies.all fun p => (c.reachAt p).any (·.write)),
-   ("a copy is apart from what another thread of its block reaches between the barriers it may be in flight between",
+   ("each copy writes the shared memory it says, and each in bulk to global memory reads it",
+      c.together.copies.all fun p => (c.reachAt p).any fun r => r.write != c.together.bulk.contains p),
+   ("a copy is apart from what another thread of its block reaches between the barriers it may be in flight between, \
+     where one of them writes",
       c.together.copies.all fun x => (c.reachAt x).all fun r => c.together.accesses.all fun b =>
-        c.isCopy b.place || !(c.flightSince x).any (c.since b.place).contains || apart c.conditions.sums r b.reach),
-   ("a copy is apart from what a copy of another thread of its block in flight between the same barriers writes",
+        c.isCopy b.place || !(c.flightSince x).any (c.since b.place).contains || !(r.write || b.reach.write) ||
+          apart c.conditions.sums r b.reach),
+   ("a copy is apart from what a copy of another thread of its block in flight between the same barriers reaches, \
+     where one of them writes",
       c.together.copies.all fun x => (c.reachAt x).all fun r => c.together.copies.all fun y =>
-        (c.reachAt y).all fun s => !(c.flightSince x).any (c.flightSince y).contains || apart c.conditions.sums r s),
-   ("a thread reaches no byte that a copy of its own in flight writes",
+        (c.reachAt y).all fun s => !(c.flightSince x).any (c.flightSince y).contains || !(r.write || s.write) ||
+          apart c.conditions.sums r s),
+   ("a thread reaches no byte that a copy of its own in flight reaches, where one of them writes",
       c.together.pending.all fun e => (c.reachAt e.1).all fun s => e.2.all fun x =>
-        (c.reachAt x.1).all fun r => ownApart r s)]
+        (c.reachAt x.1).all fun r => !(r.write || s.write) || ownApart r s)]
 
 /-- Whether `a` and `b` may be made between the same barriers, one writing, and not both atomic of one size. -/
 def conflict (a b : SharedAccess) : Bool :=
@@ -912,12 +947,15 @@ def earlyOk : Bool :=
 for it. -/
 def firstMay (e : Edge) : Bool := !e.says.any failsFirst
 
+/-- Whether no way comes back to place `p` once a way leaves it, as `later`, the places after it on some way, shows. -/
+def onceIn (later : List Nat) (p : Nat) : Bool :=
+  !later.contains p && c.edges.all fun e => !(e.src == p || later.contains e.src) || later.contains e.dst
+
 /-- Whether no way comes back to place `p` once a way leaves it, as the places after it on some way, which the
-certificate says, show. -/
+certificate says of mbarrier `m`, show. -/
 def onceAt (m : Mbarrier) (p : Nat) : Bool :=
   match m.later.lookup p with
-  | some after =>
-    !after.contains p && c.edges.all fun e => !(e.src == p || after.contains e.src) || after.contains e.dst
+  | some after => c.onceIn after p
   | none => false
 
 /-- What the certificate claims of mbarrier `m`, each by what it is, and whether it holds. -/
@@ -966,11 +1004,33 @@ def mbarrierChecks : List (String × Bool) :=
   c.mbarriers.flatMap c.mbarrierClaims ++
     [("no two bulk copies write one byte", decide (c.bulks.Pairwise fun a b => bulksApart a b = true))]
 
+/-- Whether place `p` writes shared variable `array`. -/
+def writesAt (array p : Nat) : Bool :=
+  c.together.accesses.any fun a => a.place == p && a.reach.array == array && a.reach.write
+
+/-- What the certificate claims of the copy in bulk to global memory `s`, each by what it is, and whether it holds. -/
+def storeClaims (s : Store) : List (String × Bool) :=
+  let named := s!"the bulk copy at {s.place} to global memory"
+  [(s!"{named} is a copy in bulk of the shared memory it reads",
+    c.together.bulk.contains s.place && c.isCopy s.place && (c.reachAt s.place).any (·.array == s.array)),
+   (s!"{named} writes the memory of its pointer alone",
+    (c.accesses.any fun a => a.place == s.place && a.pointer == s.pointer && a.write) &&
+      c.accesses.all fun a => a.pointer != s.pointer || a.place == s.place),
+   (s!"{named} runs at most once on a thread's way", c.onceIn s.later s.place),
+   (s!"each write of what {named} reads has a fence of its thread's after it before each barrier and {named}",
+    (c.edges.all fun e => !(c.writesAt s.array e.src || s.unfenced.contains e.src) || s.fences.contains e.src ||
+        s.unfenced.contains e.dst) &&
+      (s.place :: c.together.waits).all fun q => !s.unfenced.contains q && !c.writesAt s.array q),
+   (s!"no copy writes what {named} reads",
+    (c.together.copies.all fun p => (c.reachAt p).all fun r => !r.write || r.array != s.array) &&
+      c.mbarriers.all fun m => m.copies.all (·.array != s.array))]
+
 /-- Each claim of the certificate, by what it is, and whether it holds. -/
 def checks (gpu : Bool) : List (String × Bool) :=
   [("the facts are those that every way says", c.factsOk), ("each thread's part holds", c.partsOk),
     ("each access of global memory is after a wait for the grids before the kernel, on every way", c.earlyOk)] ++
-    c.mbarrierChecks ++ c.accesses.flatMap (c.claims gpu) ++ c.numbers.flatMap c.wraps ++
+    c.mbarrierChecks ++ c.stores.flatMap c.storeClaims ++ c.accesses.flatMap (c.claims gpu) ++
+    c.numbers.flatMap c.wraps ++
     (if c.together.used then c.barrierChecks ++ c.copyChecks ++ c.together.accesses.flatMap c.sharedClaims else [])
 
 /-- What the certificate assumes of each guard that parts its threads: those for which the numbers it compares are the
@@ -1376,18 +1436,20 @@ theorem no_successors {c : Grid} {u : Nat} (none : ∀ w, ¬c.flow.way u w) : (c
 
 /-- The copy checks, one by one. -/
 structure Grid.CopiesOk (c : Grid) : Prop where
-  closed : (c.edges.all fun e => (c.copying.step e.src e.src (c.pendingAt e.src)).all fun x =>
+  closed : (c.edges.all fun e => (c.copying.step id e.src e.src (c.pendingAt e.src)).all fun x =>
     (c.pendingAt e.dst).any fun y => y.1 == x.1 && decide (y.2 ≤ x.2)) = true
   flightless : (c.together.pending.all fun e => e.2.isEmpty || !(c.successors e.1).isEmpty) = true
   goes_on : (c.together.copies.all fun p => !(c.successors p).isEmpty) = true
   flying : (c.together.pending.all fun e => e.2.all fun x => c.isCopy x.1) = true
-  copied : (c.together.copies.all fun p => (c.reachAt p).any (·.write)) = true
+  copied : (c.together.copies.all fun p => (c.reachAt p).any fun r => r.write != c.together.bulk.contains p) = true
   flight : (c.together.copies.all fun x => (c.reachAt x).all fun r => c.together.accesses.all fun b =>
-    c.isCopy b.place || !(c.flightSince x).any (c.since b.place).contains || apart c.conditions.sums r b.reach) = true
+    c.isCopy b.place || !(c.flightSince x).any (c.since b.place).contains || !(r.write || b.reach.write) ||
+      apart c.conditions.sums r b.reach) = true
   flights : (c.together.copies.all fun x => (c.reachAt x).all fun r => c.together.copies.all fun y =>
-    (c.reachAt y).all fun s => !(c.flightSince x).any (c.flightSince y).contains || apart c.conditions.sums r s) = true
+    (c.reachAt y).all fun s => !(c.flightSince x).any (c.flightSince y).contains || !(r.write || s.write) ||
+      apart c.conditions.sums r s) = true
   own : (c.together.pending.all fun e => (c.reachAt e.1).all fun s => e.2.all fun x =>
-    (c.reachAt x.1).all fun r => ownApart r s) = true
+    (c.reachAt x.1).all fun r => !(r.write || s.write) || ownApart r s) = true
 
 theorem copies_ok {c : Grid} (ok : c.copyChecks.all Prod.snd = true) : c.CopiesOk := by
   simp only [Grid.copyChecks, List.all_cons, List.all_nil, Bool.and_true, Bool.and_eq_true] at ok
@@ -1441,8 +1503,8 @@ def Grid.copiesProved (c : Grid) {decided : c.Decided} {ok : c.BarriersOk} (copi
     have := List.all_eq_true.1 copies.copied x (List.contains_iff_mem.1 is)
     cases found : c.reachAt x with
     | none => simp [found] at this
-    | some r => exact ⟨r, by rw [reach]; exact found, by simpa [found] using this⟩
-  flight_free o x a p y r s held since since' access at_x at_y := by
+    | some r => exact ⟨r, by rw [reach]; exact found⟩
+  flight_free o x a p y r s held since since' access at_x at_y writes := by
     rw [reach] at at_x at_y
     obtain ⟨b, member, rfl, rfl⟩ := reach_of at_y
     have := List.all_eq_true.1 copies.flight x (copy_of_pending copies held)
@@ -1451,10 +1513,10 @@ def Grid.copiesProved (c : Grid) {decided : c.Decided} {ok : c.BarriersOk} (copi
     have meets : ((c.flightSince x).any (c.since b.place).contains) = true :=
       List.any_eq_true.2 ⟨o, flight_since held (since_mem since), List.contains_iff_mem.2 (since_mem since')⟩
     have access : c.isCopy b.place = false := access
-    simp only [access, meets, Bool.not_true, Bool.false_or] at this
+    simp only [access, meets, writes, Bool.not_true, Bool.false_or] at this
     rw [holds]
     exact apart_sound this
-  flights_free o x a x' a' p q r s held held' since since' at_x at_y := by
+  flights_free o x a x' a' p q r s held held' since since' at_x at_y writes := by
     rw [reach] at at_x at_y
     have := List.all_eq_true.1 copies.flights x (copy_of_pending copies held)
     simp only [at_x, Option.all_some] at this
@@ -1462,16 +1524,17 @@ def Grid.copiesProved (c : Grid) {decided : c.Decided} {ok : c.BarriersOk} (copi
     have meets : ((c.flightSince x).any (c.flightSince x').contains) = true :=
       List.any_eq_true.2 ⟨o, flight_since held (since_mem since), List.contains_iff_mem.2
         (flight_since held' (since_mem since'))⟩
-    simp only [at_y, Option.all_some, meets, Bool.not_true, Bool.false_or] at this
+    simp only [at_y, Option.all_some, meets, writes, Bool.not_true, Bool.false_or] at this
     rw [holds]
     exact apart_sound this
-  own x a y r s held at_x at_y := by
+  own x a y r s held at_x at_y writes := by
     rw [reach] at at_x at_y
     obtain ⟨l, member, inl⟩ := mem_pending held
     have := List.all_eq_true.1 copies.own _ member
     simp only [at_y, Option.all_some] at this
     have := List.all_eq_true.1 this _ inl
-    simpa [at_x] using this
+    simp only [at_x, Option.all_some, writes, Bool.not_true, Bool.false_or] at this
+    exact this
 
 /-- What a certificate says of a block's barriers and shared memory. -/
 structure SafeTogether (c : Grid) : Prop where
@@ -1634,6 +1697,26 @@ theorem head_prefix {α : Type} {s t : List α} {y : α} {l : List α} (eq : s +
   subst eq
   cases s <;> simp
 
+/-- Where the certificate says that no way comes back to `p`, a thread's way passes it at most once. -/
+theorem once_in {c : Grid} {later : List Nat} {p : Nat} (ok : c.onceIn later p = true) {pre post : List Nat}
+    (path : Path c.flow (pre ++ p :: post)) : p ∉ post := by
+  simp only [Grid.onceIn, Bool.and_eq_true] at ok
+  let k : Later c.flow := {
+    start := fun u _ => u = p
+    stop := fun _ _ => False
+    later := later.contains
+    closed := fun u w way from_ _ => by
+      obtain ⟨e, he, rfl, rfl⟩ := way
+      have := List.all_eq_true.1 ok.2 e he
+      have from' : (e.src == p || later.contains e.src) = true := by
+        rcases from_ with is | after
+        · simp [is]
+        · have after : later.contains e.src = true := after
+          simp only [after, Bool.or_true]
+      rw [from'] at this
+      simpa using this }
+  exact k.once (fun _ => rfl) (fun _ _ stop => stop) (show later.contains p = false by simpa using ok.1) path
+
 theorem mbarrier_safe {c : Grid} (facts : Facts c.flow c.factsAt) {m : Mbarrier}
     (claims : ∀ claim ∈ c.mbarrierClaims m, claim.2 = true) : MbarrierSafe c m := by
   simp only [Grid.mbarrierClaims, List.forall_mem_cons] at claims
@@ -1695,23 +1778,7 @@ theorem mbarrier_safe {c : Grid} (facts : Facts c.flow c.factsAt) {m : Mbarrier}
     have ok := List.all_eq_true.1 once p hp
     simp only [Grid.onceAt] at ok
     split at ok
-    · rename_i after _
-      simp only [Bool.and_eq_true] at ok
-      let k : Later c.flow := {
-        start := fun u _ => u = p
-        stop := fun _ _ => False
-        later := after.contains
-        closed := fun u w way from_ _ => by
-          obtain ⟨e, he, rfl, rfl⟩ := way
-          have := List.all_eq_true.1 ok.2 e he
-          have from' : (e.src == p || after.contains e.src) = true := by
-            rcases from_ with is | later
-            · simp [is]
-            · have later : after.contains e.src = true := later
-              simp only [later, Bool.or_true]
-          rw [from'] at this
-          simpa using this }
-      exact k.once (fun _ => rfl) (fun _ _ stop => stop) (show after.contains p = false by simpa using ok.1) path
+    · exact once_in ok path
     · cases ok
   · intro pre p post path start use
     have path' : Path c.flow ((pre ++ [p]) ++ post) := by simpa using path
@@ -1775,6 +1842,72 @@ theorem mbarrier_safe {c : Grid} (facts : Facts c.flow c.factsAt) {m : Mbarrier}
   · refine ⟨fun a ha => by simpa using List.all_eq_true.1 alone.1 a ha, fun n hn b hb => ?_⟩
     simpa using List.all_eq_true.1 (List.all_eq_true.1 alone.2 n hn) b hb
 
+/-- What a certificate says of a copy in bulk of shared memory to global memory: GUIDE.md, "A safe kernel's bulk
+stores". By PTX's async proxy, the copy reads its shared memory at some time until its thread waits for its group, which
+`Copies.lean` follows with the other copies, and sees each write of it that a fence of the writer's thread,
+`fence.proxy.async`, and then a barrier of the block or the copy itself come after; and it writes its global memory,
+which `Grid.lean` holds apart from the other threads' accesses, at some time until the grid ends. -/
+structure StoreSafe (c : Grid) (s : Store) : Prop where
+  /-- It is a copy in bulk of the shared memory it reads, which `Copies.lean` holds in flight. -/
+  copy : s.place ∈ c.together.bulk ∧ s.place ∈ c.together.copies ∧ ∃ r, c.reachAt s.place = some r ∧ r.array = s.array
+  /-- It writes its pointer's memory, which no other access reaches. -/
+  alone : (∃ a ∈ c.accesses, a.place = s.place ∧ a.pointer = s.pointer ∧ a.write = true) ∧
+    ∀ a ∈ c.accesses, a.pointer = s.pointer → a.place = s.place
+  /-- It runs at most once on a thread's way, so that no two writes of one thread's to its memory are in flight. -/
+  once : ∀ pre post, Path c.flow (pre ++ s.place :: post) → s.place ∉ post
+  /-- On a thread's way from a write of what it reads to a barrier or to it, a fence of the thread's comes between. -/
+  fenced : ∀ pre p post q, Path c.flow (pre ++ p :: post) → c.writesAt s.array p = true →
+    (p :: post).getLast? = some q → (q = s.place ∨ q ∈ c.together.waits) →
+      ∃ u w, [u, w] <:+: p :: post ∧ u ∈ s.fences
+  /-- No copy writes what it reads. -/
+  uncopied : (∀ p ∈ c.together.copies, ∀ r, c.reachAt p = some r → r.write = true → r.array ≠ s.array) ∧
+    ∀ m ∈ c.mbarriers, ∀ b ∈ m.copies, b.array ≠ s.array
+
+theorem store_safe {c : Grid} {s : Store} (claims : ∀ claim ∈ c.storeClaims s, claim.2 = true) : StoreSafe c s := by
+  simp only [Grid.storeClaims, List.forall_mem_cons] at claims
+  obtain ⟨copy, alone, once, fenced, uncopied, -⟩ := claims
+  simp only [Bool.and_eq_true] at copy alone once fenced uncopied
+  refine ⟨⟨by simpa using copy.1.1, by simpa [Grid.isCopy] using copy.1.2, ?_⟩, ⟨?_, ?_⟩,
+    fun pre post path => once_in once path, ?_, ⟨?_, ?_⟩⟩
+  · cases found : c.reachAt s.place with
+    | none => simp [found] at copy
+    | some r => exact ⟨r, rfl, by simpa [found] using copy.2⟩
+  · obtain ⟨a, ha, is⟩ := List.any_eq_true.1 alone.1
+    simp only [Bool.and_eq_true, beq_iff_eq] at is
+    exact ⟨a, ha, is.1.1, is.1.2, is.2⟩
+  · intro a ha same
+    have := List.all_eq_true.1 alone.2 a ha
+    simpa [same] using this
+  · intro pre p post q path writes last at_
+    let k : Later c.flow := {
+      start := fun u _ => c.writesAt s.array u = true
+      stop := fun u _ => s.fences.contains u = true
+      later := s.unfenced.contains
+      closed := fun u w way from_ stop => by
+        obtain ⟨e, he, rfl, rfl⟩ := way
+        have := List.all_eq_true.1 fenced.1 e he
+        have from' : (c.writesAt s.array e.src || s.unfenced.contains e.src) = true := by
+          rcases from_ with is | later
+          · simp only [is, Bool.true_or]
+          · have later : s.unfenced.contains e.src = true := later
+            simp only [later, Bool.or_true]
+        have stop' : s.fences.contains e.src = false := by simpa using stop
+        rw [from', stop'] at this
+        simpa using this }
+    obtain ⟨u, w, inf, stop⟩ := k.waited (fun _ => writes) path fun q' last' => by
+      obtain rfl : q = q' := Option.some.inj (last.symm.trans last')
+      have := List.all_eq_true.1 fenced.2 q (by rcases at_ with rfl | mem <;> simp [*])
+      simp only [Bool.and_eq_true, Bool.not_eq_true'] at this
+      exact ⟨this.1, fun same => by rw [same, writes] at this; simp at this⟩
+    have stop : s.fences.contains u = true := stop
+    exact ⟨u, w, inf, by simpa using stop⟩
+  · intro p hp r found write same
+    have := List.all_eq_true.1 uncopied.1 p hp
+    simp [found, write, same] at this
+  · intro m hm b hb same
+    have := List.all_eq_true.1 (List.all_eq_true.1 uncopied.2 m hm) b hb
+    simp [same] at this
+
 /-- What a certificate says of a launch that holds what the launcher checks: its accesses are as `Grid.lean` asks, and
 no number it works out wraps. -/
 structure Safe (c : Grid) (gpu : Bool) : Prop where
@@ -1790,6 +1923,8 @@ structure Safe (c : Grid) (gpu : Bool) : Prop where
   /-- GUIDE.md, "A safe kernel's bulk copies": each mbarrier is as `MbarrierSafe` says, and no two of the copies that
   complete at them write one byte. -/
   mbarriers : (∀ m ∈ c.mbarriers, MbarrierSafe c m) ∧ c.bulks.Pairwise fun a b => Grid.bulksApart a b = true
+  /-- GUIDE.md, "A safe kernel's bulk stores": each copy in bulk to global memory is as `StoreSafe` says. -/
+  stores : ∀ s ∈ c.stores, StoreSafe c s
 
 /-- The waits of a certificate that says the kernel waits for the grids before it, as `Waited.lean` takes them. -/
 def Grid.waits (c : Grid) (ws : List Nat) (ok : c.earlyOk = true) (is : c.waited = some ws) : Waited c.flow where
@@ -1900,14 +2035,17 @@ theorem Grid.sound (c : Grid) (gpu : Bool) (holds : (c.checks gpu).all Prod.snd 
   have mbarriers : (∀ m ∈ c.mbarriers, MbarrierSafe c m) ∧ c.bulks.Pairwise fun a b => Grid.bulksApart a b = true := by
     have member : ∀ claim ∈ c.mbarrierChecks, claim.2 = true := fun claim hc => all claim (by
       simp only [Grid.checks, List.mem_append]
-      exact Or.inl (Or.inl (Or.inl (Or.inr hc))))
+      exact Or.inl (Or.inl (Or.inl (Or.inl (Or.inr hc)))))
     refine ⟨fun m hm => mbarrier_safe facts fun claim hc => member claim ?_, ?_⟩
     · simp only [Grid.mbarrierChecks, List.mem_append, List.mem_flatMap]
       exact Or.inl ⟨m, hm, hc⟩
     · have := member _ (List.mem_append_right _ (List.mem_singleton_self _))
       simpa using this
+  have stores : ∀ s ∈ c.stores, StoreSafe c s := fun s hs => store_safe fun claim hc => all claim (by
+    simp only [Grid.checks, List.mem_append, List.mem_flatMap]
+    exact Or.inl (Or.inl (Or.inl (Or.inr ⟨s, hs, hc⟩))))
   refine ⟨fun l meets => ⟨(proved l meets).choose⟩, fun is l meets => ?_, fun l meets n hn v run gives => ?_,
-    together, early, mbarriers⟩
+    together, early, mbarriers, stores⟩
   · obtain ⟨base, _⟩ := proved l meets
     refine ⟨{ base with elements := fun x hx => ?_, whole := fun x hx => ?_ }⟩
     all_goals obtain ⟨a, ha, rfl⟩ := hx

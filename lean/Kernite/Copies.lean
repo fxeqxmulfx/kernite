@@ -1,18 +1,21 @@
 /-
-Copies of global memory to shared memory, `cp.async` (`pending` of `crates/compile/src/cfg.rs` and `copies_meet` of
-`crates/compile/src/proof.rs`): GUIDE.md, "A safe kernel's copies". PTX's copy writes its bytes at some time from when
-its thread starts it until the thread waits for it: `cp.async.commit_group` puts the copies the thread started since
-the last into a group, `cp.async.wait_group n` waits for each group but the last `n`, and `cp.async.wait_all` commits
-and waits for all. So a copy writes at one of the places of its thread's run where it is in flight, as the groups say:
-that is the model of when. A commit or a wait under a guard counts for nothing: one that runs leaves no more in flight
-than one that is counted for nothing, as it only gives each copy more groups after its own, or waits for some.
+Copies of global memory to shared memory, `cp.async`, and of shared memory to global memory in bulk, `cp.async.bulk`
+(`pending` of `crates/compile/src/cfg.rs` and `copies_meet` of `crates/compile/src/proof.rs`): GUIDE.md, "A safe
+kernel's copies" and "A safe kernel's bulk stores". PTX's copy writes its bytes at some time from when its thread
+starts it until the thread waits for it: `cp.async.commit_group` puts the copies the thread started since the last into
+a group, `cp.async.wait_group n` waits for each group but the last `n`, and `cp.async.wait_all` commits and waits for
+all. A copy in bulk reads its bytes of shared memory so, with groups of their own: `cp.async.bulk.commit_group` and
+`cp.async.bulk.wait_group n`, or `.read`, which waits for the reads alone. So a copy reaches its shared memory at one of
+the places of its thread's run where it is in flight, as the groups of its kind say: that is the model of when. A commit
+or a wait under a guard counts for nothing: one that runs leaves no more in flight than one that is counted for
+nothing, as it only gives each copy more groups after its own, or waits for some.
 
 What is proved: on a thread's way from the entry, each copy it has in flight was started at a place before, and is
 among those kernite says may be in flight at the place the thread is at, with no more groups after its own
 (`flight_pending`); a thread that ends has none in flight (`flight_done`); two threads of a block, one with a copy in
-flight and the other with an access, or a copy in flight, between the same barriers, reach no byte both
-(`copy_race_free`, `copies_race_free`); and a thread's own access reaches no byte that its copy in flight does
-(`own_race_free`).
+flight and the other with an access, or a copy in flight, between the same barriers, one of them writing, reach no byte
+both (`copy_race_free`, `copies_race_free`); and a thread's own access reaches no byte that its copy in flight does,
+where one of them writes (`own_race_free`).
 -/
 import Kernite.Phases
 import Kernite.Check
@@ -23,34 +26,46 @@ open Poly Check
 variable {Place : Type}
 
 /-- What each place does of copies: starts one, commits those its thread started since the last to a group, and waits
-for each group but the last `n`; `cp.async.wait_all` is a commit and a wait for all. -/
+for each group but the last `n`; `cp.async.wait_all` is a commit and a wait for all. A copy in bulk, `cp.async.bulk`,
+is of groups of their own, which `cp.async.bulk.commit_group` commits and `cp.async.bulk.wait_group` waits for. -/
 structure Copying (Place : Type) where
   copy : Place → Bool
   commit : Place → Bool
   wait : Place → Option Nat
+  /-- Whether the copy at a place is in bulk. -/
+  bulk : Place → Bool := fun _ => false
+  /-- The commits and the waits of the groups of copies in bulk. -/
+  bulkCommit : Place → Bool := fun _ => false
+  bulkWait : Place → Option Nat := fun _ => none
 
 namespace Copying
 
 variable (k : Copying Place)
 
-/-- The groups after its own that a copy has once its thread passes `u`, of `a` before. -/
-def bump (u : Place) (a : Int) : Int := if k.commit u then a + 1 else a
+/-- Whether `u` commits the copy at `c` to a group, of its kind. -/
+def commits (c u : Place) : Bool := if k.bulk c then k.bulkCommit u else k.commit u
 
-/-- Whether a copy of `a` groups after its own is still in flight once its thread passes `u`. -/
-def keeps (u : Place) (a : Int) : Bool :=
-  match k.wait u with
+/-- The groups but the last that `u` waits for, of the kind of the copy at `c`. -/
+def waits (c u : Place) : Option Nat := if k.bulk c then k.bulkWait u else k.wait u
+
+/-- The groups after its own that the copy at `c` has once its thread passes `u`, of `a` before. -/
+def bump (c u : Place) (a : Int) : Int := if k.commits c u then a + 1 else a
+
+/-- Whether the copy at `c`, of `a` groups after its own, is still in flight once its thread passes `u`. -/
+def keeps (c u : Place) (a : Int) : Bool :=
+  match k.waits c u with
   | some n => decide (a < n)
   | none => true
 
-/-- The copies in flight once a thread passes `u`, of those `s` in flight before it, each with the groups after its
-own: and the one it starts at `u`, `new`, in none yet. -/
-def step {β : Type} (u : Place) (new : β) (s : List (β × Int)) : List (β × Int) :=
+/-- The copies in flight once a thread passes `u`, of those `s` in flight before it, each at the place `at_` says
+with the groups after its own: and the one it starts at `u`, `new`, in none yet. -/
+def step {β : Type} (at_ : β → Place) (u : Place) (new : β) (s : List (β × Int)) : List (β × Int) :=
   ((if k.copy u then [(new, -1)] else []) ++ s).filterMap fun (x : β × Int) =>
-    if k.keeps u (k.bump u x.2) then some (x.1, k.bump u x.2) else none
+    if k.keeps (at_ x.1) u (k.bump (at_ x.1) u x.2) then some (x.1, k.bump (at_ x.1) u x.2) else none
 
-theorem mem_step {β : Type} {u : Place} {new : β} {s : List (β × Int)} {x : β} {a : Int}
-    (h : (x, a) ∈ k.step u new s) : ∃ a₀, ((x, a₀) ∈ s ∨ (k.copy u = true ∧ x = new ∧ a₀ = -1)) ∧
-      a = k.bump u a₀ ∧ k.keeps u (k.bump u a₀) = true := by
+theorem mem_step {β : Type} {at_ : β → Place} {u : Place} {new : β} {s : List (β × Int)} {x : β} {a : Int}
+    (h : (x, a) ∈ k.step at_ u new s) : ∃ a₀, ((x, a₀) ∈ s ∨ (k.copy u = true ∧ x = new ∧ a₀ = -1)) ∧
+      a = k.bump (at_ x) u a₀ ∧ k.keeps (at_ x) u (k.bump (at_ x) u a₀) = true := by
   simp only [step, List.mem_filterMap, List.mem_append] at h
   obtain ⟨⟨y, a₀⟩, mem, eq⟩ := h
   split at eq
@@ -67,20 +82,21 @@ theorem mem_step {β : Type} {u : Place} {new : β} {s : List (β × Int)} {x : 
     · exact Or.inl old
   · cases eq
 
-theorem bump_le {u : Place} {a b : Int} (le : a ≤ b) : k.bump u a ≤ k.bump u b := by
+theorem bump_le {c u : Place} {a b : Int} (le : a ≤ b) : k.bump c u a ≤ k.bump c u b := by
   unfold bump
   split <;> omega
 
-theorem keeps_of_le {u : Place} {a b : Int} (le : a ≤ b) (keeps : k.keeps u b = true) : k.keeps u a = true := by
+theorem keeps_of_le {c u : Place} {a b : Int} (le : a ≤ b) (keeps : k.keeps c u b = true) :
+    k.keeps c u a = true := by
   unfold Copying.keeps at *
   split at keeps
   · simp only [decide_eq_true_eq] at keeps ⊢
     omega
   · simp
 
-theorem mem_step_of {β : Type} {u : Place} {new : β} {s : List (β × Int)} {x : β} {a : Int}
-    (from_ : (x, a) ∈ s ∨ (k.copy u = true ∧ x = new ∧ a = -1)) (keeps : k.keeps u (k.bump u a) = true) :
-    (x, k.bump u a) ∈ k.step u new s := by
+theorem mem_step_of {β : Type} {at_ : β → Place} {u : Place} {new : β} {s : List (β × Int)} {x : β} {a : Int}
+    (from_ : (x, a) ∈ s ∨ (k.copy u = true ∧ x = new ∧ a = -1))
+    (keeps : k.keeps (at_ x) u (k.bump (at_ x) u a) = true) : (x, k.bump (at_ x) u a) ∈ k.step at_ u new s := by
   simp only [step, List.mem_filterMap, List.mem_append]
   refine ⟨(x, a), ?_, by simp only [keeps, ↓reduceIte]⟩
   rcases from_ with old | ⟨copies, rfl, rfl⟩
@@ -93,7 +109,7 @@ def flight (run : List Place) : Nat → List ((Nat × Place) × Int)
   | 0 => []
   | i + 1 =>
     match run[i]? with
-    | some u => k.step u (i, u) (flight run i)
+    | some u => k.step Prod.snd u (i, u) (flight run i)
     | none => flight run i
 
 end Copying
@@ -104,7 +120,7 @@ yet. -/
 structure Copies (g : Flow Place) extends Copying Place where
   pending : Place → List (Place × Int)
   /-- A way on keeps each copy in flight that the place it is from does, with as many groups after its own or fewer. -/
-  closed : ∀ u w, g.way u w → ∀ c a, (c, a) ∈ toCopying.step u u (pending u) → ∃ b ≤ a, (c, b) ∈ pending w
+  closed : ∀ u w, g.way u w → ∀ c a, (c, a) ∈ toCopying.step id u u (pending u) → ∃ b ≤ a, (c, b) ∈ pending w
   /-- GUIDE.md: "a thread ends with no copy in flight". -/
   ends : ∀ u, (∀ w, ¬g.way u w) → pending u = [] ∧ copy u = false
 
@@ -138,13 +154,13 @@ theorem Copies.flight_pending {run : List Place} (path : Path g run) :
     obtain ⟨a₀, from_, rfl, keeps⟩ := k.toCopying.mem_step mem
     rcases from_ with old | ⟨copies, eq, rfl⟩
     · obtain ⟨before, at_, b, le, held⟩ := ih hi j c a₀ old
-      obtain ⟨b', le', held'⟩ := k.closed _ _ way c (k.toCopying.bump run[i] b)
+      obtain ⟨b', le', held'⟩ := k.closed _ _ way c (k.toCopying.bump c run[i] b)
         (k.toCopying.mem_step_of (Or.inl held) (k.toCopying.keeps_of_le (k.toCopying.bump_le le) keeps))
       exact ⟨by omega, at_, b', Int.le_trans le' (k.toCopying.bump_le le), held'⟩
     · simp only [Prod.mk.injEq] at eq
       obtain ⟨hj, hc⟩ := eq
       subst hj hc
-      obtain ⟨b', le', held'⟩ := k.closed _ _ way run[j] (k.toCopying.bump run[j] (-1))
+      obtain ⟨b', le', held'⟩ := k.closed _ _ way run[j] (k.toCopying.bump run[j] run[j] (-1))
         (k.toCopying.mem_step_of (Or.inr ⟨copies, rfl, rfl⟩) keeps)
       exact ⟨by omega, List.getElem?_eq_getElem hi, b', le', held'⟩
 
@@ -219,18 +235,20 @@ theorem ownApart_sound {a b : Reach} {v w : Env} (apart : ownApart a b = true)
 /-- What kernite proves of the copies of a kernel with the barriers `k` and the accesses of shared memory `proved`:
 `copies_meet`. -/
 structure CopiesProved [DecidableEq Place] {k : Barriers g} (proved : SharedProved k) extends Copies g where
-  /-- Each copy's place has its access of shared memory, which the copy writes. -/
-  copied : ∀ c, copy c = true → ∃ r, proved.reach c = some r ∧ r.write = true
+  /-- Each copy's place has its access of shared memory, which the copy writes, or reads where it is a copy in bulk
+  to global memory. -/
+  copied : ∀ c, copy c = true → ∃ r, proved.reach c = some r
   /-- GUIDE.md: "Until then no thread reaches its bytes": no other thread of its block between the barriers that a copy
-  may be in flight between, but by a copy of its own, which writes in flight. -/
+  may be in flight between, but by a copy of its own, which reaches in flight, where one of them writes. -/
   flight_free : ∀ o c a x y r s, (c, a) ∈ pending x → k.Since o x → k.Since o y → copy y = false →
-    proved.reach c = some r → proved.reach y = some s → Apart proved.holds r s
+    proved.reach c = some r → proved.reach y = some s → (r.write || s.write) = true → Apart proved.holds r s
   /-- And no copy of its in flight in one of those phases. -/
   flights_free : ∀ o c a c' a' x y r s, (c, a) ∈ pending x → (c', a') ∈ pending y → k.Since o x → k.Since o y →
-    proved.reach c = some r → proved.reach c' = some s → Apart proved.holds r s
-  /-- And its own thread reaches no byte of a copy in flight: one in another variable, or at an address a constant
-  apart that no loop moves. -/
-  own : ∀ c a y r s, (c, a) ∈ pending y → proved.reach c = some r → proved.reach y = some s → ownApart r s = true
+    proved.reach c = some r → proved.reach c' = some s → (r.write || s.write) = true → Apart proved.holds r s
+  /-- And its own thread reaches no byte of a copy in flight, where one of them writes: one in another variable, or
+  at an address a constant apart that no loop moves. -/
+  own : ∀ c a y r s, (c, a) ∈ pending y → proved.reach c = some r → proved.reach y = some s →
+    (r.write || s.write) = true → ownApart r s = true
 
 variable [DecidableEq Place] {b : Barriers g} {proved : SharedProved b}
 
@@ -245,8 +263,9 @@ theorem flight_at {v : Env} {run : List (Place × Env)} (thread : b.Thread v run
   simpa [List.getElem?_eq_getElem hj] using at_
 
 /-- Two threads of a block, one with a copy in flight at place `t` of its run, as the groups say, and the other at
-place `i` of its run between the same barriers, where it makes an access, reach no byte both: the copy's address is as
-its thread's numbers were where it started it. What a copy writes is in flight: where it starts, it reads. -/
+place `i` of its run between the same barriers, where it makes an access, one of them writing, reach no byte both:
+the copy's address is as its thread's numbers were where it started it. What a copy reaches of shared memory is in
+flight. -/
 theorem copy_race_free (cp : CopiesProved proved) {v w : Env} {run run' : List (Place × Env)}
     (first : b.Thread v run) (second : b.Thread w run') (block : SameBlock v w)
     (launch : ∀ p, proved.holds p → 0 ≤ eval v p) (others : ∃ d, v (.thread d) ≠ w (.thread d))
@@ -254,7 +273,8 @@ theorem copy_race_free (cp : CopiesProved proved) {v w : Env} {run run' : List (
     (phase : (b.passed ((run.map Prod.fst).take t)).length = (b.passed ((run'.map Prod.fst).take i)).length)
     {j : Nat} {c : Place} {a : Int} (flies : ((j, c), a) ∈ cp.flight (run.map Prod.fst) t)
     (access : cp.copy run'[i].1 = false)
-    {r s : Reach} (x : proved.reach c = some r) (y : proved.reach run'[i].1 = some s) (same : r.array = s.array) :
+    {r s : Reach} (x : proved.reach c = some r) (y : proved.reach run'[i].1 = some s) (same : r.array = s.array)
+    (writes : (r.write || s.write) = true) :
     ∃ hj : j < run.length,
       r.address run[j].2 + r.bytes ≤ s.address run'[i].2 ∨ s.address run'[i].2 + s.bytes ≤ r.address run[j].2 := by
   obtain ⟨hj, started, a', held⟩ := flight_at first cp.toCopies ht flies
@@ -273,11 +293,12 @@ theorem copy_race_free (cp : CopiesProved proved) {v w : Env} {run run' : List (
     rw [proved.launched p holds _ v still]
     exact launch p holds
   have x' : proved.reach run[j].1 = some r := by rw [started]; exact x
-  exact ⟨hj, shared_apart (cp.flight_free o _ a' _ _ r s held since since' access x y) valid valid' block' launch'
+  exact ⟨hj, shared_apart (cp.flight_free o _ a' _ _ r s held since since' access x y writes) valid valid' block'
+    launch'
     (proved.of x' at_x) (proved.of y at_y) others' same⟩
 
 /-- Two threads of a block, each with a copy in flight at places of their runs between the same barriers, as the
-groups say, reach no byte both. -/
+groups say, one of them writing, reach no byte both. -/
 theorem copies_race_free (cp : CopiesProved proved) {v w : Env} {run run' : List (Place × Env)}
     (first : b.Thread v run) (second : b.Thread w run') (block : SameBlock v w)
     (launch : ∀ p, proved.holds p → 0 ≤ eval v p) (others : ∃ d, v (.thread d) ≠ w (.thread d))
@@ -285,7 +306,8 @@ theorem copies_race_free (cp : CopiesProved proved) {v w : Env} {run run' : List
     (phase : (b.passed ((run.map Prod.fst).take t)).length = (b.passed ((run'.map Prod.fst).take i)).length)
     {j j' : Nat} {c c' : Place} {a a' : Int} (flies : ((j, c), a) ∈ cp.flight (run.map Prod.fst) t)
     (flies' : ((j', c'), a') ∈ cp.flight (run'.map Prod.fst) i)
-    {r s : Reach} (x : proved.reach c = some r) (y : proved.reach c' = some s) (same : r.array = s.array) :
+    {r s : Reach} (x : proved.reach c = some r) (y : proved.reach c' = some s) (same : r.array = s.array)
+    (writes : (r.write || s.write) = true) :
     ∃ hj : j < run.length, ∃ hj' : j' < run'.length,
       r.address run[j].2 + r.bytes ≤ s.address run'[j'].2 ∨ s.address run'[j'].2 + s.bytes ≤ r.address run[j].2 := by
   obtain ⟨hj, started, e, held⟩ := flight_at first cp.toCopies ht flies
@@ -306,21 +328,23 @@ theorem copies_race_free (cp : CopiesProved proved) {v w : Env} {run run' : List
     exact launch p holds
   have x' : proved.reach run[j].1 = some r := by rw [started]; exact x
   have y' : proved.reach run'[j'].1 = some s := by rw [started']; exact y
-  exact ⟨hj, hj', shared_apart (cp.flights_free o _ e _ e' _ _ r s held held' since since' x y) valid valid' block'
+  exact ⟨hj, hj', shared_apart (cp.flights_free o _ e _ e' _ _ r s held held' since since' x y writes) valid valid'
+    block'
     launch' (proved.of x' at_x) (proved.of y' at_y) others' same⟩
 
 /-- A thread's own access at place `t` of its run reaches no byte that a copy it has in flight there, as the groups
-say, writes, but in another variable. -/
+say, reaches, where one of them writes, but in another variable. -/
 theorem own_race_free (cp : CopiesProved proved) {v : Env} {run : List (Place × Env)} (thread : b.Thread v run)
     (t : Nat) (ht : t < run.length) {j : Nat} {c : Place} {a : Int}
     (flies : ((j, c), a) ∈ cp.flight (run.map Prod.fst) t)
-    {r s : Reach} (x : proved.reach c = some r) (y : proved.reach run[t].1 = some s) :
+    {r s : Reach} (x : proved.reach c = some r) (y : proved.reach run[t].1 = some s)
+    (writes : (r.write || s.write) = true) :
     ∃ hj : j < run.length, r.array ≠ s.array ∨
       r.address run[j].2 + r.bytes ≤ s.address run[t].2 ∨ s.address run[t].2 + s.bytes ≤ r.address run[j].2 := by
   obtain ⟨hj, started, e, held⟩ := flight_at thread cp.toCopies ht flies
   obtain ⟨_, still⟩ := Barriers.Thread.at_ b thread j hj
   obtain ⟨_, still'⟩ := Barriers.Thread.at_ b thread t ht
-  exact ⟨hj, ownApart_sound (cp.own _ e _ r s held x y) fun atom moves => by
+  exact ⟨hj, ownApart_sound (cp.own _ e _ r s held x y writes) fun atom moves => by
     rw [still atom moves, still' atom moves]⟩
 
 end Kernite

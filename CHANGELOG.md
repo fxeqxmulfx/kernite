@@ -39,6 +39,19 @@ release gives it its version.
 - A thread that ends at the end of a kernel's body, at the `ret` that the compiler puts there, ends with no copy,
   `cp.async`, in flight, as at a `ret` of the kernel's own. kernite proved a kernel that ended so, where Lean's check of
   its certificate refused it.
+- A safe GPU kernel may copy its block's shared memory to global memory in bulk,
+  `cp.async.bulk.global.shared::cta.bulk_group`, commit the copies to groups of their own,
+  `cp.async.bulk.commit_group`, and wait for them, `cp.async.bulk.wait_group` and `.read`. A copy writes as a store
+  does, to memory that nothing else of the kernel reaches, at most once on a thread's way; it reads shared memory that
+  no copy writes, and that each thread that writes fences, `fence.proxy.async`, before the barrier and the copy. No
+  thread writes what it reads while it is in flight. Lean's `Copies.lean` counts the groups of each kind apart, and a
+  copy races with an access of another thread only where one of them writes; `Certificate.lean` checks each copy's
+  `Store`. kernite refused them.
+- Two accesses of shared memory that the compares keep to one thread, along each axis one index or a block of one
+  thread, meet no other thread's: the first thread may write `tile[t]` and read `tile[0]` between the same barriers.
+  `Apart.one` of `lean/Kernite/Shared.lean` proves it. kernite refused them as a race.
+- The copies in flight at a label are those at the instruction after it, in a certificate as in kernite's proof: Lean
+  refused the certificate of a kernel with a copy, `cp.async`, in flight past a jump to the label after it.
 - A safe GPU kernel may wait at a barrier of any number from 0 to 15, `bar.sync(15)`, with no count of threads: each
   waits for every thread of the block, which pass the same barriers in turn. The refusal of one in a register, or of a
   count, says "waits at a barrier that no constant names", where it said "at another barrier than 0".

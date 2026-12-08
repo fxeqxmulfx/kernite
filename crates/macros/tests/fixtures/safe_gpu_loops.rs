@@ -366,6 +366,39 @@ pub mod gpu {
         }
     }
 
+    /// `y[i] = 2 * x[i]` for each `i`, or 0 past `n`, through the shared memory of a block of 256 threads at most: each
+    /// thread puts its float in `tile` and fences it for the async proxy; past the block's barrier, the first thread
+    /// copies the block's 256 floats to `y` by one bulk copy, `cp.async.bulk`, and waits until the copy has read them.
+    pub extern "ptx-kernel" fn tile_store(x: *const f32, y: *mut f32, n: u32) {
+        let tile: shared<[f32; 256], 16>;
+        let (i, t, b, base, mine): (u32, u32, u32, u32, u32);
+        global_index(i);
+        mov.u32(t, tid.x);
+        mov.u32(b, ctaid.x);
+        let (at_x, at_y): (u64, u64);
+        mad.wide.u32(at_x, i, 4, x);
+        mad.wide.u32(at_y, b, 1024, y);
+        mov.u32(base, tile);
+        mad.lo.u32(mine, t, 4, base);
+        let (v, inside): (f32, pred);
+        mov.f32(v, 0.0);
+        setp.lt.u32(inside, i, n);
+        if inside {
+            ld.global.nc.f32(v, [at_x]);
+        }
+        add.rn.f32(v, v, v);
+        st.shared.f32([mine], v);
+        fence.proxy.r#async.shared__cta();
+        bar.sync(0);
+        let first: pred;
+        setp.lt.u32(first, t, 1);
+        if first {
+            cp.r#async.bulk.global.shared__cta.bulk_group([at_y], [tile], 1024);
+        }
+        cp.r#async.bulk.commit_group();
+        cp.r#async.bulk.wait_group.read(0);
+    }
+
     /// `y[b]`, the sum of `x[i]` for each `i < n` of block `b`, of 1024 threads at most: each warp adds its threads'
     /// floats by shuffles, and each thread puts its warp's sum in shared memory; past a barrier, the first warp adds
     /// the warps' sums by shuffles, while the others jump past it, and its first thread stores the block's.
@@ -758,6 +791,26 @@ mod tests {
         let short = cuda.upload(&x[..n])?;
         let error = kernels.tile_copy(Grid::new(blocks as u32, threads as u32), &short, &mut ys, n as u32);
         assert!(error.is_err(), "a launch with no whole tile for its last block ran");
+        Ok(())
+    }
+
+    /// Each block's tile goes from its shared memory to `y` by one bulk copy, which its first thread waits to have
+    /// read; a launch whose `y` has no whole tile for each block is refused.
+    #[test]
+    fn tiles_that_bulk_copies_store_are_their_reference_bit_for_bit() -> Result {
+        let Some((cuda, kernels)) = first_gpu()? else { return Ok(()) };
+        let (n, threads) = (100_000usize, 256usize);
+        let blocks = n.div_ceil(threads);
+        let x = floats(n, 29);
+        let want: Vec<f32> = (0..blocks * threads).map(|i| x.get(i).map_or(0.0, |v| v + v)).collect();
+        let (xs, mut ys) = (cuda.upload(&x)?, cuda.alloc::<f32>(blocks * threads)?);
+        kernels.tile_store(Grid::new(blocks as u32, threads as u32), &xs, &mut ys, n as u32)?;
+        let mut y = vec![f32::NAN; blocks * threads];
+        ys.read_into(&mut y)?;
+        assert_eq!(bits(&y), bits(&want));
+        let mut short = cuda.alloc::<f32>(n)?;
+        let error = kernels.tile_store(Grid::new(blocks as u32, threads as u32), &xs, &mut short, n as u32);
+        assert!(error.is_err(), "a launch with no whole tile of `y` for its last block ran");
         Ok(())
     }
 
