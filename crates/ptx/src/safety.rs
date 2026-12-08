@@ -17,7 +17,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use kernite_compile::{
     Arrival, Bulk, Certificate, Event, Flowed, Lent, Mbarrier, Peers, Pending, Proof, Quantity, Reach, Split, Stage,
-    Store, Stuck, by_warps, facts, launch, not_reached, races, unequal, wraps,
+    Store, Stuck, Term, by_warps, facts, launch, not_reached, races, unequal, wraps,
 };
 use kernite_core::{Flow, Item, VReg};
 use kernite_lang::{Fault, Operand as Given};
@@ -311,30 +311,132 @@ enum Reached {
     Remote { rows: Rows, rank: Poly },
 }
 
+/// What the way from each jump or end at item `at` says, of its two: what it says where it jumps, or ends, and where it
+/// goes on. The threads that go on past a guarded end did not meet its guard, and each way of a jump says what it did.
+fn says(records: &BTreeMap<usize, Record>, traced: &Traced, at: usize) -> [Option<Poly>; 2] {
+    let Some(step) = instruction(records, at) else { return [None, None] };
+    let Some((p, negated)) = step.guard else { return [None, None] };
+    let says = |holds| compare(records, traced, at, p, holds);
+    match step.bound.form.op {
+        "bra" => [says(!negated), says(negated)],
+        op if ENDS.contains(&op) => [None, says(negated)],
+        _ => [None, None],
+    }
+}
+
+/// Which items the threads of a block, of a warp of one row and of a cluster may not all run as often, as [`unequal`]
+/// says, and the jumps and ends that make it so.
+pub(crate) struct Parts {
+    splits: Vec<Split>,
+    apart: Vec<Option<usize>>,
+    by_rows: Vec<Option<usize>>,
+    by_cluster: Vec<Option<usize>>,
+    /// The items of the instructions of a warp's.
+    warping: Vec<usize>,
+    /// Whether the threads of a block part where one of them is.
+    warped: bool,
+}
+
+/// What [`Parts`] are of the kernel that `traced` follows, whose instructions are `records`.
+pub(crate) fn parts(records: &BTreeMap<usize, Record>, traced: &Traced) -> Result<Parts, Unproved> {
+    let whole = |e: kernite_compile::Error| (None, Fault::new(e.to_string()));
+    let common: BTreeSet<(usize, u32)> = traced.common.keys().copied().collect();
+    // Which instructions the threads of a block may not all run as often: after a jump or an end they take apart.
+    let splits: Vec<Split> = records
+        .keys()
+        .filter_map(|&at| {
+            let step = instruction(records, at)?;
+            let (p, _) = step.guard?;
+            let ends = ENDS.contains(&step.bound.form.op);
+            (ends || step.bound.form.op == "bra").then(|| {
+                let compared = match compared(records, traced, at, p) {
+                    Some(Val::Cmp { left, right, .. }) => Some([left, right]),
+                    Some(Val::Of(p)) => Some([p, Poly::default()]),
+                    _ => None,
+                };
+                let [taken, on] = says(records, traced, at);
+                Split { at, ends, compared, fact: taken.or(on) }
+            })
+        })
+        .collect();
+    let apart = unequal(&traced.program, &splits, Peers::Block, &common).map_err(whole)?;
+    // The threads of a warp part where those of a block do, but at a compare of the index along x with a multiple of
+    // 32, which parts no warp of one row: where an instruction of a warp's is after one, the launch gives each block
+    // whole warps along x.
+    let warping = |at| instruction(records, at).is_some_and(|step| warp(step.bound.form.op));
+    let warping: Vec<usize> = records.keys().copied().filter(|&at| warping(at)).collect();
+    let warped = warping.iter().any(|&at| apart.get(at).copied().flatten().is_some());
+    let by_rows = match warped {
+        true => unequal(&traced.program, &splits, Peers::Warp, &common).map_err(whole)?,
+        false => apart.clone(),
+    };
+    // The threads of a cluster part where those of a block do, and at a compare of the block's index, or its rank in
+    // the cluster: where a barrier of the cluster is.
+    let clustering = |at| instruction(records, at).is_some_and(|step| clustered(&step.name).is_some());
+    let by_cluster = match records.keys().any(|&at| clustering(at)) {
+        true => unequal(&traced.program, &splits, Peers::Cluster, &common).map_err(whole)?,
+        false => apart.clone(),
+    };
+    Ok(Parts { splits, apart, by_rows, by_cluster, warping, warped })
+}
+
+impl Parts {
+    /// Whether the threads of a block, and those of a warp, all run item `at` as often.
+    fn together(&self, at: usize) -> bool {
+        [&self.apart, &self.by_rows].iter().all(|parted| parted.get(at).is_some_and(Option::is_none))
+    }
+
+    /// The items of the numbers that `traced` takes for ones the threads of a block have the same, which they, or those
+    /// of a warp, may not all run as often, or not in the same round of a loop around it, or that are worked out from
+    /// rounds of a loop they may not all go round as often, or from such numbers: `Grid.commonOk` of
+    /// `lean/Kernite/Certificate.lean`.
+    pub(crate) fn uncommon(&self, traced: &Traced) -> BTreeSet<usize> {
+        let loops = |at: usize| traced.followed.loops.get(at).cloned().unwrap_or_default();
+        let same = |from: &[Poly]| {
+            from.iter().flat_map(|p| p.terms().flat_map(|(atoms, _)| atoms.to_vec())).all(|a| match a {
+                Term::Round(head) | Term::Rounds(head) => self.together(head),
+                Term::Opaque { at, var } => traced.common.contains_key(&(at, var)),
+                Term::Its(_) => true,
+            })
+        };
+        let mut uncommon = BTreeSet::new();
+        for (&(at, _), from) in &traced.common {
+            if !self.together(at) || !loops(at).into_iter().all(|head| self.together(head)) || !same(from) {
+                uncommon.insert(at);
+            }
+        }
+        uncommon
+    }
+}
+
 /// Proves the kernel that `traced` follows, whose instructions are `records` and whose memory is `memory`, safe: each
-/// load and store, each barrier, and each number that arithmetic works out for an address or a compare. What each
-/// launch must hold goes into `numbers`, and what is proved into the certificate and the [`Proof`]. The error is at the
-/// first instruction that the proof fails at.
+/// load and store, each barrier, and each number that arithmetic works out for an address or a compare, where the
+/// threads part as `parts` says. What each launch must hold goes into `numbers`, and what is proved into the
+/// certificate and the [`Proof`]. The error is at the first instruction that the proof fails at.
 pub(crate) fn prove(
     records: &BTreeMap<usize, Record>,
     traced: &Traced,
+    parts: Parts,
     numbers: &mut Numbers,
     memory: &[Memory],
 ) -> Result<(Certificate, Proof), Unproved> {
     let whole = |e: kernite_compile::Error| (None, Fault::new(e.to_string()));
-    // The threads that go on past a guarded end did not meet its guard, and each way of a jump says what it did.
-    let says = |at: usize| {
-        let Some(step) = instruction(records, at) else { return [None, None] };
-        let Some((p, negated)) = step.guard else { return [None, None] };
-        let says = |holds| compare(records, traced, at, p, holds);
-        match step.bound.form.op {
-            "bra" => [says(!negated), says(negated)],
-            op if ENDS.contains(&op) => [None, says(negated)],
-            _ => [None, None],
-        }
-    };
+    let says = |at: usize| says(records, traced, at);
     let held = facts(&traced.program, says).map_err(whole)?;
     let mut certificate = Certificate::new(&traced.program, says, &held);
+    // The numbers that the threads of a block have the same, each with what it is worked out from and the rounds of
+    // each loop around it.
+    let loops = |at: usize| traced.followed.loops.get(at).cloned().unwrap_or_default();
+    certificate.common(
+        traced
+            .common
+            .iter()
+            .map(|(&(at, var), from)| {
+                let rounds = loops(at).into_iter().map(|head| Poly::atom(Term::Round(head)));
+                ((at, var), from.iter().cloned().chain(rounds).collect())
+            })
+            .collect(),
+    );
     // The pointers whose memory an atomic writes, or may read while another thread's atomic writes it: atomics alone
     // reach it.
     let atomics: BTreeSet<usize> = records
@@ -349,41 +451,7 @@ pub(crate) fn prove(
     for (&i, p) in numbers.pointers.iter().filter(|(_, p)| p.bytes > 0) {
         certificate.pointer(i, p.bytes, p.bytes, p.writable, atomics.contains(&i));
     }
-    // Which instructions the threads of a block may not all run as often: after a jump or an end they take apart.
-    let splits: Vec<Split> = records
-        .keys()
-        .filter_map(|&at| {
-            let step = instruction(records, at)?;
-            let (p, _) = step.guard?;
-            let ends = ENDS.contains(&step.bound.form.op);
-            (ends || step.bound.form.op == "bra").then(|| {
-                let compared = match compared(records, traced, at, p) {
-                    Some(Val::Cmp { left, right, .. }) => Some([left, right]),
-                    _ => None,
-                };
-                let [taken, on] = says(at);
-                Split { at, ends, compared, fact: taken.or(on) }
-            })
-        })
-        .collect();
-    let apart = unequal(&traced.program, &splits, Peers::Block).map_err(whole)?;
-    // The threads of a warp part where those of a block do, but at a compare of the index along x with a multiple of
-    // 32, which parts no warp of one row: where an instruction of a warp's is after one, the launch gives each block
-    // whole warps along x.
-    let warping = |at| instruction(records, at).is_some_and(|step| warp(step.bound.form.op));
-    let warping: Vec<usize> = records.keys().copied().filter(|&at| warping(at)).collect();
-    let parted = warping.iter().any(|&at| apart.get(at).copied().flatten().is_some());
-    let by_rows = match parted {
-        true => unequal(&traced.program, &splits, Peers::Warp).map_err(whole)?,
-        false => apart.clone(),
-    };
-    // The threads of a cluster part where those of a block do, and at a compare of the block's index, or its rank in
-    // the cluster: where a barrier of the cluster is.
-    let clustering = |at| instruction(records, at).is_some_and(|step| clustered(&step.name).is_some());
-    let by_cluster = match records.keys().any(|&at| clustering(at)) {
-        true => unequal(&traced.program, &splits, Peers::Cluster).map_err(whole)?,
-        false => apart.clone(),
-    };
+    let Parts { splits, apart, by_rows, by_cluster, warping, warped: parted } = parts;
     if parted {
         numbers.conditions.rows();
         let jumps = splits.iter().filter(|s| !s.ends);

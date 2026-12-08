@@ -35,6 +35,7 @@ def key : Atom → Nat × Nat
   | .moving k => (8, k)
   | .launch .cluster => (9, 0)
   | .rank => (10, 0)
+  | .common k => (11, k)
 
 def before (a b : Atom) : Bool := (key a).1 < (key b).1 || ((key a).1 == (key b).1 && (key a).2 ≤ (key b).2)
 

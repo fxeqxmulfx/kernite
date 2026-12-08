@@ -1,11 +1,12 @@
 //! GPU kernels that are no `unsafe fn` and jump: a loop whose step is the grid's threads, a thread's dot product of its
 //! row of a matrix with a vector, a store only where what the thread loaded says, a gather of rows at the indices the
 //! threads load, the sums of each warp's floats by shuffles, rounds that exchange a block's numbers through its shared
-//! memory between barriers, one of which reads all of a block's in a loop, a histogram and a block's sums by atomics,
-//! a chain of kernels that each wait for the one before on their own, tiles of shared memory that copies fill,
-//! tiles that a bulk copy brings, which each thread waits for at an mbarrier, tiles that one brings round after
-//! round, and blocks that each ask once to cancel the launch of another. Each is held to a scalar reference, bit for
-//! bit, on the GPU, or to what the hardware promises.
+//! memory between barriers, one of which reads all of a block's in a loop, and one that goes round as often as a count
+//! that the block's first thread loads and shares, a histogram and a block's sums by atomics, a chain of kernels that
+//! each wait for the one before on their own, tiles of shared memory that copies fill, tiles that a bulk copy brings,
+//! which each thread waits for at an mbarrier, tiles that one brings round after round, and blocks that each ask once
+//! to cancel the launch of another. Each is held to a scalar reference, bit for bit, on the GPU, or to what the
+//! hardware promises.
 
 #![forbid(unsafe_code)]
 
@@ -124,6 +125,65 @@ pub mod gpu {
         let past: pred;
         label(top);
         setp.ge.u32(past, k, rounds);
+        if past {
+            bra(done);
+        }
+        st.shared.u32([mine], v);
+        bar.sync(0);
+        ld.shared.u32(v, [j]);
+        barrier.sync.aligned(1);
+        add.u32(v, v, 1);
+        add.u32(k, k, 1);
+        bra(top);
+        label(done);
+        if inside {
+            st.global.u32([at_y], v);
+        }
+    }
+
+    /// `y[i]` is what thread `i` of each block of 256 has after its block's rounds of the exchange of `exchange`,
+    /// from `x[i]`: `counts[b]` rounds for block `b`, and `most` at most. The first thread of the block loads the count
+    /// and puts it in shared memory; past a barrier, each thread loads it there, so that every thread of the block has
+    /// it the same and goes round as often.
+    pub extern "ptx-kernel" fn counted_exchange(x: *const u32, counts: *const u32, y: *mut u32, n: u32, most: u32) {
+        let tile: shared<[u32; 256]>;
+        let count: shared<[u32; 1]>;
+        let (t, s, i, j, base, mine, k, v, r): (u32, u32, u32, u32, u32, u32, u32, u32, u32);
+        mov.u32(t, tid.x);
+        mov.u32(s, ntid.x);
+        global_index(i);
+        let (at_x, at_y, at_count): (u64, u64, u64);
+        mad.wide.u32(at_x, i, 4, x);
+        mad.wide.u32(at_y, i, 4, y);
+        mov.u32(r, ctaid.x);
+        mad.wide.u32(at_count, r, 4, counts);
+        mov.u32(base, tile);
+        mad.lo.u32(mine, t, 4, base);
+        sub.u32(j, s, t);
+        sub.u32(j, j, 1);
+        mad.lo.u32(j, j, 4, base);
+        let (inside, first, past): (pred, pred, pred);
+        setp.lt.u32(inside, i, n);
+        mov.u32(v, 0);
+        if inside {
+            ld.global.u32(v, [at_x]);
+        }
+        setp.lt.u32(first, t, 1);
+        if first {
+            ld.global.u32(r, [at_count]);
+        }
+        if first {
+            st.shared.u32([count], r);
+        }
+        bar.sync(0);
+        ld.shared.u32(r, [count]);
+        mov.u32(k, 0);
+        label(top);
+        setp.ge.u32(past, k, most);
+        if past {
+            bra(done);
+        }
+        setp.ge.u32(past, k, r);
         if past {
             bra(done);
         }
@@ -796,6 +856,30 @@ mod tests {
         kernels.positives(Grid::new(n.div_ceil(256), 256), &xs, &mut ys, n)?;
         ys.read_into(&mut y)?;
         assert_eq!(bits(&y), bits(&want));
+        Ok(())
+    }
+
+    /// Each block goes round as often as its count, `most` at most, which its first thread loads and the others take
+    /// from shared memory past a barrier, with barriers in each round.
+    #[test]
+    fn rounds_that_a_block_counts_in_shared_memory_are_their_reference() -> Result {
+        let Some((cuda, kernels)) = first_gpu()? else { return Ok(()) };
+        let (threads, n, most) = (256u32, 1000u32, 6u32);
+        let counts = [3u32, 0, 8, 5];
+        let x: Vec<u32> = (0..n).map(|i| i.wrapping_mul(2_654_435_761)).collect();
+        let want: Vec<u32> = (0..n)
+            .map(|i| {
+                let (block, t) = (i / threads, i % threads);
+                let rounds = counts.get(block as usize).copied().unwrap_or(0).min(most);
+                let from = if rounds % 2 == 1 { block * threads + (threads - 1 - t) } else { i };
+                x.get(from as usize).copied().unwrap_or(0).wrapping_add(rounds)
+            })
+            .collect();
+        let (xs, cs, mut ys) = (cuda.upload(&x)?, cuda.upload(&counts)?, cuda.alloc::<u32>(n as usize)?);
+        kernels.counted_exchange(Grid::new(counts.len() as u32, threads), &xs, &cs, &mut ys, n, most)?;
+        let mut y = vec![0u32; n as usize];
+        ys.read_into(&mut y)?;
+        assert_eq!(y, want);
         Ok(())
     }
 

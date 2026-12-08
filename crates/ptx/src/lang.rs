@@ -374,13 +374,30 @@ impl Kernel {
             });
             Unfinished { at, message: fault.message }
         };
-        let traced = numbers::trace(&self.p, &self.numbers, &self.records, self.safe)
-            .map_err(|e| unfinished(&self.records, None, Fault::new(e.to_string())))?;
+        // The numbers the threads of a block have the same are those of items that they all run as often, which kernite
+        // knows once it follows them: it follows the kernel again with the items it took for so that are not.
+        let mut parted = BTreeSet::new();
+        let (traced, parts) = loop {
+            let traced = numbers::trace(&self.p, &self.numbers, &self.records, (self.safe, &parted))
+                .map_err(|e| unfinished(&self.records, None, Fault::new(e.to_string())))?;
+            let parts = match &traced {
+                Ok(traced) if self.safe => Some(
+                    safety::parts(&self.records, traced)
+                        .map_err(|(item, fault)| unfinished(&self.records, item, fault))?,
+                ),
+                _ => None,
+            };
+            let uncommon = traced.as_ref().ok().zip(parts.as_ref()).map(|(t, p)| p.uncommon(t)).unwrap_or_default();
+            if uncommon.is_empty() {
+                break (traced, parts);
+            }
+            parted.extend(uncommon);
+        };
         let mut certified = None;
         let report = match traced {
             Ok(traced) => {
-                if self.safe {
-                    let proved = safety::prove(&self.records, &traced, &mut self.numbers, &self.memory);
+                if let Some(parts) = parts {
+                    let proved = safety::prove(&self.records, &traced, parts, &mut self.numbers, &self.memory);
                     certified = Some(proved.map_err(|(item, fault)| unfinished(&self.records, item, fault))?);
                 }
                 traffic::report(&self.numbers, &self.records, &traced)

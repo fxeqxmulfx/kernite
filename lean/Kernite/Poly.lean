@@ -34,16 +34,20 @@ inductive Atom where
   | moving (k : Nat)
   /-- The block's rank in its cluster, `%cluster_ctarank`: the same for the threads of a block. -/
   | rank
+  /-- A number kernite does not follow that the threads of a block have the same each time they run the instruction
+  that gives it, as it gives it: one loaded from shared memory at an address that is the same for them, or worked out
+  from such numbers alone. -/
+  | common (k : Nat)
   deriving DecidableEq
 
 /-- Whether the threads of a launch may differ in the atom. -/
 def Atom.varies : Atom → Bool
-  | .thread _ | .block _ | .rounds _ | .moving _ | .rank => true
+  | .thread _ | .block _ | .rounds _ | .moving _ | .rank | .common _ => true
   | .launch _ => false
 
 /-- Whether the atom is one that has no greatest value the launch says. -/
 def Atom.moves : Atom → Bool
-  | .rounds _ | .moving _ => true
+  | .rounds _ | .moving _ | .common _ => true
   | _ => false
 
 /-- What each atom is, for one thread at one time. -/

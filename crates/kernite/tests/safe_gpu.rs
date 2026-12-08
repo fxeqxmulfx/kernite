@@ -2088,6 +2088,41 @@ fn tiled() -> Vec<String> {
     rounds("n", &round)
 }
 
+/// A number that kernite does not work out is one the threads of a block have the same where they all run the
+/// instruction that gives it as often, in the same round of each loop around it: a load of shared memory at an
+/// address that is the same for them, past the barrier after the one thread that wrote it, or an instruction on
+/// registers of numbers they have the same, a division of the launch's say. A loop that counts to it, and to `n`, which
+/// keeps its count from wrapping, then goes round as often for each, and may have a barrier in it.
+#[test]
+fn a_number_that_the_threads_of_a_block_have_the_same_may_count_the_rounds_of_a_loop_with_a_barrier() -> Result {
+    let written = ["setp.lt.u32(skip, t, 1);", "if skip {", "    st.shared.u32([base], b);", "}", "bar.sync(0);"];
+    let counted = ["setp.ge.u32(past, k, v);", "if past {", "    bra(done);", "}", "bar.sync(1);"];
+    let counts = |load: &[&str]| exchange(&[words(&written), words(load), rounds("n", &counted)].concat());
+    proved(&counts(&["ld.shared.u32(v, [base]);"]))?;
+    proved(&counts(&["div.u32(v, n, 3);"]))?;
+    proved(&counts(&["ld.shared.u32(v, [base]);", "mul.hi.u32(v, v, v);"]))?;
+    let often = "`bar.sync` is on the way of a jump that not every thread of its block takes alike, so that they may \
+                 not all reach it as often";
+    // A load at an address of each thread's own; a strong one, `.relaxed`, which an atomic of another thread may meet;
+    // one that a guard keeps to some threads; and one past a jump that some threads of the block take, so that they do
+    // not all run it.
+    let own = counts(&["ld.shared.u32(v, [mine]);"]);
+    let ordered = counts(&["ld.relaxed.cta.shared.u32(v, [base]);"]);
+    let guarded = counts(&["if skip {", "    ld.shared.u32(v, [base]);", "}"]);
+    let past = counts(&[
+        "setp.lt.u32(skip, t, 32);",
+        "if skip {",
+        "    bra(on);",
+        "}",
+        "ld.shared.u32(v, [base]);",
+        "label(on);",
+    ]);
+    for src in [own, ordered, guarded, past] {
+        refused(&src, "sync(1)", often)?;
+    }
+    Ok(())
+}
+
 /// That a safe kernel of `src` is proved, as the `unsafe` one is written.
 fn proved(src: &str) -> Result {
     requires(src, "k").map_err(|e| format!("{e}\n{src}"))?;
@@ -3279,12 +3314,22 @@ const CANCEL: [&str; 3] = [
 
 /// An ask to cancel the launch of a block that has not started, `clusterlaunchcontrol.try_cancel`, is safe as a copy
 /// in bulk that completes at an mbarrier is: it writes its answer, 16 bytes, to shared memory at a multiple of 16
-/// bytes, and the threads read it once a wait saw the mbarrier complete. What it asks of the answer is a register's.
+/// bytes, and the threads read it once a wait saw the mbarrier complete. What it asks of the answer is a register's,
+/// and the threads of a block have it the same, so that a jump on it may pass a barrier.
 #[test]
 fn an_ask_to_cancel_a_launch_that_each_thread_waits_for_at_an_mbarrier_is_safe() -> Result {
     let src = cancel(&CANCEL);
     assert_eq!(requires(&src, "k")?, ["-1*Param(1) + 1*Len(0) >= 0 (Inside(0))"]);
-    proved(&src)
+    proved(&src)?;
+    let jump = ["if !canceled {", "    bra(skip);", "}", "bar.sync(1);", "label(skip);"];
+    let jumps = swap(&src, &["selp.u32(v, 1, 0, canceled);"], &[&["selp.u32(v, 1, 0, canceled);"][..], &jump].concat());
+    proved(&jumps)?;
+    let often = "`bar.sync` is on the way of a jump that not every thread of its block takes alike, so that they may \
+                 not all reach it as often";
+    // What the first thread loads again is what a way to the join gave, which differs between the threads.
+    let load = "ld.shared.b128(r, [answer]);";
+    let again = ["ld.shared.b128(r, [answer]);", "if first {", "    ld.shared.b128(r, [answer]);", "}"];
+    refused(&swap(&jumps, &[load], &again), "sync(1)", often)
 }
 
 /// An ask to cancel a launch is refused where kernite cannot prove it safe: of more than the block, where its answer is
