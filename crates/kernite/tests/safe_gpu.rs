@@ -92,7 +92,7 @@ fn show(r: &Requirement) -> String {
     };
     let sums: Vec<String> = r.sums.iter().map(sum).collect();
     match r.why {
-        Why::Aligned(..) | Why::Along(_) | Why::Warps | Why::Rows => format!("{:?}", r.why),
+        Why::Aligned(..) | Why::Along(_) | Why::Warps | Why::Rows | Why::Cluster(_) => format!("{:?}", r.why),
         why => format!("{} ({why:?})", sums.join(" or ")),
     }
 }
@@ -1090,7 +1090,9 @@ fn an_atomic_that_another_thread_may_race_is_refused() -> Result {
             "y: *mut u32",
             vec!["let tile: shared<[u32; 1], 4>;", "red.shared__cluster.add.u32([tile], 1);"],
             "u32([tile]",
-            "`red.shared::cluster.add.u32` has `.shared::cluster`, which an atomic that kernite proves safe has not".into(),
+            "`red.shared::cluster.add.u32` reaches the shared memory of another block of its cluster but by a plain \
+             load, `ld.shared::cluster`, which kernite does not follow"
+                .into(),
         ),
         (
             "y: *mut u32",
@@ -3443,6 +3445,231 @@ fn a_bulk_copy_to_global_memory_that_kernite_cannot_prove_safe_is_refused() -> R
                 .into(),
         ),
         (swap(&src, &[COMMIT[0], READ[0]], &["cp.async.commit_group();", "cp.async.wait_all();"]), "k(", flight.into()),
+    ];
+    let mut wrong = Vec::new();
+    for (src, needle, error) in &cases {
+        let got = requires(src, "k").err().unwrap_or_else(|| "proved".into());
+        let want = format!("{}: {}", place(src, needle).unwrap_or_default(), cannot(error));
+        if got != want {
+            wrong.push(format!("want {want}\n got {got}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n\n"));
+    for (src, needle, error) in cases {
+        refused(&src, needle, &error)?;
+    }
+    Ok(())
+}
+
+/// Kernel `k`, whose blocks run in clusters of 2: each thread works out the address of its word of `tile` in the other
+/// block of its cluster, of rank `1 - rank`, as `mapa` gives it, puts its float of `x`, or 0 past its `n`, in its own
+/// word, and the cluster waits at a barrier; then each thread reads the other block's word into its float of `y`, and
+/// the cluster waits at a barrier again; then each thread does `lines`.
+fn clustering(lines: &[&str]) -> String {
+    let head = [
+        "let tile: shared<[f32; 256], 4>;",
+        "let (i, t, base, mine): (u32, u32, u32, u32);",
+        "global_index(i);",
+        "mov.u32(t, tid.x);",
+        "mov.u32(base, tile);",
+        "mad.lo.u32(mine, t, 4, base);",
+        "let (rank, other, far): (u32, u32, u32);",
+        "mov.u32(rank, cluster_ctarank);",
+        "sub.u32(other, 1, rank);",
+        "mapa.shared__cluster.u32(far, mine, other);",
+        "let (at_x, at_y): (u64, u64);",
+        "mad.wide.u32(at_x, i, 4, x);",
+        "mad.wide.u32(at_y, i, 4, y);",
+        "let (v, inside): (f32, pred);",
+        "mov.f32(v, 0.0);",
+        "setp.lt.u32(inside, i, n);",
+        "if inside {",
+        "    ld.global.nc.f32(v, [at_x]);",
+        "}",
+        "st.shared.f32([mine], v);",
+        "barrier.cluster.arrive.release.aligned();",
+        "barrier.cluster.wait.acquire.aligned();",
+        "let w: f32;",
+        "ld.shared__cluster.f32(w, [far]);",
+        "barrier.cluster.arrive.release.aligned();",
+        "barrier.cluster.wait.acquire.aligned();",
+        "if inside {",
+        "    st.global.f32([at_y], w);",
+        "}",
+    ];
+    let lines: Vec<&str> = head.iter().chain(lines).copied().collect();
+    module("", &format!("#[reqnctapercluster(2)]\n{}", kernel("x: *const f32, y: *mut f32, n: u32", &lines)))
+}
+
+/// A load of the shared memory of another block of the cluster, `ld.shared::cluster` at an address that `mapa` gives,
+/// is safe where it is inside the variable, at a multiple of its bytes, of a block of the cluster; where a barrier of
+/// the cluster, `barrier.cluster.arrive` and right after it `barrier.cluster.wait`, comes before it on every way, so that
+/// the block has started, and after it on every way to the end of the thread, so that the block has not ended; and
+/// where no thread of the cluster writes what it reads between the same barriers of the cluster, as a thread may past
+/// the next. A wait at a barrier of the cluster is one of the block as well: a thread may read what another of its block
+/// wrote before it. The launch runs its blocks in clusters of 2, which the kernel declares, and the PTX is that of the
+/// kernel with `unsafe`.
+#[test]
+fn a_load_of_another_blocks_shared_memory_between_barriers_of_the_cluster_is_safe() -> Result {
+    let src = clustering(&[]);
+    let want = [
+        "-1*Threads(0) + 256 >= 0 (SharedInside)",
+        "-1*Param(2) + 1*Len(0) >= 0 (Inside(0))",
+        "-1*Param(2) + 1*Len(1) >= 0 (Inside(1))",
+        "-1*Cluster + 2 >= 0 (Fits)",
+        "1*Cluster + -2 >= 0 (SharedInside)",
+        "Cluster(2)",
+    ];
+    assert_eq!(requires(&src, "k")?, want);
+    proved(&src)?;
+    proved(&clustering(&["st.shared.f32([mine], w);"]))?;
+    proved(&swap(&src, &REMOTE, &["let u: f32;", "ld.shared.f32(u, [base]);", REMOTE[0]]))?;
+    Ok(())
+}
+
+/// The two halves of a barrier of the cluster, and the load of the other block's word, of [`clustering`]. A fault of a
+/// barrier is at its name's last word, which is the first `aligned` of the kernel where it is the first barrier.
+const ARRIVAL: [&str; 1] = ["barrier.cluster.arrive.release.aligned();"];
+const CLUSTER_WAIT: [&str; 1] = ["barrier.cluster.wait.acquire.aligned();"];
+const BARRIER: [&str; 2] = [ARRIVAL[0], CLUSTER_WAIT[0]];
+const REMOTE: [&str; 1] = ["ld.shared__cluster.f32(w, [far]);"];
+
+/// A barrier of the cluster, and a load of another block's shared memory, are refused where kernite cannot prove them
+/// safe: a barrier whose arrival is `.relaxed`, or under a guard, or that a wait does not follow at once, or a wait that
+/// comes after no arrival, or one that a jump that differs between the blocks of a cluster keeps some threads of the
+/// cluster from; a store or an atomic of another block's shared memory, a load with a word of its name that a plain
+/// load has not, or at an address that `mapa` did not give, or that may be no multiple of its bytes, or of a block
+/// whose rank may be past the cluster's; and a load with no barrier of the cluster before it on some way,
+/// or after it on some way to the end of its thread, or of what a thread of the cluster may write between the same
+/// barriers of the cluster, or of what a copy writes.
+#[test]
+fn a_barrier_of_a_cluster_or_a_load_of_another_blocks_shared_memory_that_kernite_cannot_prove_safe_is_refused() -> Result
+{
+    let src = clustering(&[]);
+    let (arrive, wait, load) = (
+        "`barrier.cluster.arrive.release.aligned`",
+        "`barrier.cluster.wait.acquire.aligned`",
+        "`ld.shared::cluster.f32`",
+    );
+    let reads = "reads the shared memory of another block of its cluster";
+    let parted = swap(
+        &src,
+        &BARRIER,
+        &[
+            "let lead: pred;",
+            "setp.eq.u32(lead, rank, 0);",
+            "if lead {",
+            "    bra(skip);",
+            "}",
+            BARRIER[0],
+            BARRIER[1],
+            "label(skip);",
+        ],
+    );
+    let copied = swap(
+        &src,
+        &["st.shared.f32([mine], v);"],
+        &[
+            "if inside {",
+            "    cp.async.ca.shared.global([mine], [at_x], 4);",
+            "}",
+            "cp.async.commit_group();",
+            "cp.async.wait_all();",
+        ],
+    );
+    let cases: Vec<(String, &str, String)> = vec![
+        (
+            swap(&src, &ARRIVAL, &["barrier.cluster.arrive.relaxed.aligned();"]),
+            "aligned();",
+            "`barrier.cluster.arrive.relaxed.aligned` has `.relaxed`, which orders nothing kernite counts on: a barrier \
+             of a cluster that it proves safe has `.release` and `.acquire`, or no word of its order"
+                .into(),
+        ),
+        (
+            swap(&src, &ARRIVAL, &["if inside {", "    barrier.cluster.arrive.release.aligned();", "}"]),
+            "aligned();",
+            format!("{arrive} runs under a guard, so that a thread of its cluster may not reach it"),
+        ),
+        (
+            swap(&src, &BARRIER, &[ARRIVAL[0]]),
+            "aligned();",
+            format!(
+                "{arrive} has no wait right after it, `barrier.cluster.wait`, with which kernite proves safe an \
+                 arrival at a barrier of its cluster"
+            ),
+        ),
+        (
+            swap(&src, &BARRIER, &[CLUSTER_WAIT[0]]),
+            "aligned();",
+            format!(
+                "{wait} has no arrival right before it, `barrier.cluster.arrive`, with which kernite proves safe a \
+                 wait at a barrier of its cluster"
+            ),
+        ),
+        (
+            parted.clone(),
+            "aligned();",
+            format!(
+                "{arrive} is on the way of a jump that not every thread of its cluster takes alike, so that they may \
+                 not all reach it as often"
+            ),
+        ),
+        (
+            swap(&src, &REMOTE, &["st.shared__cluster.f32([far], v);", "mov.f32(w, v);"]),
+            "f32([far]",
+            "`st.shared::cluster.f32` reaches the shared memory of another block of its cluster but by a plain load, \
+             `ld.shared::cluster`, which kernite does not follow"
+                .into(),
+        ),
+        (
+            swap(&src, &REMOTE, &["ld.volatile.shared__cluster.f32(w, [far]);"]),
+            "f32(w, [far]",
+            "`ld.volatile.shared::cluster.f32` has `.volatile`, which a plain load has not".into(),
+        ),
+        (
+            swap(&src, &REMOTE, &["add.u32(far, far, 2);", REMOTE[0]]),
+            "[far]",
+            format!("{load} reaches shared memory at an address that may be no multiple of 4 bytes"),
+        ),
+        (
+            swap(&src, &REMOTE, &["ld.shared__cluster.f32(w, [mine]);"]),
+            "[mine]);",
+            format!(
+                "{load} reaches the shared memory of the cluster at an address that kernite cannot follow to a \
+                 variable of the kernel's shared memory, as `mapa` gives it"
+            ),
+        ),
+        (
+            swap(&src, &["sub.u32(other, 1, rank);"], &["add.u32(other, rank, 1);"]),
+            "[far]",
+            format!("{load} reaches the shared memory of a block at a rank outside its cluster, whatever the launch is"),
+        ),
+        (
+            swap(&src, &BARRIER, &[]),
+            "[far]",
+            format!(
+                "{load} {reads} on a way where no barrier of the cluster, `barrier.cluster.arrive` and \
+                 `barrier.cluster.wait`, comes before it, so that the block may not have started"
+            ),
+        ),
+        (
+            clustering(&[]).replacen(&format!("    {}\n    {}\n    if inside", BARRIER[0], BARRIER[1]), "    if inside", 1),
+            "[far]",
+            format!(
+                "{load} {reads} on a way where no barrier of the cluster comes after it before its thread ends, so \
+                 that the block may have ended"
+            ),
+        ),
+        (
+            swap(&src, &BARRIER, &[BARRIER[0], BARRIER[1], "st.shared.f32([mine], v);"]),
+            "[far]",
+            format!("{load} {reads}, which a thread of the cluster may write between the same barriers of the cluster"),
+        ),
+        (
+            copied,
+            "[far]",
+            format!("{load} {reads}, which a copy writes, `cp.async`, at a time kernite does not follow"),
+        ),
     ];
     let mut wrong = Vec::new();
     for (src, needle, error) in &cases {

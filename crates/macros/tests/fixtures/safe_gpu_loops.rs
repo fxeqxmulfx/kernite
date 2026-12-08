@@ -399,6 +399,43 @@ pub mod gpu {
         cp.r#async.bulk.wait_group.read(0);
     }
 
+    /// `y[i] = x[j]` for each `i < n`, or 0 where `j` is past `n`, `j` being `i`'s index in the other block of its
+    /// cluster: the blocks run in clusters of 2, and each thread puts its float of `x` in its word of `tile`; past a
+    /// barrier of the cluster, it reads the word of its index in the other block's `tile`, as `mapa` gives its address,
+    /// and the cluster waits at a barrier again before its blocks may end.
+    #[reqnctapercluster(2)]
+    pub extern "ptx-kernel" fn cluster_swap(x: *const f32, y: *mut f32, n: u32) {
+        let tile: shared<[f32; 256], 4>;
+        let (i, t, base, mine): (u32, u32, u32, u32);
+        global_index(i);
+        mov.u32(t, tid.x);
+        mov.u32(base, tile);
+        mad.lo.u32(mine, t, 4, base);
+        let (rank, other, far): (u32, u32, u32);
+        mov.u32(rank, cluster_ctarank);
+        sub.u32(other, 1, rank);
+        mapa.shared__cluster.u32(far, mine, other);
+        let (at_x, at_y): (u64, u64);
+        mad.wide.u32(at_x, i, 4, x);
+        mad.wide.u32(at_y, i, 4, y);
+        let (v, inside): (f32, pred);
+        mov.f32(v, 0.0);
+        setp.lt.u32(inside, i, n);
+        if inside {
+            ld.global.nc.f32(v, [at_x]);
+        }
+        st.shared.f32([mine], v);
+        barrier.cluster.arrive.release.aligned();
+        barrier.cluster.wait.acquire.aligned();
+        let w: f32;
+        ld.shared__cluster.f32(w, [far]);
+        barrier.cluster.arrive.release.aligned();
+        barrier.cluster.wait.acquire.aligned();
+        if inside {
+            st.global.f32([at_y], w);
+        }
+    }
+
     /// `y[b]`, the sum of `x[i]` for each `i < n` of block `b`, of 1024 threads at most: each warp adds its threads'
     /// floats by shuffles, and each thread puts its warp's sum in shared memory; past a barrier, the first warp adds
     /// the warps' sums by shuffles, while the others jump past it, and its first thread stores the block's.
@@ -811,6 +848,26 @@ mod tests {
         let mut short = cuda.alloc::<f32>(n)?;
         let error = kernels.tile_store(Grid::new(blocks as u32, threads as u32), &xs, &mut short, n as u32);
         assert!(error.is_err(), "a launch with no whole tile of `y` for its last block ran");
+        Ok(())
+    }
+
+    /// Each block of a cluster of 2 reads the other's tile from its shared memory; a launch of an odd number of blocks,
+    /// which is no whole number of clusters, is refused.
+    #[test]
+    fn tiles_that_the_blocks_of_a_cluster_swap_are_their_reference_bit_for_bit() -> Result {
+        let Some((cuda, kernels)) = first_gpu()? else { return Ok(()) };
+        let (n, threads) = (100_000usize, 256usize);
+        let blocks = n.div_ceil(threads).next_multiple_of(2);
+        let x = floats(n, 31);
+        let want: Vec<f32> = (0..n).map(|i| x.get(i ^ threads).copied().unwrap_or(0.0)).collect();
+        let (xs, mut ys) = (cuda.upload(&x)?, cuda.alloc::<f32>(n)?);
+        kernels.cluster_swap(Grid::new(blocks as u32, threads as u32), &xs, &mut ys, n as u32)?;
+        let mut y = vec![f32::NAN; n];
+        ys.read_into(&mut y)?;
+        assert_eq!(bits(&y), bits(&want));
+        let error = kernels.cluster_swap(Grid::new(blocks as u32 - 1, threads as u32), &xs, &mut ys, n as u32);
+        let error = error.err().ok_or("a launch of no whole number of clusters ran")?;
+        assert!(error.to_string().contains("runs its blocks in clusters of 2 along x"), "{error}");
         Ok(())
     }
 

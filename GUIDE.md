@@ -641,10 +641,11 @@ write, and Rust calls it with no `unsafe`. The driver here is NVIDIA's 620.70.10
   the attributes a helper does.
 - `#[cooperative]` launches every block at once, for `grid.sync()`, which `sm_60` and later have; its grid has at most
   `kernels.normalize_blocks(threads, shared)?` blocks. `grid.sync()` is refused under an `if` and outside such a kernel.
-- `#[maxntid(16, 16)]`, `#[reqntid(8, 8, 4)]`, `#[minnctapersm(2)]` and `#[maxnreg(32)]` are PTX's directives, refused
-  where `ptxas` would refuse, cut or ignore them: a size of 0 or past a block's, `maxntid` with `reqntid`, one twice,
-  `minnctapersm` without either or of more than 16 blocks or 32 warps, `maxnreg` below 24, past 255 or past what a
-  block's threads get, and `maxnctapersm`. A launch outside them is an error.
+- `#[maxntid(16, 16)]`, `#[reqntid(8, 8, 4)]`, `#[minnctapersm(2)]`, `#[maxnreg(32)]` and `#[reqnctapercluster(2)]`
+  are PTX's directives, refused where `ptxas` would refuse, cut or ignore them: a size of 0 or past a block's, `maxntid`
+  with `reqntid`, one twice, `minnctapersm` without either or of more than 16 blocks or 32 warps, `maxnreg` below 24,
+  past 255 or past what a block's threads get, a cluster of no block or of more than 8, and `maxnctapersm`. A launch
+  outside them is an error.
 - A kernel is named as C++ names a function of the namespaces of its workspace, crate and modules,
   `kernite::my_app::gpu::saxpy`, and an instance as a template's. `[workspace.metadata.kernite] name = "kernite"` names
   the workspace, and `""` leaves it out.
@@ -1018,6 +1019,49 @@ and `lean/Kernite/Certificate.lean`, the rest: that the groups of bulk copies ar
 copy in flight meets its wait before its thread ends; that no access of another thread meets it in flight, one of them
 writing; that it writes its pointer's memory alone, at most once on a thread's way; that each write of what it reads is
 fenced before each barrier and the copy; and that no copy writes what it reads.
+
+### A safe kernel's clusters
+
+A safe kernel may run its blocks in clusters of 1 to 8 along x, `#[reqnctapercluster(2)]`, and read the shared memory
+of another block of its cluster. `cluster_ctarank` is a block's rank in its cluster, and `mapa.shared__cluster.u32`
+gives the address in the block of a rank of a word of the kernel's shared memory. They need `sm_90`
+(`cluster_swap` of `fixtures/safe_gpu_loops.rs`):
+
+```rust
+mov.u32(rank, cluster_ctarank);
+sub.u32(other, 1, rank);
+mapa.shared__cluster.u32(far, mine, other);
+st.shared.f32([mine], v);
+barrier.cluster.arrive.release.aligned();
+barrier.cluster.wait.acquire.aligned();
+ld.shared__cluster.f32(w, [far]);
+barrier.cluster.arrive.release.aligned();
+barrier.cluster.wait.acquire.aligned();
+```
+
+- A launch has whole clusters along x: `` `k` runs its blocks in clusters of 2 along x, `#[reqnctapercluster(2)]`, so
+  its grid has a multiple of 2 blocks along x: `grid.blocks` is [7, 1, 1] ``.
+- A barrier of the cluster is an arrival, `barrier.cluster.arrive`, right before a wait, `barrier.cluster.wait`, each
+  `.release` and `.acquire` or with no word of its order, under no guard. Every thread of the cluster reaches it as
+  often: a jump on a compare of `cluster_ctarank`, which the threads of a block take alike, keeps some of them from it,
+  `` [..] is on the way of a jump that not every thread of its cluster takes alike, [..] ``. Its wait is a barrier of
+  the block as well.
+- A block reads another's by a plain load, `ld.shared::cluster`, at an address that `mapa` gives: whole elements inside
+  a variable of the kernel's shared memory, at a multiple of their bytes, of a block whose rank is in its cluster,
+  `` [..] reaches the shared memory of a block at a rank outside its cluster, whatever the launch is ``. A store or an
+  atomic there is refused.
+- A barrier of the cluster comes before the load on every way, so that the other block has started, and after it on
+  every way to the end of its thread, so that the other block has not ended: `` [..] reads the shared memory of another
+  block of its cluster on a way where no barrier of the cluster comes after it before its thread ends, so that the
+  block may have ended ``.
+- No thread of the cluster writes what it reads between the same barriers of the cluster, and no copy writes it.
+
+PTX's memory model makes what a thread writes before its arrival seen by what each thread of the cluster reads after
+its wait, and a block's shared memory is there from the block's start to its end. Lean proves, in
+`lean/Kernite/Phases.lean` and `lean/Kernite/Certificate.lean`, the rest: that the threads of a cluster pass its
+barriers in turn, as a block's threads pass the block's; that a load and each write of what it reads are past other
+barriers of the cluster; that on its thread's way a barrier of the cluster is passed before the load and another after
+it, which every thread of the other block passes as well; and that no copy writes what it reads.
 
 ## What a GPU kernel's memory moves
 

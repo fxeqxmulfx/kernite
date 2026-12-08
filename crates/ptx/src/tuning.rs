@@ -1,11 +1,13 @@
 //! A kernel's tuning directives: what a launch of it looks like, for `ptxas` to compile it for.
 //!
 //! PTX has `.maxntid` and `.reqntid`, the threads of a block at most and exactly, along x, then y and
-//! z; `.minnctapersm`, the blocks an SM should hold at once, at least; and `.maxnreg`, the registers
-//! a thread may use. They go on an `.entry` between its parameters and its body. `.maxntid` and
-//! `.maxnreg` came with PTX 1.3, `.minnctapersm` with 2.0 and `.reqntid` with 2.1, and every module
-//! kernite writes is of `.version 3.0` at least, `Needs::FLOOR`, so a directive asks nothing of the
-//! module's `.version` and `.target`.
+//! z; `.minnctapersm`, the blocks an SM should hold at once, at least; `.maxnreg`, the registers
+//! a thread may use; and `.reqnctapercluster`, the blocks of a cluster. They go on an `.entry`
+//! between its parameters and its body. `.maxntid` and `.maxnreg` came with PTX 1.3,
+//! `.minnctapersm` with 2.0 and `.reqntid` with 2.1, and every module kernite writes is of
+//! `.version 3.0` at least, `Needs::FLOOR`, so these ask nothing of the module's `.version` and
+//! `.target`; `.reqnctapercluster` came with PTX 7.8 and Hopper's GPU, `sm_90`, which a module
+//! with one is for.
 //!
 //! kernite takes the values `ptxas` takes and a launch can have, and refuses the rest, at the
 //! directive, for `ptxas` cuts or ignores each of them without a word:
@@ -23,6 +25,8 @@
 //!   warps of the blocks, a warp being 32 threads and the last of a block maybe fewer, and not
 //!   their threads: 10 blocks of 96 threads are 30 warps, and 10 of 97 are 40, which Turing's SM
 //!   does not hold, though they are 970 threads and its SM holds 1024.
+//! - `.reqnctapercluster` gives one number, the blocks of a cluster along x, 1 to 8: a GPU runs a
+//!   cluster of 8 blocks at most unless the launch asks for more, which kernite's does not.
 //! - `.maxnreg` is 24 to 255. `ptxas` raises a smaller number to 24, and ignores a bigger. With
 //!   `.maxntid` or `.reqntid` it is at most as many registers as a launch gives the threads of a
 //!   block. A launch counts the registers of a thread by eights, 32 threads to a warp, and the
@@ -50,6 +54,9 @@ const WARP: i128 = 32;
 /// The most warps an SM is asked to hold at once: every GPU's holds 32 at least, Turing's.
 const SM_WARPS: i128 = 32;
 
+/// The most blocks a cluster has, on every GPU that has clusters, of a launch that asks for no more.
+const CLUSTER: i128 = 8;
+
 /// The fewest registers `ptxas` gives a thread, and the most a thread has.
 const REGISTERS: (i128, i128) = (24, 255);
 
@@ -64,6 +71,7 @@ pub fn lines(given: &[(&str, Vec<i128>)]) -> Result<Vec<String>, (usize, Fault)>
         match *name {
             "maxntid" | "reqntid" => block(name, values),
             "minnctapersm" => blocks(values),
+            "reqnctapercluster" => cluster(values),
             // `maxnreg`: the language has no other name.
             _ => registers(values),
         }
@@ -160,6 +168,19 @@ fn blocks(values: &[i128]) -> Result<(), Fault> {
             "{n} blocks are too many: an SM holds {BLOCKS} on some GPUs, and `ptxas` ignores the number on a GPU \
              whose SM holds fewer"
         );
+        return Err(Fault::at(0, fault));
+    }
+    Ok(())
+}
+
+/// Whether `values` are the blocks of a cluster, `reqnctapercluster`'s one number.
+fn cluster(values: &[i128]) -> Result<(), Fault> {
+    let n = one("reqnctapercluster", "the blocks of a cluster, along x", values)?;
+    if n < 1 {
+        return Err(Fault::at(0, format!("{n} blocks are too few: a cluster has 1 at least")));
+    }
+    if n > CLUSTER {
+        let fault = format!("{n} blocks are too many: a cluster has {CLUSTER} at most, of a launch that asks no more");
         return Err(Fault::at(0, fault));
     }
     Ok(())

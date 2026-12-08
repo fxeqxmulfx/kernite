@@ -39,7 +39,7 @@ pub(crate) const PURE: &str = "add sub mul mad clmad mul24 mad24 sad div rem abs
                                lg2 ex2 tanh setp set selp slct and or xor not cnot lop3 shf shl shr vadd vsub \
                                vabsdiff vmin vmax vshl vshr vmad vset vadd2 vsub2 vavrg2 vabsdiff2 vmin2 vmax2 vset2 \
                                vadd4 vsub4 vavrg4 vabsdiff4 vmin4 vmax4 vset4 mov prmt isspacep cvt brkpt nanosleep \
-                               pmevent activemask";
+                               pmevent activemask mapa";
 
 /// Whether `op` works on registers and nothing else: one of [`PURE`].
 pub(crate) fn pure(op: &str) -> bool {
@@ -75,6 +75,9 @@ pub(crate) enum Val {
     /// An address `offset` bytes into memory `memory` that the kernel declares, by its place among the kernel's, from
     /// a start that is the same for each thread.
     Declared { memory: usize, offset: Poly },
+    /// An address `offset` bytes into the shared memory `memory` of the block of rank `rank` in the cluster, as `mapa`
+    /// gives it.
+    Remote { memory: usize, offset: Poly, rank: Poly },
     /// What `setp` compared: `left` and `right` are whole numbers.
     Cmp { left: Poly, cmp: Cmp, right: Poly },
     /// Nothing: where it comes from is none that kernite follows, as the words say, which end what the variable is
@@ -85,7 +88,11 @@ pub(crate) enum Val {
 impl Val {
     /// Whether it is a number worked out from one loaded from memory that kernite follows, or an address with one.
     fn loaded(&self) -> bool {
-        matches!(self, Val::Num(p) | Val::Addr { offset: p, .. } | Val::Declared { offset: p, .. } if loaded(p))
+        match self {
+            Val::Num(p) | Val::Addr { offset: p, .. } | Val::Declared { offset: p, .. } => loaded(p),
+            Val::Remote { offset, rank, .. } => loaded(offset) || loaded(rank),
+            Val::Cmp { .. } | Val::Lost(_) => false,
+        }
     }
 
     /// A number not less than 0 that holds where what `setp` compared holds, if `holds`, and where it does not, if
@@ -96,12 +103,16 @@ impl Val {
     }
 
     /// The number that a variable that holds it is followed as: an address as the pointer, or the start of the memory,
-    /// and its offset. `None` for what is no number.
+    /// and its offset; and of the shared memory of a block of the cluster, its rank times a number that keeps it apart
+    /// from the offset. `None` for what is no number.
     fn number(&self) -> Option<Poly> {
         match self {
             Val::Num(p) => Some(p.clone()),
             Val::Addr { pointer, offset } => offset.add(&its(Atom::Pointer(*pointer))),
             Val::Declared { memory, offset } => offset.add(&its(Atom::Declared(*memory))),
+            Val::Remote { memory, offset, rank } => {
+                offset.add(&its(Atom::Mapped(*memory)))?.add(&rank.mul(&its(Atom::Window))?)
+            }
             Val::Cmp { .. } | Val::Lost(_) => None,
         }
     }
@@ -331,10 +342,27 @@ impl Known<'_> {
         if let Some((at, var)) = lost {
             return Some(Val::Lost(self.followed.why(at, var).to_string()));
         }
-        // Where an address starts is one of its terms, with a factor of 1.
-        let start = |a: &Term<Atom>| matches!(a, Term::Its(Atom::Pointer(_) | Atom::Declared(_)));
+        // Where an address starts is one of its terms, with a factor of 1; and the rank of the block of the cluster
+        // whose shared memory it is in, where `mapa` gave it, is what the terms that keep it apart have.
+        let start = |a: &Term<Atom>| matches!(a, Term::Its(Atom::Pointer(_) | Atom::Declared(_) | Atom::Mapped(_)));
         let starts: Vec<_> = p.terms().filter(|(atoms, _)| atoms.iter().any(start)).collect();
         let none = || Some(Val::Lost("no address of one pointer".into()));
+        let window = Term::Its(Atom::Window);
+        if let [([Term::Its(Atom::Mapped(memory))], 1)] = starts.as_slice() {
+            let (mut offset, mut rank) = (Poly::default(), Poly::default());
+            for (atoms, c) in p.terms().filter(|&(atoms, _)| atoms != [Term::Its(Atom::Mapped(*memory))]) {
+                let rest: Vec<Term<Atom>> = atoms.iter().copied().filter(|a| *a != window).collect();
+                match atoms.len() - rest.len() {
+                    0 => offset = offset.add(&Poly::term(rest, c))?,
+                    1 => rank = rank.add(&Poly::term(rest, c))?,
+                    _ => return none(),
+                }
+            }
+            return Some(Val::Remote { memory: *memory, offset, rank });
+        }
+        if p.terms().any(|(atoms, _)| atoms.contains(&window)) {
+            return none();
+        }
         Some(match starts.as_slice() {
             [] => Val::Num(p.clone()),
             [([Term::Its(Atom::Pointer(pointer))], 1)] => {
@@ -355,10 +383,7 @@ impl Known<'_> {
             Given::Var(Var::Reg { reg, .. }) => self.held(reg.id),
             Given::Var(Var::Mem(i)) => Some(Val::Declared { memory: *i, offset: Poly::default() }),
             Given::Int(x) if *x >= 0 => Some(Val::Num(Poly::int(*x))),
-            Given::Special(s) => {
-                let (register, axis) = s.split_once('.')?;
-                Some(Val::Num(its(grid_atom(register, axis)?)))
-            }
+            Given::Special(s) => Some(Val::Num(its(grid_atom(s)?))),
             _ => None,
         }
     }
@@ -395,6 +420,15 @@ impl Known<'_> {
             Some(Val::Lost(why)) => Err(format!("its address comes from {why}")),
             _ => Err("its address is not one of shared memory that kernite follows".into()),
         }
+    }
+
+    /// The variable of the kernel's, by its place among its memory, that `m` is an address in, of the shared memory of
+    /// a block of the cluster, as `mapa` gave it; the bytes from where it starts; and the block's rank in the cluster;
+    /// if kernite follows it to one.
+    pub(crate) fn remote(&self, m: &Mem<Var>) -> Option<(usize, Poly, Poly)> {
+        let Some(Var::Reg { reg, .. }) = m.base.as_ref() else { return None };
+        let Val::Remote { memory, offset, rank } = self.held(reg.id)? else { return None };
+        Some((memory, offset.add(&Poly::int(m.disp.into()))?, rank))
     }
 
     /// The variable of the kernel's, by its place among its memory, that `m` is an address in, and the bytes from where
@@ -495,8 +529,13 @@ pub(crate) fn value(known: &Known, i: &Step) -> Option<(u32, Val, Option<u32>)> 
         _ => None,
     };
     let (v, bits) = match (words.as_slice(), src.as_slice()) {
-        (["mov", _], [Some(v @ (Val::Num(_) | Val::Addr { .. } | Val::Declared { .. }))]) if bits > 0 => {
+        (["mov", _], [Some(v @ (Val::Num(_) | Val::Addr { .. } | Val::Declared { .. } | Val::Remote { .. }))])
+            if bits > 0 =>
+        {
             (v.clone(), None)
+        }
+        (["mapa", "shared::cluster", "u32"], [Some(Val::Declared { memory, offset }), Some(Val::Num(rank))]) => {
+            (Val::Remote { memory: *memory, offset: offset.clone(), rank: rank.clone() }, None)
         }
         (["add", _], [Some(a), Some(b)]) if bits > 0 => sum(a, b, bits, false)?,
         (["sub", _], [Some(a), Some(b)]) if bits > 0 => sum(a, b, bits, true)?,
@@ -543,6 +582,12 @@ fn sum(a: &Val, b: &Val, bits: u32, minus: bool) -> Option<(Val, Option<u32>)> {
         (Val::Declared { memory, offset }, Val::Num(n)) => Val::Declared { memory: *memory, offset: with(offset, n)? },
         (Val::Num(n), Val::Declared { memory, offset }) if !minus => {
             Val::Declared { memory: *memory, offset: offset.add(n)? }
+        }
+        (Val::Remote { memory, offset, rank }, Val::Num(n)) => {
+            Val::Remote { memory: *memory, offset: with(offset, n)?, rank: rank.clone() }
+        }
+        (Val::Num(n), Val::Remote { memory, offset, rank }) if !minus => {
+            Val::Remote { memory: *memory, offset: offset.add(n)?, rank: rank.clone() }
         }
         _ => return None,
     };

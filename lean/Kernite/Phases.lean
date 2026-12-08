@@ -42,18 +42,21 @@ inductive Region (g : Flow Place) (u : Place) (join : Option Place) : Place → 
 
 /-! ## Jumps and loops -/
 
-/-- An atom that the threads of a block have the same: the block's index and the numbers of the launch, and the rounds
-of a loop whose head they all run as often. GUIDE.md: "A guard that compares the block's index or numbers of the
-launch's ends a block's threads together". -/
-def Atom.Same (head : Nat → Place) (parted : Place → Prop) : Atom → Prop
-  | .block _ | .launch _ => True
+/-- An atom that the threads of a block have the same, where `blocks`, or else those of a cluster: the block's index
+and its rank in its cluster, of a block's threads, the numbers of the launch, and the rounds of a loop whose head they
+all run as often. GUIDE.md: "A guard that compares the block's index or numbers of the launch's ends a block's threads
+together". -/
+def Atom.Same (blocks : Bool) (head : Nat → Place) (parted : Place → Prop) : Atom → Prop
+  | .block _ | .rank => blocks = true
+  | .launch _ => True
   | .rounds loop => ¬parted (head loop)
   | .thread _ | .moving _ => False
 
-/-- A jump that every thread of a block takes the same way: one whose way numbers decide that kernite follows, and each
-atom of them is the same for the threads, as `alike` of `unequal` says. -/
-def Alike (decides : Place → Option (List Poly)) (head : Nat → Place) (parted : Place → Prop) (u : Place) : Prop :=
-  ∃ ns, decides u = some ns ∧ ∀ p ∈ ns, ∀ m ∈ p, ∀ a ∈ m.atoms, Atom.Same head parted a
+/-- A jump that every thread of a block, or of a cluster where not `blocks`, takes the same way: one whose way numbers
+decide that kernite follows, and each atom of them is the same for the threads, as `alike` of `unequal` says. -/
+def Alike (blocks : Bool) (decides : Place → Option (List Poly)) (head : Nat → Place) (parted : Place → Prop)
+    (u : Place) : Prop :=
+  ∃ ns, decides u = some ns ∧ ∀ p ∈ ns, ∀ m ∈ p, ∀ a ∈ m.atoms, Atom.Same blocks head parted a
 
 omit [DecidableEq Place] in
 /-- Threads of one block are so either of either. -/
@@ -158,18 +161,18 @@ structure Step (g : Flow Place) (head : Nat → Place) (inLoop : Nat → Place �
 omit [DecidableEq Place] in
 /-- Where the numbers that decide the way from each place, `decides`, decide it, the threads that agree on the numbers a
 block's threads have the same take a jump that they make `Alike` the same way. -/
-theorem Alike.same_way {g : Flow Place} {decides : Place → Option (List Poly)} {head : Nat → Place}
+theorem Alike.same_way {g : Flow Place} {blocks : Bool} {decides : Place → Option (List Poly)} {head : Nat → Place}
     {inLoop : Nat → Place → Prop} {parted : Place → Prop}
     (decided : ∀ u ns, decides u = some ns → ∀ v w v' x y x', Step g head inLoop u v w v' →
       Step g head inLoop u x y x' → (∀ p ∈ ns, eval v p = eval x p) → w = y)
-    {u : Place} (alike : Alike decides head parted u) {v x v' x' : Env} {w y : Place}
+    {u : Place} (alike : Alike blocks decides head parted u) {v x v' x' : Env} {w y : Place}
     (one : Step g head inLoop u v w v') (other : Step g head inLoop u x y x')
-    (agree : ∀ a, Atom.Same head parted a → v a = x a) : w = y := by
+    (agree : ∀ a, Atom.Same blocks head parted a → v a = x a) : w = y := by
   obtain ⟨ns, is, same⟩ := alike
   exact decided u ns is v w v' x y x' one other fun p hp => eval_congr p fun m hm a ha => agree a (same p hp m hm a ha)
 
 /-- What kernite proves of a kernel's barriers, for the threads that `peers` says: those of a block, or of a warp. -/
-structure Barriers (g : Flow Place) (peers : Env → Env → Prop := SameBlock) where
+structure Barriers (g : Flow Place) (peers : Env → Env → Prop := SameBlock) (blocks : Bool := true) where
   wait : Place → Bool
   /-- The head of each loop. -/
   head : Nat → Place
@@ -182,7 +185,7 @@ structure Barriers (g : Flow Place) (peers : Env → Env → Prop := SameBlock) 
   alike : Place → Prop
   /-- Peers that agree on the numbers that they have the same take such a jump the same way. -/
   same_way : ∀ u, alike u → ∀ v w v' x y x', Step g head inLoop u v w v' → Step g head inLoop u x y x' →
-    (∀ a, Atom.Same head parted a → v a = x a) → peers v x → w = y
+    (∀ a, Atom.Same blocks head parted a → v a = x a) → peers v x → w = y
   /-- Where the ways of a jump that is not alike meet again, if they do before the end. -/
   join : Place → Option Place
   /-- A loop is entered at its head: kernite refuses a jump into its middle. -/
@@ -203,15 +206,16 @@ structure Barriers (g : Flow Place) (peers : Env → Env → Prop := SameBlock) 
     (∃ v, Region g u (join u) v ∧ ¬inLoop loop v) → parted (head loop)
   /-- GUIDE.md: "and no barrier may be on the way". -/
   none_between : ∀ v, parted v → wait v = false
-  /-- Peers are threads of one block, either of either, and what makes them so is numbers that no loop moves. -/
-  block : ∀ v w, peers v w → SameBlock v w
+  /-- Peers are threads of one launch, and where `blocks`, of one block, either of either, and what makes them so is
+  numbers that no loop moves. -/
+  kin : ∀ v w, peers v w → (∀ q, v (.launch q) = w (.launch q)) ∧ (blocks = true → SameBlock v w)
   symm : ∀ v w, peers v w → peers w v
   still : ∀ v w v' w', (∀ a, a.moves = false → v' a = v a) → (∀ a, a.moves = false → w' a = w a) → peers v w →
     peers v' w'
 
 namespace Barriers
 
-variable {g : Flow Place} {peers : Env → Env → Prop} (k : Barriers g peers)
+variable {g : Flow Place} {peers : Env → Env → Prop} {blocks : Bool} (k : Barriers g peers blocks)
 
 /-- The barriers a run passes, in turn. -/
 def passed (run : List Place) : List Place := run.filter k.wait
@@ -386,6 +390,7 @@ theorem Thread.at_ {v : Env} {run : List (Place × Env)} (thread : k.Thread v ru
           | block d => exact step.kept _ (fun _ => by simp) unchanged
           | launch q => exact step.kept _ (fun _ => by simp) unchanged
           | moving n => exact step.kept _ (fun _ => by simp) unchanged
+          | rank => exact step.kept _ (fun _ => by simp) unchanged
         obtain ⟨reached, still⟩ := ih w v' rfl on i (by simpa using h)
         refine ⟨by simpa using reached, fun a moves => ?_⟩
         rw [List.getElem_cons_succ, still a moves]
@@ -395,7 +400,7 @@ theorem Thread.at_ {v : Env} {run : List (Place × Env)} (thread : k.Thread v ru
 /-! ## Peers -/
 
 /-- Two threads' numbers agree on every atom that the threads of a block have the same, and they are peers. -/
-def Agrees (v w : Env) : Prop := (∀ a, Atom.Same k.head k.parted a → v a = w a) ∧ peers v w
+def Agrees (v w : Env) : Prop := (∀ a, Atom.Same blocks k.head k.parted a → v a = w a) ∧ peers v w
 
 omit [DecidableEq Place] in
 /-- Along the steps of a run through the places of `seg`, all parted, to the next, `j`, no number that is still changes,
@@ -542,6 +547,7 @@ theorem ahead (a b : List (Place × Env)) (u : Place) (v w : Env) (first : k.Goe
                   (fun _ moves => still_kept k other moves) agree.2⟩
                 cases a with
                 | block d => rw [still_kept k one rfl, still_kept k other rfl]; exact agree.1 _ same
+                | rank => rw [still_kept k one rfl, still_kept k other rfl]; exact agree.1 _ same
                 | launch q => rw [still_kept k one rfl, still_kept k other rfl]; exact agree.1 _ same
                 | thread d => exact absurd same id
                 | moving n => exact absurd same id
@@ -594,6 +600,7 @@ theorem ahead (a b : List (Place × Env)) (u : Place) (v w : Env) (first : k.Goe
               refine ⟨fun a same => ?_, k.still _ _ _ _ one.1 other.1 agree.2⟩
               cases a with
               | block d => rw [one.1 _ rfl, other.1 _ rfl]; exact agree.1 _ same
+              | rank => rw [one.1 _ rfl, other.1 _ rfl]; exact agree.1 _ same
               | launch q => rw [one.1 _ rfl, other.1 _ rfl]; exact agree.1 _ same
               | thread d => exact absurd same id
               | moving n => exact absurd same id
@@ -626,10 +633,11 @@ omit [DecidableEq Place] in
 theorem starts_agree {v w : Env} {a b : List (Place × Env)} (first : k.Thread v a) (second : k.Thread w b)
     (peer : peers v w) : k.Agrees v w := by
   refine ⟨fun atom same => ?_, peer⟩
-  have block := k.block v w peer
+  have kin := k.kin v w peer
   cases atom with
-  | block d => exact block _ (by simp) rfl
-  | launch q => exact block _ (by simp) rfl
+  | block d => exact (kin.2 same) _ (by simp) rfl
+  | rank => exact (kin.2 same) _ (by simp) rfl
+  | launch q => exact kin.1 q
   | rounds loop => rw [first.fresh, second.fresh]
   | thread d => exact absurd same id
   | moving n => exact absurd same id

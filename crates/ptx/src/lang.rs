@@ -1959,6 +1959,12 @@ impl Target for Kernel {
 
     fn directives(&mut self, given: &[(&str, Vec<i128>)]) -> Result<(), (usize, Fault)> {
         self.directives = crate::tuning::lines(given)?;
+        // A cluster of blocks, which came with PTX 7.8 and Hopper's GPU, is the launch's: its blocks are those of
+        // `cluster_nctarank`, and the grid has a multiple of them along x.
+        if let Some(&n) = given.iter().find(|(name, _)| *name == "reqnctapercluster").and_then(|(_, v)| v.first()) {
+            self.needs = self.needs.and(Needs { ptx: 78, sm: 90, ..Needs::default() });
+            self.numbers.conditions.cluster(u32::try_from(n).unwrap_or(1));
+        }
         Ok(())
     }
 

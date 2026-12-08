@@ -16,6 +16,9 @@ pub enum Quantity {
     /// How many bytes of shared memory the launch gives each block, beside what the kernel declares: its grid's
     /// `shared`.
     Shared,
+    /// How many blocks a cluster has, `cluster_nctarank`: those the kernel declares, `#[reqnctapercluster(n)]`, as
+    /// `Why::Cluster` says, or 1.
+    Cluster,
 }
 
 /// What a condition on a launch keeps true of the kernel.
@@ -44,12 +47,15 @@ pub enum Why {
     /// The threads of each warp take one way from a compare of their index along x with a multiple of 32: each block
     /// has whole warps along x, a multiple of 32 threads, so that each warp is of one row.
     Rows,
+    /// The kernel runs its blocks in clusters of `.0` along x, `#[reqnctapercluster(n)]`, which is
+    /// `Quantity::Cluster`: the grid has a multiple of them along x.
+    Cluster(u32),
 }
 
 /// A condition on a launch of a kernel that is no `unsafe fn`: one at least of its sums is not negative. A sum is of
 /// terms, each a factor and the quantities multiplied by it, none for a number alone. One that is `Why::Aligned`,
-/// `Why::Along`, `Why::Warps` or `Why::Rows` has no sum: it says where the memory is, which axes the grid runs along,
-/// or that a block has whole warps, or whole warps along x.
+/// `Why::Along`, `Why::Warps`, `Why::Rows` or `Why::Cluster` has no sum: it says where the memory is, which axes the
+/// grid runs along, that a block has whole warps, or whole warps along x, or how many blocks a cluster has.
 #[derive(Clone, Copy, Debug)]
 pub struct Requirement {
     /// The sums: of each, its terms.
@@ -59,13 +65,14 @@ pub struct Requirement {
 }
 
 /// What a launch of a kernel is, for its conditions to be worked out: the threads of each block and the blocks of its
-/// grid along x, y and z, the bytes of shared memory it gives each block, the names of its parameters, the number each
-/// is, or how many elements the memory lent for it has, a float being 0, and where that memory is, a parameter that is
-/// no pointer being at 0.
+/// grid along x, y and z, the bytes of shared memory it gives each block, the blocks of a cluster, the names of its
+/// parameters, the number each is, or how many elements the memory lent for it has, a float being 0, and where that
+/// memory is, a parameter that is no pointer being at 0.
 struct Launch<'a> {
     threads: [u64; 3],
     blocks: [u64; 3],
     shared: u64,
+    cluster: u32,
     params: &'a [&'a str],
     values: &'a [i128],
     addresses: &'a [u64],
@@ -81,6 +88,7 @@ impl Launch<'_> {
             Quantity::Blocks(d) => along(self.blocks, d),
             Quantity::Param(i) | Quantity::Len(i) => of(i),
             Quantity::Shared => self.shared.into(),
+            Quantity::Cluster => self.cluster.into(),
         }
     }
 
@@ -93,6 +101,7 @@ impl Launch<'_> {
             Quantity::Param(i) => param(i).into(),
             Quantity::Len(i) => format!("{}.len()", param(i)),
             Quantity::Shared => "grid.shared".into(),
+            Quantity::Cluster => "cluster_nctarank".into(),
         }
     }
 
@@ -105,8 +114,8 @@ impl Launch<'_> {
     fn holds(&self, r: &Requirement) -> bool {
         match r.why {
             Why::Aligned(i, bytes) => self.past(i, bytes) == 0,
-            // The grid's sizes along the other axes, and its warps, are held before.
-            Why::Along(_) | Why::Warps | Why::Rows => true,
+            // The grid's sizes along the other axes, its warps and its clusters, are held before.
+            Why::Along(_) | Why::Warps | Why::Rows | Why::Cluster(_) => true,
             _ => r.sums.iter().any(|terms| self.sum(terms).is_some_and(|sum| sum >= 0)),
         }
     }
@@ -322,7 +331,17 @@ pub fn check(
              {threads:?}"
         ));
     }
-    let launch = Launch { threads, blocks, shared, params, values, addresses };
+    let cluster = requires.iter().find_map(|r| if let Why::Cluster(n) = r.why { Some(n) } else { None });
+    if let Some(n) = cluster
+        && blocks.first().is_some_and(|&x| x % u64::from(n) != 0)
+    {
+        return Err(format!(
+            "`{kernel}` runs its blocks in clusters of {n} along x, `#[reqnctapercluster({n})]`, so its grid has a \
+             multiple of {n} blocks along x: `grid.blocks` is {blocks:?}"
+        ));
+    }
+    let cluster = cluster.unwrap_or(1);
+    let launch = Launch { threads, blocks, shared, cluster, params, values, addresses };
     if let Some(r) = requires.iter().find(|r| !launch.holds(r)) {
         let param = |i: usize| params.get(i).copied().unwrap_or("?");
         let so = match r.why {
@@ -341,6 +360,7 @@ pub fn check(
             Why::Along(_) => format!("its grid runs along {} alone", names()),
             Why::Warps => "its blocks have whole warps".to_string(),
             Why::Rows => "its blocks have whole warps along x".to_string(),
+            Why::Cluster(n) => format!("its clusters have {n} blocks"),
         };
         return Err(format!(
             "`{kernel}` is safe on this launch only if {}, so that {so}, and that does not hold: {}",
@@ -549,6 +569,7 @@ mod tests {
             threads: [8, 1, 1],
             blocks: [3, 1, 1],
             shared: 0,
+            cluster: 1,
             params: &NAMES,
             values: &[0, 10, 0, 0],
             addresses: &[],
@@ -571,6 +592,40 @@ mod tests {
         );
     }
 
+    /// A kernel that runs its blocks in clusters has a grid of whole clusters along x, and a condition over the
+    /// blocks of a cluster is worked out with those it declares, and with 1 where it declares none.
+    #[test]
+    fn a_launch_of_a_kernel_of_clusters_has_whole_clusters_and_its_conditions_count_their_blocks() {
+        const CLUSTER: Requirement = Requirement { sums: &[], why: Why::Cluster(4) };
+        const RANK: Requirement =
+            Requirement { sums: &[&[(1, &[Quantity::Cluster]), (-1, &[N]), (-1, &[])]], why: Why::SharedInside };
+        let launch = |blocks: u64, n: i128, requires| {
+            check([blocks, 1, 1], [32, 1, 1], 0, "k", &NAMES, &[0, 0, 0, n], &[], requires)
+        };
+        assert_eq!(launch(8, 3, &[CLUSTER, RANK]), Ok(()));
+        assert_eq!(
+            launch(6, 3, &[CLUSTER, RANK]).err().as_deref(),
+            Some(
+                "`k` runs its blocks in clusters of 4 along x, `#[reqnctapercluster(4)]`, so its grid has a multiple \
+                 of 4 blocks along x: `grid.blocks` is [6, 1, 1]"
+            )
+        );
+        assert_eq!(
+            launch(8, 4, &[CLUSTER, RANK]).err().as_deref(),
+            Some(
+                "`k` is safe on this launch only if `cluster_nctarank >= n + 1`, so that each element it reaches of \
+                 its shared memory is inside it, and that does not hold: `cluster_nctarank` is 4, `n` is 4"
+            )
+        );
+        assert_eq!(
+            launch(8, 1, &[RANK]).err().as_deref(),
+            Some(
+                "`k` is safe on this launch only if `cluster_nctarank >= n + 1`, so that each element it reaches of \
+                 its shared memory is inside it, and that does not hold: `cluster_nctarank` is 1, `n` is 1"
+            )
+        );
+    }
+
     #[test]
     fn a_sum_past_128_bits_does_not_hold() {
         const BIG: Requirement = Requirement { sums: &[&[(i128::MAX, &[X, X])]], why: Why::Fits };
@@ -578,6 +633,7 @@ mod tests {
             threads: [1; 3],
             blocks: [1; 3],
             shared: 0,
+            cluster: 1,
             params: &NAMES,
             values: &[0, 4, 0, 0],
             addresses: &[],

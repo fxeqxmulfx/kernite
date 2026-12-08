@@ -6761,6 +6761,14 @@ fn a_kernel_says_its_directives_between_its_parameters_and_its_body() -> Result 
     for (name, lines) in all {
         assert_eq!(directives_of(&ptx, name)?, lines, "{name}");
     }
+    // `.reqnctapercluster` came with PTX 7.8, for sm_90, so a kernel of clusters asks them of its module.
+    let clustered = "#[reqnctapercluster(4)]\n#[maxntid(128)]\npub unsafe extern \"ptx-kernel\" fn c() {}\n";
+    let ptx_of_clusters = kernite::ptx_str(clustered)?;
+    assert!(
+        ptx_of_clusters.starts_with("// Written by kernite.\n\n.version 7.8\n.target sm_90\n"),
+        "{ptx_of_clusters}"
+    );
+    assert_eq!(directives_of(&ptx_of_clusters, "c")?, [".reqnctapercluster 4", ".maxntid 128"]);
     // As `nvcc` prints them: after the `)` of the parameters, one to a line, before the `{`.
     let want =
         ".visible .entry max_blocks(\n\t.param .u64 max_blocks_param_0\n)\n.maxntid 256\n.minnctapersm 2\n{\n\t.reg ";
@@ -6816,6 +6824,10 @@ const EDGES: &[&str] = &[
     "#[reqntid(33)] #[maxnreg(255)]",
 ];
 
+/// The edges of `#[reqnctapercluster(..)]`, which needs `sm_90`, as kernels of their own.
+const CLUSTER_EDGES: &[&str] =
+    &["#[reqnctapercluster(1)]", "#[reqnctapercluster(8)]", "#[reqntid(1024)] #[reqnctapercluster(8)]"];
+
 /// What `ptxas` makes of the module `text` for the GPU `gpu`, with `flags`, named `name` in the
 /// directory of this test.
 fn assembled(ptxas: &Path, text: &str, gpu: &str, name: &str, flags: &[&str]) -> Result<std::process::Output> {
@@ -6833,8 +6845,15 @@ fn ptxas_takes_each_directive_kernite_writes_without_a_word() -> Result {
     };
     // Turing's SM holds the fewest blocks and warps of the GPUs kernite writes for, and a
     // GeForce RTX 3050 is Ampere.
-    for (name, text) in [("tuned", kernite::ptx_str(TUNED)?), ("edges", kernite::ptx_str(&tuned(EDGES))?)] {
-        for gpu in ["sm_75", "sm_86"] {
+    // GPUs of clusters begin with Hopper, and the RTX 50 series is of `sm_120`.
+    let clusters = kernite::ptx_str(&tuned(CLUSTER_EDGES))?;
+    let modules = [
+        ("tuned", kernite::ptx_str(TUNED)?, ["sm_75", "sm_86"]),
+        ("edges", kernite::ptx_str(&tuned(EDGES))?, ["sm_75", "sm_86"]),
+        ("clusters", clusters, ["sm_90", "sm_120"]),
+    ];
+    for (name, text, gpus) in modules {
+        for gpu in gpus {
             let run = assembled(&ptxas, &text, gpu, &format!("{name}_{gpu}"), &["--warning-as-error"])?;
             assert!(run.status.success(), "{name} for {gpu}: {}", String::from_utf8_lossy(&run.stderr));
         }
@@ -7058,6 +7077,20 @@ fn what_ptx_forbids_and_ptxas_would_cut_or_ignore_is_refused_at_the_directive() 
             "1:3",
             "`#[maxnreg(..)]` gives the most registers a thread may use, as in `#[maxnreg(32)]`".into(),
         ),
+        // A cluster of no block, or of more than a launch that asks for no more may have.
+        ("#[reqnctapercluster(0)]", "1:21", "0 blocks are too few: a cluster has 1 at least".into()),
+        (
+            "#[reqnctapercluster(9)]",
+            "1:21",
+            "9 blocks are too many: a cluster has 8 at most, of a launch that asks no more".into(),
+        ),
+        ("#[reqnctapercluster()]", "1:3", one("reqnctapercluster", "the blocks of a cluster, along x")),
+        ("#[reqnctapercluster(2, 1)]", "1:24", one("reqnctapercluster", "the blocks of a cluster, along x")),
+        (
+            "#[reqnctapercluster]",
+            "1:3",
+            "`#[reqnctapercluster(..)]` gives the blocks of a cluster, along x, as in `#[reqnctapercluster(2)]`".into(),
+        ),
         ("#[maxntid(1)] #[maxntid(1)]", "1:17", "a kernel has one `#[maxntid(..)]`".into()),
         ("#[maxnreg(32)] #[maxnreg(32)]", "1:18", "a kernel has one `#[maxnreg(..)]`".into()),
         ("#[maxntid(1.5)]", "1:11", "`#[maxntid(..)]` gives whole numbers; this is an f32".into()),
@@ -7068,6 +7101,7 @@ fn what_ptx_forbids_and_ptxas_would_cut_or_ignore_is_refused_at_the_directive() 
     }
     // The other side of each edge is taken.
     kernite::ptx_str(&tuned(EDGES))?;
+    kernite::ptx_str(&tuned(CLUSTER_EDGES))?;
     Ok(())
 }
 
