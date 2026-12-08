@@ -7,6 +7,12 @@ release gives it its version.
 
 ## Unreleased
 
+- kernite-cuda's `Cuda::copy_beside(to, from, pieces)` copies pieces, each `(at, range)`: the elements `range` of
+  `from` over those of `to` from `at` on, where it copied one range to the same elements; a piece past the end of
+  either is refused, and nothing is copied. `Beside::join` gives the memory back at once, to the work that the current
+  stream is given after, which the GPU has wait for the copy, where `wait` waits on the host. `from` may be an `Rc` or
+  an `Arc` of memory, which others hold to read it as well: each is `Memory`, and no `MemoryMut`. This breaks a call
+  of `copy_beside` with a range: `copy_beside(to, from, a..b)` is `copy_beside(to, from, &[(a, a..b)])`.
 - A block-scaled `mma`, `kind::mxf4`, `kind::mxf4nvf4` or `kind::mxf8f6f4`, takes its a and b in variables of bits
   alone, `b32`: kernite took a `u32` or an `s32` for them, as it does for every other `mma` of floats of 8 bits or
   fewer, and `ptxas` refused the module, "Arguments mismatch".

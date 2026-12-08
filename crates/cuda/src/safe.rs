@@ -2,6 +2,8 @@
 //! the kernel runs.
 
 use std::ops::{Bound, Deref, RangeBounds};
+use std::rc::Rc;
+use std::sync::Arc;
 
 use kernite_launch::Requirement;
 
@@ -78,6 +80,44 @@ impl<T: Plain> Memory<T> for Buffer<T> {
 }
 
 impl<T: Plain> MemoryMut<T> for Buffer<T> {}
+
+/// Memory that others may hold as well, an `Rc` or an `Arc` of it: a kernel and a copy read it as they read the memory,
+/// and none writes it, as neither lends it mutably while another holds it. So a [`Cuda::copy_beside`] from one holds
+/// it until the copy is done while the others read it, and a `mem::forget` of the copy leaves it to it for good. It is
+/// no [`MemoryMut`]:
+///
+/// ```compile_fail,E0277
+/// # let cuda = kernite_cuda::Cuda::new()?;
+/// fn launch(_: &mut impl kernite_cuda::MemoryMut<f32>) {}
+/// launch(&mut std::rc::Rc::new(cuda.alloc::<f32>(4)?));
+/// # Ok::<(), kernite_cuda::Error>(())
+/// ```
+macro_rules! shared {
+    ($rc:ident) => {
+        impl<M: sealed::Sealed> sealed::Sealed for $rc<M> {}
+
+        impl<T: Plain, M: Memory<T>> Memory<T> for $rc<M> {
+            fn ptr(&self) -> Ptr<T> {
+                (**self).ptr()
+            }
+
+            fn is_on(&self, cuda: &Cuda) -> bool {
+                (**self).is_on(cuda)
+            }
+
+            fn lend(&self, module: &Module) -> Result<(Ptr<T>, usize), Error> {
+                (**self).lend(module)
+            }
+
+            fn reach(&self, cuda: &Cuda) -> Result<(Ptr<T>, usize, usize), Error> {
+                (**self).reach(cuda)
+            }
+        }
+    };
+}
+
+shared!(Rc);
+shared!(Arc);
 
 /// A part of memory, from an element for a count, borrowed as `R` says: `&Buffer<T>` or `&Unified<'static, T>` to read
 /// it, and `&mut` of either to write it, as `&xs[i..j]` and `&mut xs[i..j]` borrow a slice. [`Buffer::part`],
