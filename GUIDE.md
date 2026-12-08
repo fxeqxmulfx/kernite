@@ -949,12 +949,12 @@ ld.shared.f32(v, [mine]);
 ```
 
 - An mbarrier is 8 bytes of a variable of shared memory that the instructions of mbarriers alone reach, at a constant
-  place in it, a multiple of 8 bytes. One instruction sets it up, `mbarrier.init`, for one arrival, and one arrives
-  at it, `mbarrier.arrive.expect_tx`, expecting the bytes of all the copies that complete at it. Each is of
+  place in it, a multiple of 8 bytes. One instruction sets it up, `mbarrier.init`, for one arrival, and in each of its
+  rounds one arrives at it, `mbarrier.arrive.expect_tx`, expecting the bytes of the copies of the round. Each is of
   `.shared::cta`, an arrival `.release.cta` and a wait `.acquire.cta`, as they are with none.
-- The first thread of a block, of index 0 along each axis, alone sets it up, arrives at it and copies, each at most once
-  on its way: a compare keeps the rest from them, `setp.lt.u32(first, t, 1)` of `tid.x`. Along y and z the block has one
-  thread, or a compare keeps the index to 0 as well. That thread fences what it set up,
+- The first thread of a block, of index 0 along each axis, alone sets it up, arrives at it and copies, and sets it up
+  at most once on its way: a compare keeps the rest from them, `setp.lt.u32(first, t, 1)` of `tid.x`. Along y and z the
+  block has one thread, or a compare keeps the index to 0 as well. That thread fences what it set up,
   `fence.proxy.async.shared::cta`, `fence.proxy.async` or `fence.mbarrier_init.release.cluster`, and every instruction
   of the mbarrier comes after a barrier of the block that comes after both, on every way to it: else `` `mbarrier.
   arrive.expect_tx.shared::cta.b64` reaches an mbarrier on a way where no barrier comes after the first thread of its
@@ -963,19 +963,48 @@ ld.shared.f32(v, [mine]);
   a multiple of 16 bytes from it, and the launch holds the memory at a multiple of 16 bytes. It writes some bytes, a
   multiple of 16, at a multiple of 16 bytes inside its variable, whose alignment is 16 or more; no two copies write one
   byte, and none an mbarrier.
-- Each thread waits for the mbarrier's first phase, `mbarrier.try_wait.parity` of 0, round a loop until the wait sees it
-  complete, and out of it by a jump that the wait's result decides. A copy writes until then: no thread reaches its
-  variable but on ways where such a wait comes before, and no thread ends before one, by a `ret` of its own or at the
-  end of the kernel: `` `ret` ends its thread with a bulk copy, `cp.async.bulk`, in flight: [..] ``.
+- Each thread waits for a round of the mbarrier, `mbarrier.try_wait.parity`, round a loop until the wait sees it
+  complete, and out of it by a jump that the wait's result decides. The wait gives the parity of the round: 0 for the
+  first, 1 for the next, and so on, as an even or an odd number of arrivals came before it on the thread's way, which
+  must be one or the other on every way: `` `mbarrier.try_wait.parity.shared::cta.b64` waits for parity 0 of its
+  mbarrier, where the round it waits for is of parity 1 ``. A loop that goes round an mbarrier's rounds goes round
+  two of them, with a wait for each. A wait comes after an arrival of its round, and a wait that saw a round complete
+  does not wait for it again.
+- A copy writes until a wait sees its round complete: no thread reaches its variable but where such a wait comes
+  before, and no thread ends before one, by a `ret` of its own or at the end of the kernel: `` `ret` ends its thread
+  with a bulk copy, `cp.async.bulk`, in flight: [..] ``. In a round, a copy runs once, and the arrival expects the bytes
+  of the round's copies: `` `mbarrier.arrive.expect_tx.shared::cta.b64` expects 1024 bytes of the copies that
+  complete at its mbarrier, which copy 512 ``.
+- An arrival or a copy arms the mbarrier for another round only past a barrier of the block that comes after the wait
+  that saw the last complete, and where no thread reaches what the copies write between that barrier and the arrival or
+  copy: `` `mbarrier.arrive.expect_tx.release.cta.shared::cta.b64` arms its mbarrier for another round on a way where
+  no barrier comes after the wait that saw the last complete ``.
+- An mbarrier that has more than one arrival, or whose arrival or copy runs again on a thread's way, has rounds. Then
+  every thread of the block comes to each of its arrivals and copies as often, in turn, as to a barrier, though the
+  first thread alone runs them: else `` `mbarrier.arrive.expect_tx.release.cta.shared::cta.b64` is on the way of a
+  jump that not every thread of its block takes alike, [..] ``. Each thread comes as often to where a wait goes on once
+  it saw a round complete, and no other way comes there: `` `mbarrier.try_wait.parity.shared::cta.b64` goes on, once it
+  sees a round of its mbarrier complete, to where another way comes as well ``.
+
+An mbarrier of rounds may bring tile after tile to the same shared memory (`tile_rounds` of
+`fixtures/safe_gpu_loops.rs`): each time round its loop, the first thread arms the mbarrier, every thread waits for
+parity 0 and reads its float, and all wait at a barrier; then the same again for parity 1, and a barrier before the next
+time round.
 
 PTX completes the mbarrier's phase once the arrival it expects has come and the copies have written the bytes it
-expected, and a wait that sees it complete, `.acquire`, sees what they wrote. Lean proves, in
-`lean/Kernite/Mbarriers.lean` and `lean/Kernite/Certificate.lean`, the rest: that the first thread of a block alone
-sets up, arrives and copies, each at most once on its way; that on a thread's way from the entry, an instruction of the
-mbarrier has a barrier before it that comes after the first thread set it up and fenced; that an access of a copy's
-variable has a wait before it that saw the mbarrier complete; that a copy in flight meets such a wait before its thread
-ends; and that the arrival expects the bytes of the copies, which write apart, inside their variable, and away from
-the mbarrier. The certificate says where the mbarrier's instructions are, and where each comes before.
+expected, and a wait that sees it complete, `.acquire`, sees what they wrote. Its phases are of parity 0 and 1 in turn,
+and a wait for a parity sees its phase complete once the mbarrier is in the phase after. Lean proves, in
+`lean/Kernite/Mbarriers.lean`, `lean/Kernite/Rounds.lean` and `lean/Kernite/Certificate.lean`, the rest: that the
+first thread of a block alone sets up, arrives and copies, and sets up at most once on its way; that on a thread's way
+from the entry, an instruction of the mbarrier has a barrier before it that comes after the first thread set it up and
+fenced; that each thread's way takes the machine of the mbarrier's rounds through steps its rules let it take, to an
+access of a copy's variable only in a round that a wait saw complete; that a copy in flight meets such a wait before
+its thread ends; that the copies of one round write apart, and those of different mbarriers always, inside their
+variable, and away from the mbarrier; and, where the mbarrier has rounds, that every thread of the block passes its
+turns and the barriers in turn, and that the first thread runs each arrival and copy that it comes to. So the threads
+are in one round at each barrier, and the first thread arms the next only once every thread saw the last complete and
+reached no more of what it wrote. The certificate says where the mbarrier's instructions are, where each comes before,
+and the rounds a thread may be in at each place.
 
 ### A safe kernel's bulk stores
 

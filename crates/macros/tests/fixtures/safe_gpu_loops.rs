@@ -2,9 +2,9 @@
 //! row of a matrix with a vector, a store only where what the thread loaded says, a gather of rows at the indices the
 //! threads load, the sums of each warp's floats by shuffles, rounds that exchange a block's numbers through its shared
 //! memory between barriers, one of which reads all of a block's in a loop, a histogram and a block's sums by atomics,
-//! a chain of kernels that each wait for the one before on their own, tiles of shared memory that copies fill, and
-//! tiles that a bulk copy brings, which each thread waits for at an mbarrier. Each is held to a scalar reference, bit
-//! for bit, on the GPU.
+//! a chain of kernels that each wait for the one before on their own, tiles of shared memory that copies fill,
+//! tiles that a bulk copy brings, which each thread waits for at an mbarrier, and tiles that one brings round after
+//! round. Each is held to a scalar reference, bit for bit, on the GPU.
 
 #![forbid(unsafe_code)]
 
@@ -364,6 +364,85 @@ pub mod gpu {
         if inside {
             st.global.f32([at_y], v);
         }
+    }
+
+    /// `y[j] = x[256 * k + t] + x[256 * (k + 1) + t]` for thread `t` of block `b`, of 256 threads at most, each time
+    /// `r` below `n` that it goes round its loop, where `k = 2 * (b * n + r)` and `j` is the thread's index in the grid
+    /// past `r` times the grid's threads, if that is below `m`. The first thread of each block sets up one mbarrier,
+    /// `bar`, and each time round arms it for two rounds, each time arriving and copying a tile of 256 floats of `x` to
+    /// `tile` in bulk; each thread waits for the first round, of parity 0, reads its float, and waits at the block's
+    /// barrier, so that the second, of parity 1, copies to `tile` again; and waits at it again before the next time.
+    pub extern "ptx-kernel" fn tile_rounds(x: *const f32, y: *mut f32, n: u32, m: u32) {
+        let tile: shared<[f32; 256], 16>;
+        let bar: shared<[u64; 1], 8>;
+        let (t, b, base, mine, r, q, k, e): (u32, u32, u32, u32, u32, u32, u32, u32);
+        mov.u32(t, tid.x);
+        mov.u32(b, ctaid.x);
+        mov.u32(base, tile);
+        mad.lo.u32(mine, t, 4, base);
+        let first: pred;
+        setp.lt.u32(first, t, 1);
+        if first {
+            mbarrier.init.shared__cta.b64([bar], 1);
+        }
+        fence.proxy.r#async.shared__cta();
+        bar.sync(0);
+        let (at_x, at_z, at_y): (u64, u64, u64);
+        let (v, w): (f32, f32);
+        let (done, stop, inside): (pred, pred, pred);
+        let (i, j, step, threads, blocks): (u32, u32, u32, u32, u32);
+        global_index(i);
+        mov.u32(threads, ntid.x);
+        mov.u32(blocks, nctaid.x);
+        mul.lo.u32(step, threads, blocks);
+        mov.u32(j, i);
+        mov.u32(r, 0);
+        label(round);
+        setp.ge.u32(stop, r, n);
+        if stop {
+            bra(end);
+        }
+        mad.lo.u32(q, b, n, r);
+        add.u32(k, q, q);
+        mad.wide.u32(at_x, k, 1024, x);
+        add.u32(e, k, 1);
+        mad.wide.u32(at_z, e, 1024, x);
+        if first {
+            mbarrier.arrive.expect_tx.shared__cta.b64(_, [bar], 1024);
+        }
+        if first {
+            cp.r#async.bulk.shared__cta.global.mbarrier__complete_tx__bytes([tile], [at_x], 1024, [bar]);
+        }
+        label(wait0);
+        mbarrier.try_wait.parity.shared__cta.b64(done, [bar], 0);
+        if !done {
+            bra(wait0);
+        }
+        ld.shared.f32(v, [mine]);
+        bar.sync(1);
+        if first {
+            mbarrier.arrive.expect_tx.release.cta.shared__cta.b64(_, [bar], 1024);
+        }
+        if first {
+            cp.r#async.bulk.shared__cta.global.mbarrier__complete_tx__bytes([tile], [at_z], 1024, [bar]);
+        }
+        label(wait1);
+        mbarrier.try_wait.parity.shared__cta.b64(done, [bar], 1);
+        if !done {
+            bra(wait1);
+        }
+        ld.shared.f32(w, [mine]);
+        bar.sync(2);
+        mad.wide.u32(at_y, j, 4, y);
+        add.rn.f32(v, v, w);
+        setp.lt.u32(inside, j, m);
+        if inside {
+            st.global.f32([at_y], v);
+        }
+        add.u32(j, j, step);
+        add.u32(r, r, 1);
+        bra(round);
+        label(end);
     }
 
     /// `y[i] = 2 * x[i]` for each `i`, or 0 past `n`, through the shared memory of a block of 256 threads at most: each
@@ -828,6 +907,33 @@ mod tests {
         let short = cuda.upload(&x[..n])?;
         let error = kernels.tile_copy(Grid::new(blocks as u32, threads as u32), &short, &mut ys, n as u32);
         assert!(error.is_err(), "a launch with no whole tile for its last block ran");
+        Ok(())
+    }
+
+    /// Each block's mbarrier goes round after round, two each time round the loop, each bringing a tile to the same
+    /// shared memory; a launch whose `x` has no whole tile for each round is refused.
+    #[test]
+    fn tiles_that_an_mbarrier_brings_round_after_round_are_their_reference_bit_for_bit() -> Result {
+        let Some((cuda, kernels)) = first_gpu()? else { return Ok(()) };
+        let (blocks, threads, n) = (64usize, 256usize, 8usize);
+        let m = blocks * threads * n;
+        let x = floats(2 * m, 37);
+        let at = |i: usize| x.get(i).copied().unwrap_or(f32::NAN);
+        let want: Vec<f32> = (0..m)
+            .map(|j| {
+                let (r, b, t) = (j / (blocks * threads), j % (blocks * threads) / threads, j % threads);
+                let k = 2 * (b * n + r);
+                at(threads * k + t) + at(threads * (k + 1) + t)
+            })
+            .collect();
+        let (xs, mut ys) = (cuda.upload(&x)?, cuda.alloc::<f32>(m)?);
+        kernels.tile_rounds(Grid::new(blocks as u32, threads as u32), &xs, &mut ys, n as u32, m as u32)?;
+        let mut y = vec![f32::NAN; m];
+        ys.read_into(&mut y)?;
+        assert_eq!(bits(&y), bits(&want));
+        let short = cuda.upload(&x[..2 * m - 1])?;
+        let error = kernels.tile_rounds(Grid::new(blocks as u32, threads as u32), &short, &mut ys, n as u32, m as u32);
+        assert!(error.is_err(), "a launch with no whole tile for its last round ran");
         Ok(())
     }
 
