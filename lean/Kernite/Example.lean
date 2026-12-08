@@ -30,9 +30,9 @@ def flow : Flow Bool where
 /-- `ld` of `x[i]`, `ld` and `st` of `y[i]`: pointer 0 is `x`, read, and pointer 1 `y`, written. -/
 def saxpy : Kernel Bool where
   flow := flow
-  accesses a := a = ⟨true, 0, offset, 4, 4, false⟩ ∨ a = ⟨true, 1, offset, 4, 4, false⟩
-    ∨ a = ⟨true, 1, offset, 4, 4, true⟩
-  pointers p := ⟨4, 4, p == 1⟩
+  accesses a := a = ⟨true, 0, offset, 4, 4, false, false⟩ ∨ a = ⟨true, 1, offset, 4, 4, false, false⟩
+    ∨ a = ⟨true, 1, offset, 4, 4, true, false⟩
+  pointers p := ⟨4, 4, p == 1, false⟩
 
 /-- An axis an offset has no index of. -/
 def unused : Axis := ⟨0, 0, true, true, none, none⟩
@@ -90,11 +90,13 @@ def proved {l : Launch} (holds : Holds l) : GpuProved saxpy l where
     obtain ⟨rfl, rfl⟩ := way
     exact Or.inr hf⟩
   frame _ := part l
-  frames _ _ := part_holds holds
-  pinned _ _ _ _ _ _ _ d := by
+  frames _ _ _ := part_holds holds
+  pinned _ _ _ _ _ _ _ _ d := by
     constructor <;> intro c h <;> by_cases x : d = 0 <;> simp [part, unused, x] at h
   moved x access := by
     rcases access with rfl | rfl | rfl <;> decide
+  atomics x access atomic := by
+    rcases access with rfl | rfl | rfl <;> simp [saxpy] at atomic
   elements x access := by
     rcases access with rfl | rfl | rfl <;> exact Int.dvd_refl 4
   writes x access write := by
@@ -109,7 +111,7 @@ def proved {l : Launch} (holds : Holds l) : GpuProved saxpy l where
     · exact inside holds 0 (Or.inl rfl)
     · exact inside holds 1 (Or.inr rfl)
     · exact inside holds 1 (Or.inr rfl)
-  apart x access writable := by
+  apart x access writable _ := by
     have part4 : ∃ start, (part l).Within start 4 ∧ ∀ v : Env, v.Valid → l.Gives v →
         (∀ f ∈ (if true then [below] else []), 0 ≤ eval v f) → ∃ loops : Digit → Int,
           (part l).Moves (fun d => l.numbers (.threads d)) (fun d => l.numbers (.blocks d)) loops
@@ -158,8 +160,8 @@ def element : Poly := mul (const 4) (add (mul row (atom (.launch (.param 0)))) c
 compares stores its element of pointer 0. -/
 def matrix : Kernel Bool where
   flow := ⟨false, fun u w => u = false ∧ w = true, fun _ _ => [in_cols, in_rows], fun _ _ _ => False⟩
-  accesses a := a = ⟨true, 0, element, 4, 4, true⟩
-  pointers _ := ⟨4, 4, true⟩
+  accesses a := a = ⟨true, 0, element, 4, 4, true, false⟩
+  pointers _ := ⟨4, 4, true, false⟩
 
 /-- Along x a thread's step is 4 bytes, and along y a row's. -/
 def tiled (l : Launch) : Frame :=
@@ -227,11 +229,12 @@ theorem matrix_proved {l : Launch} (fits : Fits l) : Nonempty (GpuProved matrix 
       obtain ⟨rfl, rfl⟩ := way
       exact Or.inr hf⟩
     frame := fun _ => tiled l
-    frames := fun _ _ => tiled_holds fits
-    pinned := fun _ _ _ _ _ _ _ d => by
+    frames := fun _ _ _ => tiled_holds fits
+    pinned := fun _ _ _ _ _ _ _ _ d => by
       constructor <;> intro c h <;> rcases (show d = 0 ∨ d = 1 ∨ d = 2 by omega) with rfl | rfl | rfl <;>
         simp [tiled, unused] at h
     moved := fun x access => by cases access; decide
+    atomics := fun x access atomic => by cases access; simp [matrix] at atomic
     elements := fun x access => by cases access; exact Int.dvd_refl 4
     writes := fun _ _ _ => rfl
     aligned := fun x access => by
@@ -240,7 +243,7 @@ theorem matrix_proved {l : Launch} (fits : Fits l) : Nonempty (GpuProved matrix 
       exact ⟨factors, Or.inl (Int.dvd_refl 4)⟩
     whole := fun x access => by cases access; rfl
     inside := fun x access => by cases access; exact inside
-    apart := fun x access _ => by
+    apart := fun x access _ _ => by
       cases access
       refine Or.inr ⟨0, fun first head => ?_, fun v valid gives held =>
         ⟨fun _ => 0, fun _ _ => ⟨0, by simp⟩, ?_, ?_⟩⟩
@@ -326,10 +329,10 @@ def waits : Barriers reverse where
   restarts _ _ differ := absurd ⟨[], rfl, by simp⟩ differ
   none_between _ parted := parted.elim
 
-def written : Reach := ⟨0, const 0, ⟨4, 0, 0⟩, 4, true, ⟨0, 0, 0⟩, ⟨none, none, none⟩⟩
+def written : Reach := ⟨0, const 0, ⟨4, 0, 0⟩, 4, true, false, ⟨0, 0, 0⟩, ⟨none, none, none⟩⟩
 
 def mirrored : Reach :=
-  ⟨0, mul (const 4) (sub (atom (.launch (.threads 0))) (const 1)), ⟨-4, 0, 0⟩, 4, false, ⟨0, 0, 0⟩, ⟨none, none, none⟩⟩
+  ⟨0, mul (const 4) (sub (atom (.launch (.threads 0))) (const 1)), ⟨-4, 0, 0⟩, 4, false, false, ⟨0, 0, 0⟩, ⟨none, none, none⟩⟩
 
 /-! ## A barrier in a loop -/
 
@@ -445,7 +448,7 @@ def shared : SharedProved waits where
   holds p := p = sub (const 1) (atom (.launch (.threads 1))) ∨ p = sub (const 1) (atom (.launch (.threads 2)))
   launched p one v w still := by
     rcases one with rfl | rfl <;> simp [still _ (rfl : Atom.moves (.launch _) = false)]
-  race_free o x y a b first second x_at y_at writes := by
+  race_free o x y a b first second x_at y_at writes _ := by
     have place : ∀ p r, (if p = (0 : Fin 4) then some written else if p = 2 then some mirrored else none) = some r →
         p = 0 ∧ r = written ∨ p = 2 ∧ r = mirrored := by
       intro p r here

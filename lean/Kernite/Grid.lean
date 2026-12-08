@@ -13,8 +13,10 @@ and the compares of a run hold of them. The registers hold those numbers, as ker
 out may wrap past what its register holds, or below 0: `register_arithmetic` and `fits_sound` of `Bounds.lean`. So an
 x86 unsigned compare of two registers compares the numbers they hold.
 
-A safe kernel's threads read no memory another thread may write, so each thread's run is its own: whatever order the
-GPU or the CPUs run them in, they reach what [`Run`] says.
+A safe kernel's threads read no memory another thread may write, but by an atomic, whose number a thread takes as any
+that it may load, so each thread's run is its own: whatever order the GPU or the CPUs run them in, they reach what
+[`Run`] says. Two atomics of a scope of the whole grid, each of whole elements, are morally strong in PTX's memory
+model where they reach one element, so no race: where both reach a byte, both reach its element whole.
 -/
 import Kernite.Apart
 import Kernite.Flow
@@ -31,6 +33,9 @@ structure Pointer where
   /-- The bytes Rust keeps it at a multiple of: those of a number, and those an x86 slice's aligned type says. -/
   align : Int
   writable : Bool
+  /-- Whether every access of its memory is atomic: GUIDE.md, "A safe kernel's atomics", "a pointer whose memory an
+  atomic reaches is reached by atomics alone". -/
+  atomic : Bool
 
 /-- A load or a store of the memory a kernel is lent: GUIDE.md, "A safe GPU kernel", "each load and store of global
 memory", and "A safe kernel on a grid", "each instruction that reaches a slice". -/
@@ -45,6 +50,8 @@ structure Access (Place : Type) where
   that faults elsewhere, as `vmovaps` does; the rest, 1. -/
   need : Int
   write : Bool
+  /-- Whether it is atomic, of a scope of the whole grid: GUIDE.md, "A safe kernel's atomics". -/
+  atomic : Bool
 
 structure Kernel (Place : Type) where
   flow : Flow Place
@@ -82,10 +89,14 @@ structure Proved {Place : Type} (k : Kernel Place) (l : Launch) where
   given : Facts k.flow facts
   /-- The part of each pointer's memory that a thread has for itself. -/
   frame : Nat → Frame
-  frames : ∀ p, (k.pointers p).writable = true →
+  frames : ∀ p, (k.pointers p).writable = true → (k.pointers p).atomic = false →
     (frame p).Holds (fun d => l.numbers (.threads d)) (fun d => l.numbers (.blocks d))
   /-- Each access moves a byte or more. -/
   moved : ∀ x, k.accesses x → 0 < x.bytes
+  /-- GUIDE.md, "A safe kernel's atomics": "a pointer whose memory an atomic reaches is reached by atomics alone, each
+  of whole elements, at a multiple of an element's bytes". -/
+  atomics : ∀ x, k.accesses x → (k.pointers x.pointer).atomic = true →
+    x.atomic = true ∧ (k.pointers x.pointer).size ∣ x.need ∧ (k.pointers x.pointer).size ∣ x.bytes
   /-- GUIDE.md, "A safe GPU kernel": "writes through a `*const` pointer" is an `unsafe fn`'s, and an x86 kernel writes
   no `&[f32]`. -/
   writes : ∀ x, k.accesses x → x.write = true → (k.pointers x.pointer).writable = true
@@ -105,7 +116,7 @@ structure Proved {Place : Type} (k : Kernel Place) (l : Launch) where
   element of it, and none reads one that another writes". Where the offset has no index, the grid has one thread. Else,
   where the facts of the place hold, it is the thread's digits: GUIDE.md, "A safe GPU kernel": "which the compares keep,
   `col < cols` here, or the steps themselves do". -/
-  apart : ∀ x, k.accesses x → (k.pointers x.pointer).writable = true →
+  apart : ∀ x, k.accesses x → (k.pointers x.pointer).writable = true → (k.pointers x.pointer).atomic = false →
     (frame x.pointer).order = [] ∨ ∃ start, (frame x.pointer).Within start x.bytes
       ∧ ∀ v, v.Valid → l.Gives v → (∀ f ∈ facts x.place, 0 ≤ eval v f) → ∃ loops : Digit → Int,
         (frame x.pointer).Moves (fun d => l.numbers (.threads d)) (fun d => l.numbers (.blocks d)) loops
@@ -113,7 +124,8 @@ structure Proved {Place : Type} (k : Kernel Place) (l : Launch) where
         ∧ eval v x.offset = (frame x.pointer).address start
           ((frame x.pointer).adds (fun d => v (.block d)) (fun d => v (.thread d)) loops)
   /-- GUIDE.md, "A safe GPU kernel": "or the compares keep the threads that reach it to one index there". -/
-  pinned : ∀ x, k.accesses x → (k.pointers x.pointer).writable = true → ∀ v, v.Valid → l.Gives v →
+  pinned : ∀ x, k.accesses x → (k.pointers x.pointer).writable = true → (k.pointers x.pointer).atomic = false →
+    ∀ v, v.Valid → l.Gives v →
     (∀ f ∈ facts x.place, 0 ≤ eval v f) → (frame x.pointer).Pinned (fun d => v (.block d)) (fun d => v (.thread d))
 
 /-- What kernite proves of a GPU kernel besides. -/
@@ -137,6 +149,12 @@ def Access.address {Place : Type} (x : Access Place) (l : Launch) (v : Env) : In
 
 variable {Place : Type} {k : Kernel Place} {l : Launch}
 
+/-- An access at `address` of `bytes` reaches whole elements of pointer `p`'s memory: it starts at a multiple of an
+element's bytes, and moves a multiple of them. PTX takes an atomic of a vector as one of each element, and two atomics
+that reach one element, each whole, are morally strong in its memory model where both are of a scope of the grid. -/
+def Whole (k : Kernel Place) (p : Nat) (address bytes : Int) : Prop :=
+  (k.pointers p).size ∣ address ∧ (k.pointers p).size ∣ bytes
+
 theorem grid_inside (proved : Proved k l) {v : Env} {x : Access Place} (reach : Reaches k l v x) :
     l.base x.pointer ≤ x.address l v ∧ x.address l v + x.bytes ≤ l.base x.pointer + l.bytes k x.pointer := by
   obtain ⟨valid, held⟩ := facts_hold proved.given reach.run
@@ -158,13 +176,25 @@ theorem grid_aligned (proved : Proved k l) (memory : Lent k l) {v : Env} {x : Ac
 theorem grid_race_free (proved : Proved k l) (memory : Lent k l) {v w : Env} {x y : Access Place}
     (first : Reaches k l v x) (second : Reaches k l w y) (others : ¬SameThread v w)
     (writes : x.write = true ∨ y.write = true) :
-    x.address l v + x.bytes ≤ y.address l w ∨ y.address l w + y.bytes ≤ x.address l v := by
+    (x.address l v + x.bytes ≤ y.address l w ∨ y.address l w + y.bytes ≤ x.address l v)
+      ∨ (x.atomic = true ∧ y.atomic = true ∧ Whole k x.pointer (x.address l v) x.bytes
+        ∧ Whole k y.pointer (y.address l w) y.bytes) := by
   by_cases same : x.pointer = y.pointer
   · have writable : (k.pointers x.pointer).writable = true := by
       rcases writes with one | other
       · exact proved.writes x first.access one
       · rw [same]; exact proved.writes y second.access other
     have writable' : (k.pointers y.pointer).writable = true := same ▸ writable
+    -- Atomics of whole elements, each at a multiple of an element's bytes, reach each element whole or not at all.
+    by_cases atomic : (k.pointers x.pointer).atomic = true
+    · obtain ⟨xa, xneed, xsize⟩ := proved.atomics x first.access atomic
+      obtain ⟨ya, yneed, ysize⟩ := proved.atomics y second.access (same ▸ atomic)
+      have at_x := Int.dvd_trans xneed (Int.dvd_of_emod_eq_zero (grid_aligned proved memory first))
+      have at_y := Int.dvd_trans yneed (Int.dvd_of_emod_eq_zero (grid_aligned proved memory second))
+      exact Or.inr ⟨xa, ya, ⟨at_x, xsize⟩, ⟨at_y, ysize⟩⟩
+    have atomic : (k.pointers x.pointer).atomic = false := by simpa using atomic
+    have atomic' : (k.pointers y.pointer).atomic = false := same ▸ atomic
+    refine Or.inl ?_
     obtain ⟨valid, held⟩ := facts_hold proved.given first.run
     obtain ⟨valid', held'⟩ := facts_hold proved.given second.run
     obtain ⟨d, differ⟩ : ∃ d, v (.block d) ≠ w (.block d) ∨ v (.thread d) ≠ w (.thread d) :=
@@ -178,26 +208,27 @@ theorem grid_race_free (proved : Proved k l) (memory : Lent k l) {v w : Env} {x 
       · rw [← gives (.blocks d)]; exact valid.block_lt d
       · rw [← gives (.threads d)]; exact valid.thread_lt d
     -- The offset has an index along the axis they differ along.
-    have pin := proved.pinned x first.access writable v valid first.launch held
-    have pin' := proved.pinned y second.access writable' w valid' second.launch held'
+    have pin := proved.pinned x first.access writable atomic v valid first.launch held
+    have pin' := proved.pinned y second.access writable' atomic' w valid' second.launch held'
     rw [← same] at pin'
-    have used := (proved.frames _ writable).differ_used (range v valid first.launch d)
+    have used := (proved.frames _ writable atomic).differ_used (range v valid first.launch d)
       (range w valid' second.launch d) (pin d) (pin' d) differ
     have order : (proved.frame x.pointer).order ≠ [] := fun none => by
       obtain ⟨_, used, _⟩ := used
       rw [none] at used
       simp at used
-    obtain ⟨start, within, at_x⟩ := (proved.apart x first.access writable).resolve_left order
-    obtain ⟨start', within', at_y⟩ := (proved.apart y second.access writable').resolve_left (same ▸ order)
+    obtain ⟨start, within, at_x⟩ := (proved.apart x first.access writable atomic).resolve_left order
+    obtain ⟨start', within', at_y⟩ := (proved.apart y second.access writable' atomic').resolve_left (same ▸ order)
     obtain ⟨loops, moves, stacked, eq⟩ := at_x v valid first.launch held
     obtain ⟨loops', moves', stacked', eq'⟩ := at_y w valid' second.launch held'
     rw [← same] at within' moves' stacked' eq'
-    have := apart_sound (proved.frames _ writable) (proved.moved y second.access) within within' moves moves'
+    have := apart_sound (proved.frames _ writable atomic) (proved.moved y second.access) within within' moves moves'
       stacked stacked' (range v valid first.launch) (range w valid' second.launch) pin pin' ⟨d, differ⟩
     unfold Access.address
     rw [← same, eq, eq']
     omega
-  · have a := grid_inside proved first
+  · refine Or.inl ?_
+    have a := grid_inside proved first
     have b := grid_inside proved second
     have pos := proved.moved x first.access
     have pos' := proved.moved y second.access
@@ -209,13 +240,16 @@ theorem grid_race_free (proved : Proved k l) (memory : Lent k l) {v w : Env} {x 
     omega
 
 /-- A safe kernel of a grid, a GPU's or an x86 one, reaches only inside the memory it is lent, at the alignment each
-access needs, and no two of its threads reach one byte where one of them writes it, however they are run. -/
+access needs, and no two of its threads reach one byte where one of them writes it, however they are run, but by two
+atomics, each of whole elements, which PTX's memory model orders. -/
 theorem grid_safe (proved : Proved k l) (memory : Lent k l) {v w : Env} {x y : Access Place}
     (first : Reaches k l v x) (second : Reaches k l w y) :
     (l.base x.pointer ≤ x.address l v ∧ x.address l v + x.bytes ≤ l.base x.pointer + l.bytes k x.pointer)
     ∧ x.address l v % x.need = 0
     ∧ (¬SameThread v w → x.write = true ∨ y.write = true →
-        x.address l v + x.bytes ≤ y.address l w ∨ y.address l w + y.bytes ≤ x.address l v) :=
+        (x.address l v + x.bytes ≤ y.address l w ∨ y.address l w + y.bytes ≤ x.address l v)
+        ∨ (x.atomic = true ∧ y.atomic = true ∧ Whole k x.pointer (x.address l v) x.bytes
+          ∧ Whole k y.pointer (y.address l w) y.bytes)) :=
   ⟨grid_inside proved first, grid_aligned proved memory first,
     fun others writes => grid_race_free proved memory first second others writes⟩
 
@@ -225,7 +259,9 @@ theorem gpu_safe (proved : GpuProved k l) (memory : Lent k l) {v w : Env} {x y :
     (l.base x.pointer ≤ x.address l v ∧ x.address l v + x.bytes ≤ l.base x.pointer + l.bytes k x.pointer)
     ∧ x.address l v % x.bytes = 0
     ∧ (¬SameThread v w → x.write = true ∨ y.write = true →
-        x.address l v + x.bytes ≤ y.address l w ∨ y.address l w + y.bytes ≤ x.address l v) :=
+        (x.address l v + x.bytes ≤ y.address l w ∨ y.address l w + y.bytes ≤ x.address l v)
+        ∨ (x.atomic = true ∧ y.atomic = true ∧ Whole k x.pointer (x.address l v) x.bytes
+          ∧ Whole k y.pointer (y.address l w) y.bytes)) :=
   proved.whole x first.access ▸ grid_safe proved.toProved memory first second
 
 end Kernite

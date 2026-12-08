@@ -709,13 +709,14 @@ fn orders<T: Copy + PartialEq>(items: &[T]) -> Vec<Vec<T>> {
 
 /// An access of an array of a block's shared memory that [`Proof::shared`] proved inside it: `bytes` at `at` bytes from
 /// where the array starts, by a thread of the block whose index along each axis `d` is `from[d]` or more, and `to[d]`
-/// or less where that is some.
+/// or less where that is some; an atomic one, if `atomic`, which another atomic of as many bytes does not race with.
 #[derive(Clone, Debug)]
 pub struct Reach {
     pub(crate) array: usize,
     pub(crate) at: Number,
     pub(crate) bytes: i128,
     pub(crate) write: bool,
+    pub(crate) atomic: bool,
     pub(crate) from: [i128; 3],
     pub(crate) to: [Option<i128>; 3],
 }
@@ -738,7 +739,8 @@ impl Proof {
     }
 
     /// That `bytes` at `a` bytes into array `array` of the block's shared memory, which is `size` bytes, are inside it,
-    /// as an access that [`races`] holds apart from those of other threads; or why not.
+    /// as an access that [`races`] holds apart from those of other threads, which writes if `write`: an atomic one,
+    /// if `atomic`, need not be apart from another atomic of as many bytes; or why not.
     pub fn shared(
         &self,
         c: &mut Conditions,
@@ -746,7 +748,7 @@ impl Proof {
         size: &Number,
         a: &Number,
         bytes: i128,
-        write: bool,
+        (write, atomic): (bool, bool),
     ) -> Result<Reach, &'static str> {
         self.within(c, size, a, bytes, Why::SharedInside, &Number::default())?;
         c.note(a);
@@ -754,7 +756,7 @@ impl Proof {
         // A write's threads are apart by their indices along the axes it moves along, as a launch keeps each axis's
         // steps past all that the threads add along the axes of smaller ones; and along each other, one thread.
         let steps = affine(a).and_then(|(_, steps)| constants(&steps));
-        if let Some(steps) = steps.filter(|_| write) {
+        if let Some(steps) = steps.filter(|_| write && !atomic) {
             for ((d, step), (from, to)) in AXES.into_iter().zip(steps).zip(from.into_iter().zip(to)) {
                 if step == 0 && to != Some(from) {
                     c.unmoved |= 1 << d;
@@ -771,7 +773,7 @@ impl Proof {
                 }
             }
         }
-        Ok(Reach { array, at: a.clone(), bytes, write, from, to })
+        Ok(Reach { array, at: a.clone(), bytes, write, atomic, from, to })
     }
 
     /// The least and the greatest index along each axis that the compares of the kernel let a thread here have, as far
@@ -1205,6 +1207,7 @@ pub fn races<Op>(
         let from = since(at)?;
         let met = reaches.range(..=at).any(|(&before, old)| {
             (new.write || old.write)
+                && !(new.atomic && old.atomic && new.bytes == old.bytes)
                 && since(before).is_some_and(|other| !from.is_disjoint(other))
                 && meet(new, old, single)
         });

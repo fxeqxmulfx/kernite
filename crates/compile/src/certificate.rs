@@ -18,7 +18,7 @@ type Number = Poly<Term<Atom>>;
 
 /// A load or a store of the memory a pointer is lent, for a certificate: `name`, what it is said to be, at item `at`
 /// of the body, under `guard`, what holds where it runs and does not before it, moves `bytes` at `offset` bytes from
-/// pointer parameter `pointer`, at a multiple of `need` bytes.
+/// pointer parameter `pointer`, at a multiple of `need` bytes, atomically if `atomic`.
 #[derive(Clone, Debug)]
 pub struct Lent {
     /// What it is, for what is said of it.
@@ -37,6 +37,8 @@ pub struct Lent {
     pub need: i128,
     /// Whether it writes.
     pub write: bool,
+    /// Whether it is atomic, of a scope of the whole grid.
+    pub atomic: bool,
 }
 
 /// What a proof of a grid's kernel found of it: see [`Certificate::lean`]. Item `i` of the body is its place `2 * i`,
@@ -49,7 +51,7 @@ pub struct Certificate {
     edges: BTreeMap<(usize, usize), Vec<Number>>,
     /// What holds at the place of each item that a way comes to.
     facts: Vec<(usize, Vec<Number>)>,
-    pointers: BTreeMap<usize, (i128, i128, bool)>,
+    pointers: BTreeMap<usize, (i128, i128, bool, bool)>,
     accesses: Vec<Lent>,
     numbers: Vec<(String, usize, Number, u32)>,
     shared: Vec<Shared>,
@@ -127,9 +129,9 @@ impl Certificate {
     }
 
     /// Pointer parameter `i`, to elements of `size` bytes, each at a multiple of `align`, which the kernel may write if
-    /// `writable`.
-    pub fn pointer(&mut self, i: usize, size: i128, align: i128, writable: bool) {
-        self.pointers.insert(i, (size, align, writable));
+    /// `writable`, and reaches by atomics alone if `atomic`.
+    pub fn pointer(&mut self, i: usize, size: i128, align: i128, writable: bool, atomic: bool) {
+        self.pointers.insert(i, (size, align, writable, atomic));
     }
 
     /// A load or a store of the memory a pointer is lent. One with a guard runs at a place of its own, after what the
@@ -214,8 +216,8 @@ impl Certificate {
         let most = self.pointers.keys().next_back().map_or(0, |&i| i + 1);
         let pointers: Vec<String> = (0..most)
             .map(|i| {
-                let (size, align, writable) = self.pointers.get(&i).copied().unwrap_or((1, 1, false));
-                format!("⟨{size}, {align}, {writable}⟩")
+                let (size, align, writable, atomic) = self.pointers.get(&i).copied().unwrap_or((1, 1, false, false));
+                format!("⟨{size}, {align}, {writable}, {atomic}⟩")
             })
             .collect();
         let accesses: Vec<String> = self
@@ -223,7 +225,7 @@ impl Certificate {
             .iter()
             .map(|a| {
                 format!(
-                    "⟨\"{} at item {}\", {}, {}, {}, {}, {}, {}⟩",
+                    "⟨\"{} at item {}\", {}, {}, {}, {}, {}, {}, {}⟩",
                     a.name,
                     a.at,
                     2 * a.at + usize::from(a.guard.is_some()),
@@ -231,7 +233,8 @@ impl Certificate {
                     self.poly(&a.offset),
                     a.bytes,
                     a.need,
-                    a.write
+                    a.write,
+                    a.atomic
                 )
             })
             .collect();
@@ -380,7 +383,7 @@ impl Certificate {
     /// shift of all of it, which no two threads' accesses of one variable are apart by. Then the least index along
     /// each axis of the threads that make it, and the most where the compares say one.
     fn shared_access(&self, a: &Shared) -> String {
-        let Reach { array, ref at, bytes, write, from, to } = a.reach;
+        let Reach { array, ref at, bytes, write, atomic, from, to } = a.reach;
         let (shift, steps) = affine(at)
             .and_then(|(shift, steps)| Some((shift, constants(&steps)?)))
             .unwrap_or_else(|| (at.clone(), [0; 3]));
@@ -388,7 +391,7 @@ impl Certificate {
         let to = to.map(|to| to.map_or_else(|| "none".to_string(), |to| format!("some {}", integer(to))));
         let need = if a.aligned { bytes } else { 1 };
         format!(
-            "⟨\"{} at place {}\", {}, ⟨{array}, {}, {}, {bytes}, {write}, {}, {}⟩, {}, {}, {}, {need}⟩",
+            "⟨\"{} at place {}\", {}, ⟨{array}, {}, {}, {bytes}, {write}, {atomic}, {}, {}⟩, {}, {}, {}, {need}⟩",
             a.name,
             a.place,
             a.place,

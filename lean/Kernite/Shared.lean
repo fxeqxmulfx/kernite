@@ -37,6 +37,8 @@ structure Reach where
   steps : Axes Int
   bytes : Int
   write : Bool
+  /-- Whether it is atomic: GUIDE.md, "A safe kernel's atomics". -/
+  atomic : Bool
   least : Axes Int
   most : Axes (Option Int)
 

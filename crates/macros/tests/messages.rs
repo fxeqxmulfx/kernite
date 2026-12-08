@@ -384,7 +384,7 @@ fn refused_raw(name: &str) -> Result<Vec<String>> {
 }
 
 /// What kernite says of a GPU kernel that is no `unsafe fn` and has `bar.arrive`, which it cannot prove safe.
-const BARRIER: &str = "`bar.arrive` makes threads wait for each other, or orders what they write, and kernite cannot \
+const BARRIER: &str = "`bar.arrive` makes threads wait for each other, or for a grid before them, and kernite cannot \
                        prove that this is safe, so a kernel that does is an `unsafe fn`";
 
 /// What Rust says of `name`, a type that is not there, at `place` of `src/lib.rs`.
@@ -1846,13 +1846,14 @@ fn a_gpu_kernel_that_is_no_unsafe_fn_has_a_safe_launcher_and_a_crate_that_forbid
 
 /// GPU kernels that are no `unsafe fn` and jump, in a crate that forbids `unsafe_code`: a loop whose step is the grid's
 /// threads, a thread's dot product of its row, a store only where what the thread loaded says, a gather of rows at the
-/// indices the threads load, the sums of each warp's floats by shuffles, and rounds that exchange a block's numbers
-/// through its shared memory between barriers, one of which reads all of a block's in a loop. Each is held to a scalar
-/// reference bit for bit on the GPU, and a launch that does not hold what the loops reach is an error.
+/// indices the threads load, the sums of each warp's floats by shuffles, rounds that exchange a block's numbers through
+/// its shared memory between barriers, one of which reads all of a block's in a loop, and a histogram and a block's
+/// sums by atomics. Each is held to a scalar reference bit for bit on the GPU, and a launch that does not hold what the
+/// loops reach is an error.
 #[test]
 fn safe_gpu_kernels_that_jump_run_as_their_references_say() -> Result {
     let printed = runs_quietly(&["test"], "safe_gpu_loops")?;
-    assert!(printed.contains("test result: ok. 8 passed"), "fixtures/safe_gpu_loops.rs printed:\n{printed}");
+    assert!(printed.contains("test result: ok. 10 passed"), "fixtures/safe_gpu_loops.rs printed:\n{printed}");
     Ok(())
 }
 

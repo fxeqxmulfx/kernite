@@ -30,6 +30,7 @@ structure Access where
   bytes : Int
   need : Int
   write : Bool
+  atomic : Bool
 
 /-- What multiplies the thread's index in its block and the block's in its grid, along one axis. -/
 structure Steps where
@@ -135,11 +136,11 @@ def flow : Flow Nat where
   says u w := (c.edges.filter fun e => e.src == u && e.dst == w).flatMap (·.says)
   changes u w a := Certificate.changes u w a = true
 
-def pointer (p : Nat) : Pointer := c.pointers.getD p ⟨1, 1, false⟩
+def pointer (p : Nat) : Pointer := c.pointers.getD p ⟨1, 1, false, false⟩
 
 def kernel : Kernel Nat where
   flow := c.flow
-  accesses x := ∃ a ∈ c.accesses, x = ⟨a.place, a.pointer, a.offset, a.bytes, a.need, a.write⟩
+  accesses x := ∃ a ∈ c.accesses, x = ⟨a.place, a.pointer, a.offset, a.bytes, a.need, a.write, a.atomic⟩
   pointers := c.pointer
 
 end Grid
@@ -649,9 +650,10 @@ def factsOk : Bool :=
     c.edges.all fun e =>
       (c.factsAt e.dst).all fun f => e.says.contains f || ((c.factsAt e.src).contains f && keeps e f)
 
-/-- Whether the part of each pointer that may be written holds. -/
+/-- Whether the part of each pointer that may be written, but by atomics alone, holds. -/
 def partsOk : Bool :=
-  (List.range c.pointers.length).all fun p => !(c.pointer p).writable || partOk c.conditions.sums (c.part p)
+  (List.range c.pointers.length).all fun p =>
+    !(c.pointer p).writable || (c.pointer p).atomic || partOk c.conditions.sums (c.part p)
 
 /-- The claims of each access, by what they are: `gpu` asks for whole elements besides, at a multiple of what is
 moved. -/
@@ -667,10 +669,12 @@ def claims (gpu : Bool) (a : Access) : List (String × Bool) :=
    (s!"{a.name} is inside to where its memory ends",
     proves facts c.conditions (sub (sub (lent a.pointer p.size) a.offset) (const a.bytes))),
    (s!"{a.name} is in its thread's part",
-    !p.writable || (decide (a.pointer < c.pointers.length)
+    !p.writable || p.atomic || (decide (a.pointer < c.pointers.length)
       && apartOk facts c.conditions (c.part a.pointer) a.offset a.bytes)),
    (s!"{a.name} is at the indices its part keeps to",
-    !p.writable || (c.part a.pointer).pins.all fun (index, n) => pinnedBy facts index n)] ++
+    !p.writable || p.atomic || (c.part a.pointer).pins.all fun (index, n) => pinnedBy facts index n),
+   (s!"{a.name} is atomic, of whole elements at a multiple of an element's bytes, as each access of its memory",
+    !p.atomic || (a.atomic && decide (p.size ∣ a.need) && decide (p.size ∣ a.bytes)))] ++
   if gpu then
     [(s!"{a.name} moves whole elements", decide (p.size ∣ a.bytes)),
      (s!"{a.name} is at a multiple of all it moves", decide (a.need = a.bytes))]
@@ -732,9 +736,10 @@ def barrierChecks : List (String × Bool) :=
    ("no instruction of a warp's is where a block's threads part", c.together.parted.all fun p => !c.warp p),
    ("a block has whole warps where they work together", c.together.warps.isEmpty || c.whole)]
 
-/-- Whether `a` and `b` may be made between the same barriers, one writing. -/
+/-- Whether `a` and `b` may be made between the same barriers, one writing, and not both atomic of one size. -/
 def conflict (a b : SharedAccess) : Bool :=
-  (a.reach.write || b.reach.write) && (c.since a.place).any (c.since b.place).contains
+  (a.reach.write || b.reach.write) && !(a.reach.atomic && b.reach.atomic && a.reach.bytes == b.reach.bytes) &&
+    (c.since a.place).any (c.since b.place).contains
 
 def sharedClaims (a : SharedAccess) : List (String × Bool) :=
   let facts := c.factsAt a.place
@@ -747,7 +752,8 @@ def sharedClaims (a : SharedAccess) : List (String × Bool) :=
     (a.address.all fun m => decide (a.need ∣ m.coef)) && decide (a.need ∣ a.align)),
    (s!"{a.name} is made by the threads it says", narrowed facts r),
    (s!"{a.name} is apart from what another thread of its block reaches between the same barriers",
-    c.together.accesses.all fun b => !c.conflict a b || apart c.conditions.sums r b.reach)]
+    c.together.accesses.all fun b => !c.conflict a b || apart c.conditions.sums r b.reach),
+   (s!"{a.name} is at a multiple of its bytes where it is atomic", !r.atomic || decide (a.need = r.bytes))]
 
 /-- Each claim of the certificate, by what it is, and whether it holds. -/
 def checks (gpu : Bool) : List (String × Bool) :=
@@ -1009,6 +1015,9 @@ structure SafeTogether (c : Grid) : Prop where
   /-- And each block has whole warps, so that every lane of a warp has its thread. -/
   whole : ∀ l, c.Meets l → c.together.warps ≠ [] →
     32 ∣ l.numbers (.threads 0) * l.numbers (.threads 1) * l.numbers (.threads 2)
+  /-- GUIDE.md, "A safe kernel's atomics": an atomic is at a multiple of its bytes, so that two of one size, which
+  `shared_race_free` lets reach one byte, reach the same bytes, as PTX's memory model asks of two morally strong. -/
+  atomics : ∀ a ∈ c.together.accesses, a.reach.atomic = true → a.need = a.reach.bytes
 
 theorem safe_together {c : Grid} (facts : Facts c.flow c.factsAt) (ok : c.barrierChecks.all Prod.snd = true)
     (claims : ∀ a ∈ c.together.accesses, ∀ claim ∈ c.sharedClaims a, claim.2 = true) : SafeTogether c := by
@@ -1019,13 +1028,15 @@ theorem safe_together {c : Grid} (facts : Facts c.flow c.factsAt) (ok : c.barrie
       proves (c.factsAt a.place) c.conditions (sub (sub a.size a.address) (const a.reach.bytes)) = true ∧
       ((a.address.all fun m => decide (a.need ∣ m.coef)) && decide (a.need ∣ a.align)) = true ∧
       narrowed (c.factsAt a.place) a.reach = true ∧
-      (c.together.accesses.all fun b => !c.conflict a b || apart c.conditions.sums a.reach b.reach) = true := by
+      (c.together.accesses.all fun b => !c.conflict a b || apart c.conditions.sums a.reach b.reach) = true ∧
+      (!a.reach.atomic || decide (a.need = a.reach.bytes)) = true := by
     intro a member
     have := claims a member
     simp only [Grid.sharedClaims, List.forall_mem_cons] at this
-    exact ⟨this.1, this.2.1, this.2.2.1, this.2.2.2.1, this.2.2.2.2.1, this.2.2.2.2.2.1⟩
-  refine ⟨fun l meets a member v run gives => ?_, fun decided => ?_, fun decided => ?_, fun l meets some_ => ?_⟩
-  · obtain ⟨says, low, high, aligned, _, _⟩ := each a member
+    exact ⟨this.1, this.2.1, this.2.2.1, this.2.2.2.1, this.2.2.2.2.1, this.2.2.2.2.2.1, this.2.2.2.2.2.2.1⟩
+  refine ⟨fun l meets a member v run gives => ?_, fun decided => ?_, fun decided => ?_, fun l meets some_ => ?_,
+    fun a member atomic => ?_⟩
+  · obtain ⟨says, low, high, aligned, _, _, _⟩ := each a member
     obtain ⟨r, least, is⟩ := bounded meets low
     obtain ⟨s, least', is'⟩ := bounded meets high
     obtain ⟨valid, held⟩ := facts_hold facts run
@@ -1047,7 +1058,7 @@ theorem safe_together {c : Grid} (facts : Facts c.flow c.factsAt) (ok : c.barrie
       narrowed := fun x r is d => ?_
       holds := fun p => implied c.conditions.sums p = true
       launched := fun p is v w still => eval_only (fun q => still (.launch q) rfl) (implied_only is)
-      race_free := fun o x y r s since since' at_x at_y writes => ?_
+      race_free := fun o x y r s since since' at_x at_y writes strong => ?_
     }, rfl, rfl⟩⟩
     · obtain ⟨a, member, rfl, rfl⟩ := reach_of is
       have := List.all_eq_true.1 (each a member).2.2.2.2.1 d (mem_axes d)
@@ -1068,10 +1079,12 @@ theorem safe_together {c : Grid} (facts : Facts c.flow c.factsAt) (ok : c.barrie
           exact Or.inr ⟨f, hf, k, m, fun v => by rw [← eval_norm]; exact eval_linear linear_ v, both.1, both.2⟩
     · obtain ⟨a, member, rfl, rfl⟩ := reach_of at_x
       obtain ⟨b, member', rfl, rfl⟩ := reach_of at_y
-      have := List.all_eq_true.1 (each a member).2.2.2.2.2 b member'
+      have := List.all_eq_true.1 (each a member).2.2.2.2.2.1 b member'
       have conflicting : c.conflict a b = true := by
-        simp only [Grid.conflict, Bool.and_eq_true, Bool.or_eq_true, List.any_eq_true, List.contains_iff_mem]
-        exact ⟨writes, o, since_mem since, since_mem since'⟩
+        simp only [Grid.conflict, Bool.and_eq_true, Bool.or_eq_true, List.any_eq_true, List.contains_iff_mem,
+          Bool.not_eq_true']
+        refine ⟨⟨writes, ?_⟩, o, since_mem since, since_mem since'⟩
+        cases ha : a.reach.atomic <;> cases hb : b.reach.atomic <;> simp_all
       rw [conflicting] at this
       exact apart_sound (by simpa using this)
   · refine ⟨{ c.barriers decided ok with
@@ -1086,6 +1099,9 @@ theorem safe_together {c : Grid} (facts : Facts c.flow c.factsAt) (ok : c.barrie
     rcases whole with none | whole
     · exact absurd none some_
     · exact meets.whole whole
+  · have := (each a member).2.2.2.2.2.2
+    simp only [atomic, Bool.not_true, Bool.false_or, decide_eq_true_eq] at this
+    exact this
 
 /-- What a certificate says of a launch that holds what the launcher checks: its accesses are as `Grid.lean` asks, and
 no number it works out wraps. -/
@@ -1106,35 +1122,41 @@ theorem Grid.sound (c : Grid) (gpu : Bool) (holds : (c.checks gpu).all Prod.snd 
     all claim (by
       simp only [Grid.checks, List.mem_append, List.mem_flatMap]
       exact Or.inl (Or.inl (Or.inr ⟨a, ha, hc⟩)))
-  have part_ok : ∀ p, (c.pointer p).writable = true → partOk c.conditions.sums (c.part p) = true := by
-    intro p writable
+  have part_ok : ∀ p, (c.pointer p).writable = true → (c.pointer p).atomic = false →
+      partOk c.conditions.sums (c.part p) = true := by
+    intro p writable atomic
     by_cases inside : p < c.pointers.length
     · have := List.all_eq_true.1 parts p (List.mem_range.2 inside)
-      simpa [writable] using this
-    · have : c.pointer p = ⟨1, 1, false⟩ := by
+      simpa [writable, atomic] using this
+    · have : c.pointer p = ⟨1, 1, false, false⟩ := by
         simp [Grid.pointer, List.getD_eq_getElem?_getD, List.getElem?_eq_none (by omega : c.pointers.length ≤ p)]
       rw [this] at writable
       cases writable
   have proved : ∀ l, c.Meets l → ∃ proved : Proved c.kernel l, ∀ x, c.kernel.accesses x → ∀ a ∈ c.accesses,
-      x = ⟨a.place, a.pointer, a.offset, a.bytes, a.need, a.write⟩ → ∀ claim ∈ c.claims gpu a, claim.2 = true := by
+      x = ⟨a.place, a.pointer, a.offset, a.bytes, a.need, a.write, a.atomic⟩ → ∀ claim ∈ c.claims gpu a,
+        claim.2 = true := by
     intro l meets
     refine ⟨{
       facts := c.factsAt
       given := facts
       frame := fun p => (c.part p).at (given l)
-      frames := fun p writable => part_holds meets (part_ok p writable)
+      frames := fun p writable atomic => part_holds meets (part_ok p writable atomic)
       moved := fun x hx => ?_
+      atomics := fun x hx atomic => ?_
       writes := fun x hx write => ?_
       aligned := fun x hx => ?_
       inside := fun x hx => ?_
-      apart := fun x hx writable => ?_
-      pinned := fun x hx writable v valid _ held => ?_
+      apart := fun x hx writable atomic => ?_
+      pinned := fun x hx writable atomic v valid _ held => ?_
     }, fun x _ a ha _ => claim a ha⟩
     all_goals obtain ⟨a, ha, rfl⟩ := hx
     all_goals have claims := claim a ha
     all_goals simp only [Grid.claims, List.forall_mem_append, List.forall_mem_cons] at claims
-    all_goals obtain ⟨⟨moved, writes, aligned, low, high, part, pins, _⟩, _⟩ := claims
+    all_goals obtain ⟨⟨moved, writes, aligned, low, high, part, pins, atomics, _⟩, _⟩ := claims
     · exact of_decide_eq_true moved
+    · simp only [Grid.kernel] at atomic
+      simp only [atomic, Bool.not_true, Bool.false_or, Bool.and_eq_true, decide_eq_true_eq] at atomics
+      exact ⟨atomics.1.1, atomics.1.2, atomics.2⟩
     · simp only at write
       show (c.pointer a.pointer).writable = true
       simpa [write] using writes
@@ -1148,12 +1170,12 @@ theorem Grid.sound (c : Grid) (gpu : Bool) (holds : (c.checks gpu).all Prod.snd 
     · obtain ⟨r, least, is⟩ := bounded meets low
       obtain ⟨s, least', is'⟩ := bounded meets high
       exact ⟨r, s, least, least', is, is'⟩
-    · simp only [Grid.kernel] at writable
+    · simp only [Grid.kernel] at writable atomic
       simp only [Bool.or_eq_true, Bool.not_eq_true', Bool.and_eq_true] at part
-      exact apart_found meets (part_ok _ writable) (part.resolve_left (by simp [writable])).2
-    · simp only [Grid.kernel] at writable
+      exact apart_found meets (part_ok _ writable atomic) (part.resolve_left (by simp [writable, atomic])).2
+    · simp only [Grid.kernel] at writable atomic
       simp only [Bool.or_eq_true, Bool.not_eq_true'] at pins
-      have all := pins.resolve_left (by simp [writable])
+      have all := pins.resolve_left (by simp [writable, atomic])
       have at_ : ∀ (index : Atom) (n : Int), (c.part a.pointer).pins.lookup index = some n → v index = n := by
         intro index n found
         obtain ⟨before, after, split, _⟩ := List.lookup_eq_some_iff.1 found

@@ -663,7 +663,7 @@ kernel keeps what it is lent until it is done: `read`, `write`, `host` and a dro
   one of the kernel's pointers, at a multiple of the bytes it moves, and inside the memory the launcher lent for it;
   `ld.global.nc` only of memory lent to be read;
 - no two threads write one address, and none reads what another may write: each thread writes only its own part of the
-  memory, and reads of memory the kernel writes only that part;
+  memory, and reads of memory the kernel writes only that part, but by atomics, below;
 - shared memory, below: inside, no two threads of a block on one byte between two barriers, one writing, and every
   thread of a block reaches each barrier;
 - warps, below: every thread of a block reaches each instruction its warp runs together, as a barrier.
@@ -720,7 +720,7 @@ has `i < n`, as it does after any `ret`, `exit` or `trap` under an `if`.
 Lean proves sound, in [`lean/`](lean), the rules of this section, of [A safe kernel](#a-safe-kernel) and of [A safe
 kernel on a grid](#a-safe-kernel-on-a-grid): a kernel that meets them reaches only inside the memory it is lent, at the
 alignment its accesses need, and no two of its threads reach one byte, one writing, with no barrier of their block
-between.
+between, but two atomics that each reach its element whole.
 
 `KERNITE_CERTIFY`, a path from the root, has each safe kernel on a grid and each safe x86 kernel that takes a slice
 write there its certificate, a Lean module named after it, `saxpy-1b2c3d4e5f607182.lean`; empty asks for none, and a
@@ -744,17 +744,18 @@ does it is an `unsafe fn`, whose launcher takes pointers, `xs.ptr()` or `Ptr::ne
 - reaches an address not followed to a pointer, or one at no multiple of its bytes from the pointer, `ld.global.v4.f32`
   at `[x + i * 16 + 4]`, part of an element, `ld.global.u16` of a `*const u32`, more than the element, `ld.global.u64`
   of a `*const u32`, or writes through a `*const` pointer;
-- loads or stores `.volatile`, `.nc` of memory it may write, or at a generic address, `st.f32`;
+- loads or stores `.volatile`, `.mmio`, `.nc` of memory it may write, or at a generic address, `st.f32`;
 - reaches a byte of shared memory another thread of its block may reach between the same barriers, one writing, or at an
   address not followed to a variable, or not a multiple of its bytes;
 - names local memory or a static of the module's;
 - waits at a barrier but 0, for a count, `bar.sync(1)`, `bar.sync(0, n)`, under an `if`, after a thread may have ended,
   or on a way that parts the block's threads;
-- orders or waits in another way: `membar`, `fence`, `bar.arrive`, `bar.red`;
+- waits in another way, `bar.arrive`, `bar.red`, or orders what is at an address, `fence.proxy.tensormap`;
 - works on a warp's registers where a thread of its block may not reach it, or with a mask that leaves a lane out,
   `shfl.sync` of `0xffff`; `ldmatrix` or `stmatrix` of another shape than `.m8n8` of `.b16`, or at a generic address;
   `wmma`;
-- is atomic, `atom`, `red`, or `cp.async`;
+- copies by `cp.async`; or is atomic of a scope of a block or a cluster, `.cta`, in global memory, of another block's
+  shared memory, `.shared::cluster`, by `.async`, or where a plain access may meet it, below;
 - reaches a texture or a surface, jumps by `brx.idx` or into a loop past its first instruction, or `call`s;
 - is `#[cooperative]`.
 
@@ -831,6 +832,30 @@ is [48, 1, 1]``. A thread past `n` works on with its warp, adding 0, and stores 
 `fixtures/safe_gpu_loops.rs`). Each row `ldmatrix` and `stmatrix` move is its thread's own access of shared memory, and
 the addresses `.x1` and `.x2` do not use are held inside too. Lean checks from the certificate that no block parts at
 one and that the launch gives whole warps.
+
+### A safe kernel's atomics
+
+A safe kernel may reach memory by atomics: `atom` and `red` of global or shared memory, and `ld` and `st` that are
+`.relaxed`, `.acquire` or `.release`, which PTX calls strong, with any of their operations, `.add`, `.min`, `.exch`,
+`.cas` and the rest, and orders, `.acq_rel` too. A fence, `membar.gl` or `fence.sc.gpu`, reaches no memory, and is safe.
+
+- An atomic of global memory is of scope `.gpu` or `.sys`, or of none, which is `.gpu`: threads of two blocks are no
+  atomics to each other at `.cta`, nor of two clusters at `.cluster`. One of shared memory is of any scope.
+- An atomic is checked as a load or a store is: whole elements, at an address worked out from a pointer, at a multiple
+  of the bytes it moves, inside the memory lent; `atom` and `red` write, so through a `*mut` pointer. A vector,
+  `red.global.add.v4.f32`, is an atomic of each element, and asks the launch for its memory at a multiple of its bytes.
+  What an atomic loads is any number, as a loaded one is.
+- A pointer whose memory an atomic reaches is reached by atomics alone, each of whole elements, at a multiple of an
+  element's bytes: the threads may then reach one element together, at any index the compares keep inside, a
+  histogram's bin (`histogram` of `fixtures/safe_gpu_loops.rs`). A plain load or store of that memory is refused, as
+  another thread's atomic may write it at once. A `*const` pointer that an atomic load reads is read as by any load.
+- In shared memory, two atomics of as many bytes may reach one word between the same barriers: a block's threads add
+  into one word by `red.shared.add.u32` (`block_sums`). A plain access of it there, or an atomic of other bytes, is
+  refused.
+
+Lean proves that where two threads reach one byte, one writing, with no barrier between in shared memory, both are
+atomics that reach its element whole, which PTX's memory model orders: two morally strong accesses. The certificate
+says which pointers atomics alone reach, and which accesses are atomic.
 
 ## What a GPU kernel's memory moves
 

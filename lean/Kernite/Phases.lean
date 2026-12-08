@@ -640,9 +640,10 @@ structure SharedProved {g : Flow Place} (k : Barriers g) where
   /-- What a launch holds, of numbers of the launch's alone. -/
   holds : Poly → Prop
   launched : ∀ p, holds p → ∀ v w : Env, (∀ a, a.moves = false → v a = w a) → eval v p = eval w p
-  /-- GUIDE.md: "In one phase, no two threads of a block may reach one byte of shared memory, one writing." -/
+  /-- GUIDE.md: "In one phase, no two threads of a block may reach one byte of shared memory, one writing", but two
+  atomics of one size: "A safe kernel's atomics". -/
   race_free : ∀ o x y a b, k.Since o x → k.Since o y → reach x = some a → reach y = some b →
-    a.write = true ∨ b.write = true → Apart holds a b
+    a.write = true ∨ b.write = true → ¬(a.atomic = true ∧ b.atomic = true ∧ a.bytes = b.bytes) → Apart holds a b
 
 variable {g : Flow Place} {k : Barriers g}
 
@@ -666,9 +667,9 @@ theorem SharedProved.of [DecidableEq Place] (proved : SharedProved k) {x : Place
       exact thread_most (eq v) (held f hf) below
 
 /-- Two threads of a block, at places `i` and `j` of their runs between the same barriers, reach no byte of a variable
-of shared memory both, where one of them writes: whether they end or not, as a race needs no end. A block's threads that
-have passed other numbers of barriers are ordered by one: that is the barrier's doing. The launch holds what the proof
-asks of it, as the launcher checks. -/
+of shared memory both, where one of them writes, but by two atomics of one size: whether they end or not, as a race
+needs no end. A block's threads that have passed other numbers of barriers are ordered by one: that is the barrier's
+doing. The launch holds what the proof asks of it, as the launcher checks. -/
 theorem shared_race_free (proved : SharedProved k) {v w : Env} {run run' : List (Place × Env)}
     (first : k.Thread v run) (second : k.Thread w run') (block : SameBlock v w)
     (launch : ∀ p, proved.holds p → 0 ≤ eval v p) (others : ∃ d, v (.thread d) ≠ w (.thread d))
@@ -676,7 +677,11 @@ theorem shared_race_free (proved : SharedProved k) {v w : Env} {run run' : List 
     (phase : (k.passed ((run.map Prod.fst).take i)).length = (k.passed ((run'.map Prod.fst).take j)).length)
     {a b : Reach} (x : proved.reach run[i].1 = some a) (y : proved.reach run'[j].1 = some b)
     (writes : a.write = true ∨ b.write = true) (same : a.array = b.array) :
-    a.address run[i].2 + a.bytes ≤ b.address run'[j].2 ∨ b.address run'[j].2 + b.bytes ≤ a.address run[i].2 := by
+    (a.address run[i].2 + a.bytes ≤ b.address run'[j].2 ∨ b.address run'[j].2 + b.bytes ≤ a.address run[i].2)
+      ∨ (a.atomic = true ∧ b.atomic = true ∧ a.bytes = b.bytes) := by
+  by_cases strong : a.atomic = true ∧ b.atomic = true ∧ a.bytes = b.bytes
+  · exact Or.inr strong
+  refine Or.inl ?_
   obtain ⟨o, since, since'⟩ := Barriers.same_phase k first second block i j hi hj phase
   obtain ⟨at_x, still⟩ := Barriers.Thread.at_ k first i hi
   obtain ⟨at_y, still'⟩ := Barriers.Thread.at_ k second j hj
@@ -691,7 +696,7 @@ theorem shared_race_free (proved : SharedProved k) {v w : Env} {run run' : List 
   have launch' : ∀ p, proved.holds p → 0 ≤ eval run[i].2 p := fun p holds => by
     rw [proved.launched p holds _ v still]
     exact launch p holds
-  exact shared_apart (proved.race_free o _ _ a b since since' x y writes) valid valid' block' launch'
+  exact shared_apart (proved.race_free o _ _ a b since since' x y writes strong) valid valid' block' launch'
     (proved.of x at_x) (proved.of y at_y) others' same
 
 end Kernite
