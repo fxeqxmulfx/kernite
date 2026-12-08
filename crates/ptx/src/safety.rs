@@ -429,13 +429,16 @@ fn compare(records: &BTreeMap<usize, Record>, traced: &Traced, at: usize, p: VRe
 }
 
 /// A barrier, `i`, which the threads of a block may not run as often where `apart` says what parts them: `bar.sync(0)`,
-/// which every thread of its block reaches.
+/// or of another number to 15, which every thread of its block reaches. With no count, each waits for every thread of
+/// the block; and as they pass the same barriers in turn, the block waits at one at a time.
 fn barrier(records: &BTreeMap<usize, Record>, i: &Step, apart: Option<usize>) -> Result<(), Fault> {
-    let other =
-        |at| Fault { arg: Some(at), ..cannot(&i.name, "waits at another barrier than 0, or for a count of threads") };
+    let other = |at| {
+        let what = "waits at a barrier that no constant names, or for a count of threads";
+        Fault { arg: Some(at), ..cannot(&i.name, what) }
+    };
     match i.args.as_slice() {
-        [Given::Int(0)] => {}
-        [Given::Int(0), ..] => return Err(other(1)),
+        [Given::Int(0..=15)] => {}
+        [Given::Int(0..=15), ..] => return Err(other(1)),
         _ => return Err(other(0)),
     }
     if i.guard.is_some() {

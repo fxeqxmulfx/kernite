@@ -29,6 +29,9 @@ release gives it its version.
   `lean/Kernite/Copies.lean`, that the copies a thread has in flight are those the certificate says, that a thread ends
   with none, and that no access of another thread between the same barriers, nor of its own, meets one. kernite refused
   `cp.async`.
+- A safe GPU kernel may wait at a barrier of any number from 0 to 15, `bar.sync(15)`, with no count of threads: each
+  waits for every thread of the block, which pass the same barriers in turn. The refusal of one in a register, or of a
+  count, says "waits at a barrier that no constant names", where it said "at another barrier than 0".
 - A safe GPU kernel's instructions of a warp's, `shfl.sync` say, are reached by every thread of their warp, as often,
   in turn, where every thread of their block reached them: past a compare that parts a block by warps, of the index
   along x with a multiple of 32, a block's first warp may add the warps' sums alone. The launch then gives whole warps

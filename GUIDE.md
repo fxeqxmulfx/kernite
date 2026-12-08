@@ -764,7 +764,10 @@ does it is an `unsafe fn`, whose launcher takes pointers, `xs.ptr()` or `Ptr::ne
 
 A safe kernel may use the variables of its blocks' shared memory, `let tile: shared<[f32; 256], 16>`, and the launch's,
 `shared<[f32]>`, by `ld.shared` and `st.shared`, plain or `.weak`, and wait at `bar.sync(0)` and `barrier.sync(0)`,
-`.cta` or not, the latter `.aligned` or not.
+`.cta` or not, the latter `.aligned` or not, or at a barrier of another number to 15, `bar.sync(15)`. With no count,
+each waits for every thread of the block, and as the threads pass the same barriers in turn (`Barriers.in_turn` of
+`lean/Kernite/Phases.lean`), the block waits at one at a time, of one number. A barrier in a register, or a count, is
+refused: ``waits at a barrier that no constant names, or for a count of threads``.
 
 - An address is worked out from a variable, `mov.u32(base, tile)` then `mad.lo.u32(at, t, 4, base)`, or names it,
   `[tile + 16]`, at a multiple of the bytes it moves from the variable's start. A number or a loaded address is not

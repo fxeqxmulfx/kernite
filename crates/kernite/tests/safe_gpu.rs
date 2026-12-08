@@ -1504,7 +1504,8 @@ fn reverse(memory: &str) -> String {
 
 /// Threads of a block that each write their own words of shared memory, wait at `bar.sync(0)`, and then read what the
 /// others wrote are safe, in memory the kernel declares and in what the launch gives: the launch holds that the shared
-/// memory has a float for each thread of a block, and the PTX is that of the kernel with `unsafe`.
+/// memory has a float for each thread of a block, and the PTX is that of the kernel with `unsafe`. A barrier of another
+/// number to 15, with no count, waits for every thread of the block as well.
 #[test]
 fn threads_that_write_their_own_shared_words_and_wait_before_they_read_are_safe() -> Result {
     let global = ["-1*Param(2) + 1*Len(0) >= 0 (Inside(0))", "-1*Param(2) + 1*Len(1) >= 0 (Inside(1))"];
@@ -1516,6 +1517,11 @@ fn threads_that_write_their_own_shared_words_and_wait_before_they_read_are_safe(
         let src = reverse(memory);
         assert_eq!(requires(&src, "k")?, [shared, &global].concat(), "{memory}");
         assert_eq!(kernite::ptx_str(&src)?, kernite::ptx_str(&trusted(&src))?, "{memory}");
+    }
+    let shared = ["-1*Threads(0) + 256 >= 0 (SharedInside)"];
+    for named in ["bar.sync(15);", "barrier.sync.aligned(3);"] {
+        let src = reverse("shared<[f32; 256], 16>").replacen("bar.sync(0);", named, 1);
+        assert_eq!(requires(&src, "k")?, [&shared[..], &global].concat(), "{named}");
     }
     Ok(())
 }
@@ -1543,8 +1549,8 @@ fn a_race_or_a_barrier_that_a_thread_may_not_reach_is_refused() -> Result {
     let one = ["st.shared.f32([tile], v);"];
     let apart = ["let p: pred;", "setp.lt.u32(p, t, 32);", "if p {", "    bar.sync(0);", "}"];
     let after = ["let p: pred;", "setp.ge.u32(p, t, n);", "if p {", "    ret();", "}", "bar.sync(0);"];
-    let id = ["bar.sync(1);"];
-    let count = ["bar.sync(0, n);"];
+    let named = ["let b: u32;", "mov.u32(b, 1);", "bar.sync(b);"];
+    let count = ["bar.sync(1, n);"];
     // Two threads to a word: `div` is followed as any number, as a loaded one is, which a compare keeps inside.
     let half = [
         "let h: u32;",
@@ -1571,14 +1577,14 @@ fn a_race_or_a_barrier_that_a_thread_may_not_reach_is_refused() -> Result {
                   the same barriers";
     let parted = "`bar.sync` comes after a guard that ends some threads of a block and not others, which would not \
                   reach it";
-    let other = "`bar.sync` waits at another barrier than 0, or for a count of threads";
+    let other = "`bar.sync` waits at a barrier that no constant names, or for a count of threads";
     let past_end = "`st.shared.f32` reaches an element at an index that no compare keeps below the memory's length";
     let cases = [
         case(&next, "[mine + 4]", reads),
         case(&one, "[tile]", writes),
         case(&apart, "sync(0)", "`bar.sync` runs under a guard, so that a thread of its block may not reach it"),
         case(&after, "sync(0)", parted),
-        case(&id, "1);", other),
+        case(&named, "b);", other),
         case(&count, "n);", other),
         case(&half, "[mine]", writes),
         case(&past, "[mine]", past_end),
