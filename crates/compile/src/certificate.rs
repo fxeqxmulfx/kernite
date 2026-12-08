@@ -72,6 +72,21 @@ pub struct Certificate {
     /// The loads of the shared memory of a block of the cluster, each with the block's rank in the cluster and the
     /// places after it on some way with no barrier of the cluster between.
     remote: Vec<(Shared, Number, BTreeSet<usize>)>,
+    /// The ends under a guard, `@p ret`, by their places, each with what the way on from it says, if kernite follows
+    /// the guard.
+    stops: Vec<(usize, Option<Number>)>,
+}
+
+/// A pointer whose memory the kernel writes each element of below a number the launch gives, `bound`: the store at
+/// `place` writes the element at the thread's index along x in the grid, and `before` are the places after the entry
+/// on some way that neither comes to it nor says that the index is not below `bound`. GUIDE.md, "A safe kernel's
+/// writes".
+#[derive(Clone, Debug)]
+struct Cover {
+    pointer: usize,
+    place: usize,
+    bound: Number,
+    before: BTreeSet<usize>,
 }
 
 /// A copy of shared memory to global memory in bulk, `cp.async.bulk.global.shared::cta.bulk_group`: its place, the
@@ -411,7 +426,14 @@ impl Certificate {
             common: BTreeMap::new(),
             stores: vec![],
             remote: vec![],
+            stops: vec![],
         }
+    }
+
+    /// The ends under a guard, `@p ret`, at the items `stops`, each with what the way on from it says, if kernite
+    /// follows the guard: a thread ends there where that fails.
+    pub fn stops(&mut self, stops: Vec<(usize, Option<Number>)>) {
+        self.stops = stops.into_iter().map(|(at, on)| (2 * at, on)).collect();
     }
 
     /// Pointer parameter `i`, to elements of `size` bytes, each at a multiple of `align`, which the kernel may write if
@@ -646,6 +668,7 @@ impl Certificate {
         let together = self.together().map_or_else(String::new, |t| format!("  together := {t}\n"));
         let mbarriers = self.mbarriers_lean();
         let stores = self.stores_lean();
+        let covers = self.covers_lean();
         // The places of the waited items: each item's, and the one under its guard, where a way comes to that.
         let early = self.early.as_ref().map_or_else(String::new, |(waits, items)| {
             let places = self.edges.keys().flat_map(|&(from, to)| [from, to]).collect::<BTreeSet<usize>>();
@@ -672,7 +695,7 @@ impl Certificate {
              \x20 conditions := {conditions}\n\
              \x20 laid := {laid}\n\
              \x20 whole := {whole}\n{rows}\
-             \x20 numbers := {}\n{together}{early}{mbarriers}{stores}  }}\n\n\
+             \x20 numbers := {}\n{together}{early}{mbarriers}{stores}{covers}  }}\n\n\
              /- Where this reports nothing, the checks hold, and `Grid.sound` says that then the kernel is safe.\n\
              Lean's compiler runs them: what it says is trusted as the compiler is, and no theorem of Lean's\n\
              kernel states it. -/\n\
@@ -1214,6 +1237,79 @@ impl Certificate {
 
     /// The asks to cancel a launch, the ways where one canceled, and the asks of the block whose launch one canceled,
     /// as Lean writes them, if the kernel has any.
+    /// The pointers whose memory the kernel writes each element of below a number the launch gives: for each, its
+    /// first store at the thread's index along x in the grid, and the first number, of those the ways compare the index
+    /// with and the elements of the memory, for which no way comes to where a thread whose index is below it ends but
+    /// past the store.
+    fn covers(&self) -> Vec<Cover> {
+        let its = Term::Its;
+        let index = Poly::term(vec![its(Atom::Block(0)), its(Atom::Launch(Quantity::Threads(0)))], 1)
+            .add(&Poly::atom(its(Atom::Thread(0))))
+            .unwrap_or_default();
+        let launch =
+            |p: &Number| p.terms().all(|(atoms, _)| atoms.iter().all(|a| matches!(a, Term::Its(Atom::Launch(_)))));
+        // What a way that says the index is not below it, and an end that the index below it goes on from, compare the
+        // index with.
+        let skipped = self.edges.values().flatten().filter_map(|f| index.sub(f));
+        let ended = self.stops.iter().filter_map(|(_, on)| on.as_ref()?.add(&index)?.add(&Poly::int(1)));
+        let compared: Vec<Number> = skipped.chain(ended).filter(launch).collect();
+        let mut after: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+        for &(from, to) in self.edges.keys() {
+            after.entry(from).or_default().push(to);
+        }
+        let mut covers: Vec<Cover> = vec![];
+        for a in &self.accesses {
+            let size = self.pointers.get(&a.pointer).map_or(1, |p| p.0);
+            let at_index = index.scale(a.bytes).and_then(|i| a.offset.sub(&i)).is_some_and(|d| d.constant() == Some(0));
+            if !a.write || a.atomic || a.bytes != size || !at_index || covers.iter().any(|c| c.pointer == a.pointer) {
+                continue;
+            }
+            let place = 2 * a.at + usize::from(a.guard.is_some());
+            let len = Poly::atom(its(Atom::Launch(Quantity::Len(a.pointer))));
+            for bound in compared.iter().chain([&len]) {
+                let Some(skip) = index.sub(bound) else { continue };
+                let stop = |u: usize, w: usize| {
+                    u == place || w == place || self.edges.get(&(u, w)).is_some_and(|says| says.contains(&skip))
+                };
+                let goes_on = bound.sub(&index).and_then(|d| d.sub(&Poly::int(1)));
+                let on = |q: usize| {
+                    after.contains_key(&q) && self.stops.iter().all(|(s, f)| *s != q || f.is_some() && *f == goes_on)
+                };
+                // The places after the entry on some way that takes no way `stop` says.
+                let (mut before, mut todo) = (BTreeSet::new(), vec![0]);
+                while let Some(u) = todo.pop() {
+                    for &w in after.get(&u).into_iter().flatten() {
+                        if !stop(u, w) && before.insert(w) {
+                            todo.push(w);
+                        }
+                    }
+                }
+                if [0].iter().chain(&before).all(|&q| q == place || on(q)) {
+                    covers.push(Cover { pointer: a.pointer, place, bound: bound.clone(), before });
+                    break;
+                }
+            }
+        }
+        covers
+    }
+
+    /// The pointers whose memory the kernel writes each element of, and the ends under a guard, as Lean writes them.
+    fn covers_lean(&self) -> String {
+        let covers = self.covers();
+        if covers.is_empty() {
+            return String::new();
+        }
+        let set = |s: &BTreeSet<usize>| numbers(&s.iter().copied().collect::<Vec<_>>());
+        let on =
+            |f: &Option<Number>| f.as_ref().map_or_else(|| "none".to_string(), |f| format!("some {}", self.poly(f)));
+        let stops: Vec<String> = self.stops.iter().map(|(at, f)| format!("({at}, {})", on(f))).collect();
+        let each: Vec<String> = covers
+            .iter()
+            .map(|c| format!("⟨{}, {}, {}, {}⟩", c.pointer, c.place, self.poly(&c.bound), set(&c.before)))
+            .collect();
+        format!("  stops := [{}]\n  covers := [{}]\n", stops.join(", "), each.join(",\n    "))
+    }
+
     fn cancels_lean(&self) -> String {
         let set = |s: &BTreeSet<usize>| numbers(&s.iter().copied().collect::<Vec<_>>());
         let (asks, canceled, ctaids) = &self.cancels;

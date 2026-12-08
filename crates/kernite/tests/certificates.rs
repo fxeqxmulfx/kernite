@@ -315,3 +315,79 @@ fn lean_checks_the_certificate_of_a_kernel_off_the_grid_and_refuses_an_address_t
     assert!(printed.contains("address 0, at instruction 5, is inside its slice"), "{printed}");
     Ok(())
 }
+
+/// `saxpy`: each thread past `if i >= n { ret(); }` stores its element of `y`, at its index `i`; and if `ends`, it ends
+/// before as well where `i` is not below `m`.
+fn saxpy(ends: &str) -> String {
+    let body = r#"pub extern "ptx-kernel" fn k(a: f32, x: *const f32, y: *mut f32, n: u32, m: u32) {
+    let (b, s, t, i): (u32, u32, u32, u32);
+    mov.u32(b, ctaid.x);
+    mov.u32(s, ntid.x);
+    mov.u32(t, tid.x);
+    mad.lo.u32(i, b, s, t);
+    let past: pred;
+    setp.ge.u32(past, i, n);
+    if past {
+        ret();
+    }
+    ENDS
+    let (at_x, at_y): (u64, u64);
+    mad.wide.u32(at_x, i, 4, x);
+    mad.wide.u32(at_y, i, 4, y);
+    let (xi, yi): (f32, f32);
+    ld.global.f32(xi, [at_x]);
+    ld.global.f32(yi, [at_y]);
+    fma.rn.f32(yi, a, xi, yi);
+    st.global.f32([at_y], yi);
+}
+"#;
+    body.replace("ENDS", ends)
+}
+
+/// The certificate of a grid's kernel says which pointers' memory it writes each element of below a bound, and Lean
+/// checks it: a thread whose index is below `n` passes the store of `y` before it ends, whether a guard on the store
+/// keeps the others from it or an end under a guard ends them. Lean refuses the claim where a thread below `n` may end
+/// before the store: where the way past the store said nothing of the index, or the end under a guard did not follow
+/// its compare. A kernel that may end a thread below `n` before its store, where its index is not below `m`, is said to
+/// write no element. An x86 kernel that compares the index with the elements of its slice writes each of them.
+#[test]
+fn lean_checks_that_a_grids_kernel_writes_each_element_below_n() -> Result {
+    // `y` is pointer 1, written under `if inside` at place 35, below `n`, parameter 2.
+    let said = gpu(REVERSE)?;
+    assert!(said.contains("covers := [⟨1, 35, [⟨1, [.launch (.param 2)]⟩], [2, "), "{said}");
+    let Some((passes, printed)) = lean("reverse_covers", &said)? else { return Ok(()) };
+    assert!(passes, "{printed}");
+    let skips = "⟨34, 36, [[⟨1, [.thread 0]⟩, ⟨1, [.block 0, .launch (.threads 0)]⟩, ⟨-1, [.launch (.param 2)]⟩]]⟩";
+    let wrong = edited(&said, skips, "⟨34, 36, []⟩")?;
+    let (passes, printed) = lean("reverse_covers_skipped", &wrong)?.ok_or("no lake")?;
+    assert!(!passes, "{printed}");
+    assert!(
+        printed.contains("each element of the memory of pointer 1 below its bound is written at place 35"),
+        "{printed}"
+    );
+    // `y` is pointer 2, written at place 22 past the end at place 10, below `n`, parameter 3.
+    let said = gpu(&saxpy(""))?;
+    assert!(said.contains("covers := [⟨2, 22, [⟨1, [.launch (.param 3)]⟩], [2, "), "{said}");
+    let (passes, printed) = lean("saxpy_covers", &said)?.ok_or("no lake")?;
+    assert!(passes, "{printed}");
+    let start = said.find("stops := [(10, some ").ok_or("no end under a guard")?;
+    let end = start + said.get(start..).and_then(|rest| rest.find('\n')).ok_or("no line")?;
+    let wrong = edited(&said, said.get(start..end).ok_or("no line")?, "stops := [(10, none)]")?;
+    let (passes, printed) = lean("saxpy_covers_unfollowed", &wrong)?.ok_or("no lake")?;
+    assert!(!passes, "{printed}");
+    assert!(
+        printed.contains("each element of the memory of pointer 2 below its bound is written at place 22"),
+        "{printed}"
+    );
+    let ends = "setp.ge.u32(past, i, m);\n    if past {\n        ret();\n    }";
+    let said = gpu(&saxpy(ends))?;
+    assert!(!said.contains("covers :="), "{said}");
+    let (passes, printed) = lean("saxpy_ends", &said)?.ok_or("no lake")?;
+    assert!(passes, "{printed}");
+    // `y` is slice 1, written at place 74 below `y.len`.
+    let said = x86(REVERSE_X86)?;
+    assert!(said.contains("covers := [⟨1, 74, [⟨1, [.launch (.len 1)]⟩], [2, "), "{said}");
+    let (passes, printed) = lean("reverse_x86_covers", &said)?.ok_or("no lake")?;
+    assert!(passes, "{printed}");
+    Ok(())
+}

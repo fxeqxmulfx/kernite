@@ -266,6 +266,17 @@ structure Ctaid where
   load : Nat
   later : List Nat
 
+/-- That the kernel writes each element of the memory of pointer `pointer` below `bound`, a number of the launch's:
+GUIDE.md, "A safe kernel's writes". The access at `place` stores an element at the thread's index along x in the grid,
+`ctaid.x * ntid.x + tid.x`, and no way from the entry comes to where a thread whose index is below `bound` ends but
+past it, as `before` shows: the places after the entry on some way that takes neither it nor a way that says the index
+is not below `bound`. -/
+structure Covers where
+  pointer : Nat
+  place : Nat
+  bound : Poly
+  before : List Nat
+
 /-- A certificate of a grid's kernel. Item `i` of its program is place `2 * i`, and what runs under its guard, if it is
 an access with one, place `2 * i + 1`. -/
 structure Grid where
@@ -301,6 +312,11 @@ structure Grid where
   cancels : List Ask := []
   canceled : List Canceled := []
   ctaids : List Ctaid := []
+  /-- The ends under a guard, `@p ret`, each with what the way on from it says, if kernite follows the guard: a thread
+  ends there where that fails, and goes on where it holds. -/
+  stops : List (Nat × Option Poly) := []
+  /-- The pointers whose memory the kernel writes each element of: GUIDE.md, "A safe kernel's writes". -/
+  covers : List Covers := []
 
 /-- The atoms that get new values on the way from place `u` to place `w`: kernite gives the number of its own that item
 `at` gave variable `var` as `.moving (at * 2 ^ 32 + var)`, or `.common (at * 2 ^ 32 + var)` where it is one of
@@ -1193,6 +1209,38 @@ def ctaidClaim (g : Ctaid) : String × Bool :=
     says it did, on each way from the load",
     c.closedFrom g.later g.load (c.canceledAt (some g.load)) && !g.later.contains g.place)
 
+/-- The thread's index along x in the grid, `ctaid.x * ntid.x + tid.x`. -/
+def index : Poly := [⟨1, [.block 0, .launch (.threads 0)]⟩, ⟨1, [.thread 0]⟩]
+
+/-- Whether the way from place `u` to `w` leaves the store of `k` or comes to it, or says that the thread's index is not
+below its bound. -/
+def coverStop (k : Covers) (u w : Nat) : Bool :=
+  u == k.place || w == k.place ||
+    c.edges.any fun e => e.src == u && e.dst == w && e.says.any fun f => isZero (sub f (sub index k.bound))
+
+/-- Whether a thread whose index is below the bound of `k` goes on at place `q`, wherever it comes to it: `q` has a way
+on, and where it is an end under a guard, its way on says that the index is below the bound. -/
+def goesOn (k : Covers) (q : Nat) : Bool :=
+  c.edges.any (·.src == q) &&
+    c.stops.all fun s => s.1 != q || s.2.any fun f => isZero (sub f (sub (sub k.bound index) (const 1)))
+
+/-- What the certificate claims of the pointer `k` whose memory the kernel writes each element of: that the access at
+its place stores an element of it, of the pointer's size, at the thread's index; that its bound is the launch's; and
+that a thread whose index is below the bound goes on at each place after the entry on a way that has not come to the
+store, or taken a way that says the index is not below the bound. -/
+def coverClaim (k : Covers) : String × Bool :=
+  (s!"each element of the memory of pointer {k.pointer} below its bound is written at place {k.place}",
+    c.accesses.any (fun a => a.place == k.place && a.pointer == k.pointer && a.write && !a.atomic &&
+      a.bytes == (c.pointer k.pointer).size && isZero (sub a.offset (times ⟨a.bytes, []⟩ index))) &&
+    launchOnly k.bound && c.closedFrom k.before c.entry (c.coverStop k) &&
+    (c.entry :: k.before).all fun q => q == k.place || c.goesOn k q)
+
+/-- A thread's whole run, as `Walk` has it: the walk comes to where the thread ends, a place with no way on, or an end
+under a guard where what its way on says fails. -/
+def Whole (walk : List (Nat × Env)) : Prop :=
+  ∀ q e, walk.getLast? = some (q, e) →
+    (∀ w, ¬c.flow.way q w) ∨ ∃ s ∈ c.stops, s.1 = q ∧ s.2.all fun f => decide (eval e f < 0)
+
 /-- What the certificate claims of its mbarriers. -/
 def mbarrierChecks : List (String × Bool) :=
   c.mbarriers.flatMap c.mbarrierClaims ++
@@ -1263,14 +1311,18 @@ def remoteClaims (r : Remote) : List (String × Bool) :=
       c.edges.all fun e => !(e.src == a.place || r.after.contains e.src && !c.clusterWait e.src) ||
         r.after.contains e.dst)]
 
-/-- Each claim of the certificate, by what it is, and whether it holds. -/
-def checks (gpu : Bool) : List (String × Bool) :=
+/-- What the certificate claims, that `Grid.sound` says makes the kernel safe. -/
+def safeChecks (gpu : Bool) : List (String × Bool) :=
   [("the facts are those that every way says", c.factsOk), ("each thread's part holds", c.partsOk),
     ("each access of global memory is after a wait for the grids before the kernel, on every way", c.earlyOk)] ++
     c.mbarrierChecks ++ c.stores.flatMap c.storeClaims ++ c.accesses.flatMap (c.claims gpu) ++
     c.numbers.flatMap c.wraps ++
     (if c.together.used then c.barrierChecks ++ c.copyChecks ++ c.together.accesses.flatMap c.sharedClaims else []) ++
     (if c.together.cluster.used then c.clusterChecks ++ c.together.cluster.remote.flatMap c.remoteClaims else [])
+
+/-- Each claim of the certificate, by what it is, and whether it holds: what makes the kernel safe, and what it writes
+each element of. -/
+def checks (gpu : Bool) : List (String × Bool) := c.safeChecks gpu ++ c.covers.map c.coverClaim
 
 /-- What the certificate assumes of each guard that parts its threads: those for which the numbers it compares are the
 same go the same way. And of each number of its own that the threads of a block have the same: GUIDE.md, "A safe
@@ -2597,14 +2649,15 @@ def Grid.waits (c : Grid) (ws : List Nat) (ok : c.earlyOk = true) (is : c.waited
     exact this
 
 theorem Grid.sound (c : Grid) (gpu : Bool) (holds : (c.checks gpu).all Prod.snd = true) : Safe c gpu := by
-  have all : ∀ claim ∈ c.checks gpu, claim.2 = true := List.all_eq_true.1 holds
+  have all : ∀ claim ∈ c.safeChecks gpu, claim.2 = true := fun claim hc =>
+    List.all_eq_true.1 holds claim (List.mem_append_left _ hc)
   have facts : Facts c.flow c.factsAt := facts_given (all ("the facts are those that every way says", c.factsOk)
-    (by simp [Grid.checks]))
-  have parts : c.partsOk = true := all ("each thread's part holds", c.partsOk) (by simp [Grid.checks])
+    (by simp [Grid.safeChecks]))
+  have parts : c.partsOk = true := all ("each thread's part holds", c.partsOk) (by simp [Grid.safeChecks])
   simp only [Grid.partsOk] at parts
   have claim : ∀ a ∈ c.accesses, ∀ claim ∈ c.claims gpu a, claim.2 = true := fun a ha claim hc =>
     all claim (by
-      simp only [Grid.checks, List.mem_append, List.mem_flatMap]
+      simp only [Grid.safeChecks, List.mem_append, List.mem_flatMap]
       exact Or.inl (Or.inl (Or.inl (Or.inr ⟨a, ha, hc⟩))))
   have part_ok : ∀ p, (c.pointer p).writable = true → (c.pointer p).atomic = false →
       partOk c.conditions.sums (c.part p) = true := by
@@ -2669,7 +2722,7 @@ theorem Grid.sound (c : Grid) (gpu : Bool) (holds : (c.checks gpu).all Prod.snd 
     intro used
     have member : ∀ claim ∈ c.barrierChecks ++ c.copyChecks ++ c.together.accesses.flatMap c.sharedClaims,
         claim.2 = true := fun claim hc => all claim (by
-          simp only [Grid.checks, used, ↓reduceIte]
+          simp only [Grid.safeChecks, used, ↓reduceIte]
           exact List.mem_append_left _ (List.mem_append_right _ hc))
     exact safe_together facts
       (List.all_eq_true.2 fun claim hc => member claim (List.mem_append_left _ (List.mem_append_left _ hc)))
@@ -2681,7 +2734,7 @@ theorem Grid.sound (c : Grid) (gpu : Bool) (holds : (c.checks gpu).all Prod.snd 
     obtain ⟨ws, is⟩ := Option.isSome_iff_exists.1 some_
     have ok : c.earlyOk = true :=
       all ("each access of global memory is after a wait for the grids before the kernel, on every way", c.earlyOk)
-        (by simp [Grid.checks])
+        (by simp [Grid.safeChecks])
     have at_ : ws.contains run[i] = true := by
       have ok' := ok
       simp only [Grid.earlyOk, is, Bool.and_eq_true] at ok'
@@ -2689,12 +2742,12 @@ theorem Grid.sound (c : Grid) (gpu : Bool) (holds : (c.checks gpu).all Prod.snd 
       exact List.all_eq_true.1 ok'.2 a ha
     exact (c.waits ws ok is).waited_before path start i h at_
   have member : ∀ claim ∈ c.mbarrierChecks, claim.2 = true := fun claim hc => all claim (by
-    simp only [Grid.checks, List.mem_append]
+    simp only [Grid.safeChecks, List.mem_append]
     exact Or.inl (Or.inl (Or.inl (Or.inl (Or.inl (Or.inr hc))))))
   have mbarriers : (∀ m ∈ c.mbarriers, MbarrierSafe c m) ∧ c.bulks.Pairwise fun a b => c.bulksApart a b = true := by
     have ok : c.together.used = true → c.BarriersOk := fun used =>
       barriers_ok (List.all_eq_true.2 fun claim hc => all claim (by
-        simp only [Grid.checks, used, ↓reduceIte]
+        simp only [Grid.safeChecks, used, ↓reduceIte]
         exact List.mem_append_left _ (List.mem_append_right _ (List.mem_append_left _ (List.mem_append_left _ hc)))))
     refine ⟨fun m hm => mbarrier_safe facts ok fun claim hc => member claim ?_, ?_⟩
     · simp only [Grid.mbarrierChecks, List.mem_append, List.mem_flatMap]
@@ -2750,7 +2803,7 @@ theorem Grid.sound (c : Grid) (gpu : Bool) (holds : (c.checks gpu).all Prod.snd 
     obtain ⟨e, he, ⟨load, rfl⟩, rfl⟩ := stop
     exact ⟨e, he, load.symm, inf⟩
   have stores : ∀ s ∈ c.stores, StoreSafe c s := fun s hs => store_safe fun claim hc => all claim (by
-    simp only [Grid.checks, List.mem_append, List.mem_flatMap]
+    simp only [Grid.safeChecks, List.mem_append, List.mem_flatMap]
     exact Or.inl (Or.inl (Or.inl (Or.inl (Or.inr ⟨s, hs, hc⟩)))))
   have clusters : c.together.cluster.used = true → ClusterSafe c := by
     intro used
@@ -2758,7 +2811,7 @@ theorem Grid.sound (c : Grid) (gpu : Bool) (holds : (c.checks gpu).all Prod.snd 
     have member : ∀ claim ∈ c.barrierChecks ++ c.copyChecks ++ c.together.accesses.flatMap c.sharedClaims ++
         (c.clusterChecks ++ c.together.cluster.remote.flatMap c.remoteClaims), claim.2 = true := fun claim hc =>
       all claim (by
-        simp only [Grid.checks, both, used, ↓reduceIte, List.mem_append] at hc ⊢
+        simp only [Grid.safeChecks, both, used, ↓reduceIte, List.mem_append] at hc ⊢
         rcases hc with ((barrier | copy) | shared) | clusters
         · exact Or.inl (Or.inr (Or.inl (Or.inl barrier)))
         · exact Or.inl (Or.inr (Or.inl (Or.inr copy)))
@@ -2781,7 +2834,7 @@ theorem Grid.sound (c : Grid) (gpu : Bool) (holds : (c.checks gpu).all Prod.snd 
     · exact of_decide_eq_true elements
     · exact of_decide_eq_true whole
   · have wraps : ∀ claim ∈ c.wraps n, claim.2 = true := fun claim hc => all claim (by
-      simp only [Grid.checks, List.mem_append, List.mem_flatMap]
+      simp only [Grid.safeChecks, List.mem_append, List.mem_flatMap]
       exact Or.inl (Or.inl (Or.inr ⟨n, hn, hc⟩)))
     simp only [Grid.wraps, List.forall_mem_cons] at wraps
     obtain ⟨r, least, is⟩ := bounded meets wraps.1
@@ -2789,4 +2842,145 @@ theorem Grid.sound (c : Grid) (gpu : Bool) (holds : (c.checks gpu).all Prod.snd 
     obtain ⟨valid, held⟩ := facts_hold facts run
     exact fits_sound valid held least least' (is v gives) (is' v gives)
 
+/-! ## The elements a kernel writes each of -/
+
+/-- No way changes an atom but one that moves: a loop's rounds, and a number a way gives anew. -/
+theorem changes_moves {commons : List (Nat × List Poly)} {u w : Nat} {a : Atom} (h : changes commons u w a = true) :
+    a.moves = true := by
+  cases a <;> simp_all [changes, Atom.moves]
+
+/-- A number that the launch alone gives is the same where the launch's numbers are. -/
+theorem eval_launchOnly {p : Poly} (only : launchOnly p = true) {v w : Env}
+    (same : ∀ q, v (.launch q) = w (.launch q)) : eval v p = eval w p := by
+  rw [← eval_norm v p, ← eval_norm w p]
+  refine eval_congr _ fun m hm a ha => ?_
+  have := List.all_eq_true.1 (List.all_eq_true.1 only m hm) a ha
+  cases a <;> simp_all [Atom.varies]
+
+theorem eval_index (v : Env) : eval v Grid.index = v (.block 0) * v (.launch (.threads 0)) + v (.thread 0) := by
+  simp [Grid.index, eval, product]
+
+/-- So is the thread's index along x in the grid. -/
+theorem index_same {v w : Env} (same : ∀ a, a.moves = false → v a = w a) : eval v Grid.index = eval w Grid.index := by
+  rw [eval_index, eval_index, same (.block 0) rfl, same (.launch (.threads 0)) rfl, same (.thread 0) rfl]
+
+/-- A walk from a place after the entry on a way that has not come to the store of `k`, of a thread whose index is
+below the bound, where the atoms that do not move are as `t` has them, comes to the store, if it is whole: it takes no
+way that says the index is not below the bound, and it ends at no place where the thread goes on. -/
+theorem cover_walk {c : Grid} {k : Covers} (closed : c.closedFrom k.before c.entry (c.coverStop k) = true)
+    (on : (c.entry :: k.before).all (fun q => q == k.place || c.goesOn k q) = true) (bound : launchOnly k.bound = true)
+    {t : Env} (below : eval t Grid.index < eval t k.bound) {walk : List (Nat × Env)} (way : Walk c.flow walk) :
+    ∀ {p : Nat} {u : Env} {rest : List (Nat × Env)}, walk = (p, u) :: rest →
+      (p == c.entry || k.before.contains p) = true → (∀ a, a.moves = false → u a = t a) → c.Whole walk →
+      ∃ e ∈ walk, e.1 = k.place ∧ ∀ a, a.moves = false → e.2 a = t a := by
+  have member : ∀ {p}, (p == c.entry || k.before.contains p) = true → p ∈ c.entry :: k.before := by
+    intro p h
+    simp only [Bool.or_eq_true, beq_iff_eq, List.contains_iff_mem] at h
+    simpa [List.mem_cons] using h
+  -- Where the atoms that do not move are as `t` has them, the index is below the bound.
+  have under : ∀ {v : Env}, (∀ a, a.moves = false → v a = t a) → eval v Grid.index < eval v k.bound :=
+    fun same => by rwa [index_same same, eval_launchOnly bound fun q => same (.launch q) rfl]
+  induction way with
+  | last x =>
+    intro p u rest is from_ same whole
+    simp only [List.cons.injEq] at is
+    obtain ⟨rfl, -⟩ := is
+    have here := List.all_eq_true.1 on p (member from_)
+    simp only [Bool.or_eq_true, beq_iff_eq] at here
+    rcases here with is | goes
+    · exact ⟨(p, u), by simp, is, same⟩
+    · exfalso
+      simp only [Grid.goesOn, Bool.and_eq_true, List.any_eq_true, List.all_eq_true] at goes
+      obtain ⟨⟨e, he, src⟩, stops⟩ := goes
+      rcases whole p u rfl with ends | ⟨⟨q, fact⟩, hs, at_, fails⟩
+      · exact ends e.dst ⟨e, he, by simpa using src, rfl⟩
+      · have := stops ⟨q, fact⟩ hs
+        simp only at at_
+        subst at_
+        simp only [bne_self_eq_false, Bool.false_or] at this
+        cases fact with
+        | none => simp at this
+        | some f =>
+        simp only [Option.any_some, Option.all_some, decide_eq_true_eq] at this fails
+        have zero := eval_isZero (v := u) this
+        simp only [eval_sub, const, eval, product] at zero
+        have := under same
+        omega
+  | @cons p' w v v' rest' step valid kept said _ ih =>
+    intro p u rest is from_ same whole
+    simp only [List.cons.injEq, Prod.mk.injEq] at is
+    obtain ⟨⟨rfl, rfl⟩, rfl⟩ := is
+    have same' : ∀ a, a.moves = false → v' a = t a := fun a still => by
+      rw [kept a fun changed => by
+        have := changes_moves (show changes c.together.commons p' w a = true from changed)
+        simp [this] at still]
+      exact same a still
+    obtain ⟨e, he, src, dst⟩ := step
+    have next : (c.coverStop k p' w || k.before.contains w) = true := by
+      have := List.all_eq_true.1 closed e he
+      simp only [src, dst] at this
+      rw [from_] at this
+      simpa using this
+    simp only [Bool.or_eq_true] at next
+    rcases next with stop | later
+    · simp only [Grid.coverStop, Bool.or_eq_true, beq_iff_eq, List.any_eq_true, Bool.and_eq_true] at stop
+      rcases stop with (leaves | comes) | ⟨e', he', ⟨src', dst'⟩, f, hf, zero⟩
+      · exact ⟨(p', v), by simp, leaves, same⟩
+      · exact ⟨(w, v'), by simp, comes, same'⟩
+      · exfalso
+        have holds := said f (by
+          simp only [Grid.flow, List.mem_flatMap, List.mem_filter, Bool.and_eq_true, beq_iff_eq]
+          exact ⟨e', ⟨he', src', dst'⟩, hf⟩)
+        have zero := eval_isZero (v := v') zero
+        simp only [eval_sub] at zero
+        have := under same'
+        omega
+    · obtain ⟨e, he, is, still⟩ := ih rfl (by rw [later, Bool.or_true]) same' (fun q x last => whole q x (by
+        simpa [List.getLast?_cons_cons] using last))
+      exact ⟨e, List.mem_cons_of_mem _ he, is, still⟩
+
+/-- GUIDE.md, "A safe kernel's writes": what a certificate whose checks hold says of a pointer whose memory the kernel
+writes each element of. The store at its place writes an element of the pointer's memory, not atomically, at the
+thread's index along x in the grid, `ctaid.x * ntid.x + tid.x`. On each launch, for each element `i` below the bound and
+below the threads of the grid along x, the grid has a block and a thread in it whose index is `i`; and each whole run of
+such a thread, from the entry to where it ends, comes to the store, where the element it writes is `i`. -/
+theorem Grid.covered (c : Grid) (gpu : Bool) (holds : (c.checks gpu).all Prod.snd = true) {k : Covers}
+    (listed : k ∈ c.covers) :
+    ∃ a ∈ c.accesses, a.place = k.place ∧ a.pointer = k.pointer ∧ a.write = true ∧ a.atomic = false ∧
+      a.bytes = (c.pointer k.pointer).size ∧
+      ∀ {v : Env}, v.Valid → ∀ {i : Int}, 0 ≤ i → i < eval v k.bound →
+        i < v (.launch (.blocks 0)) * v (.launch (.threads 0)) →
+        (∃ b t, 0 ≤ b ∧ b < v (.launch (.blocks 0)) ∧ 0 ≤ t ∧ t < v (.launch (.threads 0)) ∧
+          b * v (.launch (.threads 0)) + t = i) ∧
+        ∀ {walk : List (Nat × Env)} {u : Env}, Walk c.flow walk → walk.head? = some (c.entry, u) →
+          (∀ q, u (.launch q) = v (.launch q)) → u (.block 0) * u (.launch (.threads 0)) + u (.thread 0) = i →
+          c.Whole walk → ∃ e ∈ walk, e.1 = k.place ∧ eval e.2 a.offset = a.bytes * i := by
+  have claim := List.all_eq_true.1 holds (c.coverClaim k) (by
+    simp only [Grid.checks, List.mem_append, List.mem_map]
+    exact Or.inr ⟨k, listed, rfl⟩)
+  simp only [Grid.coverClaim, Bool.and_eq_true, List.any_eq_true, beq_iff_eq, Bool.not_eq_true'] at claim
+  obtain ⟨⟨⟨⟨a, ha, ⟨⟨⟨⟨⟨place, pointer⟩, write⟩, atomic⟩, bytes⟩, offset⟩⟩, bound⟩, closed⟩, on⟩ := claim
+  refine ⟨a, ha, place, pointer, write, atomic, bytes, fun {v} valid {i} lo below grid => ⟨?_, ?_⟩⟩
+  · have threads : 0 < v (.launch (.threads 0)) := by
+      have := valid.thread_lt 0
+      have := valid.nonneg (.thread 0)
+      omega
+    refine ⟨i / v (.launch (.threads 0)), i % v (.launch (.threads 0)), Int.ediv_nonneg lo (Int.le_of_lt threads),
+      (Int.ediv_lt_iff_lt_mul threads).2 grid, Int.emod_nonneg i (by omega), Int.emod_lt_of_pos i threads, ?_⟩
+    exact Int.ediv_mul_add_emod i _
+  · intro walk u way head launch index whole
+    cases walk with
+    | nil => simp at head
+    | cons x rest =>
+      simp only [List.head?_cons, Option.some.injEq] at head
+      subst head
+      have below' : eval u Grid.index < eval u k.bound := by
+        rw [eval_index, index, eval_launchOnly bound launch]
+        exact below
+      obtain ⟨e, he, is, same⟩ := cover_walk closed on bound below' way rfl (by simp) (fun _ _ => rfl) whole
+      refine ⟨e, he, is, ?_⟩
+      have zero := eval_isZero (v := e.2) offset
+      simp only [eval_sub, eval_times, product, Int.mul_one] at zero
+      rw [index_same same, eval_index, index] at zero
+      omega
 end Kernite.Certificate

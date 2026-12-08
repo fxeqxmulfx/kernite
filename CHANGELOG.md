@@ -91,6 +91,14 @@ release gives it its version.
   `commons` says where each is given and what it is worked out from; `Grid.Decided` takes threads of one block that
   have those numbers the same to have it the same, and `Barriers.common` of `Phases.lean` proves the rest. kernite
   took each such number for one of each thread's own. kernite-compile's `unequal` takes the common numbers.
+- The certificate of a safe kernel on a grid, of the GPU's or of x86, says which memory the kernel writes each element
+  of below a bound: that of a pointer, or a slice, whose first plain store is of a whole element at the thread's index
+  along x, `ctaid.x * ntid.x + tid.x`, where no thread whose index is below the bound ends before the store. The bound
+  is one the kernel compares the index with, `n` of `if i >= n { ret(); }`, or the elements of the memory. Lean's
+  `Grid.covered` proves that on any launch each element below the bound and the grid's threads along x has a thread of
+  its index, each of whose ways to its end comes to the store, which writes it. The certificate says the ends under a
+  guard, `@p ret`, and what the way past a guarded load or store says, as it said of a copy in bulk. The kernel, its
+  listing and its launch are as they were.
 - A safe GPU kernel may wait at a barrier of any number from 0 to 15, `bar.sync(15)`, with no count of threads: each
   waits for every thread of the block, which pass the same barriers in turn. The refusal of one in a register, or of a
   count, says "waits at a barrier that no constant names", where it said "at another barrier than 0".
