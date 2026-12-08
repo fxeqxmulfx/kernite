@@ -10,6 +10,7 @@ kernite reads it: what is checked here is what kernite proves of it.
 import Kernite.Check
 import Kernite.Grid
 import Kernite.Phases
+import Kernite.Copies
 import Kernite.Waited
 
 namespace Kernite.Certificate
@@ -93,6 +94,14 @@ structure Together where
   jumps : List Jump := []
   /-- The barriers a thread may have passed last at each place, the top of the kernel where it is none. -/
   since : List (Nat × List (Option Nat)) := []
+  /-- The places of the copies of global memory to shared memory, `cp.async`. -/
+  copies : List Nat := []
+  /-- The places with no guard that commit the copies their thread started since the last to a group. -/
+  commits : List Nat := []
+  /-- The places with no guard that wait for each group but the last so many. -/
+  groups : List (Nat × Nat) := []
+  /-- The copies that may be in flight at each place, each by its place with the fewest groups after its own. -/
+  pending : List (Nat × List (Nat × Int)) := []
 
 /-- Whether there is a barrier, an instruction of a warp's or shared memory to keep. -/
 def Together.used (t : Together) : Bool := !(t.accesses.isEmpty && t.waits.isEmpty && t.warps.isEmpty)
@@ -742,6 +751,42 @@ def barrierChecks : List (String × Bool) :=
    ("no instruction of a warp's is where a block's threads part", c.together.parted.all fun p => !c.warp p),
    ("a block has whole warps where they work together", c.together.warps.isEmpty || c.whole)]
 
+def reachAt (x : Nat) : Option Reach := (c.together.accesses.find? fun a => a.place == x).map (·.reach)
+
+def isCopy (p : Nat) : Bool := c.together.copies.contains p
+
+def pendingAt (p : Nat) : List (Nat × Int) := (c.together.pending.lookup p).getD []
+
+/-- What each place does of copies, as the certificate says. -/
+def copying : Copying Nat where
+  copy := c.isCopy
+  commit p := c.together.commits.contains p
+  wait p := c.together.groups.lookup p
+
+/-- The barriers that may be passed last where the copy at `x` may be in flight. -/
+def flightSince (x : Nat) : List (Option Nat) :=
+  c.together.pending.flatMap fun e => if e.2.any (·.1 == x) then c.since e.1 else []
+
+/-- GUIDE.md, "A safe kernel's copies", one by one. -/
+def copyChecks : List (String × Bool) :=
+  [("a copy is in flight after it until its thread waits for it, as every way says",
+      c.edges.all fun e => (c.copying.step e.src e.src (c.pendingAt e.src)).all fun x =>
+        (c.pendingAt e.dst).any fun y => y.1 == x.1 && decide (y.2 ≤ x.2)),
+   ("a thread has no copy in flight where it ends",
+      c.together.pending.all fun e => e.2.isEmpty || !(c.successors e.1).isEmpty),
+   ("no copy is where a thread ends", c.together.copies.all fun p => !(c.successors p).isEmpty),
+   ("each copy in flight is a copy", c.together.pending.all fun e => e.2.all fun x => c.isCopy x.1),
+   ("each copy writes the shared memory it says", c.together.copies.all fun p => (c.reachAt p).any (·.write)),
+   ("a copy is apart from what another thread of its block reaches between the barriers it may be in flight between",
+      c.together.copies.all fun x => (c.reachAt x).all fun r => c.together.accesses.all fun b =>
+        c.isCopy b.place || !(c.flightSince x).any (c.since b.place).contains || apart c.conditions.sums r b.reach),
+   ("a copy is apart from what a copy of another thread of its block in flight between the same barriers writes",
+      c.together.copies.all fun x => (c.reachAt x).all fun r => c.together.copies.all fun y =>
+        (c.reachAt y).all fun s => !(c.flightSince x).any (c.flightSince y).contains || apart c.conditions.sums r s),
+   ("a thread reaches no byte that a copy of its own in flight writes",
+      c.together.pending.all fun e => (c.reachAt e.1).all fun s => e.2.all fun x =>
+        (c.reachAt x.1).all fun r => ownApart r s)]
+
 /-- Whether `a` and `b` may be made between the same barriers, one writing, and not both atomic of one size. -/
 def conflict (a b : SharedAccess) : Bool :=
   (a.reach.write || b.reach.write) && !(a.reach.atomic && b.reach.atomic && a.reach.bytes == b.reach.bytes) &&
@@ -775,7 +820,7 @@ def checks (gpu : Bool) : List (String × Bool) :=
   [("the facts are those that every way says", c.factsOk), ("each thread's part holds", c.partsOk),
     ("each access of global memory is after a wait for the grids before the kernel, on every way", c.earlyOk)] ++
     c.accesses.flatMap (c.claims gpu) ++ c.numbers.flatMap c.wraps ++
-    (if c.together.used then c.barrierChecks ++ c.together.accesses.flatMap c.sharedClaims else [])
+    (if c.together.used then c.barrierChecks ++ c.copyChecks ++ c.together.accesses.flatMap c.sharedClaims else [])
 
 /-- What the certificate assumes of each guard that parts its threads: those for which the numbers it compares are the
 same go the same way. -/
@@ -987,9 +1032,6 @@ theorem since_mem {c : Grid} {decided : c.Decided} {ok : c.BarriersOk} {o : Opti
     have waits : c.wait u = false := no
     exact step u w way o (by simpa [waits] using ih)
 
-def Grid.reachAt (c : Grid) (x : Nat) : Option Reach :=
-  (c.together.accesses.find? fun a => a.place == x).map (·.reach)
-
 theorem reach_of {c : Grid} {x : Nat} {r : Reach} (is : c.reachAt x = some r) :
     ∃ a ∈ c.together.accesses, a.place = x ∧ a.reach = r := by
   simp only [Grid.reachAt, Option.map_eq_some_iff] at is
@@ -1013,6 +1055,127 @@ theorem reach_at {c : Grid} (ok : c.BarriersOk) {a : SharedAccess} (member : a �
         exact ih nodup.2 later
   simp only [Grid.reachAt, one _ ok.nodup member, Option.map_some]
 
+/-! ## Copies of global memory to shared memory -/
+
+theorem way_of_mem {c : Grid} {u w : Nat} (h : w ∈ c.successors u) : c.flow.way u w := by
+  obtain ⟨e, he, rfl⟩ := List.mem_map.1 h
+  obtain ⟨member, src⟩ := List.mem_filter.1 he
+  exact ⟨e, member, by simpa using src, rfl⟩
+
+theorem mem_pending {c : Grid} {p : Nat} {x : Nat × Int} (h : x ∈ c.pendingAt p) :
+    ∃ l, (p, l) ∈ c.together.pending ∧ x ∈ l := by
+  unfold Grid.pendingAt at h
+  cases found : c.together.pending.lookup p with
+  | none => simp [found] at h
+  | some l =>
+    obtain ⟨before, after, split, _⟩ := List.lookup_eq_some_iff.1 found
+    exact ⟨l, by rw [split]; simp, by simpa [found] using h⟩
+
+/-- Where no way goes on from `u`, `u` has no successor. -/
+theorem no_successors {c : Grid} {u : Nat} (none : ∀ w, ¬c.flow.way u w) : (c.successors u).isEmpty = true := by
+  cases hs : c.successors u with
+  | nil => rfl
+  | cons y _ => exact absurd (way_of_mem (by rw [hs]; exact List.mem_cons_self)) (none y)
+
+/-- The copy checks, one by one. -/
+structure Grid.CopiesOk (c : Grid) : Prop where
+  closed : (c.edges.all fun e => (c.copying.step e.src e.src (c.pendingAt e.src)).all fun x =>
+    (c.pendingAt e.dst).any fun y => y.1 == x.1 && decide (y.2 ≤ x.2)) = true
+  flightless : (c.together.pending.all fun e => e.2.isEmpty || !(c.successors e.1).isEmpty) = true
+  goes_on : (c.together.copies.all fun p => !(c.successors p).isEmpty) = true
+  flying : (c.together.pending.all fun e => e.2.all fun x => c.isCopy x.1) = true
+  copied : (c.together.copies.all fun p => (c.reachAt p).any (·.write)) = true
+  flight : (c.together.copies.all fun x => (c.reachAt x).all fun r => c.together.accesses.all fun b =>
+    c.isCopy b.place || !(c.flightSince x).any (c.since b.place).contains || apart c.conditions.sums r b.reach) = true
+  flights : (c.together.copies.all fun x => (c.reachAt x).all fun r => c.together.copies.all fun y =>
+    (c.reachAt y).all fun s => !(c.flightSince x).any (c.flightSince y).contains || apart c.conditions.sums r s) = true
+  own : (c.together.pending.all fun e => (c.reachAt e.1).all fun s => e.2.all fun x =>
+    (c.reachAt x.1).all fun r => ownApart r s) = true
+
+theorem copies_ok {c : Grid} (ok : c.copyChecks.all Prod.snd = true) : c.CopiesOk := by
+  simp only [Grid.copyChecks, List.all_cons, List.all_nil, Bool.and_true, Bool.and_eq_true] at ok
+  obtain ⟨closed, flightless, goes_on, flying, copied, flight, flights, own⟩ := ok
+  exact ⟨closed, flightless, goes_on, flying, copied, flight, flights, own⟩
+
+/-- The copies that a certificate whose checks hold says. -/
+def Grid.copiesOf (c : Grid) (ok : c.CopiesOk) : Copies c.flow where
+  toCopying := c.copying
+  pending := c.pendingAt
+  closed u w way x a mem := by
+    obtain ⟨e, he, rfl, rfl⟩ := way
+    have := List.all_eq_true.1 (List.all_eq_true.1 ok.closed e he) (x, a) mem
+    obtain ⟨y, hy, is⟩ := List.any_eq_true.1 this
+    simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at is
+    exact ⟨y.2, is.2, by rw [← is.1]; exact hy⟩
+  ends u none := by
+    have empty := no_successors none
+    constructor
+    · cases found : c.together.pending.lookup u with
+      | none => simp [Grid.pendingAt, found]
+      | some l =>
+        obtain ⟨before, after, split, _⟩ := List.lookup_eq_some_iff.1 found
+        have := List.all_eq_true.1 ok.flightless (u, l) (by rw [split]; simp)
+        simp only [empty, Bool.not_true, Bool.or_false, List.isEmpty_iff] at this
+        simp [Grid.pendingAt, found, this]
+    · show c.isCopy u = false
+      cases is : c.isCopy u with
+      | false => rfl
+      | true =>
+        have := List.all_eq_true.1 ok.goes_on u (List.contains_iff_mem.1 is)
+        simp [empty] at this
+
+theorem flight_since {c : Grid} {x p : Nat} {a : Int} {o : Option Nat} (held : (x, a) ∈ c.pendingAt p)
+    (since : o ∈ c.since p) : o ∈ c.flightSince x := by
+  obtain ⟨l, member, inl⟩ := mem_pending held
+  have flies : (l.any fun z => z.1 == x) = true := List.any_eq_true.2 ⟨(x, a), inl, by simp⟩
+  exact List.mem_flatMap.2 ⟨(p, l), member, by simpa only [flies, ↓reduceIte] using since⟩
+
+theorem copy_of_pending {c : Grid} (ok : c.CopiesOk) {x p : Nat} {a : Int} (held : (x, a) ∈ c.pendingAt p) :
+    x ∈ c.together.copies := by
+  obtain ⟨l, member, inl⟩ := mem_pending held
+  exact List.contains_iff_mem.1 (List.all_eq_true.1 (List.all_eq_true.1 ok.flying _ member) _ inl)
+
+/-- What a certificate whose checks hold says of its copies, as `Copies.lean` asks. -/
+def Grid.copiesProved (c : Grid) {decided : c.Decided} {ok : c.BarriersOk} (copies : c.CopiesOk)
+    (proved : SharedProved (c.barriers decided ok)) (reach : proved.reach = c.reachAt)
+    (holds : proved.holds = fun p => implied c.conditions.sums p = true) : CopiesProved proved where
+  toCopies := c.copiesOf copies
+  copied x is := by
+    have := List.all_eq_true.1 copies.copied x (List.contains_iff_mem.1 is)
+    cases found : c.reachAt x with
+    | none => simp [found] at this
+    | some r => exact ⟨r, by rw [reach]; exact found, by simpa [found] using this⟩
+  flight_free o x a p y r s held since since' access at_x at_y := by
+    rw [reach] at at_x at_y
+    obtain ⟨b, member, rfl, rfl⟩ := reach_of at_y
+    have := List.all_eq_true.1 copies.flight x (copy_of_pending copies held)
+    simp only [at_x, Option.all_some] at this
+    have := List.all_eq_true.1 this b member
+    have meets : ((c.flightSince x).any (c.since b.place).contains) = true :=
+      List.any_eq_true.2 ⟨o, flight_since held (since_mem since), List.contains_iff_mem.2 (since_mem since')⟩
+    have access : c.isCopy b.place = false := access
+    simp only [access, meets, Bool.not_true, Bool.false_or] at this
+    rw [holds]
+    exact apart_sound this
+  flights_free o x a x' a' p q r s held held' since since' at_x at_y := by
+    rw [reach] at at_x at_y
+    have := List.all_eq_true.1 copies.flights x (copy_of_pending copies held)
+    simp only [at_x, Option.all_some] at this
+    have := List.all_eq_true.1 this x' (copy_of_pending copies held')
+    have meets : ((c.flightSince x).any (c.flightSince x').contains) = true :=
+      List.any_eq_true.2 ⟨o, flight_since held (since_mem since), List.contains_iff_mem.2
+        (flight_since held' (since_mem since'))⟩
+    simp only [at_y, Option.all_some, meets, Bool.not_true, Bool.false_or] at this
+    rw [holds]
+    exact apart_sound this
+  own x a y r s held at_x at_y := by
+    rw [reach] at at_x at_y
+    obtain ⟨l, member, inl⟩ := mem_pending held
+    have := List.all_eq_true.1 copies.own _ member
+    simp only [at_y, Option.all_some] at this
+    have := List.all_eq_true.1 this _ inl
+    simpa [at_x] using this
+
 /-- What a certificate says of a block's barriers and shared memory. -/
 structure SafeTogether (c : Grid) : Prop where
   /-- Each access of shared memory is inside its array, at its alignment. -/
@@ -1020,9 +1183,11 @@ structure SafeTogether (c : Grid) : Prop where
     0 ≤ a.reach.address v ∧ a.reach.address v + a.reach.bytes ≤ eval v a.size ∧
       a.need ∣ a.reach.address v ∧ a.need ∣ a.align
   /-- The barriers and the accesses are as `Phases.lean` asks, so that `shared_race_free` holds of them, on a launch
-  that holds the conditions, as `checked` says. -/
+  that holds the conditions, as `checked` says; and the copies, `cp.async`, as `Copies.lean` asks, so that
+  `copy_race_free`, `copies_race_free`, `own_race_free` and `flight_done` hold of them. -/
   barriers : c.Decided → ∃ k : Barriers c.flow, k.wait = c.wait ∧
-    ∃ proved : SharedProved k, proved.reach = c.reachAt ∧ proved.holds = fun p => implied c.conditions.sums p = true
+    ∃ proved : SharedProved k, proved.reach = c.reachAt ∧ proved.holds = (fun p => implied c.conditions.sums p = true) ∧
+      ∃ copies : CopiesProved proved, copies.toCopying = c.copying ∧ copies.pending = c.pendingAt
   /-- GUIDE.md, "A safe kernel's warps": "every thread of its block reaches it, as it reaches a barrier". The barriers
   that `Phases.lean` asks for are there with the instructions of a warp's among the places they wait at: so, by
   `Barriers.same_barriers`, two threads of a block that end pass the same of them, in turn, and by `Barriers.in_turn`
@@ -1036,8 +1201,10 @@ structure SafeTogether (c : Grid) : Prop where
   atomics : ∀ a ∈ c.together.accesses, a.reach.atomic = true → a.need = a.reach.bytes
 
 theorem safe_together {c : Grid} (facts : Facts c.flow c.factsAt) (ok : c.barrierChecks.all Prod.snd = true)
+    (copies : c.copyChecks.all Prod.snd = true)
     (claims : ∀ a ∈ c.together.accesses, ∀ claim ∈ c.sharedClaims a, claim.2 = true) : SafeTogether c := by
   have ok := barriers_ok ok
+  have copies := copies_ok copies
   have each : ∀ a ∈ c.together.accesses,
       isZero (sub a.address (add a.reach.shift (offsetOf a.reach.steps))) = true ∧
       proves (c.factsAt a.place) c.conditions a.address = true ∧
@@ -1075,7 +1242,7 @@ theorem safe_together {c : Grid} (facts : Facts c.flow c.factsAt) (ok : c.barrie
       holds := fun p => implied c.conditions.sums p = true
       launched := fun p is v w still => eval_only (fun q => still (.launch q) rfl) (implied_only is)
       race_free := fun o x y r s since since' at_x at_y writes strong => ?_
-    }, rfl, rfl⟩⟩
+    }, rfl, rfl, c.copiesProved copies _ rfl rfl, rfl, rfl⟩⟩
     · obtain ⟨a, member, rfl, rfl⟩ := reach_of is
       have := List.all_eq_true.1 (each a member).2.2.2.2.1 d (mem_axes d)
       simp only [Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq] at this
@@ -1217,11 +1384,13 @@ theorem Grid.sound (c : Grid) (gpu : Bool) (holds : (c.checks gpu).all Prod.snd 
       exact fun d => ⟨fun n is => at_ (.thread d) n is, fun n is => at_ (.block d) n is⟩
   have together : c.together.used = true → SafeTogether c := by
     intro used
-    have member : ∀ claim ∈ c.barrierChecks ++ c.together.accesses.flatMap c.sharedClaims, claim.2 = true :=
-      fun claim hc => all claim (by
-        simp only [Grid.checks, used, ↓reduceIte]
-        exact List.mem_append_right _ hc)
-    exact safe_together facts (List.all_eq_true.2 fun claim hc => member claim (List.mem_append_left _ hc))
+    have member : ∀ claim ∈ c.barrierChecks ++ c.copyChecks ++ c.together.accesses.flatMap c.sharedClaims,
+        claim.2 = true := fun claim hc => all claim (by
+          simp only [Grid.checks, used, ↓reduceIte]
+          exact List.mem_append_right _ hc)
+    exact safe_together facts
+      (List.all_eq_true.2 fun claim hc => member claim (List.mem_append_left _ (List.mem_append_left _ hc)))
+      (List.all_eq_true.2 fun claim hc => member claim (List.mem_append_left _ (List.mem_append_right _ hc)))
       fun a ha claim hc => member claim (List.mem_append_right _ (List.mem_flatMap.2 ⟨a, ha, hc⟩))
   have early : c.waited.isSome = true → ∀ run, Path c.flow run → run.head? = some c.entry → ∀ i (h : i < run.length),
       (∃ a ∈ c.accesses, a.place = run[i]) → ∃ j, ∃ hj : j < i, c.grids.contains (run[j]'(Nat.lt_trans hj h)) = true := by

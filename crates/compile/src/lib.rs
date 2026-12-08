@@ -26,7 +26,7 @@ mod spill;
 
 pub use allocated::{Allocated, Frame};
 pub use certificate::{Certificate, Lent, integer};
-pub use cfg::{Sources, derived, edges, forward, on_every_path, waited};
+pub use cfg::{Pending, Sources, derived, edges, forward, on_every_path, pending, waited};
 pub use error::Error;
 use kernite_core::{Arg, Inst, Item, PReg, Program};
 pub use numbers::{
@@ -35,8 +35,8 @@ pub use numbers::{
 };
 pub use port::{Machine, Spill};
 pub use proof::{
-    Atom, Cmp, Conditions, ENTERS_MIDDLE, Proof, Quantity, Reach, Requirement, Split, Why, cannot, facts, grid_atom,
-    launch, may_fit, not_reached, parts, races, unequal, wraps,
+    Atom, Cmp, Conditions, ENTERS_MIDDLE, Proof, Quantity, Reach, Requirement, Split, Why, cannot, copies_meet, facts,
+    grid_atom, launch, may_fit, not_reached, parts, races, unequal, wraps,
 };
 
 /// What [`compile`] checks before it allocates, for a machine that allocates its own

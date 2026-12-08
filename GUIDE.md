@@ -875,6 +875,29 @@ say, and let the grids after it start, `griddepcontrol.launch_dependents`, which
 Lean proves, in `lean/Kernite/Waited.lean`, that each access then has a wait before it on a thread's way from the entry,
 and the certificate says where the kernel waits, and the places a wait comes before.
 
+### A safe kernel's copies
+
+A safe kernel may copy global memory to its blocks' shared memory, `cp.async.ca` of 4, 8 or 16 bytes and `cp.async.cg`
+of 16, to `.shared` or `.shared::cta`, and wait for the copies: `cp.async.commit_group` puts those its thread started
+since the last in a group, `cp.async.wait_group(n)` waits for each group but the last `n`, and `cp.async.wait_all`
+commits and waits for all. They need `sm_80`. In a module of `#[kernite_macros::kernels]` the word is written raw,
+`cp.r#async`, as `async` is Rust's keyword.
+
+- A copy reads as a load does: whole elements inside the memory lent, at a multiple of the bytes it copies, and the
+  launch holds the memory at a multiple of them where they are more than an element. It reads at a time kernite does
+  not know, so from a `*const` pointer alone. It writes as a store of as many bytes does, inside its variable.
+- A copy writes at any time until its thread waits for it. Until then no thread reaches its bytes: its own thread
+  after the wait, another after the barrier after the wait, and the next round of a loop copies to them after the wait.
+  A thread may read one group while a later one is in flight, after `cp.async.wait_group(1)`, where the later one does
+  not copy to (`across` of `fixtures/safe_gpu_loops.rs`). A commit or a wait under a guard counts for nothing, and a
+  thread ends with no copy in flight.
+
+Lean proves, in `lean/Kernite/Copies.lean`, that each copy a thread has in flight, as its groups say, is one the
+certificate says may be at the place the thread is at; that a thread that ends has none; and that no thread of its block
+between the same barriers, nor a copy of another's, reaches a byte of one in flight, nor its own thread but where the
+certificate says it is apart. The certificate says where the copies, commits and waits are, and the copies that may be
+in flight at each place.
+
 ## What a GPU kernel's memory moves
 
 Memory serves a warp in sectors of 32 bytes. The comments before each kernel's `.entry` say what each `ld`, `ldu`, `st`,

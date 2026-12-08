@@ -22,6 +22,13 @@ release gives it its version.
   `lean/Kernite/Waited.lean`, that each access then has a wait before it on each thread's way, and checks it of each
   certificate that says so. kernite refused `griddepcontrol`, and the refusal of a barrier but 0 says "makes threads
   wait for each other", where it said "or orders what they write" as well.
+- A safe GPU kernel may copy global memory to its shared memory, `cp.async.ca` and `.cg`, and wait for the copies, by
+  `cp.async.commit_group`, `cp.async.wait_group` and `cp.async.wait_all`. A copy reads as a load does, from a `*const`
+  pointer alone, and writes as a store does; no thread reaches its bytes until its thread waits for it, nor another
+  thread until the barrier after that, and a thread may read one group while a later one is in flight. Lean proves, in
+  `lean/Kernite/Copies.lean`, that the copies a thread has in flight are those the certificate says, that a thread ends
+  with none, and that no access of another thread between the same barriers, nor of its own, meets one. kernite refused
+  `cp.async`.
 - A safe kernel keeps its threads apart by a digit for each index of an address, the thread's along an axis and the
   block's, each anywhere among the rest: a kernel whose blocks along x are tokens, and whose threads along x are the
   columns of a token's rows, `ctaid.x * per_token + z * rows + row + tid.x`, is safe where the compares keep the rest

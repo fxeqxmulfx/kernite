@@ -68,7 +68,29 @@ const ENDS: [&str; 3] = ["ret", "exit", "trap"];
 
 /// Whether the proof follows the instruction `name`, of `op`.
 pub(crate) fn follows(name: &str, op: &str) -> bool {
-    waits(name) || why_not(op).is_none()
+    waits(name) || copying(name).is_some() || why_not(op).is_none()
+}
+
+/// What the instruction `name` does of copies of global memory to shared memory that kernite proves safe, if it is one
+/// of them: starts one, `cp.async.ca` or `.cg`, commits those it started since the last to a group,
+/// `cp.async.commit_group`, or waits for groups, `cp.async.wait_group` and `cp.async.wait_all`.
+fn copying(name: &str) -> Option<Copying> {
+    match name {
+        "cp.async.commit_group" => Some(Copying::Commits),
+        "cp.async.wait_group" => Some(Copying::Waits),
+        "cp.async.wait_all" => Some(Copying::WaitsAll),
+        _ if name.starts_with("cp.async.ca.") || name.starts_with("cp.async.cg.") => Some(Copying::Starts),
+        _ => None,
+    }
+}
+
+/// What an instruction does of copies of global memory to shared memory: see [`copying`].
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Copying {
+    Starts,
+    Commits,
+    Waits,
+    WaitsAll,
 }
 
 /// Why the proof does not follow the instruction `op`, `None` for one it does.
@@ -241,6 +263,9 @@ pub(crate) fn prove(
     let apart = unequal(&traced.program, &splits).map_err(whole)?;
     let mut proof = Proof::default();
     let mut reaches: BTreeMap<usize, Reach> = BTreeMap::new();
+    // The copies of shared memory, each with whether a guard that the proof follows is on it, which gives it a place
+    // of its own.
+    let mut copies: BTreeMap<usize, bool> = BTreeMap::new();
     let mut first: Option<(usize, Fault)> = None;
     for (&at, record) in records {
         let Record::Inst { step, .. } = record else { continue };
@@ -248,6 +273,15 @@ pub(crate) fn prove(
         let Some(Some(held)) = held.get(at) else { continue };
         let done = if waits(&step.name) {
             barrier(records, step, apart.get(at).copied().flatten())
+        } else if copying(&step.name) == Some(Copying::Starts) {
+            let own = step.guard.and_then(|(p, negated)| compare(records, traced, at, p, !negated));
+            proof.facts = held.iter().cloned().chain(own.clone()).collect();
+            copy(&mut proof, numbers, traced, memory, (at, step)).map(|(lent, (name, reach, size, align))| {
+                certificate.access(Lent { guard: own.clone(), ..lent });
+                certificate.shared(name, at, own.as_ref(), reach.clone(), (size, align), true);
+                reaches.insert(at, reach);
+                copies.insert(at, own.is_some());
+            })
         } else if warp(step.bound.form.op) {
             numbers.conditions.warps();
             proof.facts.clone_from(held);
@@ -303,6 +337,48 @@ pub(crate) fn prove(
         let arg = step.and_then(Step::memory).map(|(arg, _)| arg);
         first = Some((at, Fault { arg, ..cannot(name, why) }));
     }
+    // A copy writes its bytes at any time until its thread waits for it, which it does before it ends. A guard on a
+    // commit or a wait may keep it from them, so that kernite counts on neither.
+    let does = |at, what: &[Copying]| {
+        instruction(records, at)
+            .is_some_and(|step| step.guard.is_none() && copying(&step.name).is_some_and(|c| what.contains(&c)))
+    };
+    let commit = |at| does(at, &[Copying::Commits, Copying::WaitsAll]);
+    let groups = |at| match instruction(records, at) {
+        _ if does(at, &[Copying::WaitsAll]) => Some(0),
+        Some(step) if does(at, &[Copying::Waits]) => match step.args.first() {
+            Some(Given::Int(n)) => Some(i64::try_from(*n).unwrap_or(i64::MAX)),
+            _ => None,
+        },
+        _ => None,
+    };
+    let pending =
+        kernite_compile::pending(&traced.program, |at| copies.contains_key(&at), commit, groups).map_err(whole)?;
+    let ends = |at| instruction(records, at).is_some_and(|step| ENDS.contains(&step.bound.form.op));
+    let flight = |at: usize| pending.get(at).and_then(Option::as_ref).is_some_and(|held| !held.is_empty());
+    if let Some(at) = records.keys().copied().find(|&at| ends(at) && flight(at))
+        && first.as_ref().is_none_or(|(first, _)| at < *first)
+    {
+        let name = instruction(records, at).map_or("", |step| step.name.as_str());
+        first = Some((
+            at,
+            cannot(name, "ends its thread with a copy, `cp.async`, in flight: `cp.async.wait_all` waits for it"),
+        ));
+    }
+    let waiting = |at| instruction(records, at).is_some_and(|step| waits(&step.name));
+    if let Some((at, why)) =
+        kernite_compile::copies_meet(&traced.program, &reaches, &pending, waiting, numbers.conditions.single())
+            .map_err(whole)?
+        && first.as_ref().is_none_or(|(first, _)| at < *first)
+    {
+        let step = instruction(records, at);
+        let name = step.map_or("", |step| step.name.as_str());
+        let arg = step.and_then(Step::memory).map(|(arg, _)| arg);
+        first = Some((at, Fault { arg, ..cannot(name, why) }));
+    }
+    let commits = records.keys().copied().filter(|&at| commit(at)).collect();
+    let waited = records.keys().filter_map(|&at| Some((at, groups(at)?))).collect();
+    certificate.copies(copies, (commits, waited), pending);
     let waiting: Vec<usize> = records.keys().copied().filter(|&at| waiting(at)).collect();
     let warping = |at| instruction(records, at).is_some_and(|step| warp(step.bound.form.op));
     let warping: Vec<usize> = records.keys().copied().filter(|&at| warping(at)).collect();
@@ -491,6 +567,65 @@ fn access(
     let atomic = shared_by_atomics;
     let lent = Lent { name: said, at, guard: None, pointer, offset: a, bytes, need: bytes, write, atomic };
     Ok(Reached::Global(lent))
+}
+
+/// A copy of global memory to shared memory, `cp.async`, `i` at item `at`: a read of whole elements of memory lent to
+/// be read, inside it at a multiple of the bytes it copies, as a load is, and a write of as many bytes inside a
+/// variable of shared memory at a multiple of them, as a store is, which is in flight until its thread waits for it.
+/// What it reads says no guard.
+fn copy(
+    proof: &mut Proof,
+    numbers: &mut Numbers,
+    traced: &Traced,
+    memory: &[Memory],
+    (at, i): (usize, &Step),
+) -> Result<(Lent, Rows), Fault> {
+    let name = &i.name;
+    let copied =
+        |w: &str| matches!(w, "async" | "ca" | "cg" | "shared" | "shared::cta" | "global") || w.starts_with("L2::");
+    if let Some(w) = i.bound.words().find(|w| !copied(w)) {
+        return Err(cannot(name, &format!("has `.{w}`, which a copy that kernite proves safe has not")));
+    }
+    let Some(&Given::Int(bytes)) = i.args.get(2) else {
+        return Err(cannot(name, "copies a number of bytes that kernite does not know"));
+    };
+    let Some((arg, m)) = i.args.iter().enumerate().skip(1).find_map(|(at, a)| match a {
+        Given::Mem(m) => Some((at, m)),
+        _ => None,
+    }) else {
+        return Err(cannot(name, "copies from no address"));
+    };
+    let here = |what: &str| Fault { arg: Some(arg), ..cannot(name, what) };
+    let lost = || here("copies from an address that kernite cannot follow to a pointer of the kernel's");
+    let known = traced.before(at).ok_or_else(lost)?;
+    let (pointer, a) = known.address(m).map_err(|_| lost())?;
+    let Some(&Pointer { name: ref parameter, bytes: target, writable }) =
+        numbers.pointers.get(&pointer).filter(|p| p.bytes > 0)
+    else {
+        return Err(lost());
+    };
+    // The copy reads after it starts, at any time until its thread waits for it: memory that no thread writes.
+    if writable {
+        return Err(here(
+            "copies from memory the kernel may write, a `*mut` pointer's, at a time kernite does not know",
+        ));
+    }
+    if bytes % target != 0 {
+        let what = format!("copies part of an element, {bytes} bytes of what its pointer is to, of {target}");
+        return Err(here(&what));
+    }
+    if a.terms().any(|(_, c)| c.checked_rem(bytes) != Some(0)) {
+        return Err(here(&format!("copies from an address that is not a multiple of {bytes} bytes from its pointer")));
+    }
+    proof.inside(&mut numbers.conditions, pointer, target, &a, bytes).map_err(here)?;
+    if bytes > target {
+        numbers.conditions.align(pointer, u64::try_from(bytes).unwrap_or(u64::MAX));
+    }
+    let said = format!("`{name}` of `{parameter}`");
+    let lent =
+        Lent { name: said, at, guard: None, pointer, offset: a, bytes, need: bytes, write: false, atomic: false };
+    let rows = shared(proof, numbers, traced, memory, (at, i), bytes, (true, false))?;
+    Ok((lent, rows))
 }
 
 /// A load, a store or an atomic of the kernel's shared memory, `i` at item `at`, of `bytes` that it writes if `moves.0`,

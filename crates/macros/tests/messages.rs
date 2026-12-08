@@ -1853,7 +1853,7 @@ fn a_gpu_kernel_that_is_no_unsafe_fn_has_a_safe_launcher_and_a_crate_that_forbid
 #[test]
 fn safe_gpu_kernels_that_jump_run_as_their_references_say() -> Result {
     let printed = runs_quietly(&["test"], "safe_gpu_loops")?;
-    assert!(printed.contains("test result: ok. 11 passed"), "fixtures/safe_gpu_loops.rs printed:\n{printed}");
+    assert!(printed.contains("test result: ok. 12 passed"), "fixtures/safe_gpu_loops.rs printed:\n{printed}");
     Ok(())
 }
 

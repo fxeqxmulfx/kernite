@@ -17,6 +17,7 @@ import Kernite.Flow
 import Kernite.Apart
 import Kernite.Shared
 import Kernite.Phases
+import Kernite.Copies
 import Kernite.Waited
 import Kernite.Grid
 import Kernite.X86
