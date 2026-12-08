@@ -1172,6 +1172,29 @@ barriers in turn, as a block's threads pass the block's; that a load and each wr
 barriers of the cluster; that on its thread's way a barrier of the cluster is passed before the load and another after
 it, which every thread of the other block passes as well; and that no copy writes what it reads.
 
+### A safe kernel's writes
+
+The certificate of a safe kernel on a grid, of the GPU's or of x86, says which memory the kernel writes each element of,
+below a bound the launch gives: that of a `*mut` pointer, or a `&mut` slice, that each thread stores a whole element of
+at its index along x, `ctaid.x * ntid.x + tid.x`. kernite looks for it in every such kernel, and the kernel, its listing
+and its launch are as they were. For `saxpy` the certificate says `covers := [⟨2, 22, [⟨1, [.launch (.param 3)]⟩],
+[..]⟩]`: each element of `y` below `n` is written, by the thread of its index, on a grid of as many threads along x.
+
+- The store is the first plain one of the pointer at the index, `st.global.f32([at_y], v)` past
+  `mad.wide.u32(at_y, i, 4, y)`; an atomic is not one.
+- The bound is the first that holds of the numbers of the launch's that the kernel compares the index with, `n` of
+  `if i >= n { ret(); }`, or of `if i < n` over the store, and the elements of the memory, `y.len`.
+- No thread whose index is below the bound ends before the store: each place on its way there has a way on, and an end
+  under a guard, `@p ret`, there ends only a thread whose index is not below the bound, as the way on from it says. A
+  kernel that may end such a thread before the store, at `if i >= m { ret(); }` of another `m`, or under a guard that
+  kernite does not follow, writes no memory each element of that the certificate says.
+
+Lean proves, in `lean/Kernite/Certificate.lean`, `Grid.covered`: on any launch, for each element `i` below the bound
+and below the threads of the grid along x, the grid has a thread whose index is `i`, and each way of it from the entry
+to where it ends comes to the store, which writes element `i`. That an end under a guard ends its thread only where
+what the way on from it says fails is what kernite trusts, as it trusts what a jump's compare says. A thread that never
+ends writes nothing: the claim is of the threads that end.
+
 ## What a GPU kernel's memory moves
 
 Memory serves a warp in sectors of 32 bytes. The comments before each kernel's `.entry` say what each `ld`, `ldu`, `st`,

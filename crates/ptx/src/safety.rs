@@ -425,6 +425,10 @@ pub(crate) fn prove(
     let says = |at: usize| says(records, traced, at);
     let held = facts(&traced.program, says).map_err(whole)?;
     let mut certificate = Certificate::new(&traced.program, says, &held);
+    // The ends under a guard, each with what the way on from it says: a thread ends there where that fails.
+    let guarded =
+        |&at: &usize| ends(records, traced, at) && instruction(records, at).is_some_and(|s| s.guard.is_some());
+    certificate.stops((0..traced.program.body.len()).filter(guarded).map(|at| (at, says(at)[1].clone())).collect());
     // The numbers that the threads of a block have the same, each with what it is worked out from and the rounds of
     // each loop around it.
     let loops = |at: usize| traced.followed.loops.get(at).cloned().unwrap_or_default();
@@ -534,11 +538,15 @@ pub(crate) fn prove(
         } else {
             let op = step.bound.form.op;
             let checked = if matches!(op, "ld" | "st" | "atom" | "red") {
-                // The instruction runs only where its guard holds.
+                // The instruction runs only where its guard holds, and the way past it where it does not.
                 let own = step.guard.and_then(|(p, negated)| compare(records, traced, at, p, !negated));
+                let skips = step.guard.and_then(|(p, negated)| compare(records, traced, at, p, negated));
                 proof.facts = held.iter().cloned().chain(own.clone()).collect();
                 access(&mut proof, numbers, traced, memory, &atomics, (at, step)).map(|reached| match reached {
-                    Reached::Global(lent) => certificate.access(Lent { guard: own, ..lent }),
+                    Reached::Global(lent) => {
+                        certificate.place(at, own.as_ref(), skips.as_ref());
+                        certificate.access(Lent { guard: own, ..lent });
+                    }
                     Reached::Shared { name, reach, size, align } => {
                         certificate.shared(name, at, own.as_ref(), reach.clone(), (size, align), reach.bytes());
                         reaches.insert(at, reach);
