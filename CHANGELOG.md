@@ -7,6 +7,9 @@ release gives it its version.
 
 ## Unreleased
 
+- A block-scaled `mma`, `kind::mxf4`, `kind::mxf4nvf4` or `kind::mxf8f6f4`, takes its a and b in variables of bits
+  alone, `b32`: kernite took a `u32` or an `s32` for them, as it does for every other `mma` of floats of 8 bits or
+  fewer, and `ptxas` refused the module, "Arguments mismatch".
 - kernite-cuda page-locks memory that the host reads while the GPU does: `Cuda::freeze(owner, view)` locks the slice
   that `view` gives of what `owner` holds, where it is, an `Arc` of memory on a NUMA node say, and keeps `owner` until
   the drop has unlocked it. A `Frozen` is `Memory` but no `MemoryMut`, so nothing writes it, and threads read it

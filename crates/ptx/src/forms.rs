@@ -1038,11 +1038,13 @@ mma.sync.aligned.m16n8k32.row.col.kind::f8f6f4.f16$f64$f864.f16 : =f16x2*2, %b32
 mma.sync.aligned.m16n8k32.row.col.kind::f8f6f4.f32$f8$f64.f32 : =f32*4, %b32*4, %b32*2, f32*4 @8.8 @sm120f
 mma.sync.aligned.m16n8k32.row.col.kind::f8f6f4.f16$f8$f64.f16 : =f16x2*2, %b32*4, %b32*2, %f16x2*2 @8.8 @sm120f
 # A block-scaled `mma` takes the scales of a and of b each in a `b32`, and after each a byte and a thread of the four
-# of a quad that pick them, which must be in the range PTX's ISA gives for the size of the scale's vector.
-mma.sync.aligned.m16n8k64.row.col.kind::mxf4.block_scale{.scale_vec::2X}.f32.e2m1.e2m1.f32.ue8m0 : =_f32*4, %b32*4, %b32*2, f32*4, %b32, %u16*2, %b32, %u16*2 @8.8 @sm120f
-mma.sync.aligned.m16n8k64.row.col.kind::mxf4nvf4.block_scale.scale_vec::2X.f32.e2m1.e2m1.f32.ue8m0 : =_f32*4, %b32*4, %b32*2, f32*4, %b32, %u16*2, %b32, %u16*2 @8.8 @sm120f
-mma.sync.aligned.m16n8k64.row.col.kind::mxf4nvf4.block_scale.scale_vec::4X.f32.e2m1.e2m1.f32(.ue4m3|.ue8m0@9.1) : =_f32*4, %b32*4, %b32*2, f32*4, %b32, %u16*2, %b32, %u16*2 @8.8 @sm120f
-mma.sync.aligned.m16n8k32.row.col.kind::mxf8f6f4.block_scale{.scale_vec::1X}.f32$f864$f864.f32.ue8m0 : =_f32*4, %b32*4, %b32*2, f32*4, %b32, %u16*2, %b32, %u16*2 @8.8 @sm120f
+# of a quad that pick them, which must be in the range PTX's ISA gives for the size of the scale's vector. ptxas 13.5
+# takes a and b in variables of bits alone, and refuses a `u32` or an `s32`, "Arguments mismatch", though it takes one
+# for those of each other `mma` of floats of 8 bits or fewer.
+mma.sync.aligned.m16n8k64.row.col.kind::mxf4.block_scale{.scale_vec::2X}.f32.e2m1.e2m1.f32.ue8m0 : =_f32*4, %~b32*4, %~b32*2, f32*4, %b32, %u16*2, %b32, %u16*2 @8.8 @sm120f
+mma.sync.aligned.m16n8k64.row.col.kind::mxf4nvf4.block_scale.scale_vec::2X.f32.e2m1.e2m1.f32.ue8m0 : =_f32*4, %~b32*4, %~b32*2, f32*4, %b32, %u16*2, %b32, %u16*2 @8.8 @sm120f
+mma.sync.aligned.m16n8k64.row.col.kind::mxf4nvf4.block_scale.scale_vec::4X.f32.e2m1.e2m1.f32(.ue4m3|.ue8m0@9.1) : =_f32*4, %~b32*4, %~b32*2, f32*4, %b32, %u16*2, %b32, %u16*2 @8.8 @sm120f
+mma.sync.aligned.m16n8k32.row.col.kind::mxf8f6f4.block_scale{.scale_vec::1X}.f32$f864$f864.f32.ue8m0 : =_f32*4, %~b32*4, %~b32*2, f32*4, %b32, %u16*2, %b32, %u16*2 @8.8 @sm120f
 mma.sync.aligned.m8n8k4.row.col{.rn|.rz|.rm|.rp}.f64.f64.f64.f64 : =_f64*2, f64*1, f64*1, f64*2 @7.0 @sm80
 # ptxas 13.5 makes a function of its own of an `mma` or a `wmma` of 4-bit integers, and of one of bits by `.xor`, for
 # `sm_90` and newer, and of one of bits by `.and` for `sm_100` and newer, which have no tensor cores for them, and fails
