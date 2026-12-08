@@ -314,7 +314,14 @@ pub(crate) fn prove(
                 let moves = (a.write, false);
                 let reach = proof.shared(&mut conditions, a.array, &size, &address, bytes, moves).map_err(wrong)?;
                 let name = format!("`{}` of `{}`", a.name, a.memory);
-                certificate.shared(name, at, None, reach.clone(), (size, a.align.into()), a.aligned);
+                certificate.shared(
+                    name,
+                    at,
+                    None,
+                    reach.clone(),
+                    (size, a.align.into()),
+                    if a.aligned { reach.bytes() } else { 1 },
+                );
                 reaches.insert(at, reach);
             }
             if let Some((number, bits, v)) = works.get(&at)

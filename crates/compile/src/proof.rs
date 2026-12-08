@@ -734,6 +734,23 @@ pub struct Reach {
     pub(crate) to: [Option<i128>; 3],
 }
 
+impl Reach {
+    /// The variable it reaches, by its place among the kernel's.
+    pub fn array(&self) -> usize {
+        self.array
+    }
+
+    /// The bytes it reaches.
+    pub fn bytes(&self) -> i128 {
+        self.bytes
+    }
+
+    /// Whether it writes them.
+    pub fn write(&self) -> bool {
+        self.write
+    }
+}
+
 /// What a kernel with no `unsafe` is proved to do so far.
 #[derive(Debug, Default)]
 pub struct Proof {
@@ -1051,6 +1068,14 @@ const MEETS_COPY: &str = "reaches a word of shared memory that a copy of another
 const OWN_COPY: &str = "reaches shared memory that a copy of its own thread, `cp.async`, may still write: \
                         `cp.async.wait_group` waits for it";
 
+/// Why a write of shared memory may meet a copy in bulk of another thread's in flight, which reads it.
+const MEETS_STORE: &str = "writes a word of shared memory that a bulk copy of another thread of its block, \
+                           `cp.async.bulk`, may read before the barrier after that thread waits for it";
+
+/// Why a write of shared memory may meet a copy in bulk of its own thread's in flight.
+const OWN_STORE: &str = "writes shared memory that a bulk copy of its own thread, `cp.async.bulk`, may still read: \
+                         `cp.async.bulk.wait_group.read` waits for it";
+
 /// Why a barrier, or an instruction of a warp's where `warp`, is refused where [`unequal`] says that some thread of its
 /// block, or of its warp, may not reach it as often as the rest: it comes after a guard that ends some threads and not
 /// others, `ends`, or it is on the way of a jump that the threads do not take alike.
@@ -1134,6 +1159,13 @@ fn line(r: &Reach, radix: [i128; 3]) -> Option<(i128, Option<i128>, i128)> {
 /// a launch has one thread in a block.
 fn meet(a: &Reach, b: &Reach, single: [bool; 3]) -> bool {
     if a.array != b.array {
+        return false;
+    }
+    // One thread makes both: along each axis, a block has one thread, or the compares keep both to one index, the same.
+    let (a_at, b_at) = (a.from.into_iter().zip(a.to), b.from.into_iter().zip(b.to));
+    if single.into_iter().zip(a_at.zip(b_at)).all(|(one, ((a_from, a_to), (b_from, b_to)))| {
+        one || a_to == Some(a_from) && b_to == Some(b_from) && a_from == b_from
+    }) {
         return false;
     }
     // What a loop moves, or kernite does not work out, one thread has and another has not: it may be any.
@@ -1254,12 +1286,13 @@ fn phases<Op>(p: &Program<Op>, barrier: impl Fn(usize) -> bool) -> Result<Vec<Op
     forward(p, top, |a, b, _| a | b, step, |_, _, _| {})
 }
 
-/// The first item of `p` at which an access of `reaches` may meet a copy of shared memory in flight, `cp.async`, and
-/// why: one of another thread of its block in a phase the copy may be in flight in, or one of its own thread's in
-/// flight before it. A copy is an access of `reaches` too, by the item that starts it, and `pending` says which copies
-/// may be in flight before each item, as [`pending`](crate::pending) gives them. A copy writes its bytes at any time
-/// while it is in flight; its thread sees them once it waits for it, and another thread past a barrier after that.
-/// `barrier` and `single` are as [`races`] takes them.
+/// The first item of `p` at which an access of `reaches` may meet a copy of shared memory in flight, `cp.async`, or
+/// a copy in bulk of shared memory to global memory, `cp.async.bulk`, and why: one of another thread of its block in a
+/// phase the copy may be in flight in, or one of its own thread's in flight before it, where one of them writes. A copy
+/// is an access of `reaches` too, by the item that starts it, and `pending` says which copies may be in flight before
+/// each item, as [`pending`](crate::pending) gives them. A copy writes its bytes, or reads them, at any time while it
+/// is in flight; its thread is past it once it waits for it, and another thread past a barrier after that. `barrier`
+/// and `single` are as [`races`] takes them.
 ///
 /// # Errors
 ///
@@ -1287,15 +1320,18 @@ pub fn copies_meet<Op>(
         // Another thread's copy in flight in this access's phase, or, for a copy, in one this one may be in flight in:
         // what it reads where it starts, it reads from global memory.
         let phase = flight.get(&at).or_else(|| since(at));
-        if phase.is_some_and(|phase| copies.iter().any(|(_, copy, ps)| !ps.is_disjoint(phase) && meet(copy, r, single)))
-        {
-            return Ok(Some((at, MEETS_COPY)));
+        let writes = |copy: &Reach| copy.write || r.write;
+        let met = phase.and_then(|phase| {
+            copies.iter().find(|(_, copy, ps)| !ps.is_disjoint(phase) && writes(copy) && meet(copy, r, single))
+        });
+        if let Some((_, copy, _)) = met {
+            return Ok(Some((at, if copy.write { MEETS_COPY } else { MEETS_STORE })));
         }
         // A copy of its own thread's in flight before it.
         let held = pending.get(at).and_then(Option::as_ref);
-        let own = held.into_iter().flat_map(|held| held.keys()).filter_map(|c| reaches.get(c));
-        if own.into_iter().any(|copy| !own_apart(copy, r)) {
-            return Ok(Some((at, OWN_COPY)));
+        let mut own = held.into_iter().flat_map(|held| held.keys()).filter_map(|c| reaches.get(c));
+        if let Some(copy) = own.find(|copy| writes(copy) && !own_apart(copy, r)) {
+            return Ok(Some((at, if copy.write { OWN_COPY } else { OWN_STORE })));
         }
     }
     Ok(None)

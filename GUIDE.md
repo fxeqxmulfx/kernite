@@ -781,8 +781,10 @@ refused: ``waits at a barrier that no constant names, or for a count of threads`
   threads below `half`, so a tree reduction is safe. Along y and z too: `tile[32 * tid.y + tid.x]` is each thread's
   own where the launch holds a row no wider than the step between rows, `32 >= grid.threads[0]`, and a block of one
   thread along an axis a write does not move along, `1 >= grid.threads[2]`, unless a compare keeps its threads to one
-  index there. Steps that are no multiples of the least, or of two signs, are refused. Variables never meet. A phase
-  is every way between its barriers.
+  index there. Steps that are no multiples of the least, or of two signs, are refused. Variables never meet, nor two
+  accesses of one thread, as along each axis the block has one thread or the compares keep both to one index: under
+  `setp.lt.u32(first, t, 1); if first`, the first thread may write `tile[t]` and read `tile[0]`. A phase is every way
+  between its barriers.
 - Every thread of a block reaches each barrier, and as often: no barrier under an `if`, nor after a `ret`, `exit` or
   `trap` guarded by a number that differs between the block's threads; guard accesses with `if` instead. A guard on the
   block's index or the launch's numbers ends a block together. A jump on a number that differs between threads parts
@@ -973,6 +975,49 @@ mbarrier has a barrier before it that comes after the first thread set it up and
 variable has a wait before it that saw the mbarrier complete; that a copy in flight meets such a wait before its thread
 ends; and that the arrival expects the bytes of the copies, which write apart, inside their variable, and away from
 the mbarrier. The certificate says where the mbarrier's instructions are, and where each comes before.
+
+### A safe kernel's bulk stores
+
+A safe kernel may copy its block's shared memory to global memory in bulk,
+`cp.async.bulk.global.shared::cta.bulk_group`, commit the copies it started to a group, `cp.async.bulk.commit_group`,
+and wait for the groups, `cp.async.bulk.wait_group.read` or `cp.async.bulk.wait_group`. They need `sm_90`. The words
+are written `shared__cta` (`tile_store` of `fixtures/safe_gpu_loops.rs`):
+
+```rust
+st.shared.f32([mine], v);
+fence.proxy.r#async.shared__cta();
+bar.sync(0);
+setp.lt.u32(first, t, 1);
+if first {
+    cp.r#async.bulk.global.shared__cta.bulk_group([at_y], [tile], 1024);
+}
+cp.r#async.bulk.commit_group();
+cp.r#async.bulk.wait_group.read(0);
+```
+
+- A copy writes whole elements inside the memory of a `*mut` pointer, from an address a multiple of 16 bytes from it,
+  and the launch holds the memory at a multiple of 16 bytes. What other threads write is apart from it, as a store's
+  is: where every thread copies the block's tile, a block has one thread. Its bytes are a number kernite knows, more
+  than 0, and no other instruction reaches its pointer's memory: `` `ld.global.f32` reaches memory that a bulk copy,
+  `cp.async.bulk`, writes, which that copy alone may reach ``.
+- It reads as many bytes, from a multiple of 16 bytes inside a variable of shared memory whose alignment is 16 or more,
+  which no copy writes, of `cp.async` or in bulk. It runs at most once on a thread's way: `` [..] may run again on a
+  thread's way, round a loop ``.
+- After each write of the variable, on every way, the writer's thread fences, `fence.proxy.async.shared::cta` or
+  `fence.proxy.async`, before the block's barrier and before the copy: `` [..] copies from shared memory that a thread
+  may write with no fence of its own after the write, [..] ``.
+- A copy reads until its thread waits for its group, `cp.async.bulk.wait_group.read 0`, or `n` for all but the last `n`
+  groups. The commit and the waits of `cp.async` count nothing of the bulk copies, nor theirs of `cp.async`'s. Its own
+  thread writes nothing it reads before then, `` [..] may still read: `cp.async.bulk.wait_group.read` waits for it ``;
+  another thread, nothing before the barrier after then. A thread may read it, and ends with no copy in flight.
+
+PTX's async proxy reads a bulk copy's shared memory, and sees each write that a fence of the writer's thread,
+`fence.proxy.async`, and then a barrier of the block or the copy itself come after; it reads until its thread waits for
+its group, and what it writes to global memory is there when the grid ends. Lean proves, in `lean/Kernite/Copies.lean`
+and `lean/Kernite/Certificate.lean`, the rest: that the groups of bulk copies are counted apart from `cp.async`'s, so a
+copy in flight meets its wait before its thread ends; that no access of another thread meets it in flight, one of them
+writing; that it writes its pointer's memory alone, at most once on a thread's way; that each write of what it reads is
+fenced before each barrier and the copy; and that no copy writes what it reads.
 
 ## What a GPU kernel's memory moves
 

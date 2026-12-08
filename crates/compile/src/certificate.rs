@@ -61,6 +61,28 @@ pub struct Certificate {
     early: Option<(Vec<usize>, Vec<usize>)>,
     /// The mbarriers, each with what [`flowed`](Certificate::flowed) found of it.
     mbarriers: Vec<(Mbarrier, Flowed)>,
+    /// The copies of shared memory to global memory in bulk.
+    stores: Vec<Store>,
+}
+
+/// A copy of shared memory to global memory in bulk, `cp.async.bulk.global.shared::cta.bulk_group`: its place, the
+/// pointer whose memory it writes and the variable of shared memory it reads; the places that come after it on some
+/// way; the places of the fences of the async proxy, `fence.proxy.async`; and the places that come after a write of
+/// the variable on some way with no fence between.
+#[derive(Clone, Debug, Default)]
+pub struct Store {
+    /// Its place.
+    pub place: usize,
+    /// The pointer parameter whose memory it writes, by its place among the parameters.
+    pub pointer: usize,
+    /// The variable of shared memory it reads, by its place among the kernel's.
+    pub array: usize,
+    /// The places that come after it on some way.
+    pub later: BTreeSet<usize>,
+    /// The places of the fences of the async proxy.
+    pub fences: Vec<usize>,
+    /// The places that come after a write of the variable on some way with no fence between.
+    pub unfenced: BTreeSet<usize>,
 }
 
 /// A copy of global memory to shared memory that completes at an mbarrier, `cp.async.bulk`: its place, and the bytes it
@@ -141,8 +163,8 @@ struct Shared {
     /// The bytes of the variable, and what it starts at a multiple of.
     size: Number,
     align: i128,
-    /// Whether the access is at a multiple of its own bytes, as every access of a GPU's is, and not any address.
-    aligned: bool,
+    /// What its address is a multiple of: its own bytes, as most accesses of a GPU's are, or 16 for a copy in bulk.
+    need: i128,
 }
 
 /// The barriers of the kernel, and how its threads of a block may part: what [`unequal`](crate::unequal) and
@@ -172,6 +194,11 @@ struct Together {
     groups: Vec<(usize, i64)>,
     /// The copies that may be in flight before each item, as [`pending`](crate::pending) gives them.
     pending: Vec<Option<Pending>>,
+    /// The items of the copies in bulk, of shared memory to global memory, of groups of their own, and those that
+    /// commit them and wait for their groups.
+    bulk: BTreeSet<usize>,
+    bulk_commits: Vec<usize>,
+    bulk_groups: Vec<(usize, i64)>,
 }
 
 impl Certificate {
@@ -222,6 +249,7 @@ impl Certificate {
             together,
             early: None,
             mbarriers: vec![],
+            stores: vec![],
         }
     }
 
@@ -239,7 +267,7 @@ impl Certificate {
     }
 
     /// A load or a store `name` of the shared memory of a block at item `at`, under `guard`, which reaches `reach` of a
-    /// variable of `size` bytes at a multiple of `align`, and, if `aligned`, at a multiple of its bytes.
+    /// variable of `size` bytes at a multiple of `align`, at an address that is a multiple of `need`.
     pub fn shared(
         &mut self,
         name: String,
@@ -247,10 +275,10 @@ impl Certificate {
         guard: Option<&Number>,
         reach: Reach,
         (size, align): (Number, i128),
-        aligned: bool,
+        need: i128,
     ) {
         let place = self.place(at, guard, None);
-        self.shared.push(Shared { name, place, reach, size, align, aligned });
+        self.shared.push(Shared { name, place, reach, size, align, need });
     }
 
     /// The place where an instruction of item `at` runs, under `guard`: with a guard, a place of its own after what the
@@ -324,6 +352,14 @@ impl Certificate {
     ) {
         let t = &mut self.together;
         (t.copies, t.commits, t.groups, t.pending) = (copies, commits, groups, pending);
+    }
+
+    /// That the copies at the items `bulk`, among the [`copies`](Certificate::copies), are in bulk, of shared memory
+    /// to global memory, which the items `commits` commit to groups of their own, and `groups` wait for each but the
+    /// last that many of.
+    pub fn bulk(&mut self, bulk: BTreeSet<usize>, (commits, groups): (Vec<usize>, Vec<(usize, i64)>)) {
+        let t = &mut self.together;
+        (t.bulk, t.bulk_commits, t.bulk_groups) = (bulk, commits, groups);
     }
 
     /// That the kernel waits for the grids before it at the items `waits`, and that one of them comes before each access
@@ -421,6 +457,7 @@ impl Certificate {
         let list = |items: &[String]| format!("[{}]", items.join(",\n    "));
         let together = self.together().map_or_else(String::new, |t| format!("  together := {t}\n"));
         let mbarriers = self.mbarriers_lean();
+        let stores = self.stores_lean();
         // The places of the waited items: each item's, and the one under its guard, where a way comes to that.
         let early = self.early.as_ref().map_or_else(String::new, |(waits, items)| {
             let places = self.edges.keys().flat_map(|&(from, to)| [from, to]).collect::<BTreeSet<usize>>();
@@ -447,7 +484,7 @@ impl Certificate {
              \x20 conditions := {conditions}\n\
              \x20 laid := {laid}\n\
              \x20 whole := {whole}\n{rows}\
-             \x20 numbers := {}\n{together}{early}{mbarriers}  }}\n\n\
+             \x20 numbers := {}\n{together}{early}{mbarriers}{stores}  }}\n\n\
              /- Where this reports nothing, the checks hold, and `Grid.sound` says that then the kernel is safe.\n\
              Lean's compiler runs them: what it says is trusted as the compiler is, and no theorem of Lean's\n\
              kernel states it. -/\n\
@@ -570,6 +607,19 @@ impl Certificate {
         let copies: Vec<usize> = t.copies.keys().map(|&c| copy(c)).collect();
         let commits: Vec<usize> = t.commits.iter().map(|i| 2 * i).collect();
         let groups: Vec<String> = t.groups.iter().map(|(i, n)| format!("({}, {n})", 2 * i)).collect();
+        let bulk = if t.bulk.is_empty() {
+            String::new()
+        } else {
+            let places: Vec<usize> = t.bulk.iter().map(|&c| copy(c)).collect();
+            let commits: Vec<usize> = t.bulk_commits.iter().map(|i| 2 * i).collect();
+            let groups: Vec<String> = t.bulk_groups.iter().map(|(i, n)| format!("({}, {n})", 2 * i)).collect();
+            format!(
+                "\n    bulk := {}\n    bulkCommits := {}\n    bulkGroups := [{}]",
+                numbers(&places),
+                numbers(&commits),
+                groups.join(", ")
+            )
+        };
         let places: BTreeSet<usize> = self.edges.keys().flat_map(|&(from, to)| [from, to]).collect();
         let pending = places.iter().filter_map(|&place| {
             let held = t.pending.get(place / 2)?.as_ref().filter(|held| !held.is_empty())?;
@@ -578,7 +628,7 @@ impl Certificate {
             Some(format!("({place}, [{}])", held.join(", ")))
         });
         format!(
-            "\n    copies := {}\n    commits := {}\n    groups := [{}]\n    pending := [{}]",
+            "\n    copies := {}\n    commits := {}\n    groups := [{}]\n    pending := [{}]{bulk}",
             numbers(&copies),
             numbers(&commits),
             groups.join(", "),
@@ -597,7 +647,7 @@ impl Certificate {
             .unwrap_or_else(|| (at.clone(), [0; 3]));
         let axes = |each: [String; 3]| format!("⟨{}⟩", each.join(", "));
         let to = to.map(|to| to.map_or_else(|| "none".to_string(), |to| format!("some {}", integer(to))));
-        let need = if a.aligned { bytes } else { 1 };
+        let need = a.need;
         format!(
             "⟨\"{} at place {}\", {}, ⟨{array}, {}, {}, {bytes}, {write}, {atomic}, {}, {}⟩, {}, {}, {}, {need}⟩",
             a.name,
@@ -627,6 +677,16 @@ impl Certificate {
     /// kernel's memory.
     pub fn shared_places(&self) -> impl Iterator<Item = (usize, usize)> + '_ {
         self.shared.iter().map(|a| (a.place, a.reach.array))
+    }
+
+    /// The places of the accesses of shared memory that write, each with the variable it writes.
+    pub fn shared_writes(&self) -> impl Iterator<Item = (usize, usize)> + '_ {
+        self.shared.iter().filter(|a| a.reach.write).map(|a| (a.place, a.reach.array))
+    }
+
+    /// The places of the accesses of global memory, each with the pointer whose memory it reaches.
+    pub fn global_places(&self) -> impl Iterator<Item = (usize, usize)> + '_ {
+        self.accesses.iter().map(|a| (2 * a.at + usize::from(a.guard.is_some()), a.pointer))
     }
 
     /// The ways out of place `from`, each by the place it goes to.
@@ -695,6 +755,32 @@ impl Certificate {
     /// The mbarriers of the kernel, each with what [`flowed`](Certificate::flowed) found of it.
     pub fn mbarriers(&mut self, mbarriers: Vec<(Mbarrier, Flowed)>) {
         self.mbarriers = mbarriers;
+    }
+
+    /// That the kernel's copies of shared memory to global memory in bulk are `stores`.
+    pub fn stores(&mut self, stores: Vec<Store>) {
+        self.stores = stores;
+    }
+
+    /// The copies of shared memory to global memory in bulk, as Lean writes them, if the kernel has any.
+    fn stores_lean(&self) -> String {
+        if self.stores.is_empty() {
+            return String::new();
+        }
+        let set = |s: &BTreeSet<usize>| numbers(&s.iter().copied().collect::<Vec<_>>());
+        let each = self.stores.iter().map(|s| {
+            format!(
+                "{{\n      place := {}, pointer := {}, array := {}, later := {},\n      fences := {}, \
+                 unfenced := {} }}",
+                s.place,
+                s.pointer,
+                s.array,
+                set(&s.later),
+                numbers(&s.fences),
+                set(&s.unfenced)
+            )
+        });
+        format!("  stores := [{}]\n", each.collect::<Vec<_>>().join(",\n    "))
     }
 
     /// The mbarriers, as Lean writes them, if the kernel has any.
