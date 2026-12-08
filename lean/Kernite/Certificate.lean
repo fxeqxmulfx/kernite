@@ -43,7 +43,7 @@ structure Part where
   x : Steps
   y : Steps
   z : Steps
-  order : List (Fin 3)
+  order : List Digit
   /-- The indices of a thread's or a block's that the offset has not, and that the compares keep to one number at each
   access, with that number. -/
   pins : List (Atom × Int)
@@ -204,14 +204,15 @@ def blocks (d : Fin 3) : Poly := atom (.launch (.blocks d))
 /-- The part a pointer has where kernite claims none: a thread's index along each axis, apart along each. No access is
 checked against it. -/
 def Part.whole : Part :=
-  ⟨[], ⟨const 1, threads 0⟩, ⟨const 1, threads 1⟩, ⟨const 1, threads 2⟩, [0, 1, 2], []⟩
+  ⟨[], ⟨const 1, threads 0⟩, ⟨const 1, threads 1⟩, ⟨const 1, threads 2⟩,
+    [(0, false), (0, true), (1, false), (1, true), (2, false), (2, true)], []⟩
 
-/-- Its smallest step along `d`: a thread's, or a block's where it has no thread. -/
-def Part.step (f : Part) (d : Fin 3) : Poly := if isZero (f.axis d).thread then (f.axis d).block else (f.axis d).thread
+/-- The step of its digit `g`: what multiplies the block's index along `g.1` where `g.2`, and else the thread's. -/
+def Part.step (f : Part) (g : Digit) : Poly := if g.2 then (f.axis g.1).block else (f.axis g.1).thread
 
-/-- All that the threads of a grid reach along `d`. -/
-def Part.grid (f : Part) (d : Fin 3) : Poly :=
-  if isZero (f.axis d).block then mul (f.axis d).thread (threads d) else mul (f.axis d).block (blocks d)
+/-- All that the threads or the blocks of a grid reach by digit `g`. -/
+def Part.grid (f : Part) (g : Digit) : Poly :=
+  if g.2 then mul (f.axis g.1).block (blocks g.1) else mul (f.axis g.1).thread (threads g.1)
 
 /-- The part on a launch whose numbers `v` gives. -/
 def Part.at (f : Part) (v : Env) : Frame where
@@ -220,16 +221,14 @@ def Part.at (f : Part) (v : Env) : Frame where
     f.pins.lookup (.thread d), f.pins.lookup (.block d)⟩
   order := f.order
 
-def used (f : Part) (d : Fin 3) : Bool := !(isZero (f.axis d).thread && isZero (f.axis d).block)
-
-/-- What a launch holds along `d` for the threads to keep to their parts: `Axis.Holds`. -/
+/-- What a launch holds along `d` for the threads to keep to their parts: `Axis.Holds`; and the order has the digit of
+each index along `d` whose step is not 0, and no other. -/
 def axisOk (sums : List Poly) (f : Part) (d : Fin 3) : Bool :=
   let a := f.axis d
-  launchOnly a.thread && launchOnly a.block && nonneg a.thread &&
+  launchOnly a.thread && launchOnly a.block &&
   (!isZero a.thread || implied sums (sub (const 1) (threads d)) || (f.pins.lookup (.thread d)).isSome) &&
   (!isZero a.block || implied sums (sub (const 1) (blocks d)) || (f.pins.lookup (.block d)).isSome) &&
-  (isZero a.thread || isZero a.block || implied sums (sub a.block (mul (threads d) a.thread))) &&
-  (decide (d ∈ f.order) == used f d)
+  (decide ((d, false) ∈ f.order) == !isZero a.thread) && (decide ((d, true) ∈ f.order) == !isZero a.block)
 
 def partOk (sums : List Poly) (f : Part) : Bool :=
   launchOnly f.shift && decide f.order.Nodup && [0, 1, 2].all (axisOk sums f)
@@ -249,12 +248,11 @@ theorem part_holds {c : Grid} {l : Launch} (meets : c.Meets l) {f : Part}
   have nodup : f.order.Nodup := by
     simp only [partOk, Bool.and_eq_true, decide_eq_true_eq] at ok
     exact ok.1.2
-  refine ⟨fun d => ?_, nodup, fun d => ?_⟩
+  refine ⟨fun d => ?_, nodup, fun ⟨d, block⟩ => ?_⟩
   · have at_d := axisOk_of ok d
     simp only [axisOk, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', beq_iff_eq] at at_d
-    obtain ⟨⟨⟨⟨⟨⟨_, _⟩, factors⟩, thread⟩, block⟩, room⟩, _⟩ := at_d
-    refine ⟨fun none => ⟨eval_isZero none, ?_⟩, fun none => ⟨eval_isZero none, ?_⟩,
-      eval_nonneg_of (given_runs meets).nonneg factors, fun a b => ?_⟩
+    obtain ⟨⟨⟨⟨_, thread⟩, block⟩, _⟩, _⟩ := at_d
+    refine ⟨fun none => ⟨eval_isZero none, ?_⟩, fun none => ⟨eval_isZero none, ?_⟩⟩
     · simp only [Part.at] at none ⊢
       rcases thread with (not | one) | some_
       · simp [none] at not
@@ -273,56 +271,52 @@ theorem part_holds {c : Grid} {l : Launch} (meets : c.Meets l) {f : Part}
         have is : given l (.launch (.blocks d)) = l.numbers (.blocks d) := rfl
         omega
       · exact Or.inr some_
-    · simp only [Part.at] at a b
-      have := checked meets (room.resolve_left (by simp [a, b])) gives
-      simp only [eval_sub, eval_mul, threads, eval_atom] at this
-      have is : given l (.launch (.threads d)) = l.numbers (.threads d) := rfl
-      simp only [Part.at]
-      rw [is] at this
-      omega
   · have at_d := axisOk_of ok d
     simp only [axisOk, Bool.and_eq_true, beq_iff_eq] at at_d
-    have is := at_d.2
-    simp only [Part.at, Axis.used]
-    have : used f d = !(isZero (f.axis d).thread && isZero (f.axis d).block) := rfl
-    rw [this] at is
+    have is : decide ((d, block) ∈ f.order)
+        = (if block then !isZero (f.axis d).block else !isZero (f.axis d).thread) := by
+      cases block
+      · exact at_d.1.2
+      · exact at_d.2
+    simp only [Part.at, Axis.has]
     constructor
     · intro inside
-      simpa [decide_eq_true inside] using is.symm
+      cases block <;> simpa [decide_eq_true inside] using is.symm
     · intro some_
-      rw [some_] at is
+      have : (if block then !isZero (f.axis d).block else !isZero (f.axis d).thread) = true := by
+        cases block <;> simpa using some_
+      rw [this] at is
       exact of_decide_eq_true is
 
 /-! ## What a loop adds -/
 
-/-- The axis that a number a loop moves is whole grids of, the last of the order: the monomial's quotient by the grid's
-only product. -/
-def wholeOf (f : Part) (m : Monomial) : Option (Fin 3 × Monomial) :=
-  f.order.reverse.findSome? fun d =>
-    match norm (f.grid d) with
-    | [g] =>
-      (without g.atoms m.atoms).bind fun rest =>
-        if g.coef ≠ 0 ∧ m.coef % g.coef = 0 then some (d, ⟨m.coef / g.coef, rest⟩) else none
+/-- The digit that a number a loop moves is whole grids of, the last of the order: the monomial's quotient by the
+grid's only product. -/
+def wholeOf (f : Part) (m : Monomial) : Option (Digit × Monomial) :=
+  f.order.reverse.findSome? fun g =>
+    match norm (f.grid g) with
+    | [k] =>
+      (without k.atoms m.atoms).bind fun rest =>
+        if k.coef ≠ 0 ∧ m.coef % k.coef = 0 then some (g, ⟨m.coef / k.coef, rest⟩) else none
     | _ => none
 
-/-- The grids of axis `d` that the loops move the offset by. -/
-def rounds (f : Part) (offset : Poly) (d : Fin 3) : Poly :=
+/-- The grids of digit `g` that the loops move the offset by. -/
+def rounds (f : Part) (offset : Poly) (g : Digit) : Poly :=
   (norm offset).filterMap fun m =>
     if m.atoms.any Atom.moves then
-      (wholeOf f m).bind fun (axis, q) => if axis = d then some q else none
+      (wholeOf f m).bind fun (digit, q) => if digit = g then some q else none
     else none
 
-/-- What a thread adds to the offset along `d`, by its indices. -/
-def digit (f : Part) (d : Fin 3) : Poly :=
-  add (mul (f.axis d).thread (atom (.thread d))) (mul (f.axis d).block (atom (.block d)))
+/-- What a thread adds to the offset by digit `g`, by its index. -/
+def digit (f : Part) (g : Digit) : Poly := mul (f.step g) (atom (if g.2 then .block g.1 else .thread g.1))
 
-/-- What it adds along `d` with what the loops move there. -/
-def adds (f : Part) (offset : Poly) (d : Fin 3) : Poly := add (digit f d) (mul (f.grid d) (rounds f offset d))
+/-- What it adds by `g` with what the loops move there. -/
+def adds (f : Part) (offset : Poly) (g : Digit) : Poly := add (digit f g) (mul (f.grid g) (rounds f offset g))
 
-/-- The sum of what a thread adds along the axes of `ds`. -/
-def addsAlong (f : Part) (offset : Poly) : List (Fin 3) → Poly
+/-- The sum of what a thread adds by the digits of `gs`. -/
+def addsAlong (f : Part) (offset : Poly) : List Digit → Poly
   | [] => []
-  | d :: ds => add (adds f offset d) (addsAlong f offset ds)
+  | g :: gs => add (adds f offset g) (addsAlong f offset gs)
 
 /-- What is left of the offset past the shift and what the thread adds: the bytes into its part, where a number. -/
 def start (f : Part) (offset : Poly) : Poly := norm (sub (sub offset f.shift) (addsAlong f offset f.order))
@@ -346,12 +340,12 @@ theorem eval_constant {p : Poly} {k : Int} (h : constant p = some k) (v : Env) :
     · cases h
   · cases h
 
-/-- The splits of the order, into what is before an axis, the axis and what is after. -/
-def splits : List (Fin 3) → List (List (Fin 3) × Fin 3 × List (Fin 3))
+/-- The splits of a list, into what is before an item, the item and what is after. -/
+def splits {α : Type} : List α → List (List α × α × List α)
   | [] => []
   | d :: ds => ([], d, ds) :: (splits ds).map fun (b, e, a) => (d :: b, e, a)
 
-theorem mem_splits {before after : List (Fin 3)} {d : Fin 3} {order : List (Fin 3)}
+theorem mem_splits {α : Type} {before after : List α} {d : α} {order : List α}
     (is : order = before ++ d :: after) : (before, d, after) ∈ splits order := by
   induction before generalizing order with
   | nil => subst is; simp [splits]
@@ -360,51 +354,49 @@ theorem mem_splits {before after : List (Fin 3)} {d : Fin 3} {order : List (Fin 
     simp only [List.cons_append, splits, List.mem_cons, List.mem_map, Prod.mk.injEq]
     exact Or.inr ⟨(before, d, after), ih rfl, rfl, rfl, rfl⟩
 
-/-- Whether what the axes before each add stays within one of its steps: `Frame.Stacked`, but for the first axis, where
-nothing is before. -/
-def stackedOk (facts : List Poly) (f : Part) (offset : Poly) : Bool :=
+/-- Whether what the digits before each add stays within its step, on each launch that holds the conditions:
+`Frame.Stacked`, but for the first digit, where nothing is before. -/
+def stackedOk (facts : List Poly) (c : Conditions) (f : Part) (offset : Poly) : Bool :=
   f.order.head?.all fun first =>
-    (splits f.order).all fun (before, d, _) =>
+    (splits f.order).all fun (before, g, _) =>
       before.isEmpty ||
-        (always facts (addsAlong f offset before) &&
-          always facts (sub (sub (f.step d) (f.step first)) (addsAlong f offset before)))
+        (proves facts c (addsAlong f offset before) &&
+          proves facts c (sub (sub (f.step g) (f.step first)) (addsAlong f offset before)))
 
 /-- An access of a pointer the kernel may write, in its thread's part. -/
-def apartOk (facts sums : List Poly) (f : Part) (offset : Poly) (bytes : Int) : Bool :=
+def apartOk (facts : List Poly) (c : Conditions) (f : Part) (offset : Poly) (bytes : Int) : Bool :=
   f.order.isEmpty ||
     (constant (start f offset)).any fun at_ =>
-      (f.order.head?.all fun first => decide (0 ≤ at_) && implied sums (sub (f.step first) (const (at_ + bytes)))) &&
-        stackedOk facts f offset
+      (f.order.head?.all fun first => decide (0 ≤ at_) && implied c.sums (sub (f.step first) (const (at_ + bytes)))) &&
+        stackedOk facts c f offset
 
-theorem eval_addsAlong (f : Part) (offset : Poly) (ds : List (Fin 3)) (v : Env) (add' : Fin 3 → Int)
-    (each : ∀ d ∈ ds, eval v (adds f offset d) = add' d) : eval v (addsAlong f offset ds) = (ds.map add').sum := by
-  induction ds with
+theorem eval_addsAlong (f : Part) (offset : Poly) (gs : List Digit) (v : Env) (add' : Digit → Int)
+    (each : ∀ g ∈ gs, eval v (adds f offset g) = add' g) : eval v (addsAlong f offset gs) = (gs.map add').sum := by
+  induction gs with
   | nil => rfl
-  | cons d ds ih =>
+  | cons g gs ih =>
     simp only [addsAlong, eval_add, List.map_cons, List.sum_cons]
-    rw [each d (by simp), ih fun e he => each e (by simp [he])]
+    rw [each g (by simp), ih fun e he => each e (by simp [he])]
 
-/-- Where an axis's grid is one product, what the loops add along it is whole grids of it. -/
-theorem part_step (f : Part) {v w : Env} (same : SameLaunch v w) (d : Fin 3)
-    (only : launchOnly (f.axis d).thread = true) (only' : launchOnly (f.axis d).block = true) :
-    eval v (f.step d) = ((f.at w).axes d).step ∧ eval v (f.grid d) =
-      ((f.at w).axes d).grid (w (.launch (.threads d))) (w (.launch (.blocks d))) := by
+/-- The step of a digit and its grid, where its axis's steps are numbers of the launch's alone. -/
+theorem part_step (f : Part) {v w : Env} (same : SameLaunch v w) (g : Digit)
+    (only : launchOnly (f.axis g.1).thread = true) (only' : launchOnly (f.axis g.1).block = true) :
+    eval v (f.step g) = (f.at w).step g ∧ eval v (f.grid g) =
+      (f.at w).step g * Digit.count (fun d => w (.launch (.threads d))) (fun d => w (.launch (.blocks d))) g := by
+  obtain ⟨d, block⟩ := g
   have t := eval_only same only
   have b := eval_only same only'
   have one := same (.threads d)
   have other := same (.blocks d)
-  refine ⟨?_, ?_⟩
-  · by_cases none : isZero (f.axis d).thread = true <;> simp [Part.step, Axis.step, Part.at, none, t, b]
-  · by_cases none : isZero (f.axis d).block = true <;>
-      simp [Part.grid, Axis.grid, Part.at, none, threads, blocks, t, b, one, other]
+  cases block <;>
+    simp [Part.step, Part.grid, Frame.step, Axis.step, Digit.count, Part.at, threads, blocks, t, b, one, other]
 
 theorem apart_found {c : Grid} {l : Launch} (meets : c.Meets l) {f : Part}
     (ok : partOk c.conditions.sums f = true) {facts : List Poly} {offset : Poly} {bytes : Int}
-    (is : apartOk facts c.conditions.sums f offset bytes = true) :
+    (is : apartOk facts c.conditions f offset bytes = true) :
     (f.at (given l)).order = [] ∨ ∃ at_, (f.at (given l)).Within at_ bytes
-      ∧ ∀ v, v.Valid → l.Gives v → (∀ g ∈ facts, 0 ≤ eval v g) → ∃ loops : Fin 3 → Int,
-        (∀ d ∈ (f.at (given l)).order,
-          ((f.at (given l)).axes d).Moves (l.numbers (.threads d)) (l.numbers (.blocks d)) (loops d))
+      ∧ ∀ v, v.Valid → l.Gives v → (∀ g ∈ facts, 0 ≤ eval v g) → ∃ loops : Digit → Int,
+        (f.at (given l)).Moves (fun d => l.numbers (.threads d)) (fun d => l.numbers (.blocks d)) loops
         ∧ (f.at (given l)).Stacked ((f.at (given l)).adds (fun d => v (.block d)) (fun d => v (.thread d)) loops)
         ∧ eval v offset = (f.at (given l)).address at_
           ((f.at (given l)).adds (fun d => v (.block d)) (fun d => v (.thread d)) loops) := by
@@ -421,7 +413,7 @@ theorem apart_found {c : Grid} {l : Launch} (meets : c.Meets l) {f : Part}
     intro d
     have at_d := axisOk_of ok d
     simp only [axisOk, Bool.and_eq_true] at at_d
-    exact ⟨at_d.1.1.1.1.1.1, at_d.1.1.1.1.1.2⟩
+    exact ⟨at_d.1.1.1.1.1, at_d.1.1.1.1.2⟩
   have gives : l.Gives (given l) := fun _ => rfl
   refine Or.inr ⟨at_, fun first head => ?_, fun v valid gives_v held => ?_⟩
   · simp only [Part.at] at head
@@ -429,39 +421,39 @@ theorem apart_found {c : Grid} {l : Launch} (meets : c.Meets l) {f : Part}
     simp only [Option.all_some, Bool.and_eq_true, decide_eq_true_eq] at within
     have room := checked meets within.2 gives
     simp only [eval_sub, eval_const] at room
-    have step := (part_step f (v := given l) (w := given l) (fun _ => rfl) first (axis_only first).1
-      (axis_only first).2).1
+    have step := (part_step f (v := given l) (w := given l) (fun _ => rfl) first (axis_only first.1).1
+      (axis_only first.1).2).1
     exact ⟨within.1, by omega⟩
   · have same : SameLaunch v (given l) := given_same gives_v
-    refine ⟨fun d => eval v (mul (f.grid d) (rounds f offset d)), ?_, ?_, ?_⟩
+    refine ⟨fun g => eval v (mul (f.grid g) (rounds f offset g)), ?_, ?_, ?_⟩
     all_goals
-      have each : ∀ d, eval v (adds f offset d) = (f.at (given l)).adds (fun d => v (.block d)) (fun d => v (.thread d))
-          (fun d => eval v (mul (f.grid d) (rounds f offset d))) d := by
-        intro d
+      have each : ∀ g, eval v (adds f offset g) = (f.at (given l)).adds (fun d => v (.block d)) (fun d => v (.thread d))
+          (fun g => eval v (mul (f.grid g) (rounds f offset g))) g := by
+        rintro ⟨d, block⟩
         have t := eval_only same (axis_only d).1
         have b := eval_only same (axis_only d).2
-        simp only [adds, digit, eval_add, eval_mul, eval_atom, Frame.adds, Axis.digit, Part.at, t, b]
-    · intro d _
-      have grid := (part_step f same d (axis_only d).1 (axis_only d).2).2
-      have one : given l (.launch (.threads d)) = l.numbers (.threads d) := rfl
-      have other : given l (.launch (.blocks d)) = l.numbers (.blocks d) := rfl
-      rw [one, other] at grid
-      exact ⟨eval v (rounds f offset d), by simp only [eval_mul, grid]⟩
-    · intro first before d after head split
+        cases block <;> simp [adds, digit, eval_add, eval_mul, eval_atom, Frame.adds, Frame.step, Axis.step, Part.step,
+          Digit.index, Part.at, t, b]
+    · intro g _
+      have grid := (part_step f same g (axis_only g.1).1 (axis_only g.1).2).2
+      exact ⟨eval v (rounds f offset g), by simp only [eval_mul, grid]; rfl⟩
+    · intro first before g after head split
       simp only [Part.at] at head split
       simp only [stackedOk, head, Option.all_some] at stacked
-      have this_ := List.all_eq_true.1 stacked (before, d, after) (mem_splits split)
+      have this_ := List.all_eq_true.1 stacked (before, g, after) (mem_splits split)
       simp only [Bool.or_eq_true, Bool.and_eq_true, List.isEmpty_iff] at this_
-      have steps : ∀ e, eval v (f.step e) = ((f.at (given l)).axes e).step := fun e =>
-        (part_step f same e (axis_only e).1 (axis_only e).2).1
+      have steps : ∀ e, eval v (f.step e) = (f.at (given l)).step e := fun e =>
+        (part_step f same e (axis_only e.1).1 (axis_only e.1).2).1
       rcases this_ with nothing | both
       · subst nothing
-        have : d = first := by
+        have : g = first := by
           rw [split] at head
           simpa using head
         simp [this]
-      · have low := always_holds both.1 valid held
-        have high := always_holds both.2 valid held
+      · obtain ⟨r, least, is⟩ := bounded meets both.1
+        obtain ⟨r', least', is'⟩ := bounded meets both.2
+        have low := Int.le_trans (is v gives_v) (least_le valid held least)
+        have high := Int.le_trans (is' v gives_v) (least_le valid held least')
         have sum := eval_addsAlong f offset before v _ fun e _ => each e
         rw [sum] at low
         simp only [eval_sub, sum, steps] at high
@@ -676,7 +668,7 @@ def claims (gpu : Bool) (a : Access) : List (String × Bool) :=
     proves facts c.conditions (sub (sub (lent a.pointer p.size) a.offset) (const a.bytes))),
    (s!"{a.name} is in its thread's part",
     !p.writable || (decide (a.pointer < c.pointers.length)
-      && apartOk facts c.conditions.sums (c.part a.pointer) a.offset a.bytes)),
+      && apartOk facts c.conditions (c.part a.pointer) a.offset a.bytes)),
    (s!"{a.name} is at the indices its part keeps to",
     !p.writable || (c.part a.pointer).pins.all fun (index, n) => pinnedBy facts index n)] ++
   if gpu then
