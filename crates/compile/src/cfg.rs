@@ -297,6 +297,17 @@ pub(crate) fn meets_at<Op>(p: &Program<Op>, split: usize, leaves: &[usize]) -> R
     Ok(meet.and_then(|meet| blocks.get(meet)).map(|meet| meet.items.start))
 }
 
+/// For each item of `p`'s body, whether one of the instructions that `wait` says comes before it on every way from the
+/// top: `None` for one that no way comes to, or that is no instruction. It fails as [`forward`] does.
+pub fn waited<Op>(p: &Program<Op>, wait: impl Fn(usize) -> bool) -> Result<Vec<Option<bool>>, Error> {
+    let step = |at: usize, _: &Inst<Op, VReg>, now: &mut bool| {
+        let before = *now;
+        *now |= wait(at);
+        before
+    };
+    forward(p, false, |a, b, _| *a && *b, step, |_, _, _| {})
+}
+
 /// Follows a value over `p`'s body to a fixed point: `start` is the value at the top of the body, `step` what the
 /// instruction at an index of the body does to it, and `meet` what the value is at a label, of the value it has and the
 /// one a way to it brings, given whether that way goes back, to its own block or one before it, as a loop's does. A way

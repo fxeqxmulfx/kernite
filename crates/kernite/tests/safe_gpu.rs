@@ -606,7 +606,7 @@ fn what_kernite_cannot_prove_safe_is_refused_unless_the_kernel_is_unsafe() -> Re
             "y: *mut f32",
             &["bar.arrive(1, 32);"],
             "arrive",
-            cannot("`bar.arrive` makes threads wait for each other, or for a grid before them"),
+            cannot("`bar.arrive` makes threads wait for each other"),
         ),
         // Local memory, and a fence of what is at an address.
         case(
@@ -1068,6 +1068,45 @@ fn an_atomic_that_another_thread_may_race_is_refused() -> Result {
     ];
     for (params, lines, needle, error) in cases {
         refused(&module("", &kernel(params, &lines)), needle, &error)?;
+    }
+    Ok(())
+}
+
+/// A safe kernel may wait for the grids before it on its stream, `griddepcontrol.wait`, and let those after it start,
+/// `griddepcontrol.launch_dependents`, which reach no memory. One that waits before each access of global memory, on
+/// every way to it, says so first over its `.entry`, so that kernite-cuda puts no wait of its own first in it, and its
+/// certificate has Lean check it; one that may reach global memory before a wait, or waits under a guard, does not.
+#[test]
+fn a_kernel_that_waits_for_the_grids_before_it_before_it_reaches_global_memory_says_so() -> Result {
+    let says = "// Waits for the grids before it, at griddepcontrol.wait, before it reaches global memory.\n";
+    let store = ["let at: u64;", "mad.wide.u32(at, i, 4, y);", "st.global.f32([at], 1.0);"];
+    let wait = ["griddepcontrol.launch_dependents();", "griddepcontrol.wait();"];
+    let guarded = ["let first: pred;", "setp.eq.u32(first, i, 0);", "if first {", "    griddepcontrol.wait();", "}"];
+    let cases = [
+        (below_n(&[&wait[..], &store].concat()), true),
+        (below_n(&[&store[..], &wait].concat()), false),
+        (below_n(&[&guarded[..], &store].concat()), false),
+        // Waited on one way alone, of two that come together before the store.
+        (
+            below_n(
+                &[
+                    &["let odd: pred;", "setp.gt.u32(odd, i, 7);", "if odd {", "    bra(on);", "}"],
+                    &wait[1..],
+                    &["label(on);"],
+                    &store[..],
+                ]
+                .concat(),
+            ),
+            false,
+        ),
+    ];
+    for (lines, early) in cases {
+        let src = module("", &kernel("y: *mut f32, n: u32", &lines));
+        assert_eq!(requires(&src, "k")?, ["-1*Param(1) + 1*Len(0) >= 0 (Inside(0))"], "{src}");
+        let listing = kernite::ptx_str(&src)?;
+        assert_eq!(listing.contains(says), early, "{listing}");
+        // The `unsafe` kernel is proved nothing of, and says nothing.
+        assert!(!kernite::ptx_str(&trusted(&src))?.contains(says), "{src}");
     }
     Ok(())
 }
@@ -1580,7 +1619,7 @@ fn each_rule_of_a_safe_kernels_shared_memory_holds() -> Result {
                 kernel's";
     let outside = "`st.shared.f32` reaches memory before it starts, or past where it ends, whatever the launch is";
     let multiple = "`st.shared.v2.f32` reaches shared memory at an address that may be no multiple of 8 bytes";
-    let red = "`bar.red.popc.u32` makes threads wait for each other, or for a grid before them";
+    let red = "`bar.red.popc.u32` makes threads wait for each other";
     for (lines, needle, error) in [
         (&number[..], "[mine]", lost),
         (&before[..], "[mine - 4]", outside),
@@ -1863,7 +1902,7 @@ fn what_kernite_cannot_prove_of_a_loop_is_refused_unless_the_kernel_is_unsafe() 
     let no_compare = "reaches an element at an index that no compare keeps below the memory's length";
     let lost = "reaches memory at an address that kernite cannot follow to a pointer of the kernel's";
     let not_only = "at an address that is not only its thread's";
-    let waits = "makes threads wait for each other, or for a grid before them";
+    let waits = "makes threads wait for each other";
     let cases = [
         (params, twice, "[at], 1.0", format!("`st.global.f32` writes {not_only}")),
         (params, two_ways, "[at], 1.0", format!("`st.global.f32` {lost}")),

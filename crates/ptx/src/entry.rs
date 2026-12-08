@@ -76,7 +76,8 @@ pub struct Entry {
     /// for an `unsafe` kernel or a function.
     pub requires: Vec<Requirement>,
     /// For a kernel, what its memory moves, a line for the listing to say before it, each of which is a comment; none
-    /// for a kernel that moves no global memory, or a function.
+    /// for a kernel that moves no global memory, or a function. The first says that a kernel with no `unsafe` waits
+    /// for the grids before it before it reaches global memory, where it is proved to.
     pub report: Vec<String>,
     /// For a kernel with no `unsafe`, its certificate, which Lean checks against the rules of `lean/`.
     pub certificate: Option<String>,
