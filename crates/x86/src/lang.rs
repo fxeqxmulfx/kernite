@@ -1596,10 +1596,7 @@ impl Kernel {
     /// reads, at its displacement.
     fn places(&self) -> Option<(VReg, Vec<(i32, Atom)>)> {
         let names = (0..).map_while(kernite_lang::name_in_grid);
-        let numbers = (0..).zip(names).filter_map(|(at, name): (i32, &str)| {
-            let (register, axis) = name.split_once('.')?;
-            Some((8 * at, grid_atom(register, axis)?))
-        });
+        let numbers = (0..).zip(names).filter_map(|(at, name): (i32, &str)| Some((8 * at, grid_atom(name)?)));
         self.grid.map(|grid| (grid, numbers.collect()))
     }
 

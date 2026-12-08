@@ -63,6 +63,9 @@ pub struct Certificate {
     mbarriers: Vec<(Mbarrier, Flowed)>,
     /// The copies of shared memory to global memory in bulk.
     stores: Vec<Store>,
+    /// The loads of the shared memory of a block of the cluster, each with the block's rank in the cluster and the
+    /// places after it on some way with no barrier of the cluster between.
+    remote: Vec<(Shared, Number, BTreeSet<usize>)>,
 }
 
 /// A copy of shared memory to global memory in bulk, `cp.async.bulk.global.shared::cta.bulk_group`: its place, the
@@ -199,6 +202,10 @@ struct Together {
     bulk: BTreeSet<usize>,
     bulk_commits: Vec<usize>,
     bulk_groups: Vec<(usize, i64)>,
+    /// The barriers of the cluster, by the items of their waits, `barrier.cluster.wait`, and the items the threads of a
+    /// cluster may not all run as often.
+    cluster_waits: Vec<usize>,
+    cluster_parted: Vec<usize>,
 }
 
 impl Certificate {
@@ -250,6 +257,7 @@ impl Certificate {
             early: None,
             mbarriers: vec![],
             stores: vec![],
+            remote: vec![],
         }
     }
 
@@ -279,6 +287,33 @@ impl Certificate {
     ) {
         let place = self.place(at, guard, None);
         self.shared.push(Shared { name, place, reach, size, align, need });
+    }
+
+    /// A load `name` of the shared memory of the block of rank `rank` in the cluster, at item `at`, under `guard`, which
+    /// reaches `reach` of a variable of `size` bytes at a multiple of `align`, at an address that is a multiple of its
+    /// bytes; and the places after it on some way with no barrier of the cluster between, `after`. Its place.
+    pub fn remote(
+        &mut self,
+        (name, at, guard): (String, usize, Option<&Number>),
+        reach: Reach,
+        (size, align): (Number, i128),
+        rank: Number,
+    ) -> usize {
+        let place = self.place(at, guard, None);
+        let need = reach.bytes();
+        self.remote.push((Shared { name, place, reach, size, align, need }, rank, BTreeSet::new()));
+        place
+    }
+
+    /// The barriers of the cluster, at the items `waits` of their waits, and which items `apart` says the threads of a
+    /// cluster may not all run as often; and for each load of another block's shared memory, by its place, the places
+    /// after it on some way with no barrier of the cluster between.
+    pub fn cluster(&mut self, waits: Vec<usize>, apart: &[Option<usize>], after: &BTreeMap<usize, BTreeSet<usize>>) {
+        self.together.cluster_waits = waits;
+        self.together.cluster_parted = apart.iter().enumerate().filter_map(|(i, split)| split.map(|_| i)).collect();
+        for (load, _, later) in &mut self.remote {
+            later.clone_from(after.get(&load.place).unwrap_or(&BTreeSet::new()));
+        }
     }
 
     /// The place where an instruction of item `at` runs, under `guard`: with a guard, a place of its own after what the
@@ -503,7 +538,7 @@ impl Certificate {
     /// The barriers and the accesses of shared memory, as Lean writes them, if the kernel has any.
     fn together(&self) -> Option<String> {
         let t = &self.together;
-        if self.shared.is_empty() && t.waits.is_empty() && t.warps.is_empty() {
+        if self.shared.is_empty() && t.waits.is_empty() && t.warps.is_empty() && self.remote.is_empty() {
             return None;
         }
         // The places after each, and the bodies that run under a guard.
@@ -514,23 +549,7 @@ impl Certificate {
         let guarded: BTreeSet<usize> =
             self.edges.keys().filter(|(a, b)| a % 2 == 0 && *b == a + 1).map(|e| e.0).collect();
         let successors = |u: usize| after.get(&u).map_or(&[][..], Vec::as_slice);
-        // The barriers a thread may have passed last at each place.
         let waits: BTreeSet<usize> = t.waits.iter().map(|i| 2 * i).collect();
-        let mut since: BTreeMap<usize, BTreeSet<Option<usize>>> = BTreeMap::from([(0, BTreeSet::from([None]))]);
-        let mut grown = true;
-        while grown {
-            grown = false;
-            for &(from, to) in self.edges.keys() {
-                let passed = match waits.contains(&from) {
-                    true => BTreeSet::from([Some(from)]),
-                    false => since.get(&from).cloned().unwrap_or_default(),
-                };
-                let there = since.entry(to).or_default();
-                let size = there.len();
-                there.extend(passed);
-                grown |= there.len() != size;
-            }
-        }
         let jumps = after.iter().filter(|(_, to)| to.len() > 1).map(|(&u, _)| {
             let (join, region) = match guarded.contains(&u) {
                 true => ((u + 2 < 2 * self.items).then_some(u + 2), vec![u + 1]),
@@ -570,19 +589,36 @@ impl Certificate {
         let loops: Vec<String> = loops.iter().map(|(head, places)| format!("({head}, {})", numbers(places))).collect();
         let decides: Vec<String> = t.decides.iter().map(|(at, c)| format!("({}, {})", 2 * at, self.polys(c))).collect();
         let accesses: Vec<String> = self.shared.iter().map(|a| self.shared_access(a)).collect();
-        let since: Vec<String> = since
-            .iter()
-            .map(|(place, barriers)| {
-                let barriers: Vec<String> =
-                    barriers.iter().map(|b| b.map_or_else(|| "none".to_string(), |b| format!("some {b}"))).collect();
-                format!("({place}, [{}])", barriers.join(", "))
-            })
-            .collect();
+        let since = self.since_lean(&waits);
+        // The barriers of the cluster, and the loads of another block's shared memory.
+        let cluster = match t.cluster_waits.is_empty() && self.remote.is_empty() {
+            true => String::new(),
+            false => {
+                let waits: BTreeSet<usize> = t.cluster_waits.iter().map(|i| 2 * i).collect();
+                let parted: Vec<usize> = t.cluster_parted.iter().map(|i| 2 * i).chain(bodies.clone()).collect();
+                let remote: Vec<String> = self
+                    .remote
+                    .iter()
+                    .map(|(a, rank, after)| {
+                        let after: Vec<usize> = after.iter().copied().collect();
+                        format!("⟨{}, {}, {}⟩", self.shared_access(a), self.poly(rank), numbers(&after))
+                    })
+                    .collect();
+                format!(
+                    "\n    cluster := {{\n      waits := {}\n      parted := {}\n      since := {}\n      \
+                     remote := [{}] }}",
+                    numbers(&waits.iter().copied().collect::<Vec<_>>()),
+                    numbers(&parted),
+                    self.since_lean(&waits),
+                    remote.join(",\n        ")
+                )
+            }
+        };
         let waits: Vec<usize> = waits.into_iter().collect();
         let warps: Vec<usize> = t.warps.iter().map(|i| 2 * i).collect();
         Some(format!(
             "{{\n    accesses := [{}]\n    waits := {}\n    warps := {}\n    decides := [{}]\n    loops := [{}]\n    \
-             parted := {}{by_warps}\n    jumps := [{}]\n    since := [{}]{} }}",
+             parted := {}{by_warps}\n    jumps := [{}]\n    since := {}{}{cluster} }}",
             accesses.join(",\n      "),
             numbers(&waits),
             numbers(&warps),
@@ -590,9 +626,45 @@ impl Certificate {
             loops.join(", "),
             numbers(&parted),
             jumps.join(", "),
-            since.join(", "),
+            since,
             self.flight()
         ))
+    }
+
+    /// The barriers at the places `waits` that a thread may have passed last at each place, as Lean writes them: none
+    /// for the entry, which no barrier comes before.
+    fn since_lean(&self, waits: &BTreeSet<usize>) -> String {
+        let since: Vec<String> = self
+            .since(waits)
+            .iter()
+            .map(|(place, barriers)| {
+                let barriers: Vec<String> =
+                    barriers.iter().map(|b| b.map_or_else(|| "none".to_string(), |b| format!("some {b}"))).collect();
+                format!("({place}, [{}])", barriers.join(", "))
+            })
+            .collect();
+        format!("[{}]", since.join(", "))
+    }
+
+    /// The barriers at the places `waits` that a thread may have passed last at each place that a way comes to: none
+    /// for the entry, which no barrier comes before.
+    pub fn since(&self, waits: &BTreeSet<usize>) -> BTreeMap<usize, BTreeSet<Option<usize>>> {
+        let mut since: BTreeMap<usize, BTreeSet<Option<usize>>> = BTreeMap::from([(0, BTreeSet::from([None]))]);
+        let mut grown = true;
+        while grown {
+            grown = false;
+            for &(from, to) in self.edges.keys() {
+                let passed = match waits.contains(&from) {
+                    true => BTreeSet::from([Some(from)]),
+                    false => since.get(&from).cloned().unwrap_or_default(),
+                };
+                let there = since.entry(to).or_default();
+                let size = there.len();
+                there.extend(passed);
+                grown |= there.len() != size;
+            }
+        }
+        since
     }
 
     /// The copies of shared memory in flight, as Lean writes them, if the kernel has any: each copy by the place of
@@ -855,6 +927,9 @@ impl Certificate {
             Term::Its(Atom::Loaded(item, var)) => still(item, var as usize),
             Term::Its(Atom::Pointer(i)) => still(self.items, i),
             Term::Its(Atom::Declared(i)) => still(self.items + 1, i),
+            Term::Its(Atom::Mapped(i)) => still(self.items + 2, i),
+            Term::Its(Atom::Window) => still(self.items + 3, 0),
+            Term::Its(Atom::Rank) => ".rank".into(),
             Term::Opaque { at, var } => own(at, var),
             Term::Round(head) | Term::Rounds(head) => format!(".rounds {head}"),
         }
@@ -894,6 +969,7 @@ fn quantity(q: Quantity) -> String {
         Quantity::Param(i) => format!("(.param {i})"),
         Quantity::Len(i) => format!("(.len {i})"),
         Quantity::Shared => ".shared".into(),
+        Quantity::Cluster => ".cluster".into(),
     }
 }
 
@@ -928,7 +1004,7 @@ fn conditions(requires: &[Requirement]) -> (String, String) {
     for r in requires {
         match r.why {
             Why::Aligned(pointer, bytes) => laid.push(format!("({pointer}, {bytes})")),
-            Why::Along(_) | Why::Warps | Why::Rows => {}
+            Why::Along(_) | Why::Warps | Why::Rows | Why::Cluster(_) => {}
             _ => match r.sums.as_slice() {
                 [one] => sums.push(sum(one)),
                 many => either.push(format!("[{}]", many.iter().map(|s| sum(s)).collect::<Vec<_>>().join(", "))),

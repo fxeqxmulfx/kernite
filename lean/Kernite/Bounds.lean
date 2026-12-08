@@ -11,10 +11,11 @@ open Poly
 /-! ## The most and the least over a launch -/
 
 /-- The most an atom is over the threads of a launch: GUIDE.md, "A safe GPU kernel", "the thread's index in its block,
-the block's in its grid, the sizes of both". -/
+the block's in its grid, the sizes of both", and the block's rank in its cluster. -/
 def upper : Atom → Poly
   | .thread d => sub (atom (.launch (.threads d))) (const 1)
   | .block d => sub (atom (.launch (.blocks d))) (const 1)
+  | .rank => sub (atom (.launch .cluster)) (const 1)
   | a => atom a
 
 /-- The most a product of atoms is, none of them moving. -/
@@ -42,6 +43,7 @@ theorem le_upper {v : Env} (h : v.Valid) {a : Atom} : v a ≤ eval v (upper a) :
   | launch q => simp [upper]
   | rounds h => simp [upper]
   | moving k => simp [upper]
+  | rank => have := h.rank_lt; simp [upper]; omega
 
 theorem product_le_uppers {v : Env} (h : v.Valid) (as : List Atom) : product v as ≤ eval v (uppers as) := by
   induction as with
@@ -250,6 +252,7 @@ theorem eval_launchOnly {v w : Env} (same : SameLaunch v w) {p : Poly} (only : L
   | block d => exact absurd (only m hm _ ha) (by simp [Atom.varies])
   | rounds h => exact absurd (only m hm _ ha) (by simp [Atom.varies])
   | moving k => exact absurd (only m hm _ ha) (by simp [Atom.varies])
+  | rank => exact absurd (only m hm _ ha) (by simp [Atom.varies])
 
 /-- `g * q + c >= 0` is `q + floor(c / g) >= 0`: how kernite writes each condition once. -/
 theorem need_divided {g q c : Int} (hg : 0 < g) : 0 ≤ g * q + c ↔ 0 ≤ q + c / g := by

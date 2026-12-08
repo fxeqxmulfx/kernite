@@ -12,11 +12,12 @@ use crate::{Error, nested};
 
 /// A GPU kernel's tuning directives, as PTX has them: each by its name, what it gives, and an
 /// example of it.
-const DIRECTIVES: [(&str, &str, &str); 4] = [
+const DIRECTIVES: [(&str, &str, &str); 5] = [
     ("maxntid", "the most threads a block has, along x, then y and z", "16, 16"),
     ("reqntid", "the threads a block has, along x, then y and z", "8, 8, 4"),
     ("minnctapersm", "the blocks an SM should hold at once, at least", "2"),
     ("maxnreg", "the most registers a thread may use", "32"),
+    ("reqnctapercluster", "the blocks of a cluster, along x", "2"),
 ];
 
 /// The words that follow `const` where it begins a function: `const fn`, `const unsafe fn`.

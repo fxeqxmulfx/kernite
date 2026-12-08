@@ -82,6 +82,29 @@ structure Jump where
   join : Option Nat
   region : List Nat
 
+/-- A load of the shared memory of a block of the kernel's cluster, `ld.shared::cluster` at an address that `mapa`
+gave: what it reaches of the variable, as a load of the block's own would, the block's rank in the cluster, and the
+places after it on some way with no barrier of the cluster between. -/
+structure Remote where
+  access : SharedAccess
+  rank : Poly
+  after : List Nat
+
+/-- The barriers of the kernel's cluster and its loads of other blocks' shared memory: GUIDE.md, "A safe kernel's
+clusters". -/
+structure Cluster where
+  /-- The places of the waits at the barrier of the cluster, `barrier.cluster.wait`, each right after an arrival. -/
+  waits : List Nat := []
+  /-- The places that the threads of a cluster may not all run as often. -/
+  parted : List Nat := []
+  /-- The barriers of the cluster that may be passed last before each place, by the place: `none` for the top. -/
+  since : List (Nat × List (Option Nat)) := []
+  /-- The loads of the shared memory of a block of the cluster. -/
+  remote : List Remote := []
+
+/-- Whether the kernel has a barrier of its cluster, or loads another block's shared memory. -/
+def Cluster.used (t : Cluster) : Bool := !(t.waits.isEmpty && t.remote.isEmpty)
+
 /-- What kernite proves of a block's barriers and shared memory: `unequal` and `races`. -/
 structure Together where
   accesses : List SharedAccess := []
@@ -116,9 +139,11 @@ structure Together where
   bulk : List Nat := []
   bulkCommits : List Nat := []
   bulkGroups : List (Nat × Nat) := []
+  /-- The barriers of the cluster, and the loads of other blocks' shared memory. -/
+  cluster : Cluster := {}
 
 /-- Whether there is a barrier, an instruction of a warp's or shared memory to keep. -/
-def Together.used (t : Together) : Bool := !(t.accesses.isEmpty && t.waits.isEmpty && t.warps.isEmpty)
+def Together.used (t : Together) : Bool := !(t.accesses.isEmpty && t.waits.isEmpty && t.warps.isEmpty) || t.cluster.used
 
 /-- A copy of global memory to shared memory that completes at an mbarrier, `cp.async.bulk`: its place, and the bytes
 it writes of a variable of shared memory, by its place among the kernel's, from `offset` bytes from its start; and the
@@ -265,7 +290,9 @@ theorem given_runs {c : Grid} {l : Launch} (meets : c.Meets l) : Runs (given l) 
       | param i => simp [isSize] at size
       | len i => simp [isSize] at size
       | shared => simp [isSize] at size
+      | cluster => simp [isSize] at size
     | thread d => simp [isSize] at size
+    | rank => simp [isSize] at size
     | block d => simp [isSize] at size
     | rounds h => simp [isSize] at size
     | moving k => simp [isSize] at size
@@ -799,15 +826,18 @@ def wait (p : Nat) : Bool := c.together.waits.contains p
 
 def warp (p : Nat) : Bool := c.together.warps.contains p
 
-/-- Whether the threads that part at the places `parted` alone have the atom the same: `Atom.Same`. -/
-def sameAtom (parted : Nat → Bool) : Atom → Bool
-  | .block _ | .launch _ => true
+/-- Whether the threads of a block, where `blocks`, or else of a cluster, that part at the places `parted` alone have
+the atom the same: `Atom.Same`. -/
+def sameAtom (blocks : Bool) (parted : Nat → Bool) : Atom → Bool
+  | .block _ | .rank => blocks
+  | .launch _ => true
   | .rounds loop => !parted (2 * loop)
   | .thread _ | .moving _ => false
 
-/-- Whether every thread that parts at the places `parted` alone, of a block say, takes the same way from `u`. -/
-def alikeAt (parted : Nat → Bool) (u : Nat) : Bool :=
-  (c.decidesAt u).any fun ns => ns.all fun p => p.all fun m => m.atoms.all (sameAtom parted)
+/-- Whether every thread of a block, where `blocks`, or else of a cluster, that parts at the places `parted` alone
+takes the same way from `u`. -/
+def alikeAt (blocks : Bool) (parted : Nat → Bool) (u : Nat) : Bool :=
+  (c.decidesAt u).any fun ns => ns.all fun p => p.all fun m => m.atoms.all (sameAtom blocks parted)
 
 /-- The places that the threads of a warp may not all run as often: those the certificate says, or else a block's. -/
 def warpParted : List Nat := c.together.warpParted.getD c.together.parted
@@ -817,7 +847,7 @@ def isWarpParted (p : Nat) : Bool := c.warpParted.contains p
 /-- Whether the threads of a warp of one row have the atom the same, besides those of a block: the index along y and
 z. -/
 def rowAtom : Atom → Bool
-  | .block _ | .launch _ => true
+  | .block _ | .launch _ | .rank => true
   | .thread d => d.val != 0
   | .rounds _ | .moving _ => false
 
@@ -835,7 +865,7 @@ def splitOk (u : Nat) (f : Poly) : Bool :=
 
 /-- Whether every thread of a warp takes the same way from `u`: as every thread of a block does, of those that part at
 the places a warp's threads do, or as a split says. -/
-def warpAlikeAt (u : Nat) : Bool := c.alikeAt c.isWarpParted u || (c.together.splits.lookup u).isSome
+def warpAlikeAt (u : Nat) : Bool := c.alikeAt true c.isWarpParted u || (c.together.splits.lookup u).isSome
 
 def jump (u : Nat) : Jump := (c.together.jumps.find? fun j => j.place == u).getD ⟨u, none, []⟩
 
@@ -857,7 +887,7 @@ def barrierChecks : List (String × Bool) :=
   [("a loop is entered at its head", c.together.loops.all fun l =>
       c.edges.all fun e => !c.inLoop l.1 e.dst || c.inLoop l.1 e.src || e.dst == 2 * l.1),
    ("the places a block's threads part at keep their ways apart",
-      c.edges.all fun e => c.alikeAt c.isParted e.src || c.jumpOk c.isParted e.src),
+      c.edges.all fun e => c.alikeAt true c.isParted e.src || c.jumpOk c.isParted e.src),
    ("no barrier is where a block's threads part", c.together.parted.all fun p => !c.wait p),
    ("the barriers passed last are those of every way", (c.since c.entry).contains none &&
       c.edges.all fun e => (if c.wait e.src then [some e.src] else c.since e.src).all (c.since e.dst).contains),
@@ -1025,13 +1055,56 @@ def storeClaims (s : Store) : List (String × Bool) :=
     (c.together.copies.all fun p => (c.reachAt p).all fun r => !r.write || r.array != s.array) &&
       c.mbarriers.all fun m => m.copies.all (·.array != s.array))]
 
+def clusterWait (p : Nat) : Bool := c.together.cluster.waits.contains p
+
+def isClusterParted (p : Nat) : Bool := c.together.cluster.parted.contains p
+
+def clusterSince (p : Nat) : List (Option Nat) := (c.together.cluster.since.lookup p).getD []
+
+/-- GUIDE.md, "A safe kernel's clusters": the threads of a cluster reach each barrier of the cluster, and as often. -/
+def clusterChecks : List (String × Bool) :=
+  [("the places a cluster's threads part at keep their ways apart",
+      c.edges.all fun e => c.alikeAt false c.isClusterParted e.src || c.jumpOk c.isClusterParted e.src),
+   ("no barrier of a cluster is where a cluster's threads part",
+      c.together.cluster.parted.all fun p => !c.clusterWait p),
+   ("the barriers of a cluster passed last are those of every way", (c.clusterSince c.entry).contains none &&
+      c.edges.all fun e =>
+        (if c.clusterWait e.src then [some e.src] else c.clusterSince e.src).all (c.clusterSince e.dst).contains)]
+
+/-- What a load of another block's shared memory claims: GUIDE.md, "A safe kernel's clusters". -/
+def remoteClaims (r : Remote) : List (String × Bool) :=
+  let a := r.access
+  let facts := c.factsAt a.place
+  [(s!"{a.name} is a load", !a.reach.write),
+   (s!"{a.name} is at the address it says", isZero (sub a.address (add a.reach.shift (offsetOf a.reach.steps)))),
+   (s!"{a.name} is inside from where its array starts", proves facts c.conditions a.address),
+   (s!"{a.name} is inside to where its array ends",
+    proves facts c.conditions (sub (sub a.size a.address) (const a.reach.bytes))),
+   (s!"{a.name} is at a multiple of {a.need} bytes",
+    (a.address.all fun m => decide (a.need ∣ m.coef)) && decide (a.need ∣ a.align)),
+   (s!"{a.name} reaches a block of its cluster",
+    proves facts c.conditions r.rank &&
+      proves facts c.conditions (sub (sub (atom (.launch .cluster)) (const 1)) r.rank)),
+   (s!"no thread of its cluster writes what {a.name} reads between the same barriers of the cluster",
+    c.together.accesses.all fun b => !(b.reach.write && b.reach.array == a.reach.array) ||
+      (c.clusterSince a.place).all fun o => !(c.clusterSince b.place).contains o),
+   (s!"no copy writes what {a.name} reads",
+    (c.together.copies.all fun p => (c.reachAt p).all fun s => !s.write || s.array != a.reach.array) &&
+      c.mbarriers.all fun m => m.copies.all (·.array != a.reach.array)),
+   (s!"a barrier of its cluster comes before {a.name} on every way", !(c.clusterSince a.place).contains none),
+   (s!"a barrier of its cluster comes after {a.name} on every way",
+    !(c.successors a.place).isEmpty && (r.after.all fun p => c.clusterWait p || !(c.successors p).isEmpty) &&
+      c.edges.all fun e => !(e.src == a.place || r.after.contains e.src && !c.clusterWait e.src) ||
+        r.after.contains e.dst)]
+
 /-- Each claim of the certificate, by what it is, and whether it holds. -/
 def checks (gpu : Bool) : List (String × Bool) :=
   [("the facts are those that every way says", c.factsOk), ("each thread's part holds", c.partsOk),
     ("each access of global memory is after a wait for the grids before the kernel, on every way", c.earlyOk)] ++
     c.mbarrierChecks ++ c.stores.flatMap c.storeClaims ++ c.accesses.flatMap (c.claims gpu) ++
     c.numbers.flatMap c.wraps ++
-    (if c.together.used then c.barrierChecks ++ c.copyChecks ++ c.together.accesses.flatMap c.sharedClaims else [])
+    (if c.together.used then c.barrierChecks ++ c.copyChecks ++ c.together.accesses.flatMap c.sharedClaims else []) ++
+    (if c.together.cluster.used then c.clusterChecks ++ c.together.cluster.remote.flatMap c.remoteClaims else [])
 
 /-- What the certificate assumes of each guard that parts its threads: those for which the numbers it compares are the
 same go the same way. -/
@@ -1063,14 +1136,15 @@ theorem mem_successors {c : Grid} {u w : Nat} (way : c.flow.way u w) : w ∈ c.s
   obtain ⟨e, he, rfl, rfl⟩ := way
   exact List.mem_map.2 ⟨e, List.mem_filter.2 ⟨he, by simp⟩, rfl⟩
 
-theorem alike_of {c : Grid} {parted : Nat → Bool} {u : Nat} (is : c.alikeAt parted u = true)
+theorem alike_of {c : Grid} {blocks : Bool} {parted : Nat → Bool} {u : Nat} (is : c.alikeAt blocks parted u = true)
     (decides : Nat → Option (List Poly)) (same : decides u = c.decidesAt u) :
-    Alike decides (2 * ·) (fun p => parted p = true) u := by
+    Alike blocks decides (2 * ·) (fun p => parted p = true) u := by
   obtain ⟨ns, found, all⟩ := any_get is
   refine ⟨ns, same ▸ found, fun p hp m hm a ha => ?_⟩
   have := List.all_eq_true.1 (List.all_eq_true.1 (List.all_eq_true.1 all p hp) m hm) a ha
   cases a with
-  | block d => trivial
+  | block d => simpa [Grid.sameAtom, Atom.Same] using this
+  | rank => simpa [Grid.sameAtom, Atom.Same] using this
   | launch q => trivial
   | rounds loop => simpa [Grid.sameAtom, Atom.Same] using this
   | thread d => simp [Grid.sameAtom] at this
@@ -1137,7 +1211,7 @@ theorem used_lookup {c : Grid} {loop p : Nat} (is : c.inLoop loop p = true) :
 structure Grid.BarriersOk (c : Grid) : Prop where
   entered : (c.together.loops.all fun l =>
     c.edges.all fun e => !c.inLoop l.1 e.dst || c.inLoop l.1 e.src || e.dst == 2 * l.1) = true
-  ways : (c.edges.all fun e => c.alikeAt c.isParted e.src || c.jumpOk c.isParted e.src) = true
+  ways : (c.edges.all fun e => c.alikeAt true c.isParted e.src || c.jumpOk c.isParted e.src) = true
   between : (c.together.parted.all fun p => !c.wait p) = true
   since : (c.since c.entry).contains none = true ∧
     (c.edges.all fun e => (if c.wait e.src then [some e.src] else c.since e.src).all (c.since e.dst).contains) = true
@@ -1155,7 +1229,8 @@ theorem barriers_ok {c : Grid} (ok : c.barrierChecks.all Prod.snd = true) : c.Ba
   exact ⟨entered, ways, between, since, nodup, warpWays, warpBetween, splits, whole, rows⟩
 
 /-- A place that not every thread that parts at `parted` alone takes the same way from has a way on. -/
-theorem successors_of {c : Grid} {parted : Nat → Bool} {u : Nat} (not : c.alikeAt parted u = false) :
+theorem successors_of {c : Grid} {blocks : Bool} {parted : Nat → Bool} {u : Nat}
+    (not : c.alikeAt blocks parted u = false) :
     c.successors u ≠ [] := by
   intro none
   simp [Grid.alikeAt, Grid.decidesAt, none] at not
@@ -1231,6 +1306,7 @@ theorem Grid.split_way {c : Grid} (ok : c.BarriersOk) {u : Nat} {f : Poly} (spli
       have := List.all_eq_true.1 (rows m hm) a ha
       cases a with
       | block d => exact warp'.1 _ (by simp) rfl
+      | rank => exact warp'.1 _ (by simp) rfl
       | launch q => exact warp'.1 _ (by simp) rfl
       | thread d =>
         obtain ⟨_ | _ | _ | n, h⟩ := d
@@ -1276,15 +1352,17 @@ theorem Grid.split_way {c : Grid} (ok : c.BarriersOk) {u : Nat} {f : Poly} (spli
 
 /-- The barriers of the threads that `peers` says that a certificate whose checks hold says: those that wait at the
 places `wait`, which part at the places `parted` alone, as the jumps that are not `alike` say. -/
-def Grid.peers (c : Grid) (ok : c.BarriersOk) (peers : Env → Env → Prop) (wait parted alike : Nat → Bool)
+def Grid.peers (c : Grid) (ok : c.BarriersOk) (peers : Env → Env → Prop) (blocks : Bool)
+    (wait parted alike : Nat → Bool)
     (same_way : ∀ u, alike u = true → ∀ v w v' x y x',
       Step c.flow (2 * ·) (fun loop p => c.inLoop loop p = true) u v w v' →
       Step c.flow (2 * ·) (fun loop p => c.inLoop loop p = true) u x y x' →
-      (∀ a, Atom.Same (2 * ·) (fun p => parted p = true) a → v a = x a) → peers v x → w = y)
+      (∀ a, Atom.Same blocks (2 * ·) (fun p => parted p = true) a → v a = x a) → peers v x → w = y)
     (jumps : ∀ u, alike u = false → c.jumpOk parted u = true) (between : ∀ p, parted p = true → wait p = false)
-    (block : ∀ v w, peers v w → SameBlock v w) (symm : ∀ v w, peers v w → peers w v)
+    (kin : ∀ v w, peers v w → (∀ q, v (.launch q) = w (.launch q)) ∧ (blocks = true → SameBlock v w))
+    (symm : ∀ v w, peers v w → peers w v)
     (still : ∀ v w v' w', (∀ a, a.moves = false → v' a = v a) → (∀ a, a.moves = false → w' a = w a) → peers v w →
-      peers v' w') : Barriers c.flow peers where
+      peers v' w') : Barriers c.flow peers blocks where
   wait := wait
   head := (2 * ·)
   inLoop loop p := c.inLoop loop p = true
@@ -1328,7 +1406,7 @@ def Grid.peers (c : Grid) (ok : c.BarriersOk) (peers : Env → Env → Prop) (wa
       cases no
     · exact parted
   none_between := between
-  block := block
+  kin := kin
   symm := symm
   still := still
 
@@ -1336,19 +1414,20 @@ def Grid.peers (c : Grid) (ok : c.BarriersOk) (peers : Env → Env → Prop) (wa
 /-- The barriers of the threads of a block that a certificate whose checks hold says, where its guards are
 `Decided`. -/
 def Grid.barriers (c : Grid) (decided : c.Decided) (ok : c.BarriersOk) : Barriers c.flow :=
-  c.peers ok SameBlock c.wait c.isParted (c.alikeAt c.isParted)
+  c.peers ok SameBlock true c.wait c.isParted (c.alikeAt true c.isParted)
     (fun _ alike _ _ _ _ _ _ one other agree _ =>
       Alike.same_way (Grid.decided_at decided) (alike_of alike _ rfl) one other agree)
     (fun _ not => jump_of_edges ok.ways not (successors_of not))
     (fun p parted => by
       have := List.all_eq_true.1 ok.between p (List.contains_iff_mem.1 parted)
       simpa using this)
-    (fun _ _ block => block) (fun _ _ block => block.symm) (fun _ _ _ _ kept kept' block => block.still kept kept')
+    (fun _ _ block => ⟨fun _ => block _ (by simp) rfl, fun _ => block⟩) (fun _ _ block => block.symm)
+    (fun _ _ _ _ kept kept' block => block.still kept kept')
 
 /-- The barriers of the threads of a warp that a certificate whose checks hold says, where its guards are `Decided`:
 the instructions of a warp's are among the places they wait at, and its splits are jumps they take the same way. -/
 def Grid.warpBarriers (c : Grid) (decided : c.Decided) (ok : c.BarriersOk) : Barriers c.flow (Warp c.rows) :=
-  c.peers ok (Warp c.rows) (fun p => c.wait p || c.warp p) c.isWarpParted c.warpAlikeAt
+  c.peers ok (Warp c.rows) true (fun p => c.wait p || c.warp p) c.isWarpParted c.warpAlikeAt
     (fun _ alike _ _ _ _ _ _ one other agree warp => by
       simp only [Grid.warpAlikeAt, Bool.or_eq_true] at alike
       rcases alike with alike | split
@@ -1356,7 +1435,7 @@ def Grid.warpBarriers (c : Grid) (decided : c.Decided) (ok : c.BarriersOk) : Bar
       · obtain ⟨f, is⟩ := Option.isSome_iff_exists.1 split
         exact Grid.split_way ok is one other warp)
     (fun u not => by
-      have alike : c.alikeAt c.isWarpParted u = false := by
+      have alike : c.alikeAt true c.isWarpParted u = false := by
         simp only [Grid.warpAlikeAt, Bool.or_eq_false_iff] at not
         exact not.1
       exact jump_of_edges ok.warpWays not (successors_of alike))
@@ -1364,7 +1443,8 @@ def Grid.warpBarriers (c : Grid) (decided : c.Decided) (ok : c.BarriersOk) : Bar
       have := List.all_eq_true.1 ok.warpBetween p (List.contains_iff_mem.1 parted)
       simp only [Bool.and_eq_true, Bool.not_eq_true'] at this
       simp [this.1, this.2])
-    (fun _ _ warp => warp.1) (fun _ _ warp => warp.symm) (fun _ _ _ _ kept kept' warp => warp.still kept kept')
+    (fun _ _ warp => ⟨fun _ => warp.1 _ (by simp) rfl, fun _ => warp.1⟩) (fun _ _ warp => warp.symm)
+    (fun _ _ _ _ kept kept' warp => warp.still kept kept')
 
 /-- Two threads of one block of a launch that holds what a certificate asks, which are of one 32 of the block's
 threads in turn, are of one warp as `Warp` says. -/
@@ -1908,6 +1988,237 @@ theorem store_safe {c : Grid} {s : Store} (claims : ∀ claim ∈ c.storeClaims 
     have := List.all_eq_true.1 (List.all_eq_true.1 uncopied.2 m hm) b hb
     simp [same] at this
 
+/-! ## Clusters -/
+
+structure Grid.ClusterOk (c : Grid) : Prop where
+  ways : (c.edges.all fun e => c.alikeAt false c.isClusterParted e.src || c.jumpOk c.isClusterParted e.src) = true
+  between : (c.together.cluster.parted.all fun p => !c.clusterWait p) = true
+  since : (c.clusterSince c.entry).contains none = true ∧
+    (c.edges.all fun e =>
+      (if c.clusterWait e.src then [some e.src] else c.clusterSince e.src).all (c.clusterSince e.dst).contains) = true
+
+theorem cluster_ok {c : Grid} (ok : c.clusterChecks.all Prod.snd = true) : c.ClusterOk := by
+  simp only [Grid.clusterChecks, List.all_cons, List.all_nil, Bool.and_true, Bool.and_eq_true] at ok
+  obtain ⟨ways, between, top, since⟩ := ok
+  exact ⟨ways, between, top, since⟩
+
+/-- The barriers of the threads of a cluster that a certificate whose checks hold says, where its guards are `Decided`.
+They are taken as those of the threads of a launch, which take a jump the same way where numbers of the launch's
+decide it, and part where the block's index or its rank in its cluster does. -/
+def Grid.clusterBarriers (c : Grid) (decided : c.Decided) (ok : c.BarriersOk) (cluster : c.ClusterOk) :
+    Barriers c.flow SameLaunch false :=
+  c.peers ok SameLaunch false c.clusterWait c.isClusterParted (c.alikeAt false c.isClusterParted)
+    (fun _ alike _ _ _ _ _ _ one other agree _ =>
+      Alike.same_way (Grid.decided_at decided) (alike_of alike _ rfl) one other agree)
+    (fun _ not => jump_of_edges cluster.ways not (successors_of not))
+    (fun p parted => by
+      have := List.all_eq_true.1 cluster.between p (List.contains_iff_mem.1 parted)
+      simpa using this)
+    (fun _ _ same => ⟨same, fun no => by cases no⟩) (fun _ _ same q => (same q).symm)
+    (fun _ _ _ _ kept kept' same q => by rw [kept (.launch q) rfl, kept' (.launch q) rfl]; exact same q)
+
+/-- Each barrier of the cluster that may be passed last at a place is among those the certificate says. -/
+theorem cluster_since_mem {c : Grid} {decided : c.Decided} {ok : c.BarriersOk} {cluster : c.ClusterOk}
+    {o : Option Nat} {x : Nat} (since : (c.clusterBarriers decided ok cluster).Since o x) : o ∈ c.clusterSince x := by
+  have step : ∀ u w, c.flow.way u w → ∀ o ∈ (if c.clusterWait u then [some u] else c.clusterSince u),
+      o ∈ c.clusterSince w := by
+    intro u w way o member
+    obtain ⟨e, he, rfl, rfl⟩ := way
+    have := List.all_eq_true.1 (List.all_eq_true.1 cluster.since.2 e he) o member
+    simpa using this
+  induction since with
+  | top => simpa [Grid.flow] using cluster.since.1
+  | @passed b w barrier way =>
+    have waits : c.clusterWait b = true := barrier
+    exact step b w way (some b) (by simp [waits])
+  | @on o u w _ no way ih =>
+    have waits : c.clusterWait u = false := no
+    exact step u w way o (by simpa [waits] using ih)
+
+/-- Where every way from `u`, and from each place of `after` that `stop` does not hold at, goes on, and to a place of
+`after`, each way from `u` to an end comes to a place that `stop` holds at. -/
+theorem passes {g : Flow Nat} {stop : Nat → Bool} {after : List Nat} {u : Nat}
+    (on : ∀ x, (x = u ∨ x ∈ after ∧ stop x = false) → ∃ y, g.way x y)
+    (closed : ∀ x y, g.way x y → (x = u ∨ x ∈ after ∧ stop x = false) → y ∈ after) :
+    ∀ run, Ends g (u :: run) → ∃ b ∈ run, stop b = true := by
+  suffices each : ∀ run x, (x = u ∨ x ∈ after ∧ stop x = false) → Ends g (x :: run) → ∃ b ∈ run, stop b = true from
+    fun run ends => each run u (Or.inl rfl) ends
+  intro run
+  induction run with
+  | nil =>
+    intro x from_ ends
+    obtain ⟨y, way⟩ := on x from_
+    exact absurd way (ends.last x rfl y)
+  | cons y rest ih =>
+    intro x from_ ends
+    have way : g.way x y := by
+      cases ends.path with
+      | cons way _ => exact way
+    cases stopped : stop y
+    · obtain ⟨b, hb, is⟩ := ih y (Or.inr ⟨closed x y way from_, stopped⟩)
+        (Barriers.Ends.suffix ends (List.suffix_cons x _))
+      exact ⟨b, List.mem_cons_of_mem _ hb, is⟩
+    · exact ⟨y, List.mem_cons_self, stopped⟩
+
+/-- GUIDE.md, "A safe kernel's clusters": a load of another block's shared memory, as kernite proves it safe. -/
+structure ClusterSafe (c : Grid) : Prop where
+  /-- Each load of another block's shared memory is a load, inside its variable, at a multiple of its bytes, of a block
+  of the cluster. -/
+  inside : ∀ l, c.Meets l → ∀ r ∈ c.together.cluster.remote, ∀ v, Run c.flow r.access.place v → l.Gives v →
+    r.access.reach.write = false ∧ 0 ≤ r.access.reach.address v ∧
+      r.access.reach.address v + r.access.reach.bytes ≤ eval v r.access.size ∧
+      r.access.need ∣ r.access.reach.address v ∧ r.access.need ∣ r.access.align ∧
+      0 ≤ eval v r.rank ∧ eval v r.rank < l.numbers .cluster
+  /-- No copy writes what such a load reads. -/
+  uncopied : ∀ r ∈ c.together.cluster.remote,
+    (∀ p ∈ c.together.copies, ∀ s, c.reachAt p = some s → s.write = true → s.array ≠ r.access.reach.array) ∧
+      ∀ m ∈ c.mbarriers, ∀ b ∈ m.copies, b.array ≠ r.access.reach.array
+  /-- The barriers of the cluster are as `Phases.lean` asks of the threads of a launch, so that, by
+  `Barriers.same_barriers`, every thread of a cluster that ends passes the same of them, in turn. Of two threads that
+  have passed as many of them, one at a load of another block's shared memory, the other writes nothing that the load
+  reads. And a thread that ends comes to such a load having passed one of them, which every thread of its cluster
+  reaches, so that each block of the cluster has started; and each thread of the cluster that ends passes one more,
+  which the thread reaches only after the load, so that no block of the cluster has ended. -/
+  barriers : c.Decided → ∃ k : Barriers c.flow SameLaunch false, k.wait = c.clusterWait ∧
+    (∀ r ∈ c.together.cluster.remote, ∀ v w run run', k.Thread v run → k.Thread w run' → SameLaunch v w →
+      ∀ i j (hi : i < run.length) (hj : j < run'.length),
+      (k.passed ((run.map Prod.fst).take i)).length = (k.passed ((run'.map Prod.fst).take j)).length →
+      run[i].1 = r.access.place → ∀ b, c.reachAt run'[j].1 = some b → b.array = r.access.reach.array →
+        b.write = false) ∧
+    (∀ r ∈ c.together.cluster.remote, ∀ v w run run', k.Thread v run → k.Thread w run' → SameLaunch v w →
+      Ends c.flow (run.map Prod.fst) → Ends c.flow (run'.map Prod.fst) → ∀ i (hi : i < run.length),
+      run[i].1 = r.access.place → 0 < (k.passed ((run.map Prod.fst).take i)).length ∧
+        (k.passed ((run.map Prod.fst).take i)).length < (k.passed (run'.map Prod.fst)).length)
+
+theorem cluster_safe {c : Grid} (facts : Facts c.flow c.factsAt) (ok : c.barrierChecks.all Prod.snd = true)
+    (cluster : c.clusterChecks.all Prod.snd = true)
+    (claims : ∀ r ∈ c.together.cluster.remote, ∀ claim ∈ c.remoteClaims r, claim.2 = true) : ClusterSafe c := by
+  have ok := barriers_ok ok
+  have cluster := cluster_ok cluster
+  have each : ∀ r ∈ c.together.cluster.remote, let a := r.access;
+      (!a.reach.write) = true ∧
+      isZero (sub a.address (add a.reach.shift (offsetOf a.reach.steps))) = true ∧
+      proves (c.factsAt a.place) c.conditions a.address = true ∧
+      proves (c.factsAt a.place) c.conditions (sub (sub a.size a.address) (const a.reach.bytes)) = true ∧
+      ((a.address.all fun m => decide (a.need ∣ m.coef)) && decide (a.need ∣ a.align)) = true ∧
+      (proves (c.factsAt a.place) c.conditions r.rank &&
+        proves (c.factsAt a.place) c.conditions (sub (sub (atom (.launch .cluster)) (const 1)) r.rank)) = true ∧
+      (c.together.accesses.all fun b => !(b.reach.write && b.reach.array == a.reach.array) ||
+        (c.clusterSince a.place).all fun o => !(c.clusterSince b.place).contains o) = true ∧
+      ((c.together.copies.all fun p => (c.reachAt p).all fun s => !s.write || s.array != a.reach.array) &&
+        c.mbarriers.all fun m => m.copies.all (·.array != a.reach.array)) = true ∧
+      (!(c.clusterSince a.place).contains none) = true ∧
+      (!(c.successors a.place).isEmpty && (r.after.all fun p => c.clusterWait p || !(c.successors p).isEmpty) &&
+        c.edges.all fun e => !(e.src == a.place || r.after.contains e.src && !c.clusterWait e.src) ||
+          r.after.contains e.dst) = true := by
+    intro r member
+    have := claims r member
+    simp only [Grid.remoteClaims, List.forall_mem_cons] at this
+    exact ⟨this.1, this.2.1, this.2.2.1, this.2.2.2.1, this.2.2.2.2.1, this.2.2.2.2.2.1, this.2.2.2.2.2.2.1,
+      this.2.2.2.2.2.2.2.1, this.2.2.2.2.2.2.2.2.1, this.2.2.2.2.2.2.2.2.2.1⟩
+  refine ⟨fun l meets r member v run gives => ?_, fun r member => ?_, fun decided => ?_⟩
+  · obtain ⟨load, says, low, high, aligned, rank, _⟩ := each r member
+    obtain ⟨p, least, is⟩ := bounded meets low
+    obtain ⟨q, least', is'⟩ := bounded meets high
+    simp only [Bool.and_eq_true] at rank aligned
+    obtain ⟨s, least_rank, is_rank⟩ := bounded meets rank.1
+    obtain ⟨t, most_rank, is_most⟩ := bounded meets rank.2
+    obtain ⟨valid, held⟩ := facts_hold facts run
+    have inside := shared_inside_sound valid held least least' (is v gives) (is' v gives)
+    have address : eval v r.access.address = r.access.reach.address v := by
+      have := eval_isZero (v := v) says
+      simp only [offsetOf, eval_sub, eval_add, eval_mul, eval_const, eval_atom] at this
+      simp only [Reach.address, index]
+      omega
+    have above := least_le valid held least_rank
+    have below := least_le valid held most_rank
+    have zero := is_rank v gives
+    have zero' := is_most v gives
+    simp only [eval_sub, eval_atom, eval_const] at below
+    rw [gives .cluster] at below
+    rw [address] at inside
+    refine ⟨by simpa using load, inside.1, inside.2, ?_, of_decide_eq_true aligned.2, by omega, by omega⟩
+    rw [← address]
+    exact dvd_eval (fun m hm => of_decide_eq_true (List.all_eq_true.1 aligned.1 m hm)) v
+  · obtain ⟨_, _, _, _, _, _, _, uncopied, _⟩ := each r member
+    simp only [Bool.and_eq_true] at uncopied
+    refine ⟨fun p hp s found write same => ?_, fun m hm b hb same => ?_⟩
+    · have := List.all_eq_true.1 uncopied.1 p hp
+      simp [found, write, same] at this
+    · have := List.all_eq_true.1 (List.all_eq_true.1 uncopied.2 m hm) b hb
+      simp [same] at this
+  · let k := c.clusterBarriers decided ok cluster
+    refine ⟨k, rfl, fun r member v w run run' first second same i j hi hj phase at_ b found array => ?_,
+      fun r member v w run run' first second same ends ends' i hi at_ => ?_⟩
+    · obtain ⟨_, _, _, _, _, _, apart, _⟩ := each r member
+      obtain ⟨o, since, since'⟩ := Barriers.same_phase k first second same i j hi hj phase
+      obtain ⟨a, ha, place, rfl⟩ := reach_of found
+      have one := cluster_since_mem since
+      have other := cluster_since_mem since'
+      rw [at_] at one
+      rw [← place] at other
+      have := List.all_eq_true.1 apart a ha
+      cases write : a.reach.write
+      · rfl
+      · rw [write, array] at this
+        simp only [beq_self_eq_true, Bool.and_self, Bool.not_true, Bool.false_or] at this
+        have := List.all_eq_true.1 this o one
+        rw [List.contains_iff_mem.2 other] at this
+        cases this
+    · obtain ⟨_, _, _, _, _, _, _, _, started, later⟩ := each r member
+      simp only [Bool.and_eq_true] at later
+      obtain ⟨⟨goes, after_goes⟩, closed⟩ := later
+      have hi' : i < (run.map Prod.fst).length := by simpa using hi
+      have at' : (run.map Prod.fst)[i] = r.access.place := by simp [at_]
+      have rest := List.drop_eq_getElem_cons hi'
+      rw [at'] at rest
+      have ends_from : Ends c.flow (r.access.place :: (run.map Prod.fst).drop (i + 1)) :=
+        Barriers.Ends.suffix ends (rest ▸ List.drop_suffix i _)
+      have on : ∀ x, (x = r.access.place ∨ x ∈ r.after ∧ c.clusterWait x = false) → ∃ y, c.flow.way x y := by
+        intro x from_
+        have more : (c.successors x).isEmpty = false := by
+          rcases from_ with rfl | ⟨inside, no⟩
+          · simpa using goes
+          · have := List.all_eq_true.1 after_goes x inside
+            simpa [no] using this
+        obtain ⟨y, hy⟩ := List.exists_mem_of_ne_nil _ (by simpa using more)
+        obtain ⟨e, he, rfl⟩ := List.mem_map.1 hy
+        obtain ⟨member, src⟩ := List.mem_filter.1 he
+        exact ⟨e.dst, e, member, by simpa using src, rfl⟩
+      have step : ∀ x y, c.flow.way x y → (x = r.access.place ∨ x ∈ r.after ∧ c.clusterWait x = false) →
+          y ∈ r.after := by
+        intro x y way from_
+        obtain ⟨e, he, rfl, rfl⟩ := way
+        have := List.all_eq_true.1 closed e he
+        rcases from_ with is | ⟨inside, no⟩
+        · simpa [is] using this
+        · have inside : r.after.contains e.src = true := List.contains_iff_mem.2 inside
+          simp only [inside, no, Bool.not_false, Bool.and_true, Bool.or_true, Bool.not_true, Bool.false_or] at this
+          exact List.contains_iff_mem.1 this
+      obtain ⟨b, hb, wait⟩ := passes on step _ ends_from
+      have whole : k.passed (run.map Prod.fst) =
+          k.passed ((run.map Prod.fst).take i) ++ k.passed ((run.map Prod.fst).drop i) := by
+        simp only [Barriers.passed, ← List.filter_append, List.take_append_drop]
+      have more : 0 < (k.passed ((run.map Prod.fst).drop i)).length := by
+        rw [rest]
+        exact List.length_pos_of_mem (List.mem_filter.2 ⟨List.mem_cons_of_mem _ hb, wait⟩)
+      have behind := ((k.in_turn first second same).2 ends').length_le
+      rw [whole, List.length_append] at behind
+      refine ⟨?_, by omega⟩
+      have top : ∀ h, (run.map Prod.fst).head? = some h → k.Since none h := by
+        intro h hh
+        rw [List.head?_map, first.starts] at hh
+        cases hh
+        exact .top
+      have since := k.since_last _ (Barriers.Goes.path k first.goes) none top i hi'
+      rw [at'] at since
+      cases last : (k.passed ((run.map Prod.fst).take i)).getLast? with
+      | none =>
+        rw [last] at since
+        have := cluster_since_mem since
+        exact absurd this (by simpa using started)
+      | some x => exact List.length_pos_of_mem (List.mem_of_getLast? last)
+
 /-- What a certificate says of a launch that holds what the launcher checks: its accesses are as `Grid.lean` asks, and
 no number it works out wraps. -/
 structure Safe (c : Grid) (gpu : Bool) : Prop where
@@ -1925,6 +2236,9 @@ structure Safe (c : Grid) (gpu : Bool) : Prop where
   mbarriers : (∀ m ∈ c.mbarriers, MbarrierSafe c m) ∧ c.bulks.Pairwise fun a b => Grid.bulksApart a b = true
   /-- GUIDE.md, "A safe kernel's bulk stores": each copy in bulk to global memory is as `StoreSafe` says. -/
   stores : ∀ s ∈ c.stores, StoreSafe c s
+  /-- GUIDE.md, "A safe kernel's clusters": the barriers of the cluster and the loads of another block's shared memory
+  are as `ClusterSafe` says. -/
+  clusters : c.together.cluster.used = true → ClusterSafe c
 
 /-- The waits of a certificate that says the kernel waits for the grids before it, as `Waited.lean` takes them. -/
 def Grid.waits (c : Grid) (ws : List Nat) (ok : c.earlyOk = true) (is : c.waited = some ws) : Waited c.flow where
@@ -1949,7 +2263,7 @@ theorem Grid.sound (c : Grid) (gpu : Bool) (holds : (c.checks gpu).all Prod.snd 
   have claim : ∀ a ∈ c.accesses, ∀ claim ∈ c.claims gpu a, claim.2 = true := fun a ha claim hc =>
     all claim (by
       simp only [Grid.checks, List.mem_append, List.mem_flatMap]
-      exact Or.inl (Or.inl (Or.inr ⟨a, ha, hc⟩)))
+      exact Or.inl (Or.inl (Or.inl (Or.inr ⟨a, ha, hc⟩))))
   have part_ok : ∀ p, (c.pointer p).writable = true → (c.pointer p).atomic = false →
       partOk c.conditions.sums (c.part p) = true := by
     intro p writable atomic
@@ -2014,7 +2328,7 @@ theorem Grid.sound (c : Grid) (gpu : Bool) (holds : (c.checks gpu).all Prod.snd 
     have member : ∀ claim ∈ c.barrierChecks ++ c.copyChecks ++ c.together.accesses.flatMap c.sharedClaims,
         claim.2 = true := fun claim hc => all claim (by
           simp only [Grid.checks, used, ↓reduceIte]
-          exact List.mem_append_right _ hc)
+          exact List.mem_append_left _ (List.mem_append_right _ hc))
     exact safe_together facts
       (List.all_eq_true.2 fun claim hc => member claim (List.mem_append_left _ (List.mem_append_left _ hc)))
       (List.all_eq_true.2 fun claim hc => member claim (List.mem_append_left _ (List.mem_append_right _ hc)))
@@ -2035,7 +2349,7 @@ theorem Grid.sound (c : Grid) (gpu : Bool) (holds : (c.checks gpu).all Prod.snd 
   have mbarriers : (∀ m ∈ c.mbarriers, MbarrierSafe c m) ∧ c.bulks.Pairwise fun a b => Grid.bulksApart a b = true := by
     have member : ∀ claim ∈ c.mbarrierChecks, claim.2 = true := fun claim hc => all claim (by
       simp only [Grid.checks, List.mem_append]
-      exact Or.inl (Or.inl (Or.inl (Or.inl (Or.inr hc)))))
+      exact Or.inl (Or.inl (Or.inl (Or.inl (Or.inl (Or.inr hc))))))
     refine ⟨fun m hm => mbarrier_safe facts fun claim hc => member claim ?_, ?_⟩
     · simp only [Grid.mbarrierChecks, List.mem_append, List.mem_flatMap]
       exact Or.inl ⟨m, hm, hc⟩
@@ -2043,9 +2357,27 @@ theorem Grid.sound (c : Grid) (gpu : Bool) (holds : (c.checks gpu).all Prod.snd 
       simpa using this
   have stores : ∀ s ∈ c.stores, StoreSafe c s := fun s hs => store_safe fun claim hc => all claim (by
     simp only [Grid.checks, List.mem_append, List.mem_flatMap]
-    exact Or.inl (Or.inl (Or.inl (Or.inr ⟨s, hs, hc⟩))))
+    exact Or.inl (Or.inl (Or.inl (Or.inl (Or.inr ⟨s, hs, hc⟩)))))
+  have clusters : c.together.cluster.used = true → ClusterSafe c := by
+    intro used
+    have both : c.together.used = true := by simp [Together.used, used]
+    have member : ∀ claim ∈ c.barrierChecks ++ c.copyChecks ++ c.together.accesses.flatMap c.sharedClaims ++
+        (c.clusterChecks ++ c.together.cluster.remote.flatMap c.remoteClaims), claim.2 = true := fun claim hc =>
+      all claim (by
+        simp only [Grid.checks, both, used, ↓reduceIte, List.mem_append] at hc ⊢
+        rcases hc with ((barrier | copy) | shared) | clusters
+        · exact Or.inl (Or.inr (Or.inl (Or.inl barrier)))
+        · exact Or.inl (Or.inr (Or.inl (Or.inr copy)))
+        · exact Or.inl (Or.inr (Or.inr shared))
+        · exact Or.inr clusters)
+    exact cluster_safe facts
+      (List.all_eq_true.2 fun claim hc => member claim (by simp [hc]))
+      (List.all_eq_true.2 fun claim hc => member claim (by simp [hc]))
+      fun r hr claim hc => member claim (by
+        simp only [List.mem_append, List.mem_flatMap]
+        exact Or.inr (Or.inr ⟨r, hr, hc⟩))
   refine ⟨fun l meets => ⟨(proved l meets).choose⟩, fun is l meets => ?_, fun l meets n hn v run gives => ?_,
-    together, early, mbarriers, stores⟩
+    together, early, mbarriers, stores, clusters⟩
   · obtain ⟨base, _⟩ := proved l meets
     refine ⟨{ base with elements := fun x hx => ?_, whole := fun x hx => ?_ }⟩
     all_goals obtain ⟨a, ha, rfl⟩ := hx
@@ -2056,7 +2388,7 @@ theorem Grid.sound (c : Grid) (gpu : Bool) (holds : (c.checks gpu).all Prod.snd 
     · exact of_decide_eq_true whole
   · have wraps : ∀ claim ∈ c.wraps n, claim.2 = true := fun claim hc => all claim (by
       simp only [Grid.checks, List.mem_append, List.mem_flatMap]
-      exact Or.inl (Or.inr ⟨n, hn, hc⟩))
+      exact Or.inl (Or.inl (Or.inr ⟨n, hn, hc⟩)))
     simp only [Grid.wraps, List.forall_mem_cons] at wraps
     obtain ⟨r, least, is⟩ := bounded meets wraps.1
     obtain ⟨s, least', is'⟩ := bounded meets wraps.2.1

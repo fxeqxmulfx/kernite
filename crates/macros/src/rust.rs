@@ -780,6 +780,7 @@ pub(crate) fn requirements_table(requires: &[Requirement], of: &str) -> String {
         Quantity::Param(i) => format!("{of}::Quantity::Param({i})"),
         Quantity::Len(i) => format!("{of}::Quantity::Len({i})"),
         Quantity::Shared => format!("{of}::Quantity::Shared"),
+        Quantity::Cluster => format!("{of}::Quantity::Cluster"),
     };
     let written: Vec<String> = requires
         .iter()
@@ -801,6 +802,7 @@ pub(crate) fn requirements_table(requires: &[Requirement], of: &str) -> String {
                 Why::SharedInside => "SharedInside".to_string(),
                 Why::SharedApart => "SharedApart".to_string(),
                 Why::Along(axes) => format!("Along({axes})"),
+                Why::Cluster(n) => format!("Cluster({n})"),
                 Why::Warps => "Warps".to_string(),
                 Why::Rows => "Rows".to_string(),
             };

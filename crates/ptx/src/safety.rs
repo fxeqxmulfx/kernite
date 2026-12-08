@@ -16,7 +16,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use kernite_compile::{
-    Bulk, Certificate, Lent, Mbarrier, Pending, Proof, Quantity, Reach, Split, Store, by_warps, facts, launch,
+    Bulk, Certificate, Lent, Mbarrier, Peers, Pending, Proof, Quantity, Reach, Split, Store, by_warps, facts, launch,
     not_reached, races, unequal, wraps,
 };
 use kernite_core::{Flow, Item, VReg};
@@ -58,7 +58,7 @@ const REFUSED: &[(&str, &str)] = &[
     ("brx", "jumps through a table of labels"),
     ("call", "calls a function"),
     (
-        "cvta mapa getctarank ldu prefetch prefetchu applypriority discard createpolicy stacksave stackrestore alloca \
+        "cvta getctarank ldu prefetch prefetchu applypriority discard createpolicy stacksave stackrestore alloca \
          tensormap clusterlaunchcontrol",
         "reaches memory in a way kernite does not follow",
     ),
@@ -69,7 +69,18 @@ const ENDS: [&str; 3] = ["ret", "exit", "trap"];
 
 /// Whether the proof follows the instruction `name`, of `op`.
 pub(crate) fn follows(name: &str, op: &str) -> bool {
-    waits(name) || copying(name).is_some() || bulk(name).is_some() || why_not(op).is_none()
+    waits(name) || clustered(name).is_some() || copying(name).is_some() || bulk(name).is_some() || why_not(op).is_none()
+}
+
+/// Whether the instruction `name` is half of a barrier of the threads of a cluster, which waits for each of them, and
+/// which: `barrier.cluster.arrive`, `false`, or `barrier.cluster.wait`, `true`, with whatever words.
+fn clustered(name: &str) -> Option<bool> {
+    let words: Vec<&str> = name.split('.').take(3).collect();
+    match words.as_slice() {
+        ["barrier", "cluster", "arrive"] => Some(false),
+        ["barrier", "cluster", "wait"] => Some(true),
+        _ => None,
+    }
 }
 
 /// What the instruction `name` does of an mbarrier, or of a copy that completes at one, that kernite proves safe, if it
@@ -231,6 +242,12 @@ fn waits(name: &str) -> bool {
         && words.all(|w| matches!(w, "cta" | "sync" | "aligned"))
 }
 
+/// Whether the instruction `name` is a barrier that the threads of a block wait at: one of the block's, as [`waits`]
+/// says, or the wait of a barrier of the cluster, `barrier.cluster.wait`, which waits for each thread of the block too.
+fn passes(name: &str) -> bool {
+    waits(name) || clustered(name) == Some(true)
+}
+
 /// Why the proof fails, and the item of the instruction where it does, if it is one.
 pub(crate) type Unproved = (Option<usize>, Fault);
 
@@ -273,6 +290,9 @@ enum Reached {
     /// Shared memory, to be held apart from what other threads reach, in a variable of `size` bytes at a multiple of
     /// `align`.
     Shared { name: String, reach: Reach, size: Poly, align: i128 },
+    /// The shared memory of the block of rank `rank` in the cluster, which no thread of the cluster may write between
+    /// the same barriers of the cluster.
+    Remote { rows: Rows, rank: Poly },
 }
 
 /// Proves the kernel that `traced` follows, whose instructions are `records` and whose memory is `memory`, safe: each
@@ -330,7 +350,7 @@ pub(crate) fn prove(
             })
         })
         .collect();
-    let apart = unequal(&traced.program, &splits, false).map_err(whole)?;
+    let apart = unequal(&traced.program, &splits, Peers::Block).map_err(whole)?;
     // The threads of a warp part where those of a block do, but at a compare of the index along x with a multiple of
     // 32, which parts no warp of one row: where an instruction of a warp's is after one, the launch gives each block
     // whole warps along x.
@@ -338,7 +358,14 @@ pub(crate) fn prove(
     let warping: Vec<usize> = records.keys().copied().filter(|&at| warping(at)).collect();
     let parted = warping.iter().any(|&at| apart.get(at).copied().flatten().is_some());
     let by_rows = match parted {
-        true => unequal(&traced.program, &splits, true).map_err(whole)?,
+        true => unequal(&traced.program, &splits, Peers::Warp).map_err(whole)?,
+        false => apart.clone(),
+    };
+    // The threads of a cluster part where those of a block do, and at a compare of the block's index, or its rank in
+    // the cluster: where a barrier of the cluster is.
+    let clustering = |at| instruction(records, at).is_some_and(|step| clustered(&step.name).is_some());
+    let by_cluster = match records.keys().any(|&at| clustering(at)) {
+        true => unequal(&traced.program, &splits, Peers::Cluster).map_err(whole)?,
         false => apart.clone(),
     };
     if parted {
@@ -358,6 +385,8 @@ pub(crate) fn prove(
     // The copies in bulk of shared memory to global memory, by their items, each with its place, the pointer it writes
     // and the variable it reads.
     let mut stores: BTreeMap<usize, (usize, usize, usize)> = BTreeMap::new();
+    // The loads of another block's shared memory, by their items, each with its place and the variable it reads.
+    let mut remote: BTreeMap<usize, (usize, usize)> = BTreeMap::new();
     let mut first: Option<(usize, Fault)> = None;
     for (&at, record) in records {
         let Record::Inst { step, .. } = record else { continue };
@@ -385,6 +414,9 @@ pub(crate) fn prove(
             })
         } else if waits(&step.name) {
             barrier(records, step, apart.get(at).copied().flatten())
+        } else if let Some(wait) = clustered(&step.name) {
+            let parted = apart.get(at).copied().flatten().or(by_cluster.get(at).copied().flatten());
+            cluster_barrier(records, traced, (at, step), wait, parted)
         } else if let Some((Copying::Starts, bulk)) = copying(&step.name) {
             let own = step.guard.and_then(|(p, negated)| compare(records, traced, at, p, !negated));
             proof.facts = held.iter().cloned().chain(own.clone()).collect();
@@ -426,6 +458,11 @@ pub(crate) fn prove(
                         certificate.shared(name, at, own.as_ref(), reach.clone(), (size, align), reach.bytes());
                         reaches.insert(at, reach);
                     }
+                    Reached::Remote { rows: (name, reach, size, align), rank } => {
+                        let array = reach.array();
+                        let place = certificate.remote((name, at, own.as_ref()), reach, (size, align), rank);
+                        remote.insert(at, (place, array));
+                    }
                 })
             } else if ORDERS.split_whitespace().any(|o| o == op) && step.memory().is_some() {
                 Err(cannot(&step.name, "orders what is at an address, which kernite does not follow"))
@@ -450,7 +487,7 @@ pub(crate) fn prove(
         }
     }
     // An access races with another that comes after it round a loop, so all are known before any is held against them.
-    let waiting = |at| instruction(records, at).is_some_and(|step| waits(&step.name));
+    let waiting = |at| instruction(records, at).is_some_and(|step| passes(&step.name));
     if let Some((at, why)) = races(&traced.program, &reaches, waiting, numbers.conditions.single()).map_err(whole)?
         && first.as_ref().is_none_or(|(first, _)| at < *first)
     {
@@ -516,7 +553,7 @@ pub(crate) fn prove(
         };
         first = Some((at, cannot(name, what)));
     }
-    let waiting = |at| instruction(records, at).is_some_and(|step| waits(&step.name));
+    let waiting = |at| instruction(records, at).is_some_and(|step| passes(&step.name));
     if let Some((at, why)) =
         kernite_compile::copies_meet(&traced.program, &reaches, &pending, waiting, numbers.conditions.single())
             .map_err(whole)?
@@ -545,6 +582,17 @@ pub(crate) fn prove(
         first = Some((at, fault));
     }
     if let Err((at, fault)) = stored(&mut certificate, records, traced, &stores, &bulks, &written)
+        && first.as_ref().is_none_or(|(first, _)| at < *first)
+    {
+        first = Some((at, fault));
+    }
+    let waits_of_cluster: Vec<usize> = records
+        .keys()
+        .copied()
+        .filter(|&at| instruction(records, at).is_some_and(|step| clustered(&step.name) == Some(true)))
+        .collect();
+    if let Err((at, fault)) =
+        loads(&mut certificate, records, traced, &remote, (waits_of_cluster, &by_cluster), &written)
         && first.as_ref().is_none_or(|(first, _)| at < *first)
     {
         first = Some((at, fault));
@@ -598,7 +646,54 @@ fn barrier(records: &BTreeMap<usize, Record>, i: &Step, apart: Option<usize>) ->
         return Err(cannot(&i.name, "runs under a guard, so that a thread of its block may not reach it"));
     }
     let Some(split) = apart.and_then(|split| instruction(records, split)) else { return Ok(()) };
-    Err(cannot(&i.name, not_reached(ENDS.contains(&split.bound.form.op), false)))
+    Err(cannot(&i.name, not_reached(ENDS.contains(&split.bound.form.op), Peers::Block)))
+}
+
+/// Half of a barrier of the threads of a cluster, `i` at item `at`, as [`clustered`] says which: an arrival,
+/// `barrier.cluster.arrive`, that a wait follows at once, or the wait, `barrier.cluster.wait`, right after an arrival,
+/// each of `.release` and `.acquire` or of no word of its order, so that the two are one barrier, at the wait; with no
+/// guard, and that every thread of the cluster reaches as often, which `apart` says what keeps from.
+fn cluster_barrier(
+    records: &BTreeMap<usize, Record>,
+    traced: &Traced,
+    (at, i): (usize, &Step),
+    wait: bool,
+    apart: Option<usize>,
+) -> Result<(), Fault> {
+    if i.bound.words().any(|w| w == "relaxed") {
+        let what = "has `.relaxed`, which orders nothing kernite counts on: a barrier of a cluster that it proves safe \
+                    has `.release` and `.acquire`, or no word of its order";
+        return Err(cannot(&i.name, what));
+    }
+    if i.guard.is_some() {
+        return Err(cannot(&i.name, "runs under a guard, so that a thread of its cluster may not reach it"));
+    }
+    // The item of the instruction next to it, after it or before it, past remarks but no label.
+    let body = &traced.program.body;
+    let beside = |after: bool| {
+        let mut places: Box<dyn Iterator<Item = usize>> =
+            if after { Box::new(at + 1..body.len()) } else { Box::new((0..at).rev()) };
+        places
+            .find_map(|j| match body.get(j) {
+                Some(Item::Note(_)) => None,
+                Some(Item::Inst(_)) => Some(Some(j)),
+                _ => Some(None),
+            })
+            .flatten()
+    };
+    let half = |j: Option<usize>| j.and_then(|j| instruction(records, j)).and_then(|s| clustered(&s.name));
+    if !wait && half(beside(true)) != Some(true) {
+        let what = "has no wait right after it, `barrier.cluster.wait`, with which kernite proves safe an arrival at a \
+                    barrier of its cluster";
+        return Err(cannot(&i.name, what));
+    }
+    if wait && half(beside(false)) != Some(false) {
+        let what = "has no arrival right before it, `barrier.cluster.arrive`, with which kernite proves safe a wait at \
+                    a barrier of its cluster";
+        return Err(cannot(&i.name, what));
+    }
+    let Some(split) = apart.and_then(|split| instruction(records, split)) else { return Ok(()) };
+    Err(cannot(&i.name, not_reached(ENDS.contains(&split.bound.form.op), Peers::Cluster)))
 }
 
 /// An instruction at which the threads of a warp work together, `i`, which the threads of a warp may not run as often
@@ -616,7 +711,7 @@ fn together(records: &BTreeMap<usize, Record>, i: &Step, apart: Option<usize>) -
         return Err(cannot(&i.name, "runs under a guard, so that a thread of its warp may not reach it"));
     }
     let Some(split) = apart.and_then(|split| instruction(records, split)) else { return Ok(()) };
-    Err(cannot(&i.name, not_reached(ENDS.contains(&split.bound.form.op), true)))
+    Err(cannot(&i.name, not_reached(ENDS.contains(&split.bound.form.op), Peers::Warp)))
 }
 
 /// The rows of a matrix that `ldmatrix` or `stmatrix`, `i` at item `at`, loads or stores as the threads of a warp
@@ -652,6 +747,9 @@ fn access(
     (at, i): (usize, &Step),
 ) -> Result<Reached, Fault> {
     let name = &i.name;
+    if i.bound.has("shared::cluster") {
+        return remote(proof, numbers, traced, memory, (at, i)).map(|(rows, rank)| Reached::Remote { rows, rank });
+    }
     let (strong, op) = (atomic(i), i.bound.form.op);
     if let Some(w) = i.bound.words().find(|w| !plain(w) && *w != "nc" && !(strong && atomic_word(w))) {
         let what = if strong { "an atomic that kernite proves safe" } else { "a plain load or store" };
@@ -976,7 +1074,7 @@ fn mbarriers(
         (0..traced.program.body.len()).filter(|&at| ends(records, traced, at)).map(|at| 2 * at).collect();
     let barriers: BTreeSet<usize> = records
         .keys()
-        .filter(|&&at| instruction(records, at).is_some_and(|s| waits(&s.name)))
+        .filter(|&&at| instruction(records, at).is_some_and(|s| passes(&s.name)))
         .map(|&at| 2 * at)
         .collect();
     let mut all: BTreeMap<Key, Mbarrier> = BTreeMap::new();
@@ -1132,7 +1230,7 @@ fn stored(
     let fences: Vec<usize> = bulks.iter().filter(|(at, _)| proxy(at)).map(|(_, (_, place))| *place).collect();
     let barriers: Vec<usize> = records
         .keys()
-        .filter(|&&at| instruction(records, at).is_some_and(|s| waits(&s.name)))
+        .filter(|&&at| instruction(records, at).is_some_and(|s| passes(&s.name)))
         .map(|&at| 2 * at)
         .collect();
     let mut all = vec![];
@@ -1163,6 +1261,75 @@ fn stored(
     certificate.stores(all);
     Ok(())
 }
+
+/// The loads of another block's shared memory, `remote` by their items, each with its place and the variable it reads,
+/// of a kernel whose barriers of the cluster wait at the items `waits`, and whose threads of a cluster may not all run
+/// the items that `apart` says as often: on every way to each, a barrier of the cluster comes before it, so that each
+/// block of the cluster has started; and on every way from it to the end of its thread, one comes after it, so that
+/// none has ended; no thread of the cluster writes what it reads between the same barriers of the cluster, and no copy
+/// writes it, as `written` says of each variable. The certificate gets the barriers and, for each load, the places
+/// after it on some way with no barrier of the cluster between.
+fn loads(
+    certificate: &mut Certificate,
+    records: &BTreeMap<usize, Record>,
+    traced: &Traced,
+    remote: &BTreeMap<usize, (usize, usize)>,
+    (waits, apart): (Vec<usize>, &[Option<usize>]),
+    written: &BTreeSet<usize>,
+) -> Result<(), (usize, Fault)> {
+    if remote.is_empty() {
+        certificate.cluster(waits, apart, &BTreeMap::new());
+        return Ok(());
+    }
+    let barriers: BTreeSet<usize> = waits.iter().map(|at| 2 * at).collect();
+    let since = certificate.since(&barriers);
+    let phases = |place: usize| since.get(&place).cloned().unwrap_or_default();
+    let writes: Vec<(usize, usize)> = certificate.shared_writes().collect();
+    let mut after = BTreeMap::new();
+    let mut fault = None;
+    for (&at, &(place, array)) in remote {
+        let refuse = |what: &str| {
+            let arg = instruction(records, at).and_then(Step::memory).map(|(arg, _)| arg);
+            (at, Fault { arg, ..cannot(named(records, traced, at), what) })
+        };
+        let later = certificate.later(|u, _| u == place, |u, _| barriers.contains(&u));
+        let ends = |p: &usize| !barriers.contains(p) && certificate.ways_out(*p).next().is_none();
+        let what = if phases(place).contains(&None) {
+            Some(STARTED)
+        } else if [place].iter().chain(&later).any(ends) {
+            Some(ENDED)
+        } else if writes.iter().any(|&(w, a)| a == array && !phases(place).is_disjoint(&phases(w))) {
+            Some(WRITTEN)
+        } else if written.contains(&array) {
+            Some(COPIED)
+        } else {
+            None
+        };
+        if let Some(what) = what {
+            fault.get_or_insert_with(|| refuse(what));
+        }
+        after.insert(place, later);
+    }
+    certificate.cluster(waits, apart, &after);
+    fault.map_or(Ok(()), Err)
+}
+
+/// What is wrong with a load of another block's shared memory that no barrier of the cluster comes before on some way.
+const STARTED: &str = "reads the shared memory of another block of its cluster on a way where no barrier of the \
+                       cluster, `barrier.cluster.arrive` and `barrier.cluster.wait`, comes before it, so that the \
+                       block may not have started";
+
+/// What is wrong with one that no barrier of the cluster comes after on some way to the end of its thread.
+const ENDED: &str = "reads the shared memory of another block of its cluster on a way where no barrier of the cluster \
+                     comes after it before its thread ends, so that the block may have ended";
+
+/// What is wrong with one that a thread of the cluster may write what it reads alongside.
+const WRITTEN: &str = "reads the shared memory of another block of its cluster, which a thread of the cluster may \
+                       write between the same barriers of the cluster";
+
+/// What is wrong with one of what a copy writes.
+const COPIED: &str = "reads the shared memory of another block of its cluster, which a copy writes, `cp.async`, at a \
+                      time kernite does not follow";
 
 /// A load, a store or an atomic of the kernel's shared memory, `i` at item `at`, of `bytes` that it writes if `moves.0`,
 /// atomically if `moves.1`: whole bytes inside a variable of it, at an address that is a multiple of them. A copy in
@@ -1202,6 +1369,48 @@ fn shared(
     let reach = proof.shared(&mut numbers.conditions, j, &size, &a, bytes, moves).map_err(here)?;
     let name = format!("`{name}` of `{}`", array.name);
     Ok((name, reach, size, array.align.into()))
+}
+
+/// A load of the shared memory of a block of the kernel's cluster, `ld.shared::cluster`, `i` at item `at`, at an address
+/// that `mapa` gave: inside a variable of the block's at a multiple of the bytes it moves, as a load of the block's own
+/// is, of a block whose rank in the cluster is below the blocks of a cluster. What it reaches, and the rank.
+fn remote(
+    proof: &Proof,
+    numbers: &mut Numbers,
+    traced: &Traced,
+    memory: &[Memory],
+    (at, i): (usize, &Step),
+) -> Result<(Rows, Poly), Fault> {
+    let name = &i.name;
+    if i.bound.form.op != "ld" || atomic(i) {
+        let what = "reaches the shared memory of another block of its cluster but by a plain load, \
+                    `ld.shared::cluster`, which kernite does not follow";
+        return Err(cannot(name, what));
+    }
+    if let Some(w) = i.bound.words().find(|w| !plain(w) && *w != "shared::cluster") {
+        return Err(cannot(name, &format!("has `.{w}`, which a plain load has not")));
+    }
+    let Some((arg, m)) = i.memory() else {
+        return Err(cannot(name, "reaches memory at no address"));
+    };
+    let here = |what: &str| Fault { arg: Some(arg), ..cannot(name, what) };
+    let found = traced.before(at).and_then(|known| known.remote(m));
+    let found = found.and_then(|(j, a, rank)| Some((j, a, rank, memory.get(j).filter(|m| m.space == Space::Shared)?)));
+    let Some((j, a, rank, array)) = found else {
+        return Err(here(
+            "reaches the shared memory of the cluster at an address that kernite cannot follow to a variable of the \
+             kernel's shared memory, as `mapa` gives it",
+        ));
+    };
+    let bytes = i128::from(i.reach);
+    if i128::from(array.align) < bytes || a.terms().any(|(_, c)| c.checked_rem(bytes) != Some(0)) {
+        return Err(here(&format!("reaches shared memory at an address that may be no multiple of {bytes} bytes")));
+    }
+    let size = array.bytes.map_or_else(|| launch(Quantity::Shared), |bytes| Poly::int(bytes.into()));
+    let reach = proof.shared(&mut numbers.conditions, j, &size, &a, bytes, (false, false)).map_err(here)?;
+    proof.rank(&mut numbers.conditions, &rank).map_err(here)?;
+    let name = format!("`{name}` of `{}`", array.name);
+    Ok(((name, reach, size, array.align.into()), rank))
 }
 
 /// Whether `word` of a load's or a store's name is one that leaves it a plain access: its state space, how many it

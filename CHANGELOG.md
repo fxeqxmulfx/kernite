@@ -52,6 +52,17 @@ release gives it its version.
   `Apart.one` of `lean/Kernite/Shared.lean` proves it. kernite refused them as a race.
 - The copies in flight at a label are those at the instruction after it, in a certificate as in kernite's proof: Lean
   refused the certificate of a kernel with a copy, `cp.async`, in flight past a jump to the label after it.
+- A GPU kernel may run its blocks in clusters, `#[reqnctapercluster(2)]`, of 1 to 8 blocks along x, which needs
+  `sm_90`, and the launcher refuses a grid of no whole number of clusters. A safe one may wait at a barrier of its
+  cluster, `barrier.cluster.arrive` right before `barrier.cluster.wait`, under no guard and reached by every thread of
+  the cluster as often, and read the shared memory of another block of its cluster by a plain load,
+  `ld.shared::cluster`, at an address that `mapa` gives, of a block whose rank `cluster_ctarank` keeps in the cluster:
+  with a barrier of the cluster before it on every way and after it on every way to the end of its thread, of what no
+  thread of the cluster writes between the same barriers of the cluster and no copy writes. Lean's `Barriers` of
+  `lean/Kernite/Phases.lean` are of a cluster's threads as well, whose blocks are not alike, and
+  `lean/Kernite/Certificate.lean` proves `ClusterSafe` of each certificate whose checks hold. `grid_atom` takes a
+  special register's whole name, `cluster_ctarank` say, where it took its two parts. kernite refused `mapa`,
+  `ld.shared::cluster` and the barriers in a safe kernel.
 - A safe GPU kernel may wait at a barrier of any number from 0 to 15, `bar.sync(15)`, with no count of threads: each
   waits for every thread of the block, which pass the same barriers in turn. The refusal of one in a register, or of a
   count, says "waits at a barrier that no constant names", where it said "at another barrier than 0".
@@ -61,8 +72,8 @@ release gives it its version.
   along x, `Why::Rows`, which the launcher checks, and the refusal past a compare that parts a warp says "of its warp"
   where it said "of its block". Lean's `Barriers` of `lean/Kernite/Phases.lean` are of any peers, a block's threads or
   a warp's, and Lean proves that the threads of a warp of one row take one way from such a compare, and checks the
-  compares of each certificate. `unequal` and `not_reached` take whether they are of a warp's threads, and `Split` has
-  what its way says.
+  compares of each certificate. `unequal` and `not_reached` take the threads they are of, `Peers::Block`, `Warp` or
+  `Cluster`, and `Split` has what its way says.
 - A safe kernel keeps its threads apart by a digit for each index of an address, the thread's along an axis and the
   block's, each anywhere among the rest: a kernel whose blocks along x are tokens, and whose threads along x are the
   columns of a token's rows, `ctaid.x * per_token + z * rows + row + tid.x`, is safe where the compares keep the rest

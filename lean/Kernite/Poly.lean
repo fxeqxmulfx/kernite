@@ -16,6 +16,8 @@ inductive Quantity where
   | len (i : Nat)
   /-- The bytes of shared memory the launch gives each block. -/
   | shared
+  /-- The blocks of a cluster: `%cluster_nctarank`, 1 for a kernel that declares none. -/
+  | cluster
   deriving DecidableEq
 
 /-- An atom of a number. -/
@@ -30,11 +32,13 @@ inductive Atom where
   | rounds (loop : Nat)
   /-- A number kernite does not follow, one loaded say: a thread may have any. -/
   | moving (k : Nat)
+  /-- The block's rank in its cluster, `%cluster_ctarank`: the same for the threads of a block. -/
+  | rank
   deriving DecidableEq
 
 /-- Whether the threads of a launch may differ in the atom. -/
 def Atom.varies : Atom → Bool
-  | .thread _ | .block _ | .rounds _ | .moving _ => true
+  | .thread _ | .block _ | .rounds _ | .moving _ | .rank => true
   | .launch _ => false
 
 /-- Whether the atom is one that has no greatest value the launch says. -/
@@ -45,12 +49,14 @@ def Atom.moves : Atom → Bool
 /-- What each atom is, for one thread at one time. -/
 abbrev Env := Atom → Int
 
-/-- What every thread's numbers are: none is below 0, as a register's are not, and along each axis a thread's index is
-below the threads of a block and a block's below the blocks of the grid. -/
+/-- What every thread's numbers are: none is below 0, as a register's are not, along each axis a thread's index is
+below the threads of a block and a block's below the blocks of the grid, and a block's rank in its cluster is below
+the blocks of a cluster. -/
 structure Env.Valid (v : Env) : Prop where
   nonneg : ∀ a, 0 ≤ v a
   thread_lt : ∀ d, v (.thread d) < v (.launch (.threads d))
   block_lt : ∀ d, v (.block d) < v (.launch (.blocks d))
+  rank_lt : v .rank < v (.launch .cluster)
 
 /-- A factor times a product of atoms. -/
 structure Monomial where

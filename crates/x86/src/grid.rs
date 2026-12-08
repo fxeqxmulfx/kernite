@@ -14,8 +14,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
 use kernite_compile::{
-    Atom, Certificate, Conditions, ENTERS_MIDDLE, Followed, Lent, Proof, Quantity, Requirement, Split, Term, Vars,
-    cannot, facts, follow, forward, launch, may_fit, not_reached, races, sources, unequal, wraps,
+    Atom, Certificate, Conditions, ENTERS_MIDDLE, Followed, Lent, Peers, Proof, Quantity, Requirement, Split, Term,
+    Vars, cannot, facts, follow, forward, launch, may_fit, not_reached, races, sources, unequal, wraps,
 };
 use kernite_core::{Base, Flow, Inst, Item, Mem, Operand, Program, VReg, Width};
 
@@ -270,7 +270,7 @@ pub(crate) fn prove(
             Some(Split { at, ends: false, compared: compared.map(|(left, right, _)| [left, right]), fact: None })
         })
         .collect();
-    let Ok(apart) = unequal(p, &splits, false) else { return Ok((vec![], None)) };
+    let Ok(apart) = unequal(p, &splits, Peers::Block) else { return Ok((vec![], None)) };
     let (mut conditions, mut proof) = (Conditions::default(), Proof::default());
     let mut reaches = BTreeMap::new();
     let proved = (|| {
@@ -280,7 +280,7 @@ pub(crate) fn prove(
             let (Some(Some(held)), Some(Some(vars))) = (held.get(at), kernel.followed.before.get(at)) else { continue };
             let name = inst.op.name();
             if let (true, Some(Some(jump))) = (barrier(at), apart.get(at)) {
-                return Err((at, usize::MAX, cannot("bar.sync", not_reached(returns_at(p, *jump), false))));
+                return Err((at, usize::MAX, cannot("bar.sync", not_reached(returns_at(p, *jump), Peers::Block))));
             }
             let mut here: Vec<&Inside> = accesses.iter().filter(|a| a.at == at).collect();
             here.sort_by_key(|a| a.operand);

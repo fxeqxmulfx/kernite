@@ -30,6 +30,8 @@ pub enum Quantity {
     Len(usize),
     /// How many bytes of shared memory the launch gives each block, beside what the kernel declares.
     Shared,
+    /// How many blocks a cluster has, `cluster_nctarank`: those the kernel declares, `#[reqnctapercluster(n)]`, or 1.
+    Cluster,
 }
 
 /// What a condition on a launch keeps true of the kernel.
@@ -44,7 +46,7 @@ pub enum Why {
     /// Each load and store of the memory of pointer parameter `i` is at a multiple of the bytes it moves, the most of
     /// which is `.1`: the memory is at a multiple of them.
     Aligned(usize, u64),
-    /// Each element the kernel reaches of its blocks' shared memory is inside it.
+    /// Each element the kernel reaches of its blocks' shared memory is inside it, of a block of its cluster.
     SharedInside,
     /// No two threads of a block reach one byte of its shared memory between the same barriers, one writing it: the
     /// block has one thread along an axis that a write does not move along, and the steps of a write's address along
@@ -59,12 +61,16 @@ pub enum Why {
     /// The threads of each warp take one way from a compare of their index along x with a multiple of 32: each block
     /// has whole warps along x, a multiple of 32 threads, so that each warp is of one row.
     Rows,
+    /// The kernel runs its blocks in clusters of `.0` along x, `#[reqnctapercluster(n)]`, which is
+    /// [`Quantity::Cluster`]: the grid has a multiple of them along x.
+    Cluster(u32),
 }
 
 /// A condition on a launch of a kernel that is no `unsafe fn`, which the host checks before the kernel runs: one at
 /// least of its sums is not negative. A sum is of terms, each a factor and the quantities multiplied by it, none for a
-/// number alone. One that is `Why::Aligned`, `Why::Along`, `Why::Warps` or `Why::Rows` has no sum: it says where the
-/// memory is, which axes the grid runs along, or that a block has whole warps, or whole warps along x.
+/// number alone. One that is `Why::Aligned`, `Why::Along`, `Why::Warps`, `Why::Rows` or `Why::Cluster` has no sum: it
+/// says where the memory is, which axes the grid runs along, that a block has whole warps, or whole warps along x, or
+/// how many blocks a cluster has.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Requirement {
     /// The sums: of each, its terms, each a factor and the quantities multiplied by it.
@@ -90,14 +96,29 @@ pub enum Atom {
     /// Where the memory that the kernel declares, by its place among its memory, starts, the same for each thread: in
     /// an address alone.
     Declared(usize),
+    /// The block's rank in its cluster, `cluster_ctarank`: from 0 to one less than the blocks of a cluster.
+    Rank,
+    /// Where the memory that the kernel declares, by its place among its memory, starts in the shared memory of the
+    /// blocks of the cluster, as `mapa` gives it: in an address alone.
+    Mapped(usize),
+    /// What the rank of the block whose shared memory an address of `mapa`'s is in is multiplied by, to keep it apart
+    /// from the bytes into the memory: in an address alone.
+    Window,
 }
 
 /// The axes of a grid, x, y and z, as [`Atom::Thread`] and [`Atom::Block`] have them.
 const AXES: [u8; 3] = [0, 1, 2];
 
-/// The number that the register `register` along `axis` of a thread's place in its grid holds, `tid.y` say, if it is
-/// one a proof reads: an index of the thread's or its block's, or a size of the grid's.
-pub fn grid_atom(register: &str, axis: &str) -> Option<Atom> {
+/// The number that the register `register` holds, `tid.y` say, if it is one a proof reads: an index of the thread's or
+/// its block's, along an axis, or a size of the grid's; or the block's rank in its cluster, `cluster_ctarank`, or the
+/// blocks of a cluster, `cluster_nctarank`.
+pub fn grid_atom(register: &str) -> Option<Atom> {
+    match register {
+        "cluster_ctarank" => return Some(Atom::Rank),
+        "cluster_nctarank" => return Some(Atom::Launch(Quantity::Cluster)),
+        _ => {}
+    }
+    let (register, axis) = register.split_once('.')?;
     let (d, _) = AXES.into_iter().zip(["x", "y", "z"]).find(|(_, name)| *name == axis)?;
     Some(match register {
         "tid" => Atom::Thread(d),
@@ -139,7 +160,7 @@ fn moving(atoms: &[Term<Atom>]) -> bool {
 
 /// Whether a product of atoms is not the same for each thread.
 fn varies(atoms: &[Term<Atom>]) -> bool {
-    moving(atoms) || atoms.iter().any(|a| matches!(a, Term::Its(Atom::Thread(_) | Atom::Block(_))))
+    moving(atoms) || atoms.iter().any(|a| matches!(a, Term::Its(Atom::Thread(_) | Atom::Block(_) | Atom::Rank)))
 }
 
 /// Whether `p` is not the same for each thread.
@@ -149,7 +170,8 @@ fn per_thread(p: &Number) -> bool {
 
 /// What `p` is for each thread, as the part that is the same for each thread, and, along each axis, what multiplies
 /// the thread's index in its block and the block's in its grid, each as a sum of the launch's numbers alone: its terms
-/// with no index, and with one. `None` where a term has more than one, or a factor is past `i128`.
+/// with no index, and with one. `None` where a term has more than one, or the block's rank in its cluster, which is no
+/// index along an axis, or a factor is past `i128`.
 fn by_axis(p: &Number) -> Option<(Number, [(Number, Number); 3])> {
     let (mut shift, mut axes) = (Poly::default(), <[(Number, Number); 3]>::default());
     let index = |a: &Term<Atom>| match a {
@@ -158,6 +180,9 @@ fn by_axis(p: &Number) -> Option<(Number, [(Number, Number); 3])> {
         _ => None,
     };
     for (k, c) in p.terms() {
+        if k.contains(&Term::Its(Atom::Rank)) {
+            return None;
+        }
         let rest = k.iter().copied().filter(|a| index(a).is_none()).collect();
         let term = Poly::term(rest, c);
         let mut indices = k.iter().filter_map(index);
@@ -202,6 +227,7 @@ fn bound(p: &Number, high: bool) -> Option<Number> {
                 t = t.mul(&match a {
                     Term::Its(Atom::Thread(d)) => last(Quantity::Threads(*d))?,
                     Term::Its(Atom::Block(d)) => last(Quantity::Blocks(*d))?,
+                    Term::Its(Atom::Rank) => last(Quantity::Cluster)?,
                     a => Poly::atom(*a),
                 })?;
             }
@@ -305,6 +331,8 @@ pub struct Conditions {
     /// Whether the threads of its warps work together, and whether a compare parts a block's threads by warps.
     warps: bool,
     rows: bool,
+    /// The blocks of a cluster, where the kernel declares them.
+    cluster: Option<u32>,
 }
 
 impl Default for Conditions {
@@ -315,8 +343,8 @@ impl Default for Conditions {
             (grid, (most, Why::Fits))
         });
         let (either, aligned, along, parted) = (BTreeMap::new(), BTreeMap::new(), 0, BTreeMap::new());
-        let (unmoved, warps, rows) = (0, false, false);
-        Conditions { needs: BTreeMap::from(needs), either, aligned, along, parted, unmoved, warps, rows }
+        let (unmoved, warps, rows, cluster) = (0, false, false, None);
+        Conditions { needs: BTreeMap::from(needs), either, aligned, along, parted, unmoved, warps, rows, cluster }
     }
 }
 
@@ -402,6 +430,11 @@ impl Conditions {
         self.rows = true;
     }
 
+    /// Makes each launch run the blocks in clusters of `n` along x, as the kernel declares, `#[reqnctapercluster(n)]`.
+    pub fn cluster(&mut self, n: u32) {
+        self.cluster = Some(n);
+    }
+
     /// Notes the axes whose index `a`, an address of the kernel's, has.
     fn note(&mut self, a: &Number) {
         for atom in a.terms().flat_map(|(atoms, _)| atoms) {
@@ -448,6 +481,7 @@ impl Conditions {
         let axes = (along != 1).then(|| Requirement { sums: vec![], why: Why::Along(along) });
         let warps = self.warps.then(|| Requirement { sums: vec![], why: Why::Warps });
         let rows = self.rows.then(|| Requirement { sums: vec![], why: Why::Rows });
+        let cluster = self.cluster.map(|n| Requirement { sums: vec![], why: Why::Cluster(n) });
         self.needs
             .into_iter()
             .filter(|(p, (c, _))| !skip.iter().any(|skip| (p, *c) == (&skip.0, skip.1)))
@@ -458,6 +492,7 @@ impl Conditions {
             .chain(axes)
             .chain(warps)
             .chain(rows)
+            .chain(cluster)
             .collect()
     }
 }
@@ -806,6 +841,21 @@ impl Proof {
         Ok(Reach { array, at: a.clone(), bytes, write, atomic, from, to })
     }
 
+    /// That `rank`, the rank in its cluster of a block whose shared memory a thread reaches, is of a block of the
+    /// cluster: not below 0, and below the blocks of a cluster; or why not.
+    pub fn rank(&self, c: &mut Conditions, rank: &Number) -> Result<(), &'static str> {
+        let slack = launch(Quantity::Cluster).sub(rank).and_then(|s| s.sub(&Poly::int(1))).ok_or(FAR)?;
+        let low = bounds(rank, &self.facts, over_the_launch, &Number::default());
+        let high = bounds(&slack, &self.facts, over_the_launch, &Number::default());
+        if low.is_empty() || high.is_empty() {
+            return Err("reaches the shared memory of a block at a rank that no compare keeps inside its cluster");
+        }
+        match c.need(low, Why::SharedInside) && c.need(high, Why::SharedInside) {
+            true => Ok(()),
+            false => Err("reaches the shared memory of a block at a rank outside its cluster, whatever the launch is"),
+        }
+    }
+
     /// The least and the greatest index along each axis that the compares of the kernel let a thread here have, as far
     /// as they say with numbers known now.
     fn threads(&self) -> ([i128; 3], [Option<i128>; 3]) {
@@ -1079,19 +1129,28 @@ const OWN_STORE: &str = "writes shared memory that a bulk copy of its own thread
 /// Why a barrier, or an instruction of a warp's where `warp`, is refused where [`unequal`] says that some thread of its
 /// block, or of its warp, may not reach it as often as the rest: it comes after a guard that ends some threads and not
 /// others, `ends`, or it is on the way of a jump that the threads do not take alike.
-pub fn not_reached(ends: bool, warp: bool) -> &'static str {
-    match (ends, warp) {
-        (true, false) => {
+pub fn not_reached(ends: bool, peers: Peers) -> &'static str {
+    match (ends, peers) {
+        (true, Peers::Block) => {
             "comes after a guard that ends some threads of a block and not others, which would not reach it"
         }
-        (true, true) => "comes after a guard that ends some threads of a warp and not others, which would not reach it",
-        (false, false) => {
+        (true, Peers::Warp) => {
+            "comes after a guard that ends some threads of a warp and not others, which would not reach it"
+        }
+        (true, Peers::Cluster) => {
+            "comes after a guard that ends some threads of a cluster and not others, which would not reach it"
+        }
+        (false, Peers::Block) => {
             "is on the way of a jump that not every thread of its block takes alike, so that they may not all reach \
              it as often"
         }
-        (false, true) => {
+        (false, Peers::Warp) => {
             "is on the way of a jump that not every thread of its warp takes alike, so that they may not all reach \
              it as often"
+        }
+        (false, Peers::Cluster) => {
+            "is on the way of a jump that not every thread of its cluster takes alike, so that they may not all \
+             reach it as often"
         }
     }
 }
@@ -1371,7 +1430,8 @@ pub struct Split {
 /// 0: `Warp.side` of `lean/Kernite/Phases.lean`.
 pub fn by_warps(fact: &Number) -> Option<Number> {
     let x = [Term::Its(Atom::Thread(0))];
-    let row = |a: &Term<Atom>| matches!(a, Term::Its(Atom::Block(_) | Atom::Launch(_) | Atom::Thread(1 | 2)));
+    let row =
+        |a: &Term<Atom>| matches!(a, Term::Its(Atom::Block(_) | Atom::Rank | Atom::Launch(_) | Atom::Thread(1 | 2)));
     if fact.terms().all(|(atoms, _)| atoms.iter().all(row)) {
         return Some(fact.clone());
     }
@@ -1381,28 +1441,42 @@ pub fn by_warps(fact: &Number) -> Option<Number> {
     })
 }
 
-/// For each item of `p`'s body that the threads of a block, or of a warp of one row where `warps`, may not all run as
-/// often, the item of `splits` that makes it so: one whose compare is not the same for each of them, and for a warp's
-/// threads, one that is not [`by_warps`]. What a thread runs from it until the first place that every way from it runs,
-/// where they come together again, is theirs alone. A loop that has such an item is one they may not go round as
-/// often, and so is each number that counts its rounds.
+/// Whose threads [`unequal`] asks of, and a barrier is of.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Peers {
+    /// A block's.
+    Block,
+    /// A warp's of one row.
+    Warp,
+    /// A cluster's, which may differ in their blocks' indices and ranks.
+    Cluster,
+}
+
+/// For each item of `p`'s body that the `peers`' threads may not all run as often, the item of `splits` that makes it
+/// so: one whose compare is not the same for each of them, and for a warp's threads, one that is not [`by_warps`]. What
+/// a thread runs from it until the first place that every way from it runs, where they come together again, is theirs
+/// alone. A loop that has such an item is one they may not go round as often, and so is each number that counts its
+/// rounds.
 ///
 /// # Errors
 ///
 /// As [`forward`] says.
-pub fn unequal<Op>(p: &Program<Op>, splits: &[Split], warps: bool) -> Result<Vec<Option<usize>>, Error> {
+pub fn unequal<Op>(p: &Program<Op>, splits: &[Split], peers: Peers) -> Result<Vec<Option<usize>>, Error> {
     let leaves: Vec<usize> = splits.iter().filter(|s| s.ends).map(|s| s.at).collect();
     let mut apart: Vec<Option<usize>> = vec![None; p.body.len()];
     loop {
         let alike = |n: &Number| {
             n.terms().flat_map(|(atoms, _)| atoms).all(|a| match a {
-                // What a warp loaded together, another may not have.
-                Term::Its(a) => !matches!(a, Atom::Thread(_) | Atom::Loaded(..)),
+                // What a warp loaded together, another may not have; and blocks of a cluster differ.
+                Term::Its(a) => {
+                    !matches!(a, Atom::Thread(_) | Atom::Loaded(..))
+                        && (peers != Peers::Cluster || !matches!(a, Atom::Block(_) | Atom::Rank))
+                }
                 Term::Opaque { .. } => false,
                 Term::Round(head) | Term::Rounds(head) => apart.get(*head).is_some_and(Option::is_none),
             })
         };
-        let rows = |s: &Split| warps && s.fact.as_ref().and_then(by_warps).is_some();
+        let rows = |s: &Split| peers == Peers::Warp && s.fact.as_ref().and_then(by_warps).is_some();
         let splitting = splits.iter().filter(|s| !rows(s) && !s.compared.as_ref().is_some_and(|c| c.iter().all(alike)));
         let next = parted(p, &splitting.map(|s| s.at).collect::<Vec<_>>(), &leaves)?;
         // What parts an item is what was first found to, before what it made a loop of.

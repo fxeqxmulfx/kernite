@@ -8,8 +8,8 @@
 //! [`on_every_path`] says which items of a program every path from its start to its end runs, [`forward`] follows a
 //! value over its flow, and [`follow`] the whole numbers its variables hold, through its loops. [`Proof`] proves that a
 //! grid's threads keep to their memory, by the compares that [`facts`] finds on every way, and leaves what the launch
-//! decides as [`Conditions`]. [`unequal`] says which items the threads of a block, or of a warp, may not run as often,
-//! and [`races`] which accesses of its shared memory two may make between the same barriers.
+//! decides as [`Conditions`]. [`unequal`] says which items the threads of a block, a warp or a cluster may not run as
+//! often, and [`races`] which accesses of its shared memory two may make between the same barriers.
 
 mod alloc;
 mod allocated;
@@ -35,7 +35,7 @@ pub use numbers::{
 };
 pub use port::{Machine, Spill};
 pub use proof::{
-    Atom, Cmp, Conditions, ENTERS_MIDDLE, Proof, Quantity, Reach, Requirement, Split, Why, by_warps, cannot,
+    Atom, Cmp, Conditions, ENTERS_MIDDLE, Peers, Proof, Quantity, Reach, Requirement, Split, Why, by_warps, cannot,
     copies_meet, facts, grid_atom, launch, may_fit, not_reached, parts, races, unequal, wraps,
 };
 

@@ -173,9 +173,9 @@ pub struct Instances {
     pub tokens: Range<usize>,
 }
 
-/// `#[maxntid(16, 16)]`, `#[reqntid(..)]`, `#[minnctapersm(2)]` or `#[maxnreg(32)]`: how a GPU
-/// kernel's blocks are sized and its registers used, as the PTX directives of the same names
-/// say.
+/// `#[maxntid(16, 16)]`, `#[reqntid(..)]`, `#[minnctapersm(2)]`, `#[maxnreg(32)]` or
+/// `#[reqnctapercluster(2)]`: how a GPU kernel's blocks are sized, its registers used and its
+/// blocks run in clusters, as the PTX directives of the same names say.
 #[derive(Clone, Debug)]
 pub struct Directive {
     /// Its name: `maxntid`.
