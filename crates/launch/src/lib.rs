@@ -41,12 +41,15 @@ pub enum Why {
     /// The threads of each warp work together, `shfl.sync` say, every one of the 32 of them: each block has whole
     /// warps, a multiple of 32 threads.
     Warps,
+    /// The threads of each warp take one way from a compare of their index along x with a multiple of 32: each block
+    /// has whole warps along x, a multiple of 32 threads, so that each warp is of one row.
+    Rows,
 }
 
 /// A condition on a launch of a kernel that is no `unsafe fn`: one at least of its sums is not negative. A sum is of
 /// terms, each a factor and the quantities multiplied by it, none for a number alone. One that is `Why::Aligned`,
-/// `Why::Along` or `Why::Warps` has no sum: it says where the memory is, which axes the grid runs along, or that a block
-/// has whole warps.
+/// `Why::Along`, `Why::Warps` or `Why::Rows` has no sum: it says where the memory is, which axes the grid runs along,
+/// or that a block has whole warps, or whole warps along x.
 #[derive(Clone, Copy, Debug)]
 pub struct Requirement {
     /// The sums: of each, its terms.
@@ -103,7 +106,7 @@ impl Launch<'_> {
         match r.why {
             Why::Aligned(i, bytes) => self.past(i, bytes) == 0,
             // The grid's sizes along the other axes, and its warps, are held before.
-            Why::Along(_) | Why::Warps => true,
+            Why::Along(_) | Why::Warps | Why::Rows => true,
             _ => r.sums.iter().any(|terms| self.sum(terms).is_some_and(|sum| sum >= 0)),
         }
     }
@@ -312,6 +315,13 @@ pub fn check(
              its grid has whole warps, a multiple of 32 threads: `grid.threads` is {threads:?}"
         ));
     }
+    if requires.iter().any(|r| r.why == Why::Rows) && threads.first().is_some_and(|x| x % 32 != 0) {
+        return Err(format!(
+            "`{kernel}` parts the threads of a block by warps, by a compare of their index along x with a multiple of \
+             32, so each block of its grid has whole warps along x, a multiple of 32 threads: `grid.threads` is \
+             {threads:?}"
+        ));
+    }
     let launch = Launch { threads, blocks, shared, params, values, addresses };
     if let Some(r) = requires.iter().find(|r| !launch.holds(r)) {
         let param = |i: usize| params.get(i).copied().unwrap_or("?");
@@ -330,6 +340,7 @@ pub fn check(
                 .to_string(),
             Why::Along(_) => format!("its grid runs along {} alone", names()),
             Why::Warps => "its blocks have whole warps".to_string(),
+            Why::Rows => "its blocks have whole warps along x".to_string(),
         };
         return Err(format!(
             "`{kernel}` is safe on this launch only if {}, so that {so}, and that does not hold: {}",
@@ -486,6 +497,24 @@ mod tests {
         let said = "`sum` works on the registers of the threads of a warp together, every one of its 32, so each \
                     block of its grid has whole warps, a multiple of 32 threads: `grid.threads` is";
         for threads in [[48, 1, 1], [16, 3, 1], [1, 1, 1]] {
+            assert_eq!(of(threads).err(), Some(format!("{said} {threads:?}")));
+        }
+    }
+
+    #[test]
+    fn a_kernel_that_parts_a_block_by_warps_runs_on_blocks_of_whole_warps_along_x() {
+        const ROWS: [Requirement; 3] = [
+            Requirement { sums: &[], why: Why::Along(0b11) },
+            Requirement { sums: &[], why: Why::Warps },
+            Requirement { sums: &[], why: Why::Rows },
+        ];
+        let of = |threads| check([2, 1, 1], threads, 0, "reduce", &NAMES, &[0; 4], &[0; 4], &ROWS);
+        assert_eq!(of([64, 1, 1]), Ok(()));
+        assert_eq!(of([32, 4, 1]), Ok(()));
+        let said = "`reduce` parts the threads of a block by warps, by a compare of their index along x with a \
+                    multiple of 32, so each block of its grid has whole warps along x, a multiple of 32 threads: \
+                    `grid.threads` is";
+        for threads in [[16, 2, 1], [48, 2, 1]] {
             assert_eq!(of(threads).err(), Some(format!("{said} {threads:?}")));
         }
     }

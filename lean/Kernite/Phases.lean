@@ -10,7 +10,12 @@ threads of a block: no index, nothing loaded, and a loop's rounds only where no 
 threads of a block take one way from such a jump. From any other they may part, and no barrier is on the way before
 their ways meet at `join`. So of two threads of a block, one has passed the barriers that the other has, in turn, and
 maybe more. Those that end have passed the same. Two that have passed as many are in one phase, whether they end or not.
+
+The same holds of the threads of a warp and the instructions at which they work together (GUIDE.md, "A safe kernel's
+warps"): `Barriers` is of the threads that `peers` says, those of a block or of a warp, which agree on more numbers, and
+take alike the jumps that its `alike` says.
 -/
+import Kernite.Apart
 import Kernite.Flow
 import Kernite.Shared
 
@@ -50,6 +55,93 @@ atom of them is the same for the threads, as `alike` of `unequal` says. -/
 def Alike (decides : Place → Option (List Poly)) (head : Nat → Place) (parted : Place → Prop) (u : Place) : Prop :=
   ∃ ns, decides u = some ns ∧ ∀ p ∈ ns, ∀ m ∈ p, ∀ a ∈ m.atoms, Atom.Same head parted a
 
+omit [DecidableEq Place] in
+/-- Threads of one block are so either of either. -/
+theorem SameBlock.symm {v w : Env} (block : SameBlock v w) : SameBlock w v := fun a not moves =>
+  (block a not moves).symm
+
+omit [DecidableEq Place] in
+/-- Whether two threads are of one block is in the numbers that no loop moves. -/
+theorem SameBlock.still {v w v' w' : Env} (kept : ∀ a, a.moves = false → v' a = v a)
+    (kept' : ∀ a, a.moves = false → w' a = w a) (block : SameBlock v w) : SameBlock v' w' := fun a not moves => by
+  rw [kept a moves, kept' a moves]
+  exact block a not moves
+
+/-- A thread's index in its block, x fastest, as PTX numbers them to make warps of 32. -/
+def blockIndex (v : Env) : Int :=
+  v (.thread 0) + v (.launch (.threads 0)) * (v (.thread 1) + v (.launch (.threads 1)) * v (.thread 2))
+
+/-- Two threads of one warp: of one block, and of one 32 of its threads in turn; and where `rows`, of a launch whose
+blocks have whole warps along x, so that a warp is of one row. -/
+def Warp (rows : Bool) (v w : Env) : Prop :=
+  SameBlock v w ∧ blockIndex v / 32 = blockIndex w / 32 ∧ (rows = true → 32 ∣ v (.launch (.threads 0)))
+
+omit [DecidableEq Place] in
+theorem Warp.symm {rows : Bool} {v w : Env} (warp : Warp rows v w) : Warp rows w v := by
+  obtain ⟨block, same, whole⟩ := warp
+  refine ⟨block.symm, same.symm, fun is => ?_⟩
+  rw [← block _ (by simp) rfl]
+  exact whole is
+
+omit [DecidableEq Place] in
+theorem Warp.still {rows : Bool} {v w v' w' : Env} (kept : ∀ a, a.moves = false → v' a = v a)
+    (kept' : ∀ a, a.moves = false → w' a = w a) (warp : Warp rows v w) : Warp rows v' w' := by
+  obtain ⟨block, same, whole⟩ := warp
+  refine ⟨block.still kept kept', ?_, fun is => ?_⟩
+  · simp only [blockIndex, kept (.thread 0) rfl, kept (.thread 1) rfl, kept (.thread 2) rfl,
+      kept (.launch (.threads 0)) rfl, kept (.launch (.threads 1)) rfl, kept' (.thread 0) rfl, kept' (.thread 1) rfl,
+      kept' (.thread 2) rfl, kept' (.launch (.threads 0)) rfl, kept' (.launch (.threads 1)) rfl]
+    exact same
+  · rw [kept _ rfl]
+    exact whole is
+
+/-- Of `a + q * r = b + q * s`, with `a` and `b` from 0 to below `q`: `a = b` and `r = s`. -/
+theorem digits_eq {a b q r s : Int} (sum : a + q * r = b + q * s) (a0 : 0 ≤ a) (aq : a < q) (b0 : 0 ≤ b)
+    (bq : b < q) : a = b ∧ r = s := by
+  have zero : (a - b) + q * (r - s) = 0 := by rw [Int.mul_sub]; omega
+  have := digits (by omega) (by omega) zero
+  omega
+
+omit [DecidableEq Place] in
+/-- Two threads of a warp of one row, of a launch whose blocks have whole warps along x, have one index along y and z,
+and along x one 32 of them. -/
+theorem Warp.index {v w : Env} (valid : v.Valid) (valid' : w.Valid) (warp : Warp true v w) :
+    v (.thread 0) / 32 = w (.thread 0) / 32 ∧ v (.thread 1) = w (.thread 1) ∧ v (.thread 2) = w (.thread 2) := by
+  obtain ⟨block, same, whole⟩ := warp
+  obtain ⟨q, rows⟩ := whole rfl
+  have x : w (.launch (.threads 0)) = v (.launch (.threads 0)) := (block _ (by simp) rfl).symm
+  have y : w (.launch (.threads 1)) = v (.launch (.threads 1)) := (block _ (by simp) rfl).symm
+  have h0 := valid.thread_lt 0
+  have h0' := valid'.thread_lt 0
+  have h1 := valid.thread_lt 1
+  have h1' := valid'.thread_lt 1
+  rw [x] at h0'
+  rw [y] at h1'
+  have n0 := valid.nonneg (.thread 0)
+  have n0' := valid'.nonneg (.thread 0)
+  have n1 := valid.nonneg (.thread 1)
+  have n1' := valid'.nonneg (.thread 1)
+  simp only [blockIndex, x, y, rows] at same h0 h0'
+  -- The 32s of a row: the index along x's, then q of them a row.
+  have split : ∀ (t r : Int), (t + 32 * q * r) / 32 = t / 32 + q * r := fun t r => by
+    rw [Int.mul_assoc]
+    exact Int.add_mul_ediv_left t (q * r) (by decide : (32 : Int) ≠ 0)
+  rw [split, split] at same
+  obtain ⟨along, rest⟩ := digits_eq same (by omega) (by omega) (by omega) (by omega)
+  obtain ⟨one, two⟩ := digits_eq rest n1 h1 n1' h1'
+  exact ⟨along, one, two⟩
+
+omit [DecidableEq Place] in
+/-- Two threads of a warp of one row are on one side of 0 in their index along x and a multiple of 32 that both have
+the same: a compare of the index along x with a multiple of 32 parts no warp of one row. -/
+theorem Warp.side {v w : Env} (valid : v.Valid) (valid' : w.Valid) (warp : Warp true v w) {s : Int} (whole : 32 ∣ s) :
+    (0 ≤ v (.thread 0) + s ↔ 0 ≤ w (.thread 0) + s) := by
+  obtain ⟨along, _, _⟩ := warp.index valid valid'
+  obtain ⟨m, rfl⟩ := whole
+  have := valid.nonneg (.thread 0)
+  have := valid'.nonneg (.thread 0)
+  omega
+
 /-- A thread's step from `u`, with its atoms as `v` has them, to `w`, where they are as `v'` has them: it keeps each
 atom that the way does not change, and a loop's rounds, which are 0 where it comes into the loop at its head, and one
 more where it goes round to the head again. -/
@@ -63,23 +155,36 @@ structure Step (g : Flow Place) (head : Nat → Place) (inLoop : Nat → Place �
   round : ∀ loop, w = head loop → inLoop loop u → v' (.rounds loop) = v (.rounds loop) + 1
   stays : ∀ loop, w ≠ head loop → v' (.rounds loop) = v (.rounds loop)
 
-/-- What kernite proves of a kernel's barriers. -/
-structure Barriers (g : Flow Place) where
+omit [DecidableEq Place] in
+/-- Where the numbers that decide the way from each place, `decides`, decide it, the threads that agree on the numbers a
+block's threads have the same take a jump that they make `Alike` the same way. -/
+theorem Alike.same_way {g : Flow Place} {decides : Place → Option (List Poly)} {head : Nat → Place}
+    {inLoop : Nat → Place → Prop} {parted : Place → Prop}
+    (decided : ∀ u ns, decides u = some ns → ∀ v w v' x y x', Step g head inLoop u v w v' →
+      Step g head inLoop u x y x' → (∀ p ∈ ns, eval v p = eval x p) → w = y)
+    {u : Place} (alike : Alike decides head parted u) {v x v' x' : Env} {w y : Place}
+    (one : Step g head inLoop u v w v') (other : Step g head inLoop u x y x')
+    (agree : ∀ a, Atom.Same head parted a → v a = x a) : w = y := by
+  obtain ⟨ns, is, same⟩ := alike
+  exact decided u ns is v w v' x y x' one other fun p hp => eval_congr p fun m hm a ha => agree a (same p hp m hm a ha)
+
+/-- What kernite proves of a kernel's barriers, for the threads that `peers` says: those of a block, or of a warp. -/
+structure Barriers (g : Flow Place) (peers : Env → Env → Prop := SameBlock) where
   wait : Place → Bool
-  /-- The numbers that decide the way a thread takes from a place: those its guard compares, none where there is one
-  way, and `none` where kernite does not follow them. -/
-  decides : Place → Option (List Poly)
   /-- The head of each loop. -/
   head : Nat → Place
   /-- The places of each loop. -/
   inLoop : Nat → Place → Prop
-  /-- The places that the threads of a block may not all run as often: `apart` of `unequal`. -/
+  /-- The places that the peers may not all run as often: `apart` of `unequal`. -/
   parted : Place → Prop
+  /-- The jumps that peers take the same way, as `alike` of `unequal` says: one whose way numbers that do not differ
+  between them decide, `Alike`, or, of a warp's threads, one that compares the index along x with a multiple of 32. -/
+  alike : Place → Prop
+  /-- Peers that agree on the numbers that they have the same take such a jump the same way. -/
+  same_way : ∀ u, alike u → ∀ v w v' x y x', Step g head inLoop u v w v' → Step g head inLoop u x y x' →
+    (∀ a, Atom.Same head parted a → v a = x a) → peers v x → w = y
   /-- Where the ways of a jump that is not alike meet again, if they do before the end. -/
   join : Place → Option Place
-  /-- Threads for which the numbers that decide the way from a place are the same go the same way. -/
-  decided : ∀ u ns, decides u = some ns → ∀ v w v' x y x', Step g head inLoop u v w v' → Step g head inLoop u x y x' →
-    (∀ p ∈ ns, eval v p = eval x p) → w = y
   /-- A loop is entered at its head: kernite refuses a jump into its middle. -/
   entered : ∀ u w loop, g.way u w → inLoop loop w → ¬inLoop loop u → w = head loop
   /-- A way changes only numbers that a loop moves or that kernite does not follow. -/
@@ -87,24 +192,26 @@ structure Barriers (g : Flow Place) where
   /-- A way into a loop's head changes its rounds. -/
   counted : ∀ u loop, g.way u (head loop) → g.changes u (head loop) (.rounds loop)
   /-- Every thread that takes a jump that is not alike, and ends, comes to where its ways meet. -/
-  meets : ∀ u j rest, ¬Alike decides head parted u → join u = some j → Ends g (u :: rest) → j ∈ rest
+  meets : ∀ u j rest, ¬alike u → join u = some j → Ends g (u :: rest) → j ∈ rest
   /-- GUIDE.md: "A jump that compares numbers that differ between the threads of a block parts them until their ways
   come together again", and a guard that ends some of them parts those that go on for good, with no `join`. -/
-  parts : ∀ u v, ¬Alike decides head parted u → Region g u (join u) v → parted v
+  parts : ∀ u v, ¬alike u → Region g u (join u) v → parted v
   /-- GUIDE.md: "A loop in which a jump parts them, one way going round it again while another leaves it and comes back
   from an outer loop, is not one: they then count its rounds apart." `parted` of `cfg.rs` marks the head of the loop
   that such a jump's ways meet at. -/
-  restarts : ∀ u loop, ¬Alike decides head parted u → inLoop loop u → join u = some (head loop) →
+  restarts : ∀ u loop, ¬alike u → inLoop loop u → join u = some (head loop) →
     (∃ v, Region g u (join u) v ∧ ¬inLoop loop v) → parted (head loop)
   /-- GUIDE.md: "and no barrier may be on the way". -/
   none_between : ∀ v, parted v → wait v = false
+  /-- Peers are threads of one block, either of either, and what makes them so is numbers that no loop moves. -/
+  block : ∀ v w, peers v w → SameBlock v w
+  symm : ∀ v w, peers v w → peers w v
+  still : ∀ v w v' w', (∀ a, a.moves = false → v' a = v a) → (∀ a, a.moves = false → w' a = w a) → peers v w →
+    peers v' w'
 
 namespace Barriers
 
-variable {g : Flow Place} (k : Barriers g)
-
-/-- A jump that every thread of a block takes the same way. -/
-abbrev alike (u : Place) : Prop := Alike k.decides k.head k.parted u
+variable {g : Flow Place} {peers : Env → Env → Prop} (k : Barriers g peers)
 
 /-- The barriers a run passes, in turn. -/
 def passed (run : List Place) : List Place := run.filter k.wait
@@ -285,10 +392,10 @@ theorem Thread.at_ {v : Env} {run : List (Place × Env)} (thread : k.Thread v ru
         exact still_kept k step moves
   exact walk run thread.goes g.entry v thread.starts (.start v thread.valid) i h
 
-/-! ## Threads of one block -/
+/-! ## Peers -/
 
-/-- Two threads' numbers agree on every atom that the threads of a block have the same. -/
-def Agrees (v w : Env) : Prop := ∀ a, Atom.Same k.head k.parted a → v a = w a
+/-- Two threads' numbers agree on every atom that the threads of a block have the same, and they are peers. -/
+def Agrees (v w : Env) : Prop := (∀ a, Atom.Same k.head k.parted a → v a = w a) ∧ peers v w
 
 omit [DecidableEq Place] in
 /-- Along the steps of a run through the places of `seg`, all parted, to the next, `j`, no number that is still changes,
@@ -428,19 +535,18 @@ theorem ahead (a b : List (Place × Env)) (u : Place) (v w : Env) (first : k.Goe
           | cons one on =>
             cases second with
             | cons other on' =>
-              obtain ⟨ns, decided, same⟩ := alike
-              have way : x = y := k.decided u ns decided _ _ _ _ _ _ one other fun p hp =>
-                eval_congr p fun m hm a ha => agree a (same p hp m hm a ha)
+              have way : x = y := k.same_way u alike _ _ _ _ _ _ one other agree.1 agree.2
               subst way
               have next : k.Agrees vx wy := by
-                intro a same
+                refine ⟨fun a same => ?_, k.still _ _ _ _ (fun _ moves => still_kept k one moves)
+                  (fun _ moves => still_kept k other moves) agree.2⟩
                 cases a with
-                | block d => rw [still_kept k one rfl, still_kept k other rfl]; exact agree _ same
-                | launch q => rw [still_kept k one rfl, still_kept k other rfl]; exact agree _ same
+                | block d => rw [still_kept k one rfl, still_kept k other rfl]; exact agree.1 _ same
+                | launch q => rw [still_kept k one rfl, still_kept k other rfl]; exact agree.1 _ same
                 | thread d => exact absurd same id
                 | moving n => exact absurd same id
                 | rounds loop =>
-                  have had := agree (.rounds loop) same
+                  have had := agree.1 (.rounds loop) same
                   by_cases at_head : x = k.head loop
                   · by_cases inside : k.inLoop loop u
                     · rw [one.round loop at_head inside, other.round loop at_head inside, had]
@@ -485,14 +591,14 @@ theorem ahead (a b : List (Place × Env)) (u : Place) (v w : Env) (first : k.Goe
             have one := at_join k (u := u) (v := v) first alike join never
             have other := at_join k (u := u) (v := w) second alike join never'
             have next : k.Agrees vj wj := by
-              intro a same
+              refine ⟨fun a same => ?_, k.still _ _ _ _ one.1 other.1 agree.2⟩
               cases a with
-              | block d => rw [one.1 _ rfl, other.1 _ rfl]; exact agree _ same
-              | launch q => rw [one.1 _ rfl, other.1 _ rfl]; exact agree _ same
+              | block d => rw [one.1 _ rfl, other.1 _ rfl]; exact agree.1 _ same
+              | launch q => rw [one.1 _ rfl, other.1 _ rfl]; exact agree.1 _ same
               | thread d => exact absurd same id
               | moving n => exact absurd same id
               | rounds loop =>
-                have had := agree (.rounds loop) same
+                have had := agree.1 (.rounds loop) same
                 obtain ⟨away, round, into⟩ := one.2 loop same
                 obtain ⟨away', round', into'⟩ := other.2 loop same
                 by_cases at_head : j = k.head loop
@@ -516,10 +622,11 @@ theorem ahead (a b : List (Place × Env)) (u : Place) (v w : Env) (first : k.Goe
               fun stop => k.passed_cons (later.2 (Ends.suffix stop later'))⟩
 
 omit [DecidableEq Place] in
-/-- Two threads of one block start with the numbers the threads of a block have the same. -/
+/-- Two peers start with the numbers the threads of a block have the same. -/
 theorem starts_agree {v w : Env} {a b : List (Place × Env)} (first : k.Thread v a) (second : k.Thread w b)
-    (block : SameBlock v w) : k.Agrees v w := by
-  intro atom same
+    (peer : peers v w) : k.Agrees v w := by
+  refine ⟨fun atom same => ?_, peer⟩
+  have block := k.block v w peer
   cases atom with
   | block d => exact block _ (by simp) rfl
   | launch q => exact block _ (by simp) rfl
@@ -527,10 +634,10 @@ theorem starts_agree {v w : Env} {a b : List (Place × Env)} (first : k.Thread v
   | thread d => exact absurd same id
   | moving n => exact absurd same id
 
-/-- Of two threads of a block, wherever each has got, one has passed the barriers that the other has, in turn, and maybe
-more. Where the second has ended, it is the one that may have passed more. -/
+/-- Of two peers, wherever each has got, one has passed the barriers that the other has, in turn, and maybe more. Where
+the second has ended, it is the one that may have passed more. -/
 theorem in_turn {v w : Env} {a b : List (Place × Env)} (first : k.Thread v a) (second : k.Thread w b)
-    (block : SameBlock v w) :
+    (block : peers v w) :
     (k.passed (a.map Prod.fst) <+: k.passed (b.map Prod.fst) ∨ k.passed (b.map Prod.fst) <+: k.passed (a.map Prod.fst))
     ∧ (Ends g (b.map Prod.fst) → k.passed (a.map Prod.fst) <+: k.passed (b.map Prod.fst)) := by
   have agree := starts_agree k first second block
@@ -544,13 +651,13 @@ theorem in_turn {v w : Env} {a b : List (Place × Env)} (first : k.Thread v a) (
   have rest := k.ahead a' b' g.entry v w first.goes second.goes agree
   exact ⟨rest.1.imp k.passed_cons k.passed_cons, fun stop => k.passed_cons (rest.2 stop)⟩
 
-/-- GUIDE.md, "Every thread of a block reaches each barrier, and as often." Two threads of a block that end pass the
-same barriers, in turn. -/
+/-- GUIDE.md, "Every thread of a block reaches each barrier, and as often." Two peers that end pass the same barriers,
+in turn. -/
 theorem same_barriers {v w : Env} {a b : List (Place × Env)} (first : k.Thread v a) (second : k.Thread w b)
-    (block : SameBlock v w) (stop : Ends g (a.map Prod.fst)) (stop' : Ends g (b.map Prod.fst)) :
+    (block : peers v w) (stop : Ends g (a.map Prod.fst)) (stop' : Ends g (b.map Prod.fst)) :
     k.passed (a.map Prod.fst) = k.passed (b.map Prod.fst) := by
   have one := (k.in_turn first second block).2 stop'
-  have other := (k.in_turn second first fun atom not moves => (block atom not moves).symm).2 stop
+  have other := (k.in_turn second first (k.symm v w block)).2 stop
   exact one.eq_of_length (Nat.le_antisymm one.length_le other.length_le)
 
 /-! ## Phases -/
@@ -595,10 +702,10 @@ theorem since_last (run : List Place) (path : Path g run) (o : Option Place)
         rw [List.getLast?_cons]
         cases last : ((q :: rest).take i |>.filter k.wait).getLast? <;> simpa [last] using this
 
-/-- Two threads of a block that have passed as many barriers, at places `i` and `j` of their runs, are since one
-barrier: the one that opened the phase both are in. -/
+/-- Two peers that have passed as many barriers, at places `i` and `j` of their runs, are since one barrier: the one
+that opened the phase both are in. -/
 theorem same_phase {v w : Env} {a b : List (Place × Env)} (first : k.Thread v a) (second : k.Thread w b)
-    (block : SameBlock v w) (i j : Nat) (hi : i < a.length) (hj : j < b.length)
+    (block : peers v w) (i j : Nat) (hi : i < a.length) (hj : j < b.length)
     (phase : (k.passed ((a.map Prod.fst).take i)).length = (k.passed ((b.map Prod.fst).take j)).length) :
     ∃ o, k.Since o a[i].1 ∧ k.Since o b[j].1 := by
   have prefixOf : ∀ (run : List Place) (n : Nat), k.passed (run.take n) <+: k.passed run := fun run n =>

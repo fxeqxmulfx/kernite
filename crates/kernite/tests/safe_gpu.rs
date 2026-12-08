@@ -92,7 +92,7 @@ fn show(r: &Requirement) -> String {
     };
     let sums: Vec<String> = r.sums.iter().map(sum).collect();
     match r.why {
-        Why::Aligned(..) | Why::Along(_) | Why::Warps => format!("{:?}", r.why),
+        Why::Aligned(..) | Why::Along(_) | Why::Warps | Why::Rows => format!("{:?}", r.why),
         why => format!("{} ({why:?})", sums.join(" or ")),
     }
 }
@@ -357,7 +357,7 @@ fn an_instruction_of_a_warps_that_a_thread_may_not_reach_is_refused() -> Result 
         "    mov.f32(v, 0.0);\n    if !inside {\n        ret();\n    }\n",
         1,
     );
-    let after = "`shfl.sync.bfly.b32` comes after a guard that ends some threads of a block and not others, which would \
+    let after = "`shfl.sync.bfly.b32` comes after a guard that ends some threads of a warp and not others, which would \
                  not reach it";
     refused(&module("", &ended), "b32(w, v, 16", after)?;
     let stored = |row: &str, name: &str| {
@@ -392,6 +392,57 @@ fn an_instruction_of_a_warps_that_a_thread_may_not_reach_is_refused() -> Result 
     let shape = "`stmatrix.sync.aligned.m16n8.x1.trans.shared.b8` moves the rows of a matrix of another shape than \
                  `.m8n8` of `.b16`, which kernite does not follow";
     refused(&module("", &bytes), "b8([row]", shape)?;
+    Ok(())
+}
+
+/// [`WARP_SUM`] with its warps' sums made by the threads that the lines `parts` let through: those that do not jump
+/// past them to `label(summed)`, or that a guarded end of the lines leaves.
+fn warps_of(parts: &[&str]) -> String {
+    let (start, end) = ("    shfl.sync.bfly.b32(w, v, 16", "    if inside {\n        st.global");
+    let Some((before, rest)) = WARP_SUM.split_once(start) else { return String::new() };
+    let Some((sums, after)) = rest.split_once(end) else { return String::new() };
+    let parts: String = parts.iter().map(|l| format!("    {l}\n")).collect();
+    let label = if parts.contains("bra(summed)") { "    label(summed);\n" } else { "" };
+    format!("{before}{parts}{start}{sums}{label}{end}{after}")
+}
+
+/// The threads of a warp may work together past a compare that parts the threads of a block by warps, of the index
+/// along x with a multiple of 32 or of the index along y, where the launch gives each block whole warps along x, so
+/// that each warp is of one row and takes one way. A compare that parts a warp is refused, as a barrier past one that
+/// parts a block is.
+#[test]
+fn the_threads_of_a_warp_may_work_together_past_a_compare_that_parts_a_block_by_warps() -> Result {
+    let index = |axis: &str| format!("mov.u32(t, tid.{axis});");
+    let skip = |axis: &str, setp: &str| {
+        warps_of(&["let t: u32;", &index(axis), "let skip: pred;", setp, "if skip {", "    bra(summed);", "}"])
+    };
+    let ended =
+        |setp: &str| warps_of(&["let t: u32;", &index("x"), "let past: pred;", setp, "if past {", "    ret();", "}"]);
+    let accepted =
+        ["-1*Param(2) + 1*Len(0) >= 0 (Inside(0))", "-1*Param(2) + 1*Len(1) >= 0 (Inside(1))", "Warps", "Rows"];
+    for src in [
+        skip("x", "setp.ge.u32(skip, t, 32);"),
+        skip("x", "setp.gt.u32(skip, t, 63);"),
+        skip("x", "setp.lt.u32(skip, t, 64);"),
+        skip("y", "setp.ge.u32(skip, t, 1);"),
+        ended("setp.ge.u32(past, t, 32);"),
+    ] {
+        let src = module("", &src);
+        assert_eq!(requires(&src, "k")?, accepted, "{src}");
+        assert_eq!(kernite::ptx_str(&src)?, kernite::ptx_str(&trusted(&src))?);
+    }
+    let often = "`shfl.sync.bfly.b32` is on the way of a jump that not every thread of its warp takes alike, so that \
+                 they may not all reach it as often";
+    for setp in ["setp.ge.u32(skip, t, 16);", "setp.gt.u32(skip, t, 32);", "setp.ne.u32(skip, t, 0);"] {
+        refused(&module("", &skip("x", setp)), "b32(w, v, 16", often)?;
+    }
+    let ends = "`shfl.sync.bfly.b32` comes after a guard that ends some threads of a warp and not others, which would \
+                not reach it";
+    refused(&module("", &ended("setp.ge.u32(past, t, 48);")), "b32(w, v, 16", ends)?;
+    let barrier = skip("x", "setp.ge.u32(skip, t, 32);").replacen("    shfl", "    bar.sync(0);\n    shfl", 1);
+    let block = "`bar.sync` is on the way of a jump that not every thread of its block takes alike, so that they may \
+                 not all reach it as often";
+    refused(&module("", &barrier), "sync(0)", block)?;
     Ok(())
 }
 
@@ -714,7 +765,7 @@ fn what_kernite_cannot_prove_safe_is_refused_unless_the_kernel_is_unsafe() -> Re
             ],
             "pred(p, p",
             cannot(
-                "`vote.sync.all.pred` comes after a guard that ends some threads of a block and not others, which \
+                "`vote.sync.all.pred` comes after a guard that ends some threads of a warp and not others, which \
                  would not reach it",
             ),
         ),

@@ -320,6 +320,70 @@ pub mod gpu {
         red.global.add.u32([total], v);
     }
 
+    /// `y[b]`, the sum of `x[i]` for each `i < n` of block `b`, of 1024 threads at most: each warp adds its threads'
+    /// floats by shuffles, and each thread puts its warp's sum in shared memory; past a barrier, the first warp adds
+    /// the warps' sums by shuffles, while the others jump past it, and its first thread stores the block's.
+    pub extern "ptx-kernel" fn block_reduce(x: *const f32, y: *mut f32, n: u32) {
+        let tile: shared<[f32; 1024], 4>;
+        let (i, t, size, base, mine, theirs, first): (u32, u32, u32, u32, u32, u32, u32);
+        global_index(i);
+        mov.u32(t, tid.x);
+        mov.u32(size, ntid.x);
+        let inside: pred;
+        setp.lt.u32(inside, i, n);
+        let at: u64;
+        mad.wide.u32(at, i, 4, x);
+        let (v, w): (f32, f32);
+        mov.f32(v, 0.0);
+        if inside {
+            ld.global.nc.f32(v, [at]);
+        }
+        shfl.sync.bfly.b32(w, v, 16, 31, 0xffffffff);
+        add.rn.f32(v, v, w);
+        shfl.sync.bfly.b32(w, v, 8, 31, 0xffffffff);
+        add.rn.f32(v, v, w);
+        shfl.sync.bfly.b32(w, v, 4, 31, 0xffffffff);
+        add.rn.f32(v, v, w);
+        shfl.sync.bfly.b32(w, v, 2, 31, 0xffffffff);
+        add.rn.f32(v, v, w);
+        shfl.sync.bfly.b32(w, v, 1, 31, 0xffffffff);
+        add.rn.f32(v, v, w);
+        mov.u32(base, tile);
+        mad.lo.u32(mine, t, 4, base);
+        st.shared.f32([mine], v);
+        bar.sync(0);
+        let (later, warp): (pred, pred);
+        setp.ge.u32(later, t, 32);
+        if later {
+            bra(summed);
+        }
+        mul.lo.u32(first, t, 32);
+        setp.lt.u32(warp, first, size);
+        mad.lo.u32(theirs, t, 128, base);
+        mov.f32(v, 0.0);
+        if warp {
+            ld.shared.f32(v, [theirs]);
+        }
+        shfl.sync.bfly.b32(w, v, 16, 31, 0xffffffff);
+        add.rn.f32(v, v, w);
+        shfl.sync.bfly.b32(w, v, 8, 31, 0xffffffff);
+        add.rn.f32(v, v, w);
+        shfl.sync.bfly.b32(w, v, 4, 31, 0xffffffff);
+        add.rn.f32(v, v, w);
+        shfl.sync.bfly.b32(w, v, 2, 31, 0xffffffff);
+        add.rn.f32(v, v, w);
+        shfl.sync.bfly.b32(w, v, 1, 31, 0xffffffff);
+        add.rn.f32(v, v, w);
+        label(summed);
+        setp.gt.u32(later, t, 0);
+        if later {
+            ret();
+        }
+        mov.u32(t, ctaid.x);
+        mad.wide.u32(at, t, 4, y);
+        st.global.f32([at], v);
+    }
+
     /// This thread's index among all the grid's.
     fn global_index(i: u32) {
         let (block, size, thread): (u32, u32, u32);
@@ -595,6 +659,39 @@ mod tests {
         // A block of part of a warp is refused.
         let error = kernels.warp_sums(Grid::new(1, 48), &xs, &mut ys, 48).err().ok_or("launched")?;
         assert!(error.to_string().contains("a multiple of 32 threads: `grid.threads` is [48, 1, 1]"), "{error}");
+        Ok(())
+    }
+
+    /// The sums of 32 lanes, each lane's in the order a butterfly of shuffles adds them.
+    fn butterfly(mut sums: Vec<f32>) -> Vec<f32> {
+        for bit in [16, 8, 4, 2, 1] {
+            sums = (0..32).map(|l| sums[l] + sums[l ^ bit]).collect();
+        }
+        sums
+    }
+
+    /// The first warp of each block sums the sums of its warps, past a compare of the index along x with 32 that the
+    /// other warps jump at, on a launch whose blocks have whole warps along x, each of one row.
+    #[test]
+    fn the_sums_of_each_block_by_its_first_warp_are_their_reference_bit_for_bit() -> Result {
+        let Some((cuda, kernels)) = first_gpu()? else { return Ok(()) };
+        let (n, threads) = (100_000, 256);
+        let x = floats(n, 17);
+        let blocks = n.div_ceil(threads);
+        let want: Vec<f32> = (0..blocks)
+            .map(|b| {
+                let lane = |w: usize, l: usize| x.get(b * threads + w * 32 + l).copied().unwrap_or(0.0);
+                let warp = |w: usize| butterfly((0..32).map(|l| lane(w, l)).collect());
+                let warps: Vec<Vec<f32>> = (0..threads / 32).map(warp).collect();
+                // Lane `l` of the first warp takes what lane 0 of warp `l` put in shared memory: 0 past the warps.
+                butterfly((0..32).map(|l| warps.get(l).map_or(0.0, |w| w[0])).collect())[0]
+            })
+            .collect();
+        let (xs, mut ys) = (cuda.upload(&x)?, cuda.alloc::<f32>(blocks)?);
+        kernels.block_reduce(Grid::new(blocks as u32, threads as u32), &xs, &mut ys, n as u32)?;
+        let mut y = vec![f32::NAN; blocks];
+        ys.read_into(&mut y)?;
+        assert_eq!(bits(&y), bits(&want));
         Ok(())
     }
 

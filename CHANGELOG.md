@@ -29,6 +29,14 @@ release gives it its version.
   `lean/Kernite/Copies.lean`, that the copies a thread has in flight are those the certificate says, that a thread ends
   with none, and that no access of another thread between the same barriers, nor of its own, meets one. kernite refused
   `cp.async`.
+- A safe GPU kernel's instructions of a warp's, `shfl.sync` say, are reached by every thread of their warp, as often,
+  in turn, where every thread of their block reached them: past a compare that parts a block by warps, of the index
+  along x with a multiple of 32, a block's first warp may add the warps' sums alone. The launch then gives whole warps
+  along x, `Why::Rows`, which the launcher checks, and the refusal past a compare that parts a warp says "of its warp"
+  where it said "of its block". Lean's `Barriers` of `lean/Kernite/Phases.lean` are of any peers, a block's threads or
+  a warp's, and Lean proves that the threads of a warp of one row take one way from such a compare, and checks the
+  compares of each certificate. `unequal` and `not_reached` take whether they are of a warp's threads, and `Split` has
+  what its way says.
 - A safe kernel keeps its threads apart by a digit for each index of an address, the thread's along an axis and the
   block's, each anywhere among the rest: a kernel whose blocks along x are tokens, and whose threads along x are the
   columns of a token's rows, `ctaid.x * per_token + z * rows + row + tid.x`, is safe where the compares keep the rest

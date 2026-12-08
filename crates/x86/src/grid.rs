@@ -267,10 +267,10 @@ pub(crate) fn prove(
                 return None;
             }
             let compared = flags.get(at).copied().flatten().and_then(|set| kernel.compare(set));
-            Some(Split { at, ends: false, compared: compared.map(|(left, right, _)| [left, right]) })
+            Some(Split { at, ends: false, compared: compared.map(|(left, right, _)| [left, right]), fact: None })
         })
         .collect();
-    let Ok(apart) = unequal(p, &splits) else { return Ok((vec![], None)) };
+    let Ok(apart) = unequal(p, &splits, false) else { return Ok((vec![], None)) };
     let (mut conditions, mut proof) = (Conditions::default(), Proof::default());
     let mut reaches = BTreeMap::new();
     let proved = (|| {
@@ -280,7 +280,7 @@ pub(crate) fn prove(
             let (Some(Some(held)), Some(Some(vars))) = (held.get(at), kernel.followed.before.get(at)) else { continue };
             let name = inst.op.name();
             if let (true, Some(Some(jump))) = (barrier(at), apart.get(at)) {
-                return Err((at, usize::MAX, cannot("bar.sync", not_reached(returns_at(p, *jump)))));
+                return Err((at, usize::MAX, cannot("bar.sync", not_reached(returns_at(p, *jump), false))));
             }
             let mut here: Vec<&Inside> = accesses.iter().filter(|a| a.at == at).collect();
             here.sort_by_key(|a| a.operand);

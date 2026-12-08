@@ -22,6 +22,9 @@ structure Edge where
   dst : Nat
   says : List Poly
 
+/-- Whether the edge says that `p` is not below 0. -/
+def Edge.saysAs (e : Edge) (p : Poly) : Bool := e.says.any fun q => isZero (sub q p)
+
 /-- A load or a store of the memory a pointer parameter is lent. -/
 structure Access where
   /-- What it is, for what is said of it. -/
@@ -91,6 +94,11 @@ structure Together where
   loops : List (Nat × List Nat) := []
   /-- The places that the threads of a block may not all run as often. -/
   parted : List Nat := []
+  /-- The places that the threads of a warp may not all run as often, where they are not those of a block's. -/
+  warpParted : Option (List Nat) := none
+  /-- The places whose guard parts the threads of a block by warps, each with what it compares, the index along x and
+  a multiple of 32: `Split` of `crates/compile/src/proof.rs`. -/
+  splits : List (Nat × Poly) := []
   jumps : List Jump := []
   /-- The barriers a thread may have passed last at each place, the top of the kernel where it is none. -/
   since : List (Nat × List (Option Nat)) := []
@@ -122,6 +130,8 @@ structure Grid where
   laid : List (Nat × Int)
   /-- And that each block has whole warps, a multiple of 32 threads. -/
   whole : Bool := false
+  /-- And that each block has whole warps along x, a multiple of 32 threads, so that each warp is of one row. -/
+  rows : Bool := false
   numbers : List Worked
   together : Together := {}
   /-- The places of the waits for the grids before the kernel, `griddepcontrol.wait` that no guard may skip. -/
@@ -175,6 +185,7 @@ structure Meets (l : Launch) : Prop where
   holds : c.conditions.Hold (given l)
   laid : ∀ p b, (p, b) ∈ c.laid → b ∣ l.base p
   whole : c.whole = true → 32 ∣ l.numbers (.threads 0) * l.numbers (.threads 1) * l.numbers (.threads 2)
+  rows : c.rows = true → 32 ∣ l.numbers (.threads 0)
 
 end Grid
 
@@ -714,28 +725,57 @@ def wait (p : Nat) : Bool := c.together.waits.contains p
 
 def warp (p : Nat) : Bool := c.together.warps.contains p
 
-/-- Whether the threads of a block have the atom the same: `Atom.Same`. -/
-def sameAtom : Atom → Bool
+/-- Whether the threads that part at the places `parted` alone have the atom the same: `Atom.Same`. -/
+def sameAtom (parted : Nat → Bool) : Atom → Bool
   | .block _ | .launch _ => true
-  | .rounds loop => !c.isParted (2 * loop)
+  | .rounds loop => !parted (2 * loop)
   | .thread _ | .moving _ => false
 
-/-- Whether every thread of a block takes the same way from `u`. -/
-def alikeAt (u : Nat) : Bool :=
-  (c.decidesAt u).any fun ns => ns.all fun p => p.all fun m => m.atoms.all c.sameAtom
+/-- Whether every thread that parts at the places `parted` alone, of a block say, takes the same way from `u`. -/
+def alikeAt (parted : Nat → Bool) (u : Nat) : Bool :=
+  (c.decidesAt u).any fun ns => ns.all fun p => p.all fun m => m.atoms.all (sameAtom parted)
+
+/-- The places that the threads of a warp may not all run as often: those the certificate says, or else a block's. -/
+def warpParted : List Nat := c.together.warpParted.getD c.together.parted
+
+def isWarpParted (p : Nat) : Bool := c.warpParted.contains p
+
+/-- Whether the threads of a warp of one row have the atom the same, besides those of a block: the index along y and
+z. -/
+def rowAtom : Atom → Bool
+  | .block _ | .launch _ => true
+  | .thread d => d.val != 0
+  | .rounds _ | .moving _ => false
+
+/-- What a split compares besides the index along x: its terms but the index alone. -/
+def restOf (f : Poly) : Poly := f.filter fun m => m.atoms != [.thread 0]
+
+/-- Whether the guard at `u` parts the threads of a block by warps of one row alone: `f` is of numbers that the threads
+of such a warp have the same, or is the index along x and a multiple of 32 of them, and of two ways from `u`, one says
+that `f` is not below 0, and the other that it is. -/
+def splitOk (u : Nat) (f : Poly) : Bool :=
+  ((f.all fun m => m.atoms.all rowAtom) || isZero (sub f (add (atom (.thread 0)) (restOf f))) &&
+    ((restOf f).all fun m => m.atoms.all rowAtom && decide (32 ∣ m.coef))) &&
+    c.edges.all fun e => c.edges.all fun e' => !(e.src == u && e'.src == u && e.dst != e'.dst) ||
+      e.saysAs f && e'.saysAs (sub (const (-1)) f) || e.saysAs (sub (const (-1)) f) && e'.saysAs f
+
+/-- Whether every thread of a warp takes the same way from `u`: as every thread of a block does, of those that part at
+the places a warp's threads do, or as a split says. -/
+def warpAlikeAt (u : Nat) : Bool := c.alikeAt c.isWarpParted u || (c.together.splits.lookup u).isSome
 
 def jump (u : Nat) : Jump := (c.together.jumps.find? fun j => j.place == u).getD ⟨u, none, []⟩
 
-/-- Whether the places on the ways from `u` are those its jump says, parted: `parts`, `meets` and `restarts`. -/
-def jumpOk (u : Nat) : Bool :=
+/-- Whether the places on the ways from `u` are those its jump says, among the places `parted`: `parts`, `meets` and
+`restarts`. -/
+def jumpOk (parted : Nat → Bool) (u : Nat) : Bool :=
   let j := c.jump u
   let within := fun s => j.join == some s || j.region.contains s
   (c.successors u).all within &&
     (j.region.all fun r => (c.successors r).all within) &&
     (j.join.isNone || (!(c.successors u).isEmpty && j.region.all fun r => !(c.successors r).isEmpty)) &&
-    j.region.all c.isParted &&
+    j.region.all parted &&
     c.together.loops.all fun l =>
-      !(c.inLoop l.1 u && j.join == some (2 * l.1) && j.region.any fun r => !c.inLoop l.1 r) || c.isParted (2 * l.1)
+      !(c.inLoop l.1 u && j.join == some (2 * l.1) && j.region.any fun r => !c.inLoop l.1 r) || parted (2 * l.1)
 
 def since (p : Nat) : List (Option Nat) := (c.together.since.lookup p).getD []
 
@@ -743,13 +783,19 @@ def barrierChecks : List (String × Bool) :=
   [("a loop is entered at its head", c.together.loops.all fun l =>
       c.edges.all fun e => !c.inLoop l.1 e.dst || c.inLoop l.1 e.src || e.dst == 2 * l.1),
    ("the places a block's threads part at keep their ways apart",
-      c.edges.all fun e => c.alikeAt e.src || c.jumpOk e.src),
+      c.edges.all fun e => c.alikeAt c.isParted e.src || c.jumpOk c.isParted e.src),
    ("no barrier is where a block's threads part", c.together.parted.all fun p => !c.wait p),
    ("the barriers passed last are those of every way", (c.since c.entry).contains none &&
       c.edges.all fun e => (if c.wait e.src then [some e.src] else c.since e.src).all (c.since e.dst).contains),
    ("each place has one access of shared memory at most", decide (c.together.accesses.map (·.place)).Nodup),
-   ("no instruction of a warp's is where a block's threads part", c.together.parted.all fun p => !c.warp p),
-   ("a block has whole warps where they work together", c.together.warps.isEmpty || c.whole)]
+   ("the places a warp's threads part at keep their ways apart",
+      c.edges.all fun e => c.warpAlikeAt e.src || c.jumpOk c.isWarpParted e.src),
+   ("no barrier and no instruction of a warp's is where a warp's threads part",
+      c.warpParted.all fun p => !c.wait p && !c.warp p),
+   ("each compare that parts a block by warps compares the index along x with a multiple of 32",
+      c.together.splits.all fun s => c.splitOk s.1 s.2),
+   ("a block has whole warps where they work together", c.together.warps.isEmpty || c.whole),
+   ("a block has whole warps along x where a compare parts it by warps", c.together.splits.isEmpty || c.rows)]
 
 def reachAt (x : Nat) : Option Reach := (c.together.accesses.find? fun a => a.place == x).map (·.reach)
 
@@ -852,9 +898,9 @@ theorem mem_successors {c : Grid} {u w : Nat} (way : c.flow.way u w) : w ∈ c.s
   obtain ⟨e, he, rfl, rfl⟩ := way
   exact List.mem_map.2 ⟨e, List.mem_filter.2 ⟨he, by simp⟩, rfl⟩
 
-theorem alike_of {c : Grid} {u : Nat} (is : c.alikeAt u = true)
+theorem alike_of {c : Grid} {parted : Nat → Bool} {u : Nat} (is : c.alikeAt parted u = true)
     (decides : Nat → Option (List Poly)) (same : decides u = c.decidesAt u) :
-    Alike decides (2 * ·) (fun p => c.isParted p = true) u := by
+    Alike decides (2 * ·) (fun p => parted p = true) u := by
   obtain ⟨ns, found, all⟩ := any_get is
   refine ⟨ns, same ▸ found, fun p hp m hm a ha => ?_⟩
   have := List.all_eq_true.1 (List.all_eq_true.1 (List.all_eq_true.1 all p hp) m hm) a ha
@@ -865,7 +911,7 @@ theorem alike_of {c : Grid} {u : Nat} (is : c.alikeAt u = true)
   | thread d => simp [Grid.sameAtom] at this
   | moving k => simp [Grid.sameAtom] at this
 
-theorem jumpOk_region {c : Grid} {u : Nat} (ok : c.jumpOk u = true) {v : Nat}
+theorem jumpOk_region {c : Grid} {parted : Nat → Bool} {u : Nat} (ok : c.jumpOk parted u = true) {v : Nat}
     (within : Region c.flow u (c.jump u).join v) : v ∈ (c.jump u).region := by
   simp only [Grid.jumpOk, Bool.and_eq_true] at ok
   obtain ⟨⟨⟨⟨first, on⟩, _⟩, _⟩, _⟩ := ok
@@ -879,7 +925,8 @@ theorem jumpOk_region {c : Grid} {u : Nat} (ok : c.jumpOk u = true) {v : Nat}
   | on _ way before ih => exact into _ before (List.all_eq_true.1 (List.all_eq_true.1 on _ ih) _ (mem_successors way))
 
 /-- Every way from `u` that ends comes to where its jump says its ways meet. -/
-theorem jumpOk_meets {c : Grid} {u j : Nat} (ok : c.jumpOk u = true) (join : (c.jump u).join = some j)
+theorem jumpOk_meets {c : Grid} {parted : Nat → Bool} {u j : Nat} (ok : c.jumpOk parted u = true)
+    (join : (c.jump u).join = some j)
     (rest : List Nat) (ends : Ends c.flow (u :: rest)) : j ∈ rest := by
   simp only [Grid.jumpOk, Bool.and_eq_true] at ok
   obtain ⟨⟨⟨⟨first, on⟩, goes⟩, _⟩, _⟩ := ok
@@ -925,57 +972,161 @@ theorem used_lookup {c : Grid} {loop p : Nat} (is : c.inLoop loop p = true) :
 structure Grid.BarriersOk (c : Grid) : Prop where
   entered : (c.together.loops.all fun l =>
     c.edges.all fun e => !c.inLoop l.1 e.dst || c.inLoop l.1 e.src || e.dst == 2 * l.1) = true
-  ways : (c.edges.all fun e => c.alikeAt e.src || c.jumpOk e.src) = true
+  ways : (c.edges.all fun e => c.alikeAt c.isParted e.src || c.jumpOk c.isParted e.src) = true
   between : (c.together.parted.all fun p => !c.wait p) = true
   since : (c.since c.entry).contains none = true ∧
     (c.edges.all fun e => (if c.wait e.src then [some e.src] else c.since e.src).all (c.since e.dst).contains) = true
   nodup : (c.together.accesses.map (·.place)).Nodup
-  warps_between : (c.together.parted.all fun p => !c.warp p) = true
+  warpWays : (c.edges.all fun e => c.warpAlikeAt e.src || c.jumpOk c.isWarpParted e.src) = true
+  warpBetween : (c.warpParted.all fun p => !c.wait p && !c.warp p) = true
+  splits : (c.together.splits.all fun s => c.splitOk s.1 s.2) = true
   whole : (c.together.warps.isEmpty || c.whole) = true
+  rows : (c.together.splits.isEmpty || c.rows) = true
 
 theorem barriers_ok {c : Grid} (ok : c.barrierChecks.all Prod.snd = true) : c.BarriersOk := by
   simp only [Grid.barrierChecks, List.all_cons, List.all_nil, Bool.and_true, Bool.and_eq_true,
     decide_eq_true_eq] at ok
-  obtain ⟨entered, ways, between, since, nodup, warps_between, whole⟩ := ok
-  exact ⟨entered, ways, between, since, nodup, warps_between, whole⟩
+  obtain ⟨entered, ways, between, since, nodup, warpWays, warpBetween, splits, whole, rows⟩ := ok
+  exact ⟨entered, ways, between, since, nodup, warpWays, warpBetween, splits, whole, rows⟩
 
-/-- Where a block's threads may part, the ways are as its jump says. -/
-theorem jump_of_differs {c : Grid} (ok : c.BarriersOk) {u : Nat}
-    (differ : ¬Alike c.decidesAt (2 * ·) (fun p => c.isParted p = true) u) : c.jumpOk u = true := by
-  have not : c.alikeAt u = false := by
-    refine Bool.eq_false_iff.2 fun is => differ (alike_of is _ rfl)
-  have more : c.successors u ≠ [] := by
-    intro none
-    simp [Grid.alikeAt, Grid.decidesAt, none] at not
+/-- A place that not every thread that parts at `parted` alone takes the same way from has a way on. -/
+theorem successors_of {c : Grid} {parted : Nat → Bool} {u : Nat} (not : c.alikeAt parted u = false) :
+    c.successors u ≠ [] := by
+  intro none
+  simp [Grid.alikeAt, Grid.decidesAt, none] at not
+
+/-- Where threads may part, the ways are as its jump says. -/
+theorem jump_of_edges {c : Grid} {alike parted : Nat → Bool}
+    (ways : (c.edges.all fun e => alike e.src || c.jumpOk parted e.src) = true) {u : Nat} (not : alike u = false)
+    (more : c.successors u ≠ []) : c.jumpOk parted u = true := by
   obtain ⟨y, hy⟩ := List.exists_mem_of_ne_nil _ more
   obtain ⟨e, he, _⟩ := List.mem_map.1 hy
   obtain ⟨member, src⟩ := List.mem_filter.1 he
-  have := List.all_eq_true.1 ok.ways e member
+  have := List.all_eq_true.1 ways e member
   rw [show e.src = u by simpa using src, not] at this
   simpa using this
 
-/-- The barriers that a certificate whose checks hold says, where its guards are `Decided`. -/
-def Grid.barriers (c : Grid) (decided : c.Decided) (ok : c.BarriersOk) : Barriers c.flow where
-  wait := c.wait
-  decides := c.decidesAt
+/-- Threads for which the numbers that decide the way from a place are the same go the same way. -/
+theorem Grid.decided_at {c : Grid} (decided : c.Decided) : ∀ u ns, c.decidesAt u = some ns → ∀ v w v' x y x',
+    Step c.flow (2 * ·) (fun loop p => c.inLoop loop p = true) u v w v' →
+    Step c.flow (2 * ·) (fun loop p => c.inLoop loop p = true) u x y x' → (∀ p ∈ ns, eval v p = eval x p) → w = y := by
+  intro u ns decides v w v' x y x' one other same
+  unfold Grid.decidesAt at decides
+  split at decides
+  · rename_i short
+    have first := mem_successors one.way
+    have second := mem_successors other.way
+    revert first second short
+    generalize c.successors u = ways
+    intro short first second
+    match ways, short, first, second with
+    | [a], _, first, second =>
+      simp only [List.mem_singleton] at first second
+      rw [first, second]
+  · exact decided u ns decides v w v' x y x' one other same
+
+/-- A step keeps the numbers that no loop moves. -/
+theorem Grid.step_kept {c : Grid} {inLoop : Nat → Nat → Prop} {u w : Nat} {v v' : Env}
+    (step : Step c.flow (2 * ·) inLoop u v w v') {a : Atom} (still : a.moves = false) : v' a = v a :=
+  step.kept a (fun loop is => by simp [is, Atom.moves] at still)
+    (by cases a <;> simp_all [Grid.flow, Certificate.changes, Atom.moves])
+
+/-- What a way's edge says holds after a thread's step on it. -/
+theorem Grid.edge_said {c : Grid} {inLoop : Nat → Nat → Prop} {u w : Nat} {v v' : Env}
+    (step : Step c.flow (2 * ·) inLoop u v w v') {e : Edge} (member : e ∈ c.edges) (src : e.src = u) (dst : e.dst = w)
+    {p : Poly} (says : e.saysAs p = true) : 0 ≤ eval v' p := by
+  obtain ⟨q, hq, zero⟩ := List.any_eq_true.1 says
+  have holds := step.said q (List.mem_flatMap.2 ⟨e, List.mem_filter.2 ⟨member, by simp [src, dst]⟩, hq⟩)
+  have := eval_isZero (v := v') zero
+  simp only [eval_sub] at this
+  omega
+
+/-- GUIDE.md, "A safe kernel's warps": the threads of a warp of one row take one way from a guard that compares numbers
+they have the same, or the index along x with a multiple of 32, as `splitOk` says, for they are on one side of 0 in
+it, by `Warp.side`. -/
+theorem Grid.split_way {c : Grid} (ok : c.BarriersOk) {u : Nat} {f : Poly} (split : c.together.splits.lookup u = some f)
+    {inLoop : Nat → Nat → Prop} {v x v' x' : Env} {w y : Nat} (one : Step c.flow (2 * ·) inLoop u v w v')
+    (other : Step c.flow (2 * ·) inLoop u x y x') (warp : Warp c.rows v x) : w = y := by
+  obtain ⟨before, after, is, _⟩ := List.lookup_eq_some_iff.1 split
+  have member : (u, f) ∈ c.together.splits := by rw [is]; simp
+  have rows : c.rows = true := by
+    have := ok.rows
+    simp only [Bool.or_eq_true, List.isEmpty_iff] at this
+    exact this.resolve_left (List.ne_nil_of_mem member)
+  rw [rows] at warp
+  have warp' : Warp true v' x' :=
+    warp.still (fun _ moves => Grid.step_kept one moves) (fun _ moves => Grid.step_kept other moves)
+  have checked := List.all_eq_true.1 ok.splits (u, f) member
+  simp only [Grid.splitOk, Bool.and_eq_true, Bool.or_eq_true] at checked
+  obtain ⟨form, ways⟩ := checked
+  obtain ⟨_, ys, zs⟩ := Warp.index one.valid other.valid warp'
+  -- The threads of the warp have the same numbers of the launch's, of the block's and the index along y and z.
+  have rows_same : ∀ p : Poly, (∀ m ∈ p, m.atoms.all Grid.rowAtom = true) → eval v' p = eval x' p := fun p rows =>
+    eval_congr _ fun m hm a ha => by
+      have := List.all_eq_true.1 (rows m hm) a ha
+      cases a with
+      | block d => exact warp'.1 _ (by simp) rfl
+      | launch q => exact warp'.1 _ (by simp) rfl
+      | thread d =>
+        obtain ⟨_ | _ | _ | n, h⟩ := d
+        · simp [Grid.rowAtom] at this
+        · exact ys
+        · exact zs
+        · omega
+      | rounds _ => simp [Grid.rowAtom] at this
+      | moving _ => simp [Grid.rowAtom] at this
+  have side : 0 ≤ eval v' f ↔ 0 ≤ eval x' f := by
+    rcases form with rows | ⟨form, rest⟩
+    · rw [rows_same f fun m hm => List.all_eq_true.1 rows m hm]
+    · have value : ∀ z, eval z f = z (.thread 0) + eval z (Grid.restOf f) := fun z => by
+        have := eval_isZero (v := z) form
+        simp only [eval_sub, eval_add, eval_atom] at this
+        omega
+      have rows : ∀ m ∈ Grid.restOf f, m.atoms.all Grid.rowAtom = true ∧ 32 ∣ m.coef := fun m hm => by
+        have row := List.all_eq_true.1 rest m hm
+        simp only [Bool.and_eq_true, decide_eq_true_eq] at row
+        exact row
+      have whole : 32 ∣ eval v' (Grid.restOf f) := dvd_eval (fun m hm => (rows m hm).2) v'
+      rw [value, value, ← rows_same _ fun m hm => (rows m hm).1]
+      exact Warp.side one.valid other.valid warp' whole
+  apply Classical.byContradiction
+  intro differ
+  obtain ⟨e, he, src, dst⟩ := one.way
+  obtain ⟨e', he', src', dst'⟩ := other.way
+  have pair := List.all_eq_true.1 (List.all_eq_true.1 ways e he) e' he'
+  have apart : (e.src == u && e'.src == u && e.dst != e'.dst) = true := by
+    rw [src, src', dst, dst']
+    simp [differ]
+  rw [apart] at pair
+  simp only [Bool.not_true, Bool.false_or, Bool.or_eq_true, Bool.and_eq_true] at pair
+  rcases pair with ⟨first, second⟩ | ⟨first, second⟩
+  · have a := Grid.edge_said one he src dst first
+    have b := Grid.edge_said other he' src' dst' second
+    simp only [eval_sub, eval_const] at b
+    exact absurd (side.1 a) (by omega)
+  · have a := Grid.edge_said one he src dst first
+    have b := Grid.edge_said other he' src' dst' second
+    simp only [eval_sub, eval_const] at a
+    exact absurd (side.2 b) (by omega)
+
+/-- The barriers of the threads that `peers` says that a certificate whose checks hold says: those that wait at the
+places `wait`, which part at the places `parted` alone, as the jumps that are not `alike` say. -/
+def Grid.peers (c : Grid) (ok : c.BarriersOk) (peers : Env → Env → Prop) (wait parted alike : Nat → Bool)
+    (same_way : ∀ u, alike u = true → ∀ v w v' x y x',
+      Step c.flow (2 * ·) (fun loop p => c.inLoop loop p = true) u v w v' →
+      Step c.flow (2 * ·) (fun loop p => c.inLoop loop p = true) u x y x' →
+      (∀ a, Atom.Same (2 * ·) (fun p => parted p = true) a → v a = x a) → peers v x → w = y)
+    (jumps : ∀ u, alike u = false → c.jumpOk parted u = true) (between : ∀ p, parted p = true → wait p = false)
+    (block : ∀ v w, peers v w → SameBlock v w) (symm : ∀ v w, peers v w → peers w v)
+    (still : ∀ v w v' w', (∀ a, a.moves = false → v' a = v a) → (∀ a, a.moves = false → w' a = w a) → peers v w →
+      peers v' w') : Barriers c.flow peers where
+  wait := wait
   head := (2 * ·)
   inLoop loop p := c.inLoop loop p = true
-  parted p := c.isParted p = true
+  parted p := parted p = true
+  alike u := alike u = true
+  same_way := same_way
   join u := (c.jump u).join
-  decided u ns decides v w v' x y x' one other same := by
-    unfold Grid.decidesAt at decides
-    split at decides
-    · rename_i short
-      have first := mem_successors one.way
-      have second := mem_successors other.way
-      revert first second short
-      generalize c.successors u = ways
-      intro short first second
-      match ways, short, first, second with
-      | [a], _, first, second =>
-        simp only [List.mem_singleton] at first second
-        rw [first, second]
-    · exact decided u ns decides v w v' x y x' one other same
   entered u w loop way inside outside := by
     obtain ⟨e, he, rfl, rfl⟩ := way
     obtain ⟨l, member, rfl⟩ := used_lookup inside
@@ -989,14 +1140,14 @@ def Grid.barriers (c : Grid) (decided : c.Decided) (ok : c.BarriersOk) : Barrier
   fixed u w a changed := by
     cases a <;> simp [Grid.flow, Certificate.changes, Atom.moves] at changed ⊢
   counted u loop _ := by simp [Grid.flow, Certificate.changes]
-  meets u j rest differ join ends := jumpOk_meets (jump_of_differs ok differ) join rest ends
+  meets u j rest differ join ends := jumpOk_meets (jumps u (Bool.eq_false_iff.2 differ)) join rest ends
   parts u v differ within := by
-    have jump := jump_of_differs ok differ
+    have jump := jumps u (Bool.eq_false_iff.2 differ)
     have inside := jumpOk_region jump within
     simp only [Grid.jumpOk, Bool.and_eq_true] at jump
     exact List.all_eq_true.1 jump.1.2 v inside
   restarts u loop differ inside join out := by
-    have jump := jump_of_differs ok differ
+    have jump := jumps u (Bool.eq_false_iff.2 differ)
     obtain ⟨v, within, outside⟩ := out
     have member := jumpOk_region jump within
     simp only [Grid.jumpOk, Bool.and_eq_true] at jump
@@ -1011,9 +1162,50 @@ def Grid.barriers (c : Grid) (decided : c.Decided) (ok : c.BarriersOk) : Barrier
       rw [yes] at no
       cases no
     · exact parted
-  none_between v parted := by
-    have := List.all_eq_true.1 ok.between v (List.contains_iff_mem.1 parted)
-    simpa using this
+  none_between := between
+  block := block
+  symm := symm
+  still := still
+
+
+/-- The barriers of the threads of a block that a certificate whose checks hold says, where its guards are
+`Decided`. -/
+def Grid.barriers (c : Grid) (decided : c.Decided) (ok : c.BarriersOk) : Barriers c.flow :=
+  c.peers ok SameBlock c.wait c.isParted (c.alikeAt c.isParted)
+    (fun _ alike _ _ _ _ _ _ one other agree _ =>
+      Alike.same_way (Grid.decided_at decided) (alike_of alike _ rfl) one other agree)
+    (fun _ not => jump_of_edges ok.ways not (successors_of not))
+    (fun p parted => by
+      have := List.all_eq_true.1 ok.between p (List.contains_iff_mem.1 parted)
+      simpa using this)
+    (fun _ _ block => block) (fun _ _ block => block.symm) (fun _ _ _ _ kept kept' block => block.still kept kept')
+
+/-- The barriers of the threads of a warp that a certificate whose checks hold says, where its guards are `Decided`:
+the instructions of a warp's are among the places they wait at, and its splits are jumps they take the same way. -/
+def Grid.warpBarriers (c : Grid) (decided : c.Decided) (ok : c.BarriersOk) : Barriers c.flow (Warp c.rows) :=
+  c.peers ok (Warp c.rows) (fun p => c.wait p || c.warp p) c.isWarpParted c.warpAlikeAt
+    (fun _ alike _ _ _ _ _ _ one other agree warp => by
+      simp only [Grid.warpAlikeAt, Bool.or_eq_true] at alike
+      rcases alike with alike | split
+      · exact Alike.same_way (Grid.decided_at decided) (alike_of alike _ rfl) one other agree
+      · obtain ⟨f, is⟩ := Option.isSome_iff_exists.1 split
+        exact Grid.split_way ok is one other warp)
+    (fun u not => by
+      have alike : c.alikeAt c.isWarpParted u = false := by
+        simp only [Grid.warpAlikeAt, Bool.or_eq_false_iff] at not
+        exact not.1
+      exact jump_of_edges ok.warpWays not (successors_of alike))
+    (fun p parted => by
+      have := List.all_eq_true.1 ok.warpBetween p (List.contains_iff_mem.1 parted)
+      simp only [Bool.and_eq_true, Bool.not_eq_true'] at this
+      simp [this.1, this.2])
+    (fun _ _ warp => warp.1) (fun _ _ warp => warp.symm) (fun _ _ _ _ kept kept' warp => warp.still kept kept')
+
+/-- Two threads of one block of a launch that holds what a certificate asks, which are of one 32 of the block's
+threads in turn, are of one warp as `Warp` says. -/
+theorem warp_of {c : Grid} {l : Launch} (meets : c.Meets l) {v w : Env} (gives : l.Gives v) (block : SameBlock v w)
+    (same : blockIndex v / 32 = blockIndex w / 32) : Warp c.rows v w :=
+  ⟨block, same, fun rows => by rw [gives (.threads 0)]; exact meets.rows rows⟩
 
 /-- Each barrier that may be passed last at a place is among those the certificate says. -/
 theorem since_mem {c : Grid} {decided : c.Decided} {ok : c.BarriersOk} {o : Option Nat} {x : Nat}
@@ -1188,11 +1380,11 @@ structure SafeTogether (c : Grid) : Prop where
   barriers : c.Decided → ∃ k : Barriers c.flow, k.wait = c.wait ∧
     ∃ proved : SharedProved k, proved.reach = c.reachAt ∧ proved.holds = (fun p => implied c.conditions.sums p = true) ∧
       ∃ copies : CopiesProved proved, copies.toCopying = c.copying ∧ copies.pending = c.pendingAt
-  /-- GUIDE.md, "A safe kernel's warps": "every thread of its block reaches it, as it reaches a barrier". The barriers
-  that `Phases.lean` asks for are there with the instructions of a warp's among the places they wait at: so, by
-  `Barriers.same_barriers`, two threads of a block that end pass the same of them, in turn, and by `Barriers.in_turn`
-  neither has passed one that the other is not on its way to. -/
-  warps : c.Decided → ∃ k : Barriers c.flow, ∀ p, k.wait p = (c.wait p || c.warp p)
+  /-- GUIDE.md, "A safe kernel's warps": "every thread of its warp reaches it, as often, in turn". The barriers that
+  `Phases.lean` asks for, of the threads of a warp, `Warp` by `warp_of`, are there with the instructions of a warp's
+  among the places they wait at: so, by `Barriers.same_barriers`, two threads of a warp that end pass the same of
+  them, in turn, and by `Barriers.in_turn` neither has passed one that the other is not on its way to. -/
+  warps : c.Decided → ∃ k : Barriers c.flow (Warp c.rows), ∀ p, k.wait p = (c.wait p || c.warp p)
   /-- And each block has whole warps, so that every lane of a warp has its thread. -/
   whole : ∀ l, c.Meets l → c.together.warps ≠ [] →
     32 ∣ l.numbers (.threads 0) * l.numbers (.threads 1) * l.numbers (.threads 2)
@@ -1270,13 +1462,7 @@ theorem safe_together {c : Grid} (facts : Facts c.flow c.factsAt) (ok : c.barrie
         cases ha : a.reach.atomic <;> cases hb : b.reach.atomic <;> simp_all
       rw [conflicting] at this
       exact apart_sound (by simpa using this)
-  · refine ⟨{ c.barriers decided ok with
-      wait := fun p => c.wait p || c.warp p
-      none_between := fun v parted => ?_ }, fun p => rfl⟩
-    have barrier := List.all_eq_true.1 ok.between v (List.contains_iff_mem.1 parted)
-    have warp := List.all_eq_true.1 ok.warps_between v (List.contains_iff_mem.1 parted)
-    simp only [Bool.not_eq_true'] at barrier warp
-    simp [barrier, warp]
+  · exact ⟨c.warpBarriers decided ok, fun p => rfl⟩
   · have whole := ok.whole
     simp only [Bool.or_eq_true, List.isEmpty_iff] at whole
     rcases whole with none | whole

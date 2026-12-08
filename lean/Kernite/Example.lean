@@ -310,12 +310,12 @@ def reverse : Flow (Fin 4) where
 /-- Each place of `reverse` has one way on, which every thread takes, and it has no loop. -/
 def waits : Barriers reverse where
   wait p := p == 1
-  decides _ := some []
   head _ := 0
   inLoop _ _ := False
   parted _ := False
+  alike _ := True
   join _ := none
-  decided u _ _ _ w _ _ y _ one other _ := by
+  same_way u _ _ w _ _ y _ one other _ _ := by
     have : w.val = u.val + 1 := one.way
     have : y.val = u.val + 1 := other.way
     exact Fin.ext (by omega)
@@ -324,10 +324,13 @@ def waits : Barriers reverse where
   counted u _ way := by
     have : (0 : Fin 4).val = u.val + 1 := way
     simp at this
-  meets _ _ _ differ := absurd ⟨[], rfl, by simp⟩ differ
-  parts _ _ differ := absurd ⟨[], rfl, by simp⟩ differ
-  restarts _ _ differ := absurd ⟨[], rfl, by simp⟩ differ
+  meets _ _ _ differ := absurd trivial differ
+  parts _ _ differ := absurd trivial differ
+  restarts _ _ differ := absurd trivial differ
   none_between _ parted := parted.elim
+  block _ _ block := block
+  symm _ _ block := block.symm
+  still _ _ _ _ kept kept' block := block.still kept kept'
 
 def written : Reach := ⟨0, const 0, ⟨4, 0, 0⟩, 4, true, false, ⟨0, 0, 0⟩, ⟨none, none, none⟩⟩
 
@@ -355,48 +358,58 @@ theorem counted_alike (u : Fin 4) :
   refine ⟨_, rfl, ?_⟩
   split <;> simp [atom, Atom.Same]
 
+/-- The rounds and the parameter decide the way from `counting`'s head, and nothing decides it from another place, which
+has one way. -/
+theorem counted_decided : ∀ u ns,
+    (fun u => some (if u = (1 : Fin 4) then [atom (.rounds 0), atom (.launch (.param 0))] else [])) u = some ns →
+    ∀ v w v' x y x', Step counting (fun loop => if loop = 0 then 1 else 0) (fun loop p => loop = 0 ∧ (p = 1 ∨ p = 2))
+      u v w v' → Step counting (fun loop => if loop = 0 then 1 else 0) (fun loop p => loop = 0 ∧ (p = 1 ∨ p = 2))
+      u x y x' → (∀ p ∈ ns, eval v p = eval x p) → w = y := by
+  intro u ns is v w v' x y x' one other same
+  have ways := one.way
+  have ways' := other.way
+  simp only [counting] at ways ways'
+  by_cases at_head : u = 1
+  · subst at_head
+    cases is
+    have rounds := same (atom (.rounds 0)) (by simp)
+    have count := same (atom (.launch (.param 0))) (by simp)
+    simp only [eval_atom] at rounds count
+    -- Neither way goes round, so each leaves the rounds and the count as they were.
+    have kept : ∀ {v w v'}, Step counting (fun loop => if loop = 0 then 1 else 0)
+        (fun loop p => loop = 0 ∧ (p = 1 ∨ p = 2)) (1 : Fin 4) v w v' → w = 2 ∨ w = 3 →
+        v' (.rounds 0) = v (.rounds 0) ∧ v' (.launch (.param 0)) = v (.launch (.param 0)) := by
+      intro v w v' step which
+      have not : w ≠ 1 := by rcases which with rfl | rfl <;> decide
+      exact ⟨step.stays 0 (by simpa using not), step.kept _ (by simp) (by simp [counting, not])⟩
+    have two : w = 2 ∨ w = 3 := by simpa using ways
+    have two' : y = 2 ∨ y = 3 := by simpa using ways'
+    obtain ⟨r, c⟩ := kept one two
+    obtain ⟨r', c'⟩ := kept other two'
+    have said := one.said
+    have said' := other.said
+    rcases two with rfl | rfl <;> rcases two' with rfl | rfl <;> try rfl
+    all_goals
+      simp [counting] at said said'
+      omega
+  · have : u = 0 ∨ u = 2 := by
+      rcases ways with ⟨h, _⟩ | ⟨h, _⟩ | ⟨h, _⟩
+      · exact Or.inl h
+      · exact absurd h at_head
+      · exact Or.inr h
+    rcases this with rfl | rfl <;> simp_all [counting]
+
 /-- GUIDE.md: "A loop that every thread of a block goes round as often, as one that counts to what the launch gives,
 may have one inside". Its head's compare is alike, its rounds being no head of a parted way. -/
 def counted : Barriers counting where
   wait p := p == 2
-  decides u := some (if u = 1 then [atom (.rounds 0), atom (.launch (.param 0))] else [])
   head loop := if loop = 0 then 1 else 0
   inLoop loop p := loop = 0 ∧ (p = 1 ∨ p = 2)
   parted _ := False
+  alike := Alike (fun u => some (if u = (1 : Fin 4) then [atom (.rounds 0), atom (.launch (.param 0))] else []))
+    (fun loop => if loop = 0 then (1 : Fin 4) else 0) (fun _ => False)
+  same_way _ alike _ _ _ _ _ _ one other agree _ := Alike.same_way counted_decided alike one other agree
   join _ := none
-  decided u ns is v w v' x y x' one other same := by
-    have ways := one.way
-    have ways' := other.way
-    simp only [counting] at ways ways'
-    by_cases at_head : u = 1
-    · subst at_head
-      cases is
-      have rounds := same (atom (.rounds 0)) (by simp)
-      have count := same (atom (.launch (.param 0))) (by simp)
-      simp only [eval_atom] at rounds count
-      -- Neither way goes round, so each leaves the rounds and the count as they were.
-      have kept : ∀ {v w v'}, Step counting (fun loop => if loop = 0 then 1 else 0)
-          (fun loop p => loop = 0 ∧ (p = 1 ∨ p = 2)) (1 : Fin 4) v w v' → w = 2 ∨ w = 3 →
-          v' (.rounds 0) = v (.rounds 0) ∧ v' (.launch (.param 0)) = v (.launch (.param 0)) := by
-        intro v w v' step which
-        have not : w ≠ 1 := by rcases which with rfl | rfl <;> decide
-        exact ⟨step.stays 0 (by simpa using not), step.kept _ (by simp) (by simp [counting, not])⟩
-      have two : w = 2 ∨ w = 3 := by simpa using ways
-      have two' : y = 2 ∨ y = 3 := by simpa using ways'
-      obtain ⟨r, c⟩ := kept one two
-      obtain ⟨r', c'⟩ := kept other two'
-      have said := one.said
-      have said' := other.said
-      rcases two with rfl | rfl <;> rcases two' with rfl | rfl <;> try rfl
-      all_goals
-        simp [counting] at said said'
-        omega
-    · have : u = 0 ∨ u = 2 := by
-        rcases ways with ⟨h, _⟩ | ⟨h, _⟩ | ⟨h, _⟩
-        · exact Or.inl h
-        · exact absurd h at_head
-        · exact Or.inr h
-      rcases this with rfl | rfl <;> simp_all [counting]
   entered u w loop way inside out := by
     obtain ⟨rfl, inside⟩ := inside
     simp only [counting] at way
@@ -413,6 +426,9 @@ def counted : Barriers counting where
   parts u _ differ := absurd (counted_alike u) differ
   restarts u _ differ := absurd (counted_alike u) differ
   none_between _ parted := parted.elim
+  block _ _ block := block
+  symm _ _ block := block.symm
+  still _ _ _ _ kept kept' block := block.still kept kept'
 
 /-- The places before the barrier are since the top, and those past it since the barrier. -/
 theorem since {o : Option (Fin 4)} {p : Fin 4} (here : waits.Since o p) :
