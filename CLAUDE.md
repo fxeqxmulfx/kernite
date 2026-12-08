@@ -97,9 +97,10 @@ list of crates in the repository's `README.md`, and a `LICENSE` that links to th
 - `examples/my-app`, `examples/microgpt`, `examples/matmul`: kernite used as a crate outside it
   would be. Their tests hold each kernel to a scalar reference, bit for bit, and each listing to
   `snapshots/`.
-- `lean/`: Lean 4 proofs that the rules kernite's proof of a safe kernel rests on are sound, each modeled beside the
-  sentence of GUIDE.md it models. Core Lean only, at the toolchain `lean-toolchain` names. A rule added to the proof is
-  added there too. `./make.py check` builds it, where no warning, `sorry` or axiom beyond Lean's own is taken.
+- `lean/`: Lean 4 proofs that the rules kernite's proof of a safe kernel rests on are sound, and that a graph's calls
+  and the host reach only memory the graph holds, each modeled beside the sentence of GUIDE.md it models. Core Lean
+  only, at the toolchain `lean-toolchain` names. A rule added to the proof is added there too. `./make.py check`
+  builds it, where no warning, `sorry` or axiom beyond Lean's own is taken.
 - `examples/readmes`: runs the example of each crate's `README.md` and of the repository's as a
   doctest, all together, built against the crates as a crate of a user's is. kernite-cpu's,
   kernite-cuda's, kernite-graph's and kernite-graph-engine's cannot run in their own crates: they

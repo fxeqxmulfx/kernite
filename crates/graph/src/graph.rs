@@ -66,9 +66,26 @@ struct Held<'env>(*mut (dyn Erased + 'env));
 
 impl Drop for Held<'_> {
     fn drop(&mut self) {
-        // SAFETY: the address is a box's that was let go for this alone, and the graph that has it is being dropped, so
-        // no call reaches the memory any more, and nor does the host.
+        // SAFETY: the address is a box's that was let go for this alone. It is dropped once nothing reaches the memory:
+        // with the graph, which drops it after the calls; by `replace`, after it has dropped the calls and once the one
+        // `Mem` of it, which it borrows, reaches the memory that takes its place; or by `hold`, before any reached it.
         drop(unsafe { Box::from_raw(self.0) });
+    }
+}
+
+impl<'env> Held<'env> {
+    /// Holds `memory` in a box, and gives where what it lends is, and how many elements it has.
+    fn hold<M>(memory: M) -> Result<(Held<'env>, <M::Target as Memory>::Base, usize), Error>
+    where
+        M: DerefMut<Target: Memory> + 'env,
+    {
+        let memory = Box::into_raw(Box::new(memory));
+        let held = Held(memory);
+        // SAFETY: it is a box's, which `held` drops as it is dropped, and reaches here alone. So what it lends is lent
+        // until then.
+        let lent: &mut M::Target = unsafe { &mut *memory };
+        let (base, len) = lent.base().map_err(Error::of)?;
+        Ok((held, base, len))
     }
 }
 
@@ -218,13 +235,47 @@ impl<'env, Q: Queue> Graph<'env, Q> {
     where
         M: DerefMut<Target: Memory> + 'env,
     {
-        let memory = Box::into_raw(Box::new(memory));
-        self.memory.push(Held(memory));
-        // SAFETY: it is a box's, which the graph drops as it is dropped, and reaches here alone. So what it lends is
-        // lent until then.
-        let lent: &mut M::Target = unsafe { &mut *memory };
-        let (base, len) = lent.base().map_err(Error::of)?;
+        let (held, base, len) = Held::hold(memory)?;
+        // The graph holds memory number `n` at `self.memory[n]`.
+        self.memory.push(held);
         Ok(Mem { graph: self.id, number: self.plan.memory(), base, len })
+    }
+
+    /// Makes what `memory` dereferences to the graph's memory in the place of what `x` was, which it drops, and `x` is
+    /// of it from then: a buffer of another length, say. It drops the calls first, as [`clear`](Graph::clear) does,
+    /// which were lent what `x` was. Memory that [`memory`](Graph::memory) does not take, and another graph's, are
+    /// errors, which leave the graph and `x` as they were:
+    ///
+    /// ```
+    /// use kernite_graph::{Cpu, Graph};
+    ///
+    /// let mut g = Graph::new();
+    /// let cpu0 = g.cpu(Cpu::on(&kernite_cpu::cpus()?[..1])?);
+    /// let mut x = g.memory(vec![1; 4])?;
+    /// cpu0.call(&mut g, x.part_mut(..), |x| x.fill(2));
+    /// g.replace(&mut x, vec![1; 8])?;
+    /// g.run()?;
+    /// assert_eq!(x.host(&g)?, [1; 8]);
+    /// cpu0.call(&mut g, x.part_mut(4..), |x| x.fill(3));
+    /// g.run()?;
+    /// assert_eq!(x.host(&g)?, [1, 1, 1, 1, 3, 3, 3, 3]);
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn replace<M>(&mut self, x: &mut Mem<M::Target>, memory: M) -> Result<(), Error>
+    where
+        M: DerefMut<Target: Memory> + 'env,
+    {
+        if x.graph != self.id {
+            return Err(Error::of(MEMORY));
+        }
+        let (held, base, len) = Held::hold(memory)?;
+        let old = self.memory.get_mut(x.number).ok_or_else(|| Error::of(MEMORY))?;
+        let old = std::mem::replace(old, held);
+        self.clear();
+        (x.base, x.len) = (base, len);
+        // No call reaches what `x` was, and the host reached it by `x` alone, which is borrowed and reaches the new.
+        drop(old);
+        Ok(())
     }
 
     /// Drops the calls written so far, and with them what they have borrowed. The places and the memory stay the

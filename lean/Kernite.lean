@@ -7,6 +7,9 @@ What is proved here are the rules. That kernite's Rust code applies them to a ke
 certificate shows, which `Certificate` checks for a grid's kernel and `Registers` for one off the grid: kernite writes
 one for each safe kernel it is asked to. Lean runs a certificate's checks as compiled code, and that they hold is
 trusted as its compiler is: the theorems here say what follows, and none is stated of the certificate itself.
+
+`Graph` models the memory of a graph of kernite-graph's, which a run lends its calls on several threads: whatever a
+program does, a run's calls and the host reach only memory that the graph holds, never memory that it has dropped.
 -/
 import Kernite.Poly
 import Kernite.Bounds
@@ -20,4 +23,5 @@ import Kernite.Check
 import Kernite.Certificate
 import Kernite.Registers
 import Kernite.Example
+import Kernite.Graph
 import Kernite.Axioms

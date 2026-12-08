@@ -1008,7 +1008,10 @@ waiting; the sums wait for the second copy and run at once.
   what the last run and the host left. An error ends the run, the calls begun finish, and the error names the call:
   `the call at src/main.rs:20:9: ..`. A panic ends it too and goes on in the graph's thread. The graph runs again after
   either. `g.clear()` drops the calls and keeps places and memory, so loading calls run once and others are written
-  after.
+  after. `g.replace(&mut x, memory)?` drops the calls, as `g.clear()` does, then what `x` was, and `x` is `memory` from
+  then, of its own length: a buffer made larger for a long input, and smaller after. Another graph's memory is an error
+  that changes nothing. Lean proves, in [`lean/Kernite/Graph.lean`](lean/Kernite/Graph.lean), that a run's calls and
+  the host reach only memory the graph holds, whatever a program does.
 - `g.run_timed()` gives a `Timing` a call, in the order they began: where it is written, its function's name, its
   place's number, its begin and end since the run began. A call by hand is named by `cpu0.named("sort").call(..)`. A GPU
   call begins when made and ends when the graph's thread saw its work end.

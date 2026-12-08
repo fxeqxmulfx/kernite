@@ -5,6 +5,7 @@ rests on `sorryAx`: what `#print axioms` would say of each.
 import Lean
 import Kernite.Certificate
 import Kernite.Example
+import Kernite.Graph
 import Kernite.Phases
 import Kernite.Registers
 import Kernite.X86
