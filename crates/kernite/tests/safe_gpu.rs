@@ -3333,7 +3333,7 @@ fn an_ask_to_cancel_a_launch_that_each_thread_waits_for_at_an_mbarrier_is_safe()
 }
 
 /// An ask to cancel a launch is refused where kernite cannot prove it safe: of more than the block, where its answer is
-/// outside its variable or at no multiple of 16 bytes, and where a thread may ask again, round a loop.
+/// outside its variable or at no multiple of 16 bytes, and where a thread may ask again in one round of its mbarrier.
 #[test]
 fn an_ask_to_cancel_a_launch_that_kernite_cannot_prove_safe_is_refused() -> Result {
     let src = cancel(&CANCEL);
@@ -3358,6 +3358,7 @@ fn an_ask_to_cancel_a_launch_that_kernite_cannot_prove_safe_is_refused() -> Resu
     .concat();
     let all =
         "clusterlaunchcontrol.try_cancel.async.shared__cta.mbarrier__complete_tx__bytes.multicast__cluster__all.b128";
+    let twice = "copies twice in one round of its mbarrier";
     let cases: Vec<(String, &str, String)> = vec![
         (
             src.replace("clusterlaunchcontrol.try_cancel.async.shared__cta.mbarrier__complete_tx__bytes.b128", all),
@@ -3368,16 +3369,138 @@ fn an_ask_to_cancel_a_launch_that_kernite_cannot_prove_safe_is_refused() -> Resu
         ),
         (wide, "[answer + 8]", outside.clone()),
         (loose, "[answer], [bar]", outside),
-        (
-            swap(&src, &CANCEL, &looped),
-            "b128([answer], [bar])",
-            format!(
-                "{name} may ask to cancel a launch again on a thread's way, round a loop, which PTX leaves undefined \
-                 once an ask failed"
-            ),
-        ),
+        (swap(&src, &CANCEL, &looped), "b128([answer], [bar])", format!("{name} {twice}")),
     ];
     for (src, needle, error) in cases {
+        refused(&src, needle, &error)?;
+    }
+    Ok(())
+}
+
+/// What is wrong with an ask to cancel a launch that may come again where the one before may have failed.
+const AGAIN: &str = "may ask to cancel a launch again on a thread's way that took no jump where the answer of the ask \
+                     before said it canceled one, which PTX leaves undefined once an ask failed";
+
+/// Kernel `k`, whose blocks each add 1 to `y` at their index, then ask to cancel the launch of another, round after
+/// round, and add 1 at the index of each block whose launch they canceled, while they cancel one. A round of its loop
+/// asks twice, as each ask's round of the mbarrier is of another parity: each half waits for its round, loads the
+/// answer, leaves the loop where the ask canceled none, and asks the answer for the block's index.
+fn canceling() -> String {
+    let half = |parity: u32| {
+        [
+            "bar.sync(0);".to_string(),
+            "if first {".into(),
+            "    mbarrier.arrive.expect_tx.shared__cta.b64(_, [bar], 16);".into(),
+            "}".into(),
+            "if first {".into(),
+            "    clusterlaunchcontrol.try_cancel.async.shared__cta.mbarrier__complete_tx__bytes.b128([answer], [bar]);"
+                .into(),
+            "}".into(),
+            format!("label(wait{parity});"),
+            format!("mbarrier.try_wait.parity.shared__cta.b64(done, [bar], {parity});"),
+            "if !done {".into(),
+            format!("    bra(wait{parity});"),
+            "}".into(),
+            "ld.shared.b128(r, [answer]);".into(),
+            "clusterlaunchcontrol.query_cancel.is_canceled.pred.b128(canceled, r);".into(),
+            "if !canceled {".into(),
+            "    bra(finish);".into(),
+            "}".into(),
+            "clusterlaunchcontrol.query_cancel.get_first_ctaid__x.b32.b128(b, r);".into(),
+        ]
+        .into_iter()
+        .chain(WORK.map(String::from))
+        .collect::<Vec<String>>()
+    };
+    let head = [
+        "let answer: shared<[u64; 2], 16>;",
+        "let bar: shared<[u64; 1], 8>;",
+        "let (t, b): (u32, u32);",
+        "let r: b128;",
+        "let at: u64;",
+        "let (first, done, canceled, inside): (pred, pred, pred, pred);",
+        "mov.u32(t, tid.x);",
+        "setp.lt.u32(first, t, 1);",
+        "if first {",
+        "    mbarrier.init.shared__cta.b64([bar], 1);",
+        "}",
+        "fence.proxy.async.shared__cta();",
+        "bar.sync(0);",
+        "mov.u32(b, ctaid.x);",
+    ];
+    let lines: Vec<String> = head
+        .iter()
+        .chain(&WORK)
+        .map(|l| l.to_string())
+        .chain(["label(top);".to_string()])
+        .chain(half(0))
+        .chain(half(1))
+        .chain(["bra(top);".to_string(), "label(finish);".into()])
+        .collect();
+    module("", &kernel("y: *mut u32, n: u32", &lines.iter().map(String::as_str).collect::<Vec<_>>()))
+}
+
+/// What [`canceling`] does for block `b`: add 1 to `y[b]`, where `b` is below `n`.
+const WORK: [&str; 5] = [
+    "setp.lt.u32(inside, b, n);",
+    "mad.wide.u32(at, b, 4, y);",
+    "if inside {",
+    "    red.global.add.u32([at], 1);",
+    "}",
+];
+
+/// A block may ask to cancel the launch of another again where a jump on the answer of the ask before went the way
+/// where it canceled one, so round a loop that it leaves where one did not; and it may ask the answer for the index of
+/// the block whose launch it canceled past such a jump, which is a number that its threads have the same. The listing
+/// of the `unsafe fn` says its address comes from a value loaded from memory, where the safe one says what works it
+/// out.
+#[test]
+fn a_block_may_ask_to_cancel_a_launch_again_where_the_ask_before_canceled_one() -> Result {
+    let src = canceling();
+    assert_eq!(requires(&src, "k")?, ["-1*Param(1) + 1*Len(0) >= 0 (Inside(0))"]);
+    let code = |src: &str| -> Result<Vec<String>> {
+        Ok(kernite::ptx_str(src)?.lines().filter(|l| !l.starts_with("//")).map(String::from).collect())
+    };
+    assert_eq!(code(&src)?, code(&trusted(&src))?);
+    let name = "`clusterlaunchcontrol.try_cancel.async.shared::cta.mbarrier::complete_tx::bytes.b128`";
+    let ctaid = "`clusterlaunchcontrol.query_cancel.get_first_ctaid::x.b32.b128` asks for the block whose launch an \
+                 ask canceled on a way from the load of its answer that took no jump where it said the ask canceled \
+                 one, which PTX leaves undefined";
+    let jump = ["if !canceled {", "    bra(finish);", "}"];
+    let first = "clusterlaunchcontrol.query_cancel.get_first_ctaid__x.b32.b128(b, r);";
+    // No jump on the first answer, a jump that goes on where the ask canceled none, a jump on the answer of the ask
+    // before the last, and an ask for the block's index before the jump.
+    let unjumped = swap(&src, &jump, &[]);
+    let wrong = swap(&src, &jump, &["if canceled {", "    bra(finish);", "}"]);
+    let ask =
+        "    clusterlaunchcontrol.try_cancel.async.shared__cta.mbarrier__complete_tx__bytes.b128([answer], [bar]);";
+    let last = ask.replace("[answer]", "[answer + 0]");
+    let stale = swap(&src, &[ask.trim_start(), "}", "label(wait1);"], &[last.trim_start(), "}", "label(wait1);"]);
+    let stale = swap(&stale, &["    bra(wait1);", "}", "ld.shared.b128(r, [answer]);"], &["    bra(wait1);", "}"]);
+    let early = swap(&src, &[&jump[..], &[first]].concat(), &[&[first][..], &jump].concat());
+    // The first thread of a block stores at the index of the block whose work it does, which another block may store
+    // at as well, as kernite does not know that the indices it gives two blocks differ.
+    let added = WORK.map(|l| format!("    {l}\n")).concat();
+    let stored: String = src
+        .split(&added)
+        .enumerate()
+        .map(|(k, part)| match k {
+            0 => part.to_string(),
+            _ => format!(
+                "    setp.ge.u32(inside, b, n);\n    mad.wide.u32(at, b, 4, y);\n    if inside {{\n        \
+                 bra(skip{k});\n    }}\n    if first {{\n        st.global.u32([at], {k});\n    }}\n    \
+                 label(skip{k});\n{part}"
+            ),
+        })
+        .collect();
+    let shared = "`st.global.u32` writes at an address that is not only its thread's";
+    for (src, needle, error) in [
+        (unjumped, "b128([answer], [bar])", format!("{name} {AGAIN}")),
+        (wrong, "b128([answer], [bar])", format!("{name} {AGAIN}")),
+        (stale, "b128([answer + 0], [bar])", format!("{name} {AGAIN}")),
+        (early, "b128(b, r)", ctaid.to_string()),
+        (stored, "[at], 2)", shared.to_string()),
+    ] {
         refused(&src, needle, &error)?;
     }
     Ok(())

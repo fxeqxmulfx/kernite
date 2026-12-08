@@ -61,8 +61,9 @@ pub struct Certificate {
     early: Option<(Vec<usize>, Vec<usize>)>,
     /// The mbarriers, each with what [`flowed`](Certificate::flowed) found of it.
     mbarriers: Vec<(Mbarrier, Flowed)>,
-    /// The places of the copies of the mbarriers that ask to cancel a launch, `clusterlaunchcontrol.try_cancel`.
-    cancels: Vec<usize>,
+    /// The copies of the mbarriers that ask to cancel a launch, `clusterlaunchcontrol.try_cancel`, the ways where an
+    /// ask canceled one, and the asks of the block whose launch one canceled.
+    cancels: (Vec<Ask>, Vec<Canceled>, Vec<Ctaid>),
     /// The numbers of their own that the threads of a block have the same, by item and variable, each with the numbers
     /// it is worked out from and the rounds of each loop around it.
     common: BTreeMap<(usize, u32), Vec<Number>>,
@@ -217,6 +218,45 @@ pub enum Event {
     Reaches,
 }
 
+/// What is wrong with the asks to cancel a launch, `clusterlaunchcontrol.try_cancel`, as [`Certificate::cancels`] finds
+/// it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unasked {
+    /// The ask at this place may come to an ask, it or another, on a way that takes no way where one canceled a launch.
+    Again(usize),
+    /// The ask of the block whose launch an ask canceled at this item may come on a way from the load of its answer
+    /// that takes no way where that said one did, or asks of no load of an answer.
+    Unanswered(usize),
+}
+
+/// An ask to cancel a launch at `place`, and the places after it on some way that takes no way of [`Canceled`]:
+/// `Ask` of `lean/Kernite/Certificate.lean`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Ask {
+    place: usize,
+    later: BTreeSet<usize>,
+}
+
+/// A way, from `src` to `dst`, that a jump takes where what the load at `load` gave of an answer says the ask canceled
+/// a launch, and for each ask, by its place, the places after it on some way that does not come to the load: `Canceled`
+/// of `lean/Kernite/Certificate.lean`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Canceled {
+    src: usize,
+    dst: usize,
+    load: usize,
+    before: Vec<(usize, BTreeSet<usize>)>,
+}
+
+/// An ask at `place` of the block whose launch an ask canceled, of what the load at `load` gave, and the places after
+/// the load on some way that takes no way of [`Canceled`] of the load: `Ctaid` of `lean/Kernite/Certificate.lean`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Ctaid {
+    place: usize,
+    load: usize,
+    later: BTreeSet<usize>,
+}
+
 /// A way that the rules of an mbarrier's rounds refuse.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Stuck {
@@ -367,7 +407,7 @@ impl Certificate {
             together,
             early: None,
             mbarriers: vec![],
-            cancels: vec![],
+            cancels: (vec![], vec![], vec![]),
             common: BTreeMap::new(),
             stores: vec![],
             remote: vec![],
@@ -1010,9 +1050,82 @@ impl Certificate {
 
     /// The mbarriers of the kernel, each with what [`flowed`](Certificate::flowed) found of it, and the places of their
     /// copies that ask to cancel a launch, `clusterlaunchcontrol.try_cancel`.
-    pub fn mbarriers(&mut self, mbarriers: Vec<(Mbarrier, Flowed)>, cancels: Vec<usize>) {
+    pub fn mbarriers(&mut self, mbarriers: Vec<(Mbarrier, Flowed)>) {
         self.mbarriers = mbarriers;
-        self.cancels = cancels;
+    }
+
+    /// That the kernel asks to cancel a launch, `clusterlaunchcontrol.try_cancel`, at the places of `asks`, each with
+    /// the shared variable it writes its answer to; that `jumps`, each by its item, whether it jumps where the answer
+    /// says the ask canceled one, and the item of the load of the answer, go that way where it did; and that it asks
+    /// for the block whose launch one canceled, `get_first_ctaid`, at `ctaids`, each by its item and that of the load
+    /// of the answer, if it is one. A jump goes no way where an ask canceled one unless it goes two ways, its load is
+    /// of the variable that every ask writes, and the load comes after each ask on every way from it to the jump.
+    ///
+    /// # Errors
+    ///
+    /// The ask that may come to an ask on a way that takes no way where one canceled a launch, or the ask for the block
+    /// whose launch one canceled that may come after its load on such a way.
+    pub fn cancels(
+        &mut self,
+        asks: &[(usize, usize)],
+        jumps: &[(usize, bool, usize)],
+        ctaids: &[(usize, Option<usize>)],
+    ) -> Result<(), Unasked> {
+        let mut after: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+        for &(from, to) in self.edges.keys() {
+            after.entry(from).or_default().push(to);
+        }
+        // The places after `p` on some way that takes no way that `stop` says: `Grid.closedFrom` holds of them.
+        let later = |p: usize, stop: &dyn Fn(usize, usize) -> bool| {
+            let mut later = BTreeSet::new();
+            let mut todo = vec![p];
+            while let Some(u) = todo.pop() {
+                for &w in after.get(&u).into_iter().flatten() {
+                    if !stop(u, w) && later.insert(w) {
+                        todo.push(w);
+                    }
+                }
+            }
+            later
+        };
+        // The places of the loads of the variable that every ask writes its answer to.
+        let answers: BTreeSet<usize> =
+            self.shared_places().filter(|&(_, a)| asks.iter().all(|&(_, b)| a == b)).map(|(p, _)| p).collect();
+        let mut canceled = vec![];
+        for &(item, taken, load) in jumps {
+            let (src, load) = (2 * item, 2 * load);
+            let ways = after.get(&src).map_or(&[][..], Vec::as_slice);
+            let Some(&dst) = ways.iter().find(|&&w| (w == src + 2) != taken).filter(|_| ways.len() == 2) else {
+                continue;
+            };
+            let before: Vec<(usize, BTreeSet<usize>)> =
+                asks.iter().map(|&(p, _)| (p, later(p, &|_, w| w == load))).collect();
+            if answers.contains(&load) && before.iter().all(|(_, b)| !b.contains(&src)) {
+                canceled.push(Canceled { src, dst, load, before });
+            }
+        }
+        let canceled_at = |load: Option<usize>, u: usize, w: usize| {
+            canceled.iter().any(|e| load.is_none_or(|l| l == e.load) && e.src == u && e.dst == w)
+        };
+        let mut asked = vec![];
+        for &(place, _) in asks {
+            let later = later(place, &|u, w| canceled_at(None, u, w));
+            if asks.iter().any(|&(q, _)| later.contains(&q)) {
+                return Err(Unasked::Again(place));
+            }
+            asked.push(Ask { place, later });
+        }
+        let mut firsts = vec![];
+        for &(item, load) in ctaids {
+            let Some(load) = load.map(|l| 2 * l) else { return Err(Unasked::Unanswered(item)) };
+            let later = later(load, &|u, w| canceled_at(Some(load), u, w));
+            if later.contains(&(2 * item)) {
+                return Err(Unasked::Unanswered(item));
+            }
+            firsts.push(Ctaid { place: 2 * item, load, later });
+        }
+        self.cancels = (asked, canceled, firsts);
+        Ok(())
     }
 
     /// That the kernel's copies of shared memory to global memory in bulk are `stores`.
@@ -1096,11 +1209,35 @@ impl Certificate {
                 rounds.join(",\n        ")
             )
         });
-        let cancels = match self.cancels.is_empty() {
-            true => String::new(),
-            false => format!("  cancels := {}\n", numbers(&self.cancels)),
-        };
-        format!("  mbarriers := [{}]\n{cancels}", each.collect::<Vec<_>>().join(",\n    "))
+        format!("  mbarriers := [{}]\n{}", each.collect::<Vec<_>>().join(",\n    "), self.cancels_lean())
+    }
+
+    /// The asks to cancel a launch, the ways where one canceled, and the asks of the block whose launch one canceled,
+    /// as Lean writes them, if the kernel has any.
+    fn cancels_lean(&self) -> String {
+        let set = |s: &BTreeSet<usize>| numbers(&s.iter().copied().collect::<Vec<_>>());
+        let (asks, canceled, ctaids) = &self.cancels;
+        let mut out = String::new();
+        if !asks.is_empty() {
+            let each: Vec<String> = asks.iter().map(|a| format!("⟨{}, {}⟩", a.place, set(&a.later))).collect();
+            out += &format!("  cancels := [{}]\n", each.join(", "));
+        }
+        if !canceled.is_empty() {
+            let each: Vec<String> = canceled
+                .iter()
+                .map(|e| {
+                    let before: Vec<String> = e.before.iter().map(|(p, b)| format!("({p}, {})", set(b))).collect();
+                    format!("⟨{}, {}, {}, [{}]⟩", e.src, e.dst, e.load, before.join(", "))
+                })
+                .collect();
+            out += &format!("  canceled := [{}]\n", each.join(", "));
+        }
+        if !ctaids.is_empty() {
+            let each: Vec<String> =
+                ctaids.iter().map(|g| format!("⟨{}, {}, {}⟩", g.place, g.load, set(&g.later))).collect();
+            out += &format!("  ctaids := [{}]\n", each.join(", "));
+        }
+        out
     }
 
     /// `p`, a number of the kernel's, as Lean writes it: each loop and each number of its own by the item it is of.

@@ -112,6 +112,14 @@ theorem Takes.prefix {g : Flow Place} {allowed : Place → Place → Prop} :
     cases takes with
     | cons way may on => exact .cons way may (Takes.prefix (post := post) on)
 
+/-- A way as far as a place is a way. -/
+theorem Path.prefix {g : Flow Place} : ∀ {pre post : List Place}, Path g (pre ++ post) → Path g pre
+  | [], _, _ => .nil
+  | [p], _, _ => .last p
+  | p :: q :: rest, post, path => by
+    cases path with
+    | cons way on => exact .cons way (Path.prefix (post := post) on)
+
 /-- And from a place on. -/
 theorem Path.drop {g : Flow Place} : ∀ {pre post : List Place}, Path g (pre ++ post) → Path g post
   | [], _, path => path
@@ -200,6 +208,19 @@ theorem Later.once {g : Flow Place} (k : Later g) {p : Place}
   · rw [all p mem] at not_again
     cases not_again
   · exact never _ _ stop
+
+/-- A way from a place whose ways out start to one that is not later passes a way that `stop` says. -/
+theorem Later.passes {g : Flow Place} (k : Later g) {p q : Place} (start : ∀ w, k.start p w)
+    (not_later : k.later q = false) {pre mid post : List Place} (path : Path g (pre ++ p :: mid ++ q :: post)) :
+    ∃ u w, [u, w] <:+: p :: mid ++ [q] ∧ k.stop u w := by
+  have whole : Path g (p :: mid ++ [q]) := by
+    have on : Path g (p :: mid ++ q :: post) := Path.drop (pre := pre) (by simpa using path)
+    exact Path.prefix (post := post) (by simpa using on)
+  rcases k.go whole (fun w => Or.inl (start w)) with all | found
+  · have := all q (by simp)
+    rw [not_later] at this
+    cases this
+  · exact found
 
 /-- A thread whose run ends at a place that is not later, nor one whose ways out start, passed a way that `stop` says
 after each place it passed whose ways out start. -/

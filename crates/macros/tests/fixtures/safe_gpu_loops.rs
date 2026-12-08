@@ -4,9 +4,9 @@
 //! memory between barriers, one of which reads all of a block's in a loop, and one that goes round as often as a count
 //! that the block's first thread loads and shares, a histogram and a block's sums by atomics, a chain of kernels that
 //! each wait for the one before on their own, tiles of shared memory that copies fill, tiles that a bulk copy brings,
-//! which each thread waits for at an mbarrier, tiles that one brings round after round, and blocks that each ask once
-//! to cancel the launch of another. Each is held to a scalar reference, bit for bit, on the GPU, or to what the
-//! hardware promises.
+//! which each thread waits for at an mbarrier, tiles that one brings round after round, blocks that each ask once to
+//! cancel the launch of another, and blocks that do the work of each block whose launch they cancel, round after
+//! round. Each is held to a scalar reference, bit for bit, on the GPU, or to what the hardware promises.
 
 #![forbid(unsafe_code)]
 
@@ -777,6 +777,81 @@ pub mod cancels {
             st.global.u32([at_y], v);
         }
     }
+
+    /// `y[b]` gains 1 from each thread of the block that does the work of block `b`, for each `b < n`: each block does
+    /// its own, then asks to cancel the launch of another, round after round, and does the work of each block whose
+    /// launch it canceled, until an ask cancels none. A round of its loop asks twice, as the rounds of the mbarrier are
+    /// of parity 0 and 1 in turn.
+    pub extern "ptx-kernel" fn cancel_all(y: *mut u32, n: u32) {
+        let answer: shared<[u64; 2], 16>;
+        let bar: shared<[u64; 1], 8>;
+        let (t, b): (u32, u32);
+        let r: b128;
+        let at: u64;
+        let (first, done, canceled, inside): (pred, pred, pred, pred);
+        mov.u32(t, tid.x);
+        setp.lt.u32(first, t, 1);
+        if first {
+            mbarrier.init.shared__cta.b64([bar], 1);
+        }
+        fence.proxy.r#async.shared__cta();
+        bar.sync(0);
+        mov.u32(b, ctaid.x);
+        setp.lt.u32(inside, b, n);
+        mad.wide.u32(at, b, 4, y);
+        if inside {
+            red.global.add.u32([at], 1);
+        }
+        label(top);
+        bar.sync(0);
+        if first {
+            mbarrier.arrive.expect_tx.shared__cta.b64(_, [bar], 16);
+        }
+        if first {
+            clusterlaunchcontrol.try_cancel.r#async.shared__cta.mbarrier__complete_tx__bytes.b128([answer], [bar]);
+        }
+        label(wait0);
+        mbarrier.try_wait.parity.shared__cta.b64(done, [bar], 0);
+        if !done {
+            bra(wait0);
+        }
+        ld.shared.b128(r, [answer]);
+        clusterlaunchcontrol.query_cancel.is_canceled.pred.b128(canceled, r);
+        if !canceled {
+            bra(finish);
+        }
+        clusterlaunchcontrol.query_cancel.get_first_ctaid__x.b32.b128(b, r);
+        setp.lt.u32(inside, b, n);
+        mad.wide.u32(at, b, 4, y);
+        if inside {
+            red.global.add.u32([at], 1);
+        }
+        bar.sync(0);
+        if first {
+            mbarrier.arrive.expect_tx.shared__cta.b64(_, [bar], 16);
+        }
+        if first {
+            clusterlaunchcontrol.try_cancel.r#async.shared__cta.mbarrier__complete_tx__bytes.b128([answer], [bar]);
+        }
+        label(wait1);
+        mbarrier.try_wait.parity.shared__cta.b64(done, [bar], 1);
+        if !done {
+            bra(wait1);
+        }
+        ld.shared.b128(r, [answer]);
+        clusterlaunchcontrol.query_cancel.is_canceled.pred.b128(canceled, r);
+        if !canceled {
+            bra(finish);
+        }
+        clusterlaunchcontrol.query_cancel.get_first_ctaid__x.b32.b128(b, r);
+        setp.lt.u32(inside, b, n);
+        mad.wide.u32(at, b, 4, y);
+        if inside {
+            red.global.add.u32([at], 1);
+        }
+        bra(top);
+        label(finish);
+    }
 }
 
 #[cfg(test)]
@@ -1208,6 +1283,26 @@ mod tests {
         }
         let [kept, canceled, never] = counts;
         assert_eq!(canceled, never, "{kept} blocks canceled none, {canceled} one, and {never} never ran");
+        Ok(())
+    }
+
+    /// The work of each block is done once, by it or by the block that canceled its launch, however many blocks the GPU
+    /// runs at once: each thread of the block that does it adds 1.
+    #[test]
+    fn the_work_of_each_block_is_done_once_by_it_or_by_the_block_that_canceled_its_launch() -> Result {
+        if Cuda::count()? == 0 {
+            eprintln!("no GPU: skipped");
+            return Ok(());
+        }
+        let cuda = Cuda::new()?;
+        let kernels = cancels::Kernels::load(&cuda)?;
+        let (blocks, threads) = (4096u32, 256u32);
+        let mut y = cuda.upload(&vec![0u32; blocks as usize])?;
+        kernels.cancel_all(Grid::new(blocks, threads), &mut y, blocks)?;
+        let mut got = vec![0u32; blocks as usize];
+        y.read_into(&mut got)?;
+        let wrong: Vec<(usize, u32)> = got.iter().copied().enumerate().filter(|&(_, v)| v != threads).collect();
+        assert!(wrong.is_empty(), "{} blocks' work was not done once, as {:?}", wrong.len(), wrong.get(..8));
         Ok(())
     }
 
