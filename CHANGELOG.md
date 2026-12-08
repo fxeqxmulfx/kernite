@@ -75,6 +75,12 @@ release gives it its version.
   mbarrier, and an arrival or a copy round a loop; a wait of the wrong parity says "waits for parity 1 of its
   mbarrier, where the round it waits for is of parity 0", where it said "waits for another phase of its mbarrier than
   the first".
+- A safe GPU kernel may ask to cancel the launch of a block that has not started,
+  `clusterlaunchcontrol.try_cancel`, which writes its answer, 16 bytes, to shared memory and completes at an mbarrier:
+  kernite proves it safe as a copy in bulk, which a thread's way passes at most once, and
+  `clusterlaunchcontrol.query_cancel.is_canceled` asks the answer whether it canceled one. Lean's `Safe.cancels` says
+  each is a copy of an mbarrier's, which a thread passes at most once, of each certificate whose checks hold, and a
+  certificate says where they are. kernite refused `clusterlaunchcontrol`.
 - A safe GPU kernel may wait at a barrier of any number from 0 to 15, `bar.sync(15)`, with no count of threads: each
   waits for every thread of the block, which pass the same barriers in turn. The refusal of one in a register, or of a
   count, says "waits at a barrier that no constant names", where it said "at another barrier than 0".

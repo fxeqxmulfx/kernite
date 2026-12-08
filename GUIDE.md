@@ -991,6 +991,38 @@ An mbarrier of rounds may bring tile after tile to the same shared memory (`tile
 parity 0 and reads its float, and all wait at a barrier; then the same again for parity 1, and a barrier before the next
 time round.
 
+A block may ask to cancel the launch of a block of the grid that has not started,
+`clusterlaunchcontrol.try_cancel.async.shared::cta.mbarrier::complete_tx::bytes.b128`, which needs `sm_100` and PTX
+8.6. It writes its answer, 16 bytes, to shared memory as a copy does, and completes at an mbarrier, so kernite proves it
+safe as one, with an arrival that expects its 16 bytes (`cancel_once` of `fixtures/safe_gpu_loops.rs`):
+
+```rust
+let answer: shared<[u64; 2], 16>;
+if first {
+    mbarrier.arrive.expect_tx.shared__cta.b64(_, [bar], 16);
+}
+if first {
+    clusterlaunchcontrol.try_cancel.r#async.shared__cta.mbarrier__complete_tx__bytes.b128([answer], [bar]);
+}
+label(wait);
+mbarrier.try_wait.parity.shared__cta.b64(done, [bar], 0);
+if !done {
+    bra(wait);
+}
+ld.shared.b128(r, [answer]);
+clusterlaunchcontrol.query_cancel.is_canceled.pred.b128(canceled, r);
+```
+
+- The answer is at a multiple of 16 bytes inside its variable, whose alignment is 16 or more: else `` `clusterlaunch
+  control.try_cancel.async.shared::cta.mbarrier::complete_tx::bytes.b128` writes its answer outside its variable, or at
+  an address that is no multiple of 16 bytes ``. An ask of the cluster's blocks, `.multicast::cluster::all`, is
+  refused.
+- A thread asks at most once on its way, as PTX leaves another ask undefined once one failed: else `` [..] may ask to
+  cancel a launch again on a thread's way, round a loop, which PTX leaves undefined once an ask failed ``.
+- `clusterlaunchcontrol.query_cancel.is_canceled.pred.b128` asks the answer, in a register, whether the ask canceled a
+  launch: it writes its predicate alone. kernite does not yet follow `clusterlaunchcontrol.query_cancel.get_first_ctaid`,
+  which gives the index of the block whose launch the ask canceled.
+
 PTX completes the mbarrier's phase once the arrival it expects has come and the copies have written the bytes it
 expected, and a wait that sees it complete, `.acquire`, sees what they wrote. Its phases are of parity 0 and 1 in turn,
 and a wait for a parity sees its phase complete once the mbarrier is in the phase after. Lean proves, in
@@ -1004,7 +1036,8 @@ variable, and away from the mbarrier; and, where the mbarrier has rounds, that e
 turns and the barriers in turn, and that the first thread runs each arrival and copy that it comes to. So the threads
 are in one round at each barrier, and the first thread arms the next only once every thread saw the last complete and
 reached no more of what it wrote. The certificate says where the mbarrier's instructions are, where each comes before,
-and the rounds a thread may be in at each place.
+and the rounds a thread may be in at each place. Lean proves as well that each ask to cancel a launch is a copy of an
+mbarrier's, which a thread's way passes at most once.
 
 ### A safe kernel's bulk stores
 

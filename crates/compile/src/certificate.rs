@@ -61,6 +61,8 @@ pub struct Certificate {
     early: Option<(Vec<usize>, Vec<usize>)>,
     /// The mbarriers, each with what [`flowed`](Certificate::flowed) found of it.
     mbarriers: Vec<(Mbarrier, Flowed)>,
+    /// The places of the copies of the mbarriers that ask to cancel a launch, `clusterlaunchcontrol.try_cancel`.
+    cancels: Vec<usize>,
     /// The copies of shared memory to global memory in bulk.
     stores: Vec<Store>,
     /// The loads of the shared memory of a block of the cluster, each with the block's rank in the cluster and the
@@ -362,6 +364,7 @@ impl Certificate {
             together,
             early: None,
             mbarriers: vec![],
+            cancels: vec![],
             stores: vec![],
             remote: vec![],
         }
@@ -980,9 +983,11 @@ impl Certificate {
         (rounds, stuck.into_iter().collect())
     }
 
-    /// The mbarriers of the kernel, each with what [`flowed`](Certificate::flowed) found of it.
-    pub fn mbarriers(&mut self, mbarriers: Vec<(Mbarrier, Flowed)>) {
+    /// The mbarriers of the kernel, each with what [`flowed`](Certificate::flowed) found of it, and the places of their
+    /// copies that ask to cancel a launch, `clusterlaunchcontrol.try_cancel`.
+    pub fn mbarriers(&mut self, mbarriers: Vec<(Mbarrier, Flowed)>, cancels: Vec<usize>) {
         self.mbarriers = mbarriers;
+        self.cancels = cancels;
     }
 
     /// That the kernel's copies of shared memory to global memory in bulk are `stores`.
@@ -1066,7 +1071,11 @@ impl Certificate {
                 rounds.join(",\n        ")
             )
         });
-        format!("  mbarriers := [{}]\n", each.collect::<Vec<_>>().join(",\n    "))
+        let cancels = match self.cancels.is_empty() {
+            true => String::new(),
+            false => format!("  cancels := {}\n", numbers(&self.cancels)),
+        };
+        format!("  mbarriers := [{}]\n{cancels}", each.collect::<Vec<_>>().join(",\n    "))
     }
 
     /// `p`, a number of the kernel's, as Lean writes it: each loop and each number of its own by the item it is of.
