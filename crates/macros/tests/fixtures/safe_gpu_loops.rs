@@ -294,6 +294,81 @@ pub mod gpu {
         st.global.f32([to], v);
     }
 
+    /// Of `rows` rows of `cols` floats each, row `r` of `x` into row `r` of `y` for each `r` below `split`, and of
+    /// each past it, row `r - split`, as a ring's rows start again past its end: block `r` along y, each thread the
+    /// float of its column along x. A row past `split` takes its own way, on which `r >= split` holds, so that
+    /// `r - split` is not below 0 on any launch.
+    pub extern "ptx-kernel" fn wrap_rows(x: *const f32, y: *mut f32, split: u32, rows: u32, cols: u32) {
+        let (c, r, e): (u32, u32, u32);
+        mov.u32(c, tid.x);
+        mov.u32(r, ctaid.y);
+        let past: pred;
+        setp.ge.u32(past, c, cols);
+        if past {
+            ret();
+        }
+        setp.ge.u32(past, r, rows);
+        if past {
+            ret();
+        }
+        let (from, to, v): (u64, u64, f32);
+        mad.lo.u32(e, r, cols, c);
+        mad.wide.u32(to, e, 4, y);
+        setp.lt.u32(past, r, split);
+        if past {
+            bra(before);
+        }
+        let back: u32;
+        sub.u32(back, r, split);
+        mad.lo.u32(e, back, cols, c);
+        mad.wide.u32(from, e, 4, x);
+        ld.global.nc.f32(v, [from]);
+        st.global.f32([to], v);
+        ret();
+        label(before);
+        mad.wide.u32(from, e, 4, x);
+        ld.global.nc.f32(v, [from]);
+        st.global.f32([to], v);
+    }
+
+    /// Of each block `b` along y below `n`, the floats of its first 2 warps, `[32][..]`, of `x` into `y`, at `64 b..`,
+    /// and negated where `negate` is not 0, each of its own way: the warps past the first 2 leave first, and the
+    /// compare they leave by keeps the threads of both ways apart, as the block's step holds those 2 warps' alone.
+    pub extern "ptx-kernel" fn first_warps(x: *const f32, y: *mut f32, negate: u32, n: u32) {
+        let (t, w, b, e): (u32, u32, u32, u32);
+        mov.u32(t, tid.x);
+        mov.u32(w, tid.y);
+        mov.u32(b, ctaid.y);
+        let past: pred;
+        setp.ge.u32(past, t, 32);
+        if past {
+            ret();
+        }
+        setp.ge.u32(past, w, 2);
+        if past {
+            ret();
+        }
+        setp.ge.u32(past, b, n);
+        if past {
+            ret();
+        }
+        mad.lo.u32(e, w, 32, t);
+        mad.lo.u32(e, b, 64, e);
+        let (from, to, v): (u64, u64, f32);
+        mad.wide.u32(from, e, 4, x);
+        mad.wide.u32(to, e, 4, y);
+        ld.global.nc.f32(v, [from]);
+        setp.ne.u32(past, negate, 0);
+        if past {
+            bra(negated);
+        }
+        st.global.f32([to], v);
+        ret();
+        label(negated);
+        neg.f32(v, v);
+        st.global.f32([to], v);
+    }
+
     /// The sum of the floats of `x` of each warp, into each of its threads' elements of `y`, for each below `n`: the
     /// threads of a warp add theirs by shuffles, each a step of a butterfly, so that each has the sum. A thread past
     /// `n` adds 0, and stores nothing, as no thread of a warp may leave before the rest.
@@ -1035,6 +1110,51 @@ mod tests {
         let error =
             kernels.gather_rows(grid, &id_s, &xs, &mut ys, n as u32, rows + 1, cols as u32).err().ok_or("launched")?;
         assert!(error.to_string().contains("`x.len()` is 1650"), "{error}");
+        Ok(())
+    }
+
+    /// Blocks of 4 warps write the floats of their first 2, both as they are and negated, where the launch does not
+    /// hold that a block's step holds all of its threads'.
+    #[test]
+    fn the_first_warps_of_a_block_write_their_floats_each_way() -> Result {
+        let Some((cuda, kernels)) = first_gpu()? else { return Ok(()) };
+        let n = 5u32;
+        let x = floats(64 * n as usize, 11);
+        let xs = cuda.upload(&x)?;
+        for negate in [0, 1] {
+            let want: Vec<f32> = x.iter().map(|&v| if negate == 0 { v } else { -v }).collect();
+            let mut ys = cuda.upload(&floats(want.len(), 12))?;
+            let grid = Grid { blocks: [1, n, 1], threads: [32, 4, 1], shared: 0 };
+            kernels.first_warps(grid, &xs, &mut ys, negate, n)?;
+            let mut y = vec![0.0; want.len()];
+            ys.read_into(&mut y)?;
+            assert_eq!(bits(&y), bits(&want), "negate {negate}");
+        }
+        Ok(())
+    }
+
+    /// The rows past `split` start from the first again, on any launch whose `x` holds them: a launch with no rows
+    /// before `split` holds no more than one with all.
+    #[test]
+    fn rows_that_start_again_past_a_split_are_their_reference_bit_for_bit() -> Result {
+        let Some((cuda, kernels)) = first_gpu()? else { return Ok(()) };
+        let (rows, cols) = (40u32, 33usize);
+        let x = floats(rows as usize * cols, 9);
+        let xs = cuda.upload(&x)?;
+        for split in [0, 1, 17, 40] {
+            let want: Vec<f32> = (0..rows as usize * cols)
+                .map(|i| match (i / cols) as u32 {
+                    r if r < split => x[i],
+                    r => x[(r - split) as usize * cols + i % cols],
+                })
+                .collect();
+            let mut ys = cuda.upload(&floats(rows as usize * cols, 10))?;
+            let grid = Grid { blocks: [1, rows, 1], threads: [cols as u32, 1, 1], shared: 0 };
+            kernels.wrap_rows(grid, &xs, &mut ys, split, rows, cols as u32)?;
+            let mut y = vec![0.0; want.len()];
+            ys.read_into(&mut y)?;
+            assert_eq!(bits(&y), bits(&want), "split {split}");
+        }
         Ok(())
     }
 

@@ -245,48 +245,67 @@ theorem divide_pos {m g q : Monomial} (h : divide m g = some q) : 0 < q.coef := 
     exact all.2
   · cases h
 
+/-- Whether a fact that has the monomial `m` takes it out of `s`, leaving a number that `next` takes. -/
+def out (facts : List Poly) (next : Poly → Bool) (s : Poly) (m : Monomial) : Bool :=
+  facts.any fun f => f.any fun g => (divide m g).any fun q => next (norm (sub s (mul [q] f)))
+
 /-- Whether `s` is taken for a number that `wanted` takes, taking `depth` facts or most monomials of a thread's out of
 it at most: the first of a thread's numbers with a factor below 0 is taken out by each fact that has it, or else for the
-most its atoms are, as `Search` of `proof.rs` does. -/
+most its atoms are; and where no thread's is left, each of the launch's numbers with a factor below 0 is taken out once
+by each fact that has it, for a bound, as `whole` of `Search` of `proof.rs` takes one for a bound that holds on every
+launch. -/
 def search (facts : List Poly) (wanted : Poly → Bool) : Nat → Poly → Bool
   | 0, s => (bound false s).any wanted
   | depth + 1, s =>
     (bound false s).any wanted ||
-      (s.find? fun m => decide (m.coef < 0) && m.atoms.any Atom.varies).any fun m =>
-        (facts.any fun f => f.any fun g => (divide m g).any fun q =>
-          search facts wanted depth (norm (sub s (mul [q] f)))) ||
+      ((s.find? fun m => decide (m.coef < 0) && m.atoms.any Atom.varies).any fun m =>
+        out facts (search facts wanted depth) s m ||
         (decide (m.coef ≤ 0) && !m.atoms.any Atom.moves &&
-          search facts wanted depth (norm (add (sub s [m]) (mul (const m.coef) (uppers m.atoms)))))
+          search facts wanted depth (norm (add (sub s [m]) (mul (const m.coef) (uppers m.atoms)))))) ||
+      (s.find? fun m => decide (m.coef < 0) && m.atoms.any Atom.varies).isNone &&
+        s.any fun m => decide (m.coef < 0) && out facts (fun s => (bound false s).any wanted) s m
+
+/-- Taking the monomial `m` out of `s` by a fact that has it, as [`out`] does, keeps to the rules of `Least`. -/
+theorem out_sound {facts : List Poly} {wanted next : Poly → Bool}
+    (ih : ∀ s : Poly, next s = true → ∃ r, Least facts s r ∧ wanted r = true) {s : Poly} {m : Monomial}
+    (h : out facts next s m = true) : ∃ r, Least facts s r ∧ wanted r = true := by
+  unfold out at h
+  obtain ⟨f, hf, h⟩ := List.any_eq_true.1 h
+  obtain ⟨g, _, h⟩ := List.any_eq_true.1 h
+  obtain ⟨q, divided, h⟩ := any_get h
+  obtain ⟨r, least, is⟩ := ih _ h
+  refine ⟨r, .fact (f := f) (q := [q]) hf (fun n hn => ?_) (.same (fun v => ?_) least), is⟩
+  · simp only [List.mem_singleton] at hn
+    rw [hn]
+    exact Int.le_of_lt (divide_pos divided)
+  · rw [eval_norm]
+
+/-- A bound that `wanted` takes, the rules of `Least` say. -/
+theorem bound_sound {facts : List Poly} {wanted : Poly → Bool} {s : Poly} (h : (bound false s).any wanted = true) :
+    ∃ r, Least facts s r ∧ wanted r = true := by
+  obtain ⟨r, found, is⟩ := any_get h
+  exact ⟨r, .bound found, is⟩
 
 /-- What [`search`] finds, the rules of `Least` say. -/
 theorem search_sound {facts : List Poly} {wanted : Poly → Bool} (depth : Nat) :
     ∀ s : Poly, search facts wanted depth s = true → ∃ r, Least facts s r ∧ wanted r = true := by
   induction depth with
-  | zero =>
-    intro s h
-    obtain ⟨r, found, is⟩ := any_get h
-    exact ⟨r, .bound found, is⟩
+  | zero => exact fun _ => bound_sound
   | succ depth ih =>
     intro s h
-    simp only [search, Bool.or_eq_true] at h
-    rcases h with h | h
-    · obtain ⟨r, found, is⟩ := any_get h
-      exact ⟨r, .bound found, is⟩
-    obtain ⟨m, _, h⟩ := any_get h
-    rw [Bool.or_eq_true] at h
-    rcases h with h | h
-    · obtain ⟨f, hf, h⟩ := List.any_eq_true.1 h
-      obtain ⟨g, _, h⟩ := List.any_eq_true.1 h
-      obtain ⟨q, divided, h⟩ := any_get h
-      obtain ⟨r, least, is⟩ := ih _ h
-      refine ⟨r, .fact (f := f) (q := [q]) hf (fun n hn => ?_) (.same (fun v => ?_) least), is⟩
-      · simp only [List.mem_singleton] at hn
-        rw [hn]
-        exact Int.le_of_lt (divide_pos divided)
-      · rw [eval_norm]
-    · simp only [Bool.and_eq_true, decide_eq_true_eq, Bool.not_eq_true'] at h
-      obtain ⟨r, least, is⟩ := ih _ h.2
-      exact ⟨r, .most m h.1.1 h.1.2 (.same (fun v => by rw [eval_norm]) least), is⟩
+    simp only [search, Bool.or_eq_true, Bool.and_eq_true] at h
+    rcases h with (h | h) | h
+    · exact bound_sound h
+    · obtain ⟨m, _, h⟩ := any_get h
+      rw [Bool.or_eq_true] at h
+      rcases h with h | h
+      · exact out_sound ih h
+      · simp only [Bool.and_eq_true, decide_eq_true_eq, Bool.not_eq_true'] at h
+        obtain ⟨r, least, is⟩ := ih _ h.2
+        exact ⟨r, .most m h.1.1 h.1.2 (.same (fun v => by rw [eval_norm]) least), is⟩
+    · obtain ⟨m, _, h⟩ := List.any_eq_true.1 h.2
+      simp only [Bool.and_eq_true] at h
+      exact out_sound (next := fun s => (bound false s).any wanted) (fun _ => bound_sound) h.2
 
 /-- How many facts a number may take: `DEPTH` of `proof.rs`. -/
 def depth : Nat := 8

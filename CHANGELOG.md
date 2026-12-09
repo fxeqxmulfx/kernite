@@ -7,6 +7,24 @@ release gives it its version.
 
 ## Unreleased
 
+- A safe kernel's number that no loop moves is kept from wrapping below 0 by the compares on the way to it too, and a
+  compare's fact takes out a number of the launch's, with the thread's that it adds, where that leaves one that holds
+  on every launch: of the blocks past the first `split` that `if c < split { bra(first); }` sends on, `c - split` and
+  the rows from `128 * (c - split) * quads` on are not below 0. kernite took such a block for the first, by what the
+  launch alone says of the number, and asked the launch for `quads >= 128 * quads * split`, which no launch of such
+  blocks holds: a kernel of the attention of tokens each alone, whose blocks past `split` read the keys past a ring's
+  end, was refused on every launch. The facts are searched only for a number that the launch may take below 0, and
+  each leaf of the search tries the new step for a bound that holds on every launch alone, so no proof that held
+  before costs more tries. Lean's check of a certificate proved each number from the facts already; its search,
+  `lean/Kernite/Check.lean`, takes the new step too, once and only where no thread's number below 0 is left, as
+  kernite's does, so that it checks a certificate in as many steps as before, and Lean proves that what it finds keeps
+  to the rules of `Least`.
+- An access of a pointer that another access reached first asks the launch for a block's step that holds its threads'
+  only where its own compares do not keep what they add within the step, as the first access asks: blocks of 8 warps
+  whose first 4 write 4 warps' elements a block, past `if tid.y >= 4 { ret(); }`, on two ways, asked
+  `4 >= grid.threads[1]` at the second, and no launch of 8 warps ran. An attention's partials write a chunk's sums so,
+  and an empty chunk's on a way of its own. Lean's check of a certificate proves each access's digits from its facts
+  already.
 - A graph keeps pages of calls: `g.turn(page)` turns to one and gives whether it has calls, those written go to the
   page the graph is at, a run makes that page's alone, and `g.clear()` drops those alone; `g.clear_pages()` drops each
   page's, as `g.replace` does. A program whose runs are of a few kinds writes each once: a decoder whose steps check 1

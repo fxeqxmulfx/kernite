@@ -394,12 +394,16 @@ impl Conditions {
 
     /// Whether no thread wraps `p`, which arithmetic of `bits` bits works out where `facts` hold, past 0 or past what
     /// the bits hold, with what each launch must hold for it. `false` if one may whatever the launch is: a number that
-    /// a loop moves has no bounds but what the facts say.
+    /// a loop moves has no bounds but what the facts say. Of another, where the least it is over a launch may be below
+    /// 0, the facts may keep it from that on every launch: `c - split` where `c >= split`.
     pub fn fits(&mut self, p: &Number, bits: u32, facts: &[Number]) -> bool {
         let (low, high) = match p.terms().any(|(atoms, _)| moving(atoms)) {
             false => {
-                let Some((low, high)) = spans(p, bits) else { return false };
-                (vec![low], vec![high])
+                let Some((least, high)) = spans(p, bits) else { return false };
+                let held =
+                    || Some(bounds(p, facts, over_the_launch, &Number::default())).filter(|b| b.iter().any(always));
+                let low = if always(&least) { None } else { held() };
+                (low.unwrap_or_else(|| vec![least]), vec![high])
             }
             true => {
                 let high = Poly::int((1 << bits) - 1).sub(p);
@@ -579,7 +583,9 @@ fn lone_index(k: &[Term<Atom>]) -> bool {
 /// Each number of the launch's alone that [`Search`] finds that is not more than `slack` is for any thread where
 /// `facts` hold: each thread's number that is taken from `slack` is taken out by a fact, times numbers of the launch's,
 /// or taken for the most it is over a launch, if `most` says; and each one added to it is taken for 0, the least it is.
-/// A launch where one is not less than 0 has `slack` so too.
+/// Where no thread's number is left, a number of the launch's taken out by a fact, with the thread's that the fact
+/// adds, may leave one that holds on every launch, which is as good as all: of `ctaid.z >= split`, `128 n ctaid.z - 128
+/// n split` is not below 0. A launch where one is not less than 0 has `slack` so too.
 ///
 /// A number of a thread's that `address` has is not taken for 0, though, where it is left added: only one that a fact
 /// leaves of a bigger number, `ctaid.x * ntid.x` of `ctaid.x * ntid.x + tid.x < n` for the address of `tid.x`, say.
@@ -623,9 +629,9 @@ impl<'a> Search<'a> {
         self.take(slack, depth);
     }
 
-    /// Takes the first of the numbers of a thread's out of `slack`, if it has one, in each way there is.
+    /// Takes the first of the numbers of a thread's out of `slack`, if it has one, in each way there is; else each of
+    /// the launch's that is below 0 by each fact that has it, for one that holds on every launch.
     fn take(&mut self, slack: &Number, depth: u32) {
-        let facts = self.facts;
         let Some((k, c)) = slack.terms().find(|&(k, c)| c < 0 && varies(k)) else {
             let has = |k| self.address.terms().any(|(j, _)| j == k);
             if !slack.terms().any(|(k, f)| f > 0 && !moving(k) && varies(k) && has(k))
@@ -639,20 +645,13 @@ impl<'a> Search<'a> {
                 }
                 self.found.push(found);
             }
+            if depth > 0 {
+                self.whole(slack);
+            }
             return;
         };
         let Some(depth) = depth.checked_sub(1) else { return };
-        for f in facts.iter().rev() {
-            for (j, g) in f.terms() {
-                let next = without(k, j).filter(|times| !varies(times)).and_then(|times| {
-                    let m = c.checked_div(g).filter(|&m| m > 0 && c % g == 0)?;
-                    slack.sub(&f.mul(&Poly::term(times, m))?)
-                });
-                if let Some(next) = next {
-                    self.search(&next, depth);
-                }
-            }
-        }
+        self.out(slack, (k, c), depth);
         if !(self.most)(k) {
             return;
         }
@@ -662,6 +661,45 @@ impl<'a> Search<'a> {
             self.search(&next, depth);
         }
     }
+
+    /// Takes `c k` out of `slack` by each fact that has a number that it is a number of the launch's above 0 times.
+    fn out(&mut self, slack: &Number, (k, c): (&[Term<Atom>], i128), depth: u32) {
+        let facts = self.facts;
+        for f in facts.iter().rev() {
+            for (j, g) in f.terms() {
+                if let Some(next) = taken(slack, (k, c), f, (j, g)) {
+                    self.search(&next, depth);
+                }
+            }
+        }
+    }
+
+    /// Of `slack`, which has no thread's number below 0, each of the launch's that is below 0 taken out by a fact that
+    /// has it, where that leaves no thread's number below 0, and a bound that holds on every launch: the first such is
+    /// as good as all, and the search is done.
+    fn whole(&mut self, slack: &Number) {
+        let (facts, wanted) = (self.facts, self.wanted);
+        for (k, c) in slack.terms().filter(|&(_, c)| c < 0) {
+            for f in facts.iter().rev() {
+                for (j, g) in f.terms() {
+                    let next =
+                        taken(slack, (k, c), f, (j, g)).filter(|next| !next.terms().any(|(k, c)| c < 0 && varies(k)));
+                    if let Some(found) = next.and_then(|next| bound(&next, false)).filter(|b| always(b) && wanted(b)) {
+                        (self.tries, self.found) = (0, vec![found]);
+                        return;
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// `slack` less the fact `f` times what makes its `g j` the `c k` of `slack`, if that is a number of the launch's above
+/// 0: the fact taken out of it.
+fn taken(slack: &Number, (k, c): (&[Term<Atom>], i128), f: &Number, (j, g): (&[Term<Atom>], i128)) -> Option<Number> {
+    let times = without(k, j).filter(|times| !varies(times))?;
+    let m = c.checked_div(g).filter(|&m| m > 0 && c % g == 0)?;
+    slack.sub(&f.mul(&Poly::term(times, m))?)
 }
 
 /// The atoms of `k` less those of `j`, if `k` has them all.
@@ -1066,7 +1104,8 @@ impl Proof {
     /// What a launch is to hold for the digits of `used` in `order` to keep to their places, with what `loops` add to
     /// the offset, each a list of numbers of which one at least is not less than 0; or `None` where kernite finds no
     /// such numbers, or where some are not so on every launch, but where `rooms`, of a block's digit right after its
-    /// thread's along the same axis: that a block's step holds the steps of its threads. Each loop moves the offset by
+    /// thread's along the same axis whose threads the compares here do not keep within its step: that a block's step
+    /// holds the steps of its threads. Each loop moves the offset by
     /// whole grids of a digit, and what the digits before each add stays from 0 to its step less the first's, which
     /// the part of a thread is within.
     fn stacked(
@@ -1099,16 +1138,20 @@ impl Proof {
         let (mut lower, mut needs, mut before) = (Number::default(), vec![], None::<&Digit>);
         for (i, (digit, adds)) in ordered.iter().zip(&digits).enumerate() {
             if i > 0 {
-                let mut rest = digit.step.sub(&first.step)?.sub(&lower)?;
-                // A block's step that holds its threads', which the launch checks, and what the digits before them
-                // add within a thread's step.
-                if let Some(thread) = before.filter(|before| rooms && digit.at.1 && before.at == (digit.at.0, false)) {
-                    let room = digit.step.sub(&thread.step.mul(&launch(Quantity::Threads(digit.at.0)))?)?;
-                    rest = rest.sub(&room)?;
-                    needs.push(vec![room]);
-                }
-                if !(holds(&lower) && holds(&rest)) {
+                let rest = digit.step.sub(&first.step)?.sub(&lower)?;
+                if !holds(&lower) {
                     return None;
+                }
+                // Where the compares here do not keep what the digits before add within the step: a block's step
+                // that holds its threads', which the launch checks, and what the digits before them add within a
+                // thread's step.
+                if !holds(&rest) {
+                    let thread = before.filter(|before| rooms && digit.at.1 && before.at == (digit.at.0, false))?;
+                    let room = digit.step.sub(&thread.step.mul(&launch(Quantity::Threads(digit.at.0)))?)?;
+                    if !holds(&rest.sub(&room)?) {
+                        return None;
+                    }
+                    needs.push(vec![room]);
                 }
             }
             lower = lower.add(adds)?;
@@ -1543,5 +1586,29 @@ mod tests {
             })
             .collect();
         assert_eq!(tries(&apart), (false, TRIES));
+    }
+
+    /// A number of the launch's below 0 is taken out by a fact, with the thread's number that the fact adds: of a block
+    /// past the first `split`, `ctaid.z >= split`, its rows from `128 (ctaid.z - split)`, times `quads`, are not below
+    /// 0 on any launch, where it took the block for the first, and the launch had to hold `quads >= 128 quads split`.
+    #[test]
+    fn a_fact_takes_out_a_number_of_the_launchs_with_the_threads() {
+        let atom = |a| Poly::atom(Term::Its(a));
+        let (z, quads) = (atom(Atom::Block(2)), atom(Atom::Launch(Quantity::Param(0))));
+        let split = atom(Atom::Launch(Quantity::Param(1)));
+        let past = z.sub(&split).unwrap_or_default();
+        let slack = past.mul(&quads).and_then(|p| p.scale(128)?.add(&quads)).unwrap_or_default();
+        let found = |facts: &[Number]| bounds(&slack, facts, over_the_launch, &Number::default());
+        let launch = quads.mul(&split).and_then(|p| quads.sub(&p.scale(128)?)).unwrap_or_default();
+        assert_eq!(found(&[]), vec![launch.clone()]);
+        assert_eq!(found(std::slice::from_ref(&past)), vec![quads]);
+        // So the number, which no loop moves, does not wrap below 0 on any launch.
+        let wraps = |facts: &[Number]| {
+            let mut c = Conditions::default();
+            assert!(c.fits(&slack, 32, facts));
+            c.needs.into_keys().collect::<Vec<_>>()
+        };
+        assert!(wraps(&[]).contains(&launch));
+        assert!(!wraps(&[past]).contains(&launch));
     }
 }
