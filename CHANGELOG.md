@@ -7,6 +7,12 @@ release gives it its version.
 
 ## Unreleased
 
+- A graph keeps pages of calls: `g.turn(page)` turns to one and gives whether it has calls, those written go to the
+  page the graph is at, a run makes that page's alone, and `g.clear()` drops those alone; `g.clear_pages()` drops each
+  page's, as `g.replace` does. A program whose runs are of a few kinds writes each once: a decoder whose steps check 1
+  to 8 tokens wrote its step again whenever the count changed, 2 to 3.5 ms of writing where its steps take 15 to 40.
+  Lean proves, in `lean/Kernite/Graph.lean`, that a run's calls reach only memory that the graph holds whatever pages a
+  program turns to.
 - A safe kernel's launch checks no condition that another says: of `x.len() >= n` and `x.len() >= 2 * n`, the second
   alone, and of conditions of one bound or another, none whose every bound covers one of another's. Each access of an
   unrolled loop asked for a condition of its own: a kernel of attention that reads 32 keys a loop checked 194 on each

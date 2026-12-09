@@ -1377,11 +1377,17 @@ waiting; the sums wait for the second copy and run at once.
 - `g.run()` makes the calls written so far and returns when the last has ended; each run starts from the first call, on
   what the last run and the host left. An error ends the run, the calls begun finish, and the error names the call:
   `the call at src/main.rs:20:9: ..`. A panic ends it too and goes on in the graph's thread. The graph runs again after
-  either. `g.clear()` drops the calls and keeps places and memory, so loading calls run once and others are written
-  after. `g.replace(&mut x, memory)?` drops the calls, as `g.clear()` does, then what `x` was, and `x` is `memory` from
-  then, of its own length: a buffer made larger for a long input, and smaller after. Another graph's memory is an error
-  that changes nothing. Lean proves, in [`lean/Kernite/Graph.lean`](lean/Kernite/Graph.lean), that a run's calls and
-  the host reach only memory the graph holds, whatever a program does.
+  either. `g.clear()` drops the calls of the page the graph is at and keeps places and memory, so loading calls run
+  once and others are written after. `g.replace(&mut x, memory)?` drops the calls of each page, as `g.clear_pages()`
+  does, then what `x` was, and `x` is `memory` from then, of its own length: a buffer made larger for a long input, and
+  smaller after. Another graph's memory is an error that changes nothing. Lean proves, in
+  [`lean/Kernite/Graph.lean`](lean/Kernite/Graph.lean), that a run's calls and the host reach only memory the graph
+  holds, whatever a program does, pages and all.
+- `g.turn(page)` turns to a page of calls, page 0 at first, and gives whether it has any: the graph keeps the calls of
+  each page apart, those written go to the page it is at, and a run makes those alone, with the marks of its queues'
+  calls that its first run made. So a program whose runs are of a few kinds writes each once, a decoder's step of each
+  count of tokens say: `if !g.turn(tokens) { write(&mut g, tokens) } g.run()?`. A call of another graph's memory fails
+  the runs of its page alone.
 - `g.run_timed()` gives a `Timing` a call, in the order they began: where it is written, its function's name, its
   place's number, its begin and end since the run began. A call by hand is named by `cpu0.named("sort").call(..)`. A GPU
   call begins when made and ends when the graph's thread saw its work end.

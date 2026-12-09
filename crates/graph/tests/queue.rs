@@ -528,3 +528,126 @@ fn graphs_drawn_at_random_leave_what_their_calls_leave_made_one_after_another() 
     }
     Ok(())
 }
+
+/// Pages drawn at random, each of calls at two CPUs and at three queues of two devices, written a few calls at a time
+/// with turns to the others between, leave what their calls leave made one after another, in each of their runs,
+/// whichever pages run between; and the marks that a page's first run makes serve its later runs.
+#[test]
+fn pages_drawn_at_random_leave_what_their_calls_leave_made_one_after_another() -> Result {
+    const LEN: usize = 6;
+    for seed in 1..=20 {
+        let mut numbers = Numbers(0x9e37_79b9_7f4a_7c15_u64.wrapping_mul(seed));
+        let devices = [Rc::new(Device::default()), Rc::new(Device::default())];
+        devices.iter().for_each(|device| device.number.set(seed));
+        let [here, there] = &devices;
+        let (mut cpus, mut queues) = ([cpu()?, cpu()?], [here.queue(), here.queue(), there.queue()]);
+        let mut memories = [[1; LEN], [2; LEN], [3; LEN]];
+        let mut want = memories;
+        graph(|g| -> Result {
+            let cpus = cpus.each_mut().map(|cpu| g.cpu(cpu));
+            let queues = queues.each_mut().map(|queue| g.queue(queue));
+            let mut memory = vec![];
+            for x in &mut memories {
+                memory.push(g.memory(&mut x[..])?);
+            }
+            // Each call reads a part of two memories, and writes a part of the third.
+            let mut pages = vec![vec![]; 3];
+            for call in 0..60 {
+                let page = numbers.below(3);
+                g.turn(page);
+                let c = numbers.below(3);
+                let of = [(c + 1) % 3, (c + 2) % 3, c];
+                let parts = [(); 3].map(|()| {
+                    let from = numbers.below(LEN);
+                    from..from + numbers.below(LEN + 1 - from)
+                });
+                let ([a, b, c], [part_a, part_b, part_c]) = (memory.get_disjoint_mut(of)?, parts.clone());
+                let access = (a.part(part_a), b.part(part_b), c.part_mut(part_c));
+                match numbers.below(5) {
+                    place @ 0..2 => cpus[place].call(g, access, move |(a, b, c)| mix(call, [a, b], c)),
+                    place => {
+                        let device = [here, here, there][place - 2];
+                        let work = move |reads: [&[u64]; 2], writes: &mut [u64]| mix(call, reads, writes);
+                        queues[place - 2].call(g, access, move |(a, b, c)| device.work([a, b], c, work));
+                    }
+                }
+                pages[page].push((call, of, parts));
+            }
+            let mut marks = None;
+            for run in 0..12 {
+                // Each page once, then at random.
+                let page = if run < 3 { run } else { numbers.below(3) };
+                assert_eq!(g.turn(page), !pages[page].is_empty());
+                g.run()?;
+                for (call, of, [part_a, part_b, part_c]) in pages[page].clone() {
+                    let [a, b, c] = want.get_disjoint_mut(of)?;
+                    mix(call, [&a[part_a], &b[part_b]], &mut c[part_c]);
+                }
+                for (memory, want) in memory.iter().zip(&want) {
+                    assert_eq!(memory.host(g)?, want, "seed {seed}, run {run} of page {page}");
+                }
+                let made = devices.each_ref().map(|device| device.marks.get());
+                if run >= 3 {
+                    assert_eq!(*marks.get_or_insert(made), made, "seed {seed}, run {run} of page {page}");
+                }
+            }
+            Ok(())
+        })?;
+    }
+    Ok(())
+}
+
+/// `clear` drops the calls of the page the graph is at, and `replace` and `clear_pages` those of each page.
+#[test]
+fn clear_drops_a_pages_calls_and_replace_each_pages() -> Result {
+    let mut cpu0 = cpu()?;
+    let mut x = [0u64; 1];
+    graph(|g| -> Result {
+        let cpu0 = g.cpu(&mut cpu0);
+        let mut x = g.memory(&mut x[..])?;
+        let write = |g: &mut Graph<'_, Fake>, x: &mut kernite_graph::Mem<[u64]>| {
+            for page in [0, 1, 2] {
+                assert!(!g.turn(page));
+                cpu0.call(g, x.part_mut(..), move |x| append(x, page as u64 + 1));
+            }
+        };
+        write(g, &mut x);
+        g.turn(1);
+        g.clear();
+        assert!(!g.turn(1) && g.turn(2) && g.turn(0));
+        g.run()?;
+        assert_eq!(x.host(g)?, [1]);
+        g.clear_pages();
+        assert!(!g.turn(0) && !g.turn(1) && !g.turn(2));
+        write(g, &mut x);
+        g.replace(&mut x, vec![0u64; 2])?;
+        assert!(!g.turn(0) && !g.turn(1) && !g.turn(2));
+        Ok(())
+    })
+}
+
+/// A call of another graph's memory makes each run of its page fail, and the runs of other pages make their calls.
+#[test]
+fn a_refused_call_fails_the_runs_of_its_page_alone() -> Result {
+    let mut cpu0 = cpu()?;
+    let (mut x, mut y) = ([0u64; 1], [0u64; 1]);
+    let mut other = Graph::<Fake>::default();
+    let y = other.memory(&mut y[..])?;
+    graph(|g| -> Result {
+        let cpu0 = g.cpu(&mut cpu0);
+        let mut x = g.memory(&mut x[..])?;
+        g.turn(1);
+        cpu0.call(g, y.part(..), |_| ());
+        assert!(!g.turn(2));
+        cpu0.call(g, x.part_mut(..), |x| append(x, 7));
+        for _ in 0..2 {
+            assert!(g.turn(1), "a page of a call refused is written");
+            let Err(error) = g.run() else { return Err("a call of another graph's memory ran".into()) };
+            assert!(error.to_string().ends_with(": the memory is another graph's"), "{error}");
+            g.turn(2);
+            g.run()?;
+        }
+        assert_eq!(x.host(g)?, [77]);
+        Ok(())
+    })
+}

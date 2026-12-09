@@ -1,8 +1,9 @@
 /-
 The memory of a graph of calls, kernite-graph's `Graph`: what a run's calls and the host reach of it is memory that the
 graph holds, never memory that it has dropped. GUIDE.md, "A graph of calls": "A graph owns or borrows its places and
-memory, `g.cpu(cpu0)` or `g.cpu(&mut cpu0)`, until dropped", and "`g.replace(&mut x, memory)?` drops the calls, as
-`g.clear()` does, then what `x` was, and `x` is `memory` from then".
+memory, `g.cpu(cpu0)` or `g.cpu(&mut cpu0)`, until dropped", "`g.replace(&mut x, memory)?` drops the calls of each
+page, as `g.clear_pages()` does, then what `x` was, and `x` is `memory` from then", and "`g.turn(page)` turns to a page
+of calls, which the graph keeps apart from the others".
 
 A graph holds each memory it is given in a box, by number, the number of its `Mem`, which is no `Clone`: the program
 has one `Mem` of each. A call written is lent what its `Mem` reaches then, `Mem::part`. A box is named by its number
@@ -12,13 +13,21 @@ are apart in Rust too: the box that takes another's place is made while the grap
 
 namespace Kernite.Graphs
 
-/-- A graph: of each memory number, the box it holds, as the times that memory was replaced before; of each call
-written, the number of the memory it is lent and the box that was then; and whether a call is of another graph's
-memory, which makes each run fail with no call made (`Graph::refused`). -/
+/-- What is written to a page of a graph: of each call, the number of the memory it is lent and the box that was then;
+and whether a call is of another graph's memory, which makes each run of the page fail with no call made
+(`Graph::refused`). -/
+structure Page where
+  calls : List (Nat × Nat)
+  refused : Bool
+
+/-- A graph: of each memory number, the box it holds, as the times that memory was replaced before; the page it is at,
+and what is written to it; and the other pages, by number, with what is written to each (`Graph::pages`). -/
 structure Graph where
   held : List Nat
   calls : List (Nat × Nat)
   refused : Bool
+  page : Nat
+  pages : List (Nat × Page)
 
 /-- A `Mem`: the graph whose it is, its number there, and the box it reaches. -/
 structure Handle where
@@ -32,20 +41,31 @@ structure World where
   handles : List Handle
 
 /-- What a program does: makes a graph; gives graph `g` memory, which it takes where the memory has a base
-(`Memory::base`), `ok`; writes a call at `g` lent the memory of `Mem` `h`; clears `g`; and replaces the memory of `h`
-with memory given to `g`. A run and the host change no memory of the graph's: they reach it. -/
+(`Memory::base`), `ok`; writes a call at `g` lent the memory of `Mem` `h`; clears the page of `g`; turns `g` to page
+`p`; clears each page of `g`; and replaces the memory of `h` with memory given to `g`. A run and the host change no
+memory of the graph's: they reach it. -/
 inductive Op
   | new
   | memory (g : Nat) (ok : Bool)
   | call (g h : Nat)
   | clear (g : Nat)
+  | turn (g p : Nat)
+  | clearPages (g : Nat)
   | replace (g h : Nat) (ok : Bool)
+
+/-- What graph `G` is at page `p`: the pages it keeps hold the one it leaves, and that page's calls are those it had,
+of a page it keeps, and none of another (`Graph::turn`, which keeps no page of nothing written: that holds nothing). -/
+def Graph.turn (G : Graph) (p : Nat) : Graph :=
+  let kept := (G.page, ⟨G.calls, G.refused⟩) :: G.pages.filter (fun k => k.1 != p)
+  match G.pages.find? (fun k => k.1 == p) with
+  | some k => { G with calls := k.2.calls, refused := k.2.refused, page := p, pages := kept }
+  | none => { G with calls := [], refused := false, page := p, pages := kept }
 
 /-- What a program is after `op`. `Graph::memory` holds the box at the number it gives, the next, and only where the
 memory has a base; `Graph::replace` refuses another graph's memory, and memory with no base, before it changes anything.
 -/
 def step (w : World) : Op → World
-  | .new => { w with graphs := w.graphs ++ [⟨[], [], false⟩] }
+  | .new => { w with graphs := w.graphs ++ [⟨[], [], false, 0, []⟩] }
   | .memory g ok =>
     match w.graphs[g]?, ok with
     | some G, true =>
@@ -61,12 +81,20 @@ def step (w : World) : Op → World
     match w.graphs[g]? with
     | some G => { w with graphs := w.graphs.set g { G with calls := [], refused := false } }
     | none => w
+  | .turn g p =>
+    match w.graphs[g]? with
+    | some G => if p = G.page then w else { w with graphs := w.graphs.set g (G.turn p) }
+    | none => w
+  | .clearPages g =>
+    match w.graphs[g]? with
+    | some G => { w with graphs := w.graphs.set g { G with calls := [], refused := false, pages := [] } }
+    | none => w
   | .replace g h ok =>
     match w.graphs[g]?, w.handles[h]?, ok with
     | some G, some x, true =>
       if x.graph = g then
         match G.held[x.number]? with
-        | some v => { graphs := w.graphs.set g ⟨G.held.set x.number (v + 1), [], false⟩,
+        | some v => { graphs := w.graphs.set g ⟨G.held.set x.number (v + 1), [], false, G.page, []⟩,
                       handles := w.handles.set h { x with box := v + 1 } }
         | none => w
       else w
@@ -75,13 +103,17 @@ def step (w : World) : Op → World
 /-- The program has made nothing yet. -/
 def World.empty : World := ⟨[], []⟩
 
-/-- What a run of a graph lends its calls: nothing where one is refused, as the run fails before it makes any. -/
+/-- What a run of a graph lends its calls, those of the page it is at: nothing where one is refused, as the run fails
+before it makes any. -/
 def Graph.reach (G : Graph) : List (Nat × Nat) := if G.refused then [] else G.calls
 
-/-- What holds of a program: each call of a graph is lent the box that the graph holds at its number, each `Mem`
-reaches the box its graph holds at its number, and no two `Mem`s are of one memory of one graph. -/
+/-- A call of graph `G`, of the page it is at or of another it keeps, is lent `c`. -/
+def Graph.lends (G : Graph) (c : Nat × Nat) : Prop := c ∈ G.calls ∨ ∃ k ∈ G.pages, c ∈ k.2.calls
+
+/-- What holds of a program: each call of a graph, of each page, is lent the box that the graph holds at its number,
+each `Mem` reaches the box its graph holds at its number, and no two `Mem`s are of one memory of one graph. -/
 structure Safe (w : World) : Prop where
-  calls : ∀ (g : Nat) (G : Graph), w.graphs[g]? = some G → ∀ c ∈ G.calls, G.held[c.1]? = some c.2
+  calls : ∀ (g : Nat) (G : Graph), w.graphs[g]? = some G → ∀ c, G.lends c → G.held[c.1]? = some c.2
   handles : ∀ (i : Nat) (x : Handle), w.handles[i]? = some x →
     ∃ G : Graph, w.graphs[x.graph]? = some G ∧ G.held[x.number]? = some x.box
   apart : ∀ (i j : Nat) (x y : Handle), w.handles[i]? = some x → w.handles[j]? = some y → x.graph = y.graph →
@@ -134,7 +166,7 @@ theorem Safe.empty : Safe World.empty where
 /-- Each graph's memory where the graph that `g` is has its own changed to `G'`, which holds what `G` holds, and its
 calls, those that were and others that are lent what it holds. -/
 theorem Safe.change {w : World} (safe : Safe w) {g : Nat} {G G' : Graph} (at_g : w.graphs[g]? = some G)
-    (held : G'.held = G.held) (calls : ∀ c ∈ G'.calls, G.held[c.1]? = some c.2) :
+    (held : G'.held = G.held) (calls : ∀ c, G'.lends c → G.held[c.1]? = some c.2) :
     Safe { w with graphs := w.graphs.set g G' } where
   calls k H h c c_in := by
     rcases of_set_graph h with ⟨_, rfl⟩ | ⟨_, h⟩
@@ -157,7 +189,9 @@ theorem Safe.step {w : World} (safe : Safe w) (op : Op) : Safe (step w op) := by
     refine ⟨fun k H h c c_in => ?_, fun i x h => ?_, safe.apart⟩
     · rcases of_append h with h | ⟨_, rfl⟩
       · exact safe.calls k H h c c_in
-      · cases c_in
+      · rcases c_in with c_in | ⟨_, k_in, _⟩
+        · cases c_in
+        · cases k_in
     · obtain ⟨H, at_x, holds⟩ := safe.handles i x h
       exact ⟨H, by rw [List.getElem?_append_left (lt_of_some at_x)]; exact at_x, holds⟩
   | memory g ok =>
@@ -204,21 +238,60 @@ theorem Safe.step {w : World} (safe : Safe w) (op : Op) : Safe (step w op) := by
       split
       · rename_i e
         refine safe.change at_g rfl fun c c_in => ?_
-        rcases List.mem_append.1 c_in with c_in | c_in
-        · exact safe.calls g G at_g c c_in
-        · simp at c_in
-          subst c_in
-          obtain ⟨H, at_x, holds⟩ := safe.handles h x at_h
-          rw [e, at_g] at at_x
-          cases at_x
-          exact holds
+        rcases c_in with c_in | in_page
+        · rcases List.mem_append.1 c_in with c_in | c_in
+          · exact safe.calls g G at_g c (.inl c_in)
+          · simp at c_in
+            subst c_in
+            obtain ⟨H, at_x, holds⟩ := safe.handles h x at_h
+            rw [e, at_g] at at_x
+            cases at_x
+            exact holds
+        · exact safe.calls g G at_g c (.inr in_page)
       · exact safe.change at_g rfl (safe.calls g G at_g)
     · exact safe
   | clear g =>
     simp only [Graphs.step]
     split
     · rename_i G at_g
-      exact safe.change at_g rfl fun c c_in => by cases c_in
+      refine safe.change at_g rfl fun c c_in => ?_
+      rcases c_in with c_in | in_page
+      · cases c_in
+      · exact safe.calls g G at_g c (.inr in_page)
+    · exact safe
+  | turn g p =>
+    simp only [Graphs.step]
+    split
+    · rename_i G at_g
+      split
+      · exact safe
+      · refine safe.change at_g (by unfold Graph.turn; split <;> rfl) fun c c_in => ?_
+        have lent := safe.calls g G at_g c
+        -- The page the graph leaves, and those it keeps, were the graph's.
+        have kept : ∀ k ∈ (G.page, (⟨G.calls, G.refused⟩ : Page)) :: G.pages.filter (fun k => k.1 != p),
+            c ∈ k.2.calls → G.held[c.1]? = some c.2 := by
+          intro k k_in c_in
+          rcases List.mem_cons.1 k_in with rfl | k_in
+          · exact lent (.inl c_in)
+          · exact lent (.inr ⟨k, (List.mem_filter.1 k_in).1, c_in⟩)
+        unfold Graph.turn at c_in
+        split at c_in
+        · rename_i k found
+          rcases c_in with c_in | ⟨k', k_in, c_in⟩
+          · exact lent (.inr ⟨k, List.mem_of_find?_eq_some found, c_in⟩)
+          · exact kept k' k_in c_in
+        · rcases c_in with c_in | ⟨k', k_in, c_in⟩
+          · cases c_in
+          · exact kept k' k_in c_in
+    · exact safe
+  | clearPages g =>
+    simp only [Graphs.step]
+    split
+    · rename_i G at_g
+      refine safe.change at_g rfl fun c c_in => ?_
+      rcases c_in with c_in | ⟨_, k_in, _⟩
+      · cases c_in
+      · cases k_in
     · exact safe
   | replace g h ok =>
     simp only [Graphs.step]
@@ -230,7 +303,9 @@ theorem Safe.step {w : World} (safe : Safe w) (op : Op) : Safe (step w op) := by
         · rename_i v at_v
           refine ⟨fun k H hk c c_in => ?_, fun i y hy => ?_, fun i j y z hy hz same_g same_n => ?_⟩
           · rcases of_set_graph hk with ⟨_, rfl⟩ | ⟨_, hk⟩
-            · cases c_in
+            · rcases c_in with c_in | ⟨_, k_in, _⟩
+              · cases c_in
+              · cases k_in
             · exact safe.calls k H hk c c_in
           · rcases of_set hy with ⟨rfl, rfl⟩ | ⟨ne, was⟩
             · exact ⟨_, by rw [e]; exact set_graph at_g, List.getElem?_set_self (lt_of_some at_v)⟩
@@ -257,23 +332,23 @@ theorem Safe.step {w : World} (safe : Safe w) (op : Op) : Safe (step w op) := by
       · exact safe
     · exact safe
 
-/-- Whatever a program does, each call of each graph is lent the box that the graph holds at its number, each `Mem`
-reaches the box that its graph holds at its number, and no two `Mem`s are of one memory of one graph. -/
+/-- Whatever a program does, each call of each graph, of each page, is lent the box that the graph holds at its number,
+each `Mem` reaches the box that its graph holds at its number, and no two `Mem`s are of one memory of one graph. -/
 theorem safe (ops : List Op) : Safe (ops.foldl step World.empty) := by
   suffices ∀ w, Safe w → Safe (ops.foldl step w) from this _ Safe.empty
   induction ops with
   | nil => exact fun _ safe => safe
   | cons op ops more => exact fun w safe => more _ (safe.step op)
 
-/-- A run lends its calls only boxes that their graph holds: not one that `replace` dropped, which is of a number that
-the graph holds a later box of. -/
+/-- A run lends its calls, of the page its graph is at, only boxes that their graph holds: not one that `replace`
+dropped, which is of a number that the graph holds a later box of, whatever pages the graph turned to. -/
 theorem run_reaches_held (ops : List Op) {g : Nat} {G : Graph}
     (at_g : (ops.foldl step World.empty).graphs[g]? = some G) : ∀ c ∈ G.reach, G.held[c.1]? = some c.2 := by
   intro c c_in
   unfold Graph.reach at c_in
   split at c_in
   · cases c_in
-  · exact (safe ops).calls g G at_g c c_in
+  · exact (safe ops).calls g G at_g c (.inl c_in)
 
 /-- The host reaches by a `Mem`, between runs, `Mem::host`, the box that its graph holds. -/
 theorem host_reaches_held (ops : List Op) {i : Nat} {x : Handle}
