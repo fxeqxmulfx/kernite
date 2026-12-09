@@ -231,7 +231,9 @@ unsafe { kernels::scale(kernite_cpu::Grid::new(blocks, 1), x.as_mut_ptr(), x.len
 - The grid's threads are kept from launch to launch, and the caller's thread is the first. A launch costs 0.2 to 0.8
   microseconds where they are awake. A kept thread spins `kernite_cpu::SPIN`, 200 microseconds, for the next launch and
   then sleeps, which makes the next cost 10 microseconds or more; `Grid::spin(duration)` sets the spin. A waiting thread
-  gives its CPU away now and then.
+  gives its CPU away now and then, and keeps the CPU's units of vector multiplies on, which an x86-64 CPU turns off
+  after some hundreds of microseconds of none, and then runs a kernel slowly for its first tens of microseconds:
+  `kernite_cpu::pause()` is such a pause, for a wait of one's own.
 - `Grid::new(1, 4).on(&[0, 2, 4, 6])` runs thread `i` on the `i`th CPU alone, in every launch; `kernite_cpu::cpus()`
   lists the CPUs the caller may run on, and a CPU not among them, or one given twice, is an error, with no kernel run.
   The caller's thread stays where a launch put it until one places it elsewhere, or places none. A page is on the NUMA
@@ -1364,8 +1366,8 @@ waiting; the sums wait for the second copy and run at once.
 - `Cpu::on(&[0, 1, 2, 3])` makes calls one at a time on a thread of its own on the first CPU.
   `cpu0.grid(blocks, threads)` is a `'static` grid with a thread on each of its CPUs, the place's thread first, for a
   launch: `cpu0: unsafe { kernels::normalize(cpu0.grid(1, 4), &raw mut x, &raw mut sums, n) }`. Waiting threads spin 200
-  µs, then sleep; `.spin(time)` changes it. `Cpu::on` refuses a CPU the thread may not run on, one given twice, and
-  none.
+  µs, then sleep; `.spin(time)` changes it. A place's thread, as a grid's, keeps the vector units on as it spins.
+  `Cpu::on` refuses a CPU the thread may not run on, one given twice, and none.
 - `Gpu::new(&cuda)` is the null stream; `unsafe { Gpu::stream(&cuda)? }` a stream of its own, running beside the others
   (`unsafe`: the graph does not see memory outside it, as a buffer in a `RefCell`). Calls there are made in order on the
   graph's thread and have ended when the GPU has done their work; one waiting on another stream of the GPU is made at

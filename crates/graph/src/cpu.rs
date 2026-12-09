@@ -107,7 +107,7 @@ fn next(lanes: &Receiver<Lane>, spin: Duration) -> Option<Lane> {
         match lanes.try_recv() {
             Ok(lane) => return Some(lane),
             Err(TryRecvError::Disconnected) => return None,
-            Err(TryRecvError::Empty) if began.elapsed() < spin => std::hint::spin_loop(),
+            Err(TryRecvError::Empty) if began.elapsed() < spin => kernite_cpu::pause(),
             Err(TryRecvError::Empty) => return lanes.recv().ok(),
         }
     }
