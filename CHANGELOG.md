@@ -7,6 +7,14 @@ release gives it its version.
 
 ## Unreleased
 
+- A safe kernel's write whose digit along one axis, a thread's or a block's, is right past one along another, where no
+  compare keeps that one within its step, asks the launch that its step holds that one's whole grid, of an order whose
+  steps rise, where kernite asked it only of a block's step past its own threads': the rows
+  `16 * ctaid.x + 4 * tid.z + tid.x` of blocks `[4][8][..]`, the lanes of the warps that `mma` parts, ask
+  `` `4 >= grid.threads[0]` ``, and were refused on every launch, as were the rows `32 * ctaid.y + tid.x` of token
+  `ctaid.x`, `per` apart, that no compare keeps below `per`, which ask `` `per >= 32 * grid.blocks[1]` ``. A kernel that
+  kernite proved before keeps its proof and what it asks; Lean's check of a certificate proves each digit's step from
+  the facts and the launch's conditions already, of any order.
 - A safe kernel's number that no loop moves is kept from wrapping below 0 by the compares on the way to it too, and a
   compare's fact takes out a number of the launch's, with the thread's that it adds, where that leaves one that holds
   on every launch: of the blocks past the first `split` that `if c < split { bra(first); }` sends on, `c - split` and

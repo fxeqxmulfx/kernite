@@ -1,12 +1,13 @@
 //! GPU kernels that are no `unsafe fn` and jump: a loop whose step is the grid's threads, a thread's dot product of its
 //! row of a matrix with a vector, a store only where what the thread loaded says, a gather of rows at the indices the
-//! threads load, the sums of each warp's floats by shuffles, rounds that exchange a block's numbers through its shared
-//! memory between barriers, one of which reads all of a block's in a loop, and one that goes round as often as a count
-//! that the block's first thread loads and shares, a histogram and a block's sums by atomics, a chain of kernels that
-//! each wait for the one before on their own, tiles of shared memory that copies fill, tiles that a bulk copy brings,
-//! which each thread waits for at an mbarrier, tiles that one brings round after round, blocks that each ask once to
-//! cancel the launch of another, and blocks that do the work of each block whose launch they cancel, round after
-//! round. Each is held to a scalar reference, bit for bit, on the GPU, or to what the hardware promises.
+//! threads load, rows that the lanes of blocks that `mma` parts write, the sums of each warp's floats by shuffles,
+//! rounds that exchange a block's numbers through its shared memory between barriers, one of which reads all of a
+//! block's in a loop, and one that goes round as often as a count that the block's first thread loads and shares, a
+//! histogram and a block's sums by atomics, a chain of kernels that each wait for the one before on their own, tiles of
+//! shared memory that copies fill, tiles that a bulk copy brings, which each thread waits for at an mbarrier, tiles
+//! that one brings round after round, blocks that each ask once to cancel the launch of another, and blocks that do the
+//! work of each block whose launch they cancel, round after round. Each is held to a scalar reference, bit for bit, on
+//! the GPU, or to what the hardware promises.
 
 #![forbid(unsafe_code)]
 
@@ -366,6 +367,36 @@ pub mod gpu {
         ret();
         label(negated);
         neg.f32(v, v);
+        st.global.f32([to], v);
+    }
+
+    /// Of each of 8 columns, `tid.y`, the rows of `x`, `rows` floats each, twice, into `y`, 16 a block, as the lanes of
+    /// a block `[4][8][..]` that `mma` parts have them: row `16 ctaid.x + 4 tid.z + tid.x` of the block's, of each
+    /// thread below 16. The thread's index along z is a digit right past the one along x, which no compare keeps
+    /// within its step of 4, so the launch holds that it holds the threads along x.
+    pub extern "ptx-kernel" fn lane_rows(x: *const f32, y: *mut f32, rows: u32) {
+        let (c, g, r, row, e): (u32, u32, u32, u32, u32);
+        mov.u32(c, tid.x);
+        mov.u32(g, tid.y);
+        mov.u32(r, tid.z);
+        mad.lo.u32(r, r, 4, c);
+        let past: pred;
+        setp.ge.u32(past, r, 16);
+        if past {
+            ret();
+        }
+        mov.u32(row, ctaid.x);
+        mad.lo.u32(row, row, 16, r);
+        setp.ge.u32(past, row, rows);
+        if past {
+            ret();
+        }
+        mad.lo.u32(e, g, rows, row);
+        let (from, to, v): (u64, u64, f32);
+        mad.wide.u32(from, e, 4, x);
+        mad.wide.u32(to, e, 4, y);
+        ld.global.nc.f32(v, [from]);
+        add.rn.f32(v, v, v);
         st.global.f32([to], v);
     }
 
@@ -1130,6 +1161,30 @@ mod tests {
             ys.read_into(&mut y)?;
             assert_eq!(bits(&y), bits(&want), "negate {negate}");
         }
+        Ok(())
+    }
+
+    /// Blocks `[4][8][4]`, and `[4][8][8]` whose threads past 16 rows leave, write each row of each column, bit for
+    /// bit, of 40 rows, the last block's short; one of 8 threads along x, which its 4 a step along z do not hold, is
+    /// refused.
+    #[test]
+    fn the_lanes_of_blocks_that_mma_parts_write_their_rows() -> Result {
+        let Some((cuda, kernels)) = first_gpu()? else { return Ok(()) };
+        let rows = 40u32;
+        let x = floats(8 * rows as usize, 13);
+        let want: Vec<f32> = x.iter().map(|&v| v + v).collect();
+        let (xs, mut ys) = (cuda.upload(&x)?, cuda.upload(&floats(want.len(), 14))?);
+        for warps in [4, 8] {
+            let grid = Grid { blocks: [rows.div_ceil(16), 1, 1], threads: [4, 8, warps], shared: 0 };
+            kernels.lane_rows(grid, &xs, &mut ys, rows)?;
+            let mut y = vec![0.0; want.len()];
+            ys.read_into(&mut y)?;
+            assert_eq!(bits(&y), bits(&want), "{warps} warps");
+        }
+        let grid = Grid { blocks: [rows.div_ceil(16), 1, 1], threads: [8, 8, 2], shared: 0 };
+        let error = kernels.lane_rows(grid, &xs, &mut ys, rows).err().ok_or("launched")?;
+        let said = "only if `4 >= grid.threads[0]`, so that no two threads write one element of `y`";
+        assert!(error.to_string().contains(said), "{error}");
         Ok(())
     }
 
