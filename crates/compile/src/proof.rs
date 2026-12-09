@@ -780,6 +780,19 @@ struct Digit {
     digit: Number,
 }
 
+/// Which steps [`Proof::stacked`] may ask a launch to hold, where the compares do not keep what the digits before one
+/// add within its step.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Rooms {
+    /// None: the compares keep each.
+    None,
+    /// A block's along an axis, right after its threads': that it holds their whole grid, `stride >= ntid.x`.
+    Blocks,
+    /// Any digit's: that it holds the whole grid of the digit right before it, as of a thread's along z, `4 tid.z`,
+    /// right after one's along x of 4 threads, `4 >= ntid.x`.
+    Any,
+}
+
 /// The digits along axis `d` of a frame that has the steps `thread` and `block` of its threads' and blocks' indices:
 /// the thread's, then the block's, each where its step is not 0.
 fn digits(d: u8, (thread, block): &(Number, Number)) -> Option<Vec<Digit>> {
@@ -1061,23 +1074,43 @@ impl Proof {
         }
         // The digits in an order that keeps them apart: the one the first access found; else the first that holds on
         // every launch, or else, of those that have each axis's digits together, the thread's first, the first that
-        // holds on a launch that the launcher checks.
+        // holds on a launch that the launcher checks of a block's step; or else the first that holds on one that it
+        // checks of any digit's step.
         let (order, needs) = match &known {
-            Some(f) => (f.order.clone(), self.stacked(&f.order, &used, &loops, true).ok_or(not)?),
+            Some(f) => (f.order.clone(), self.stacked(&f.order, &used, &loops, Rooms::Any).ok_or(not)?),
             None => {
                 let at: Vec<(u8, bool)> = used.iter().map(|digit| digit.at).collect();
                 let every = orders(&at)
                     .into_iter()
-                    .find_map(|order| Some((self.stacked(&order, &used, &loops, false)?, order)));
+                    .find_map(|order| Some((self.stacked(&order, &used, &loops, Rooms::None)?, order)));
                 let together = || {
                     let axes: Vec<u8> = AXES.into_iter().filter(|&d| at.iter().any(|&(e, _)| e == d)).collect();
                     orders(&axes).into_iter().find_map(|axes| {
                         let order: Vec<(u8, bool)> =
                             axes.iter().flat_map(|&d| at.iter().copied().filter(move |&(e, _)| e == d)).collect();
-                        Some((self.stacked(&order, &used, &loops, true)?, order))
+                        Some((self.stacked(&order, &used, &loops, Rooms::Blocks)?, order))
                     })
                 };
-                let (needs, order) = every.or_else(together).ok_or(not)?;
+                // Of the orders whose steps rise, a number of the launch's past each constant, as no launch holds
+                // that a constant step holds the grid of one of the launch's.
+                let constant = |at: &(u8, bool)| {
+                    let (rest, c) = used.iter().find(|digit| digit.at == *at)?.step.split();
+                    (rest == Number::default()).then_some(c)
+                };
+                let rising = |order: &Vec<(u8, bool)>| {
+                    order.windows(2).all(|pair| match pair.iter().map(constant).collect::<Vec<_>>().as_slice() {
+                        [Some(a), Some(b)] => a <= b,
+                        [None, Some(_)] => false,
+                        _ => true,
+                    })
+                };
+                let any = || {
+                    orders(&at)
+                        .into_iter()
+                        .filter(rising)
+                        .find_map(|order| Some((self.stacked(&order, &used, &loops, Rooms::Any)?, order)))
+                };
+                let (needs, order) = every.or_else(together).or_else(any).ok_or(not)?;
                 (order, needs)
             }
         };
@@ -1103,17 +1136,16 @@ impl Proof {
 
     /// What a launch is to hold for the digits of `used` in `order` to keep to their places, with what `loops` add to
     /// the offset, each a list of numbers of which one at least is not less than 0; or `None` where kernite finds no
-    /// such numbers, or where some are not so on every launch, but where `rooms`, of a block's digit right after its
-    /// thread's along the same axis whose threads the compares here do not keep within its step: that a block's step
-    /// holds the steps of its threads. Each loop moves the offset by
-    /// whole grids of a digit, and what the digits before each add stays from 0 to its step less the first's, which
-    /// the part of a thread is within.
+    /// such numbers, or where some are not so on every launch, but where `rooms` lets the launch hold, of a digit
+    /// whose step the compares here do not keep what the digits before it add within, that its step holds the whole
+    /// grid of the digit right before it. Each loop moves the offset by whole grids of a digit, and what the digits
+    /// before each add stays from 0 to its step less the first's, which the part of a thread is within.
     fn stacked(
         &self,
         order: &[(u8, bool)],
         used: &[Digit],
         loops: &[(&[Term<Atom>], i128)],
-        rooms: bool,
+        rooms: Rooms,
     ) -> Option<Vec<Vec<Number>>> {
         let ordered: Vec<&Digit> = order.iter().filter_map(|&at| used.iter().find(|digit| digit.at == at)).collect();
         let Some(first) = ordered.first() else { return Some(vec![]) };
@@ -1142,12 +1174,16 @@ impl Proof {
                 if !holds(&lower) {
                     return None;
                 }
-                // Where the compares here do not keep what the digits before add within the step: a block's step
-                // that holds its threads', which the launch checks, and what the digits before them add within a
-                // thread's step.
+                // Where the compares here do not keep what the digits before add within the step: a step that holds
+                // the whole grid of the digit before, which the launch checks, and what the digits before that add
+                // within its step.
                 if !holds(&rest) {
-                    let thread = before.filter(|before| rooms && digit.at.1 && before.at == (digit.at.0, false))?;
-                    let room = digit.step.sub(&thread.step.mul(&launch(Quantity::Threads(digit.at.0)))?)?;
+                    let before = before.filter(|before| match rooms {
+                        Rooms::None => false,
+                        Rooms::Blocks => digit.at.1 && before.at == (digit.at.0, false),
+                        Rooms::Any => true,
+                    })?;
+                    let room = digit.step.sub(&before.grid)?;
                     if !holds(&rest.sub(&room)?) {
                         return None;
                     }

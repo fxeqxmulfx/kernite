@@ -2741,10 +2741,21 @@ fn a_blocks_digit_may_be_past_those_of_other_axes() -> Result {
         ]
     );
     assert_eq!(kernite::ptx_str(&src)?, kernite::ptx_str(&trusted(&src))?);
-    // Not where the rows may reach the next token's.
+    // Where the rows may reach the next token's, the launch holds that a token's step holds the rows of all its blocks
+    // along y, `per >= 32 * grid.blocks[1]`.
     let src = src.replace("setp.ge.u32(past, row, per); if past { ret(); }", "");
-    let said = cannot("`st.global.f32` writes at an address that is not only its thread's");
-    assert_eq!(requires(&src, "k"), Err(format!("{}: {said}", place(&src, "[pc], 1.0")?)), "{src}");
+    assert_eq!(
+        requires(&src, "k")?,
+        [
+            "-1*Threads(0) + -1*Blocks(0)*Param(1) + -32*Blocks(1) + 1*Param(1) + 4294967328 >= 0 (Fits)",
+            "-1*Threads(1) + 1 >= 0 (Apart(0))",
+            "-32*Blocks(1) + 1*Param(1) >= 0 (Apart(0))",
+            "-1*Threads(0) + -1*Blocks(0)*Param(1) + -32*Blocks(1) + 1*Param(1) + 1*Len(0) + 32 >= 0 or \
+             -1*Blocks(0)*Param(1) + -32*Blocks(1) + 1*Param(1) + 1*Len(0) >= 0 (Inside(0))",
+            "Along(3)",
+        ],
+        "{src}"
+    );
     Ok(())
 }
 

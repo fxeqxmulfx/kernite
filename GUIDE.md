@@ -720,9 +720,13 @@ has `i < n`, as it does after any `ret`, `exit` or `trap` under an `if`.
   compares keep, `col < cols` here, or the steps themselves do, as in `row * (ntid.x * nctaid.x) + col`, or the launch
   holds, a block's step of `stride` past the `ntid.x` of its threads, `` `stride >= grid.threads[0]` ``. Each access
   says so by its own compares, and asks the launch only where they do not: the first 4 warps of blocks of 8, past
-  `if tid.y >= 4 { ret(); }`, that write 4 warps' elements a block on one way and on another, ask nothing of it.
-  `col < n` with another `n` is an error. A loop moves a thread's part by whole grids of one digit. An address with no
-  index along an axis that another address has keeps its threads along that axis to one, which the launch holds,
+  `if tid.y >= 4 { ret(); }`, that write 4 warps' elements a block on one way and on another, ask nothing of it. A digit
+  right past one along another axis, a thread's or a block's, asks that its step holds that one's whole grid, of an
+  order whose steps rise: the rows `16 * ctaid.x + 4 * tid.z + tid.x` of blocks `[4][8][..]`, whose lanes `mma` parts,
+  ask `` `4 >= grid.threads[0]` `` where no compare keeps `tid.x` below 4, and a token `ctaid.x` of `per` rows, of rows
+  `32 * ctaid.y + tid.x`, asks `` `per >= 32 * grid.blocks[1]` `` where no compare keeps its rows below `per`. `col < n`
+  with another `n` is an error. A loop moves a thread's part by whole grids of one digit. An address with no index along
+  an axis that another address has keeps its threads along that axis to one, which the launch holds,
   `` `1 >= grid.threads[1]` ``; so does each address of a pointer with no index of the block's along an axis,
   `` `1 >= grid.blocks[0]` ``, or of the thread's, or the compares keep the threads that reach it to one index there:
   blocks that each do a part, the part of `ctaid.x == 8` past `ctaid.x >= 8` and `ctaid.x <= 8`. A `setp.ne` that fails
