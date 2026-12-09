@@ -2,7 +2,6 @@
 //! and whether a call has failed, which stops them; and when each call began and ended, of a run that is timed.
 
 use std::any::Any;
-use std::hint::spin_loop;
 use std::mem;
 use std::panic::Location;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
@@ -10,7 +9,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, Thread};
 use std::time::{Duration, Instant};
 
-use kernite_cpu::{acquire, release};
+use kernite_cpu::{acquire, pause, release};
 
 use crate::error::Error;
 use crate::plan::{First, Step};
@@ -117,7 +116,7 @@ fn spin_until(spin: Duration, now: impl Fn() -> bool) -> bool {
         if now() {
             return true;
         }
-        spin_loop();
+        pause();
     }
     false
 }

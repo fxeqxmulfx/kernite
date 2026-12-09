@@ -1,10 +1,11 @@
 //! A queue of a device as a place: calls that give it work, and end when the work does.
 
 use std::cell::{Cell, OnceCell, RefCell};
-use std::hint::spin_loop;
 use std::slice::IterMut;
 use std::thread;
 use std::time::{Duration, Instant};
+
+use kernite_cpu::pause;
 
 use crate::error::{AnyError, Error};
 use crate::plan::{First, Step};
@@ -181,7 +182,7 @@ pub fn drive<Q: Queue>(lanes: &[Lane<Q>], calls: &mut [IterMut<Call>], progress:
             since = Instant::now();
         } else if flies {
             match since.elapsed() < spin {
-                true => spin_loop(),
+                true => pause(),
                 false => thread::yield_now(),
             }
         } else if lanes.iter().all(|lane| lane.next().is_none()) {

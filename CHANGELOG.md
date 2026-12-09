@@ -7,6 +7,13 @@ release gives it its version.
 
 ## Unreleased
 
+- A wait that spins keeps the CPU's units of vector multiplies on: a kept thread's for its next launch, the caller's
+  for its threads, a block's at a barrier, and a graph's place's, queue's and run's, by `kernite_cpu::pause()`, which is
+  `spin_loop` and, on an x86-64 CPU with AVX, one 256-bit multiply. Such a CPU turns them off when no multiply has come
+  for some hundreds of microseconds, and runs the next ones slowly until they are on again: on a Xeon E5-2680 v4, a
+  launch of 14 threads took 92 microseconds when it came 0.2 ms after the last, and 117 when it came 4 ms after. A
+  decoder whose NUMA nodes run a kernel of each token's missed experts between the GPU's took 114 microseconds for one
+  where it takes 95 now, and decodes 1.4% faster. A 256-bit `xor` does not keep them on.
 - A safe kernel's write whose digit along one axis, a thread's or a block's, is right past one along another, where no
   compare keeps that one within its step, asks the launch that its step holds that one's whole grid, of an order whose
   steps rise, where kernite asked it only of a block's step past its own threads': the rows

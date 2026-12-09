@@ -84,7 +84,8 @@
 //! [`launch`], or what is its own for a kernel that waits or shares, and, in each thread, the kernel, and the statics.
 //! The only `unsafe` here is in `affinity`, which reads and sets the CPUs a thread may run on through the C library, as
 //! Rust has no call for that, in `post`, which lends a kernel that borrows from its caller to threads that outlast it,
-//! as Rust has no type for that, in `split`, which lends the threads of a launch parts of a slice that Rust does not
+//! as Rust has no type for that, and multiplies by an instruction of a feature that not every x86-64 CPU has, once it
+//! has found that this one has it, in `split`, which lends the threads of a launch parts of a slice that Rust does not
 //! see are apart, and in the one function of `Global` that reads its elements, which Rust does not check one at a time,
 //! for that takes it 0.3 seconds for each MiB of a static. Each block says why it holds. Calling the kernel is `unsafe`
 //! too, and the launcher does that.
@@ -108,6 +109,7 @@ pub use global::{Align, Alignment, Element, Global};
 pub use kernite_launch::{Quantity, Requirement, Why};
 #[doc(hidden)]
 pub use order::{acquire, release};
+pub use post::pause;
 pub use split::{Items, Rows, Shares, Split, Tiles, launch_parts};
 
 use std::any::Any;

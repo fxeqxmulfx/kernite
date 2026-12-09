@@ -35,7 +35,7 @@ const BETWEEN: u32 = 1024;
 pub fn turn(turns: &mut u32) {
     if *turns < PAUSES {
         *turns += 1;
-        spin_loop();
+        pause();
     } else {
         *turns -= BETWEEN;
         thread::yield_now();
@@ -294,9 +294,39 @@ impl Kept {
     }
 }
 
+/// A pause of a wait that spins, as `spin_loop` is, that keeps the CPU's units of vector multiplies on, so that what
+/// the wait is for, most often a kernel, runs at full speed at once: an x86-64 CPU turns them off when no multiply has
+/// come for some hundreds of microseconds, and runs the next ones slowly until they are on again. On a Xeon E5-2680 v4,
+/// a launch of 14 threads took 92 microseconds when it came 0.2 ms after the last, and 117 when it came 4 ms after.
+/// Only a multiply keeps them on: a 256-bit `xor` does not.
+pub fn pause() {
+    #[cfg(target_arch = "x86_64")]
+    if std::arch::is_x86_feature_detected!("avx") {
+        // SAFETY: the CPU has AVX, which is all that `multiply` needs.
+        unsafe { multiply() }
+    }
+    spin_loop();
+}
+
+/// A multiply of 8 floats by 8, which the compiler neither knows nor drops.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx")]
+fn multiply() {
+    use std::arch::x86_64::{_mm256_mul_ps, _mm256_set1_ps};
+    use std::hint::black_box;
+    let (x, y) = black_box((_mm256_set1_ps(1.0), _mm256_set1_ps(2.0)));
+    black_box(_mm256_mul_ps(x, y));
+}
+
 #[cfg(test)]
 mod tests {
-    use super::turn;
+    use super::{pause, turn};
+
+    /// A pause returns, on a CPU with AVX once it has multiplied.
+    #[test]
+    fn a_pause_returns() {
+        pause();
+    }
 
     /// A wait that spins gives its CPU away after 4 000 pauses, and then every 1 024 pauses after. A turn that gives it
     /// away is no pause: it takes `turns`, the count of pauses, back.
