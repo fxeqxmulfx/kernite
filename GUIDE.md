@@ -681,6 +681,11 @@ has `i < n`, as it does after any `ret`, `exit` or `trap` under an `if`.
   0, bounded by compares on it alone: a gather at a loaded index `e` is safe after `if e >= rows { ret(); }`
   (`gather_rows` of `fixtures/safe_gpu_loops.rs` of `crates/macros`). So is an integer that another instruction on
   registers alone works out, `div`, `rem`, `and` or `shr` say: `rem.u32(r, q, n)` then `if r >= n { ret(); }`.
+- The compares on the way to a number keep it from wrapping below 0 too, and a compare's fact takes out a number of the
+  launch's, with the thread's that it adds, where that leaves one that holds on every launch: the blocks past the
+  first `split` that `if c < split { bra(first); }` sends on, `c` of `ctaid.z`, have `c - split`, and reach rows
+  `128 * (c - split)` on, times `quads`, none of which is below 0 on any launch. Without it, a block of them is taken
+  for the first, and the launch holds `quads >= 128 * quads * split`, which no launch of such blocks does.
 - What only the launch gives is a condition on it, which the launcher checks before the kernel runs: that the memory
   lent for a pointer has the elements the kernel reaches, `x.len() >= n` for `saxpy`; that a thread's part holds its
   bytes; that memory a vector access moves through is at a multiple of its bytes; and that no number the kernel works
@@ -713,13 +718,15 @@ has `i < n`, as it does after any `ret`, `exit` or `trap` under an `if`.
   thread's along each axis, and the block's, apart, so that the block's may be past those of other axes, a token's
   `ctaid.x * per_token + row * cols + col` say; and what the digits before one add stays within its step, which the
   compares keep, `col < cols` here, or the steps themselves do, as in `row * (ntid.x * nctaid.x) + col`, or the launch
-  holds, a block's step of `stride` past the `ntid.x` of its threads, `` `stride >= grid.threads[0]` ``. `col < n` with
-  another `n` is an error. A loop moves a thread's part by whole grids of one digit. An address with no index along an
-  axis that another address has keeps its threads along that axis to one, which the launch holds,
+  holds, a block's step of `stride` past the `ntid.x` of its threads, `` `stride >= grid.threads[0]` ``. Each access
+  says so by its own compares, and asks the launch only where they do not: the first 4 warps of blocks of 8, past
+  `if tid.y >= 4 { ret(); }`, that write 4 warps' elements a block on one way and on another, ask nothing of it.
+  `col < n` with another `n` is an error. A loop moves a thread's part by whole grids of one digit. An address with no
+  index along an axis that another address has keeps its threads along that axis to one, which the launch holds,
   `` `1 >= grid.threads[1]` ``; so does each address of a pointer with no index of the block's along an axis,
   `` `1 >= grid.blocks[0]` ``, or of the thread's, or the compares keep the threads that reach it to one index there:
-  blocks that each do a part, the part of `ctaid.x == 8` past `ctaid.x >= 8` and `ctaid.x <= 8`. A `setp.ne` that
-  fails says nothing.
+  blocks that each do a part, the part of `ctaid.x == 8` past `ctaid.x >= 8` and `ctaid.x <= 8`. A `setp.ne` that fails
+  says nothing.
 - The grid runs along x, and along y and z only where an address has an index along them, with fewer than 2^32 threads
   along each, so that `ctaid.x * ntid.x + tid.x` numbers each of them apart in 32 bits; memory of another GPU than the
   kernels' is refused. The code is that of the `unsafe` kernel: the checks run on the host.
