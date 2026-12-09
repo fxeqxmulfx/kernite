@@ -14,7 +14,7 @@ use crate::cpu::{self, Cpu};
 use crate::error::Error;
 use crate::gpu::Gpu;
 use crate::memory::{Access, Hosted, Mem, Memory, Outcome};
-use crate::plan::Plan;
+use crate::plan::{Plan, Written};
 use crate::progress::{Failure, Progress, Timer, Timing};
 use crate::queue::{self, Queue};
 
@@ -67,8 +67,9 @@ struct Held<'env>(*mut (dyn Erased + 'env));
 impl Drop for Held<'_> {
     fn drop(&mut self) {
         // SAFETY: the address is a box's that was let go for this alone. It is dropped once nothing reaches the memory:
-        // with the graph, which drops it after the calls; by `replace`, after it has dropped the calls and once the one
-        // `Mem` of it, which it borrows, reaches the memory that takes its place; or by `hold`, before any reached it.
+        // with the graph, which drops it after the calls of each page; by `replace`, after it has dropped those and
+        // once the one `Mem` of it, which it borrows, reaches the memory that takes its place; or by `hold`, before any
+        // reached it.
         drop(unsafe { Box::from_raw(self.0) });
     }
 }
@@ -95,6 +96,49 @@ enum Calls<'env, Q: Queue> {
     Cpu(Own<'env, Cpu>, Vec<cpu::Call<'env>>),
     /// At a queue, with the mark of each that is waited for, once it has been made.
     Queue(Own<'env, Q>, Vec<queue::Call<'env>>, Vec<OnceCell<Q::Mark>>),
+}
+
+impl<'env, Q: Queue> Calls<'env, Q> {
+    /// Takes the calls, which leaves the place with none.
+    fn take(&mut self) -> Kept<'env, Q> {
+        match self {
+            Calls::Cpu(_, calls) => Kept::Cpu(std::mem::take(calls)),
+            Calls::Queue(_, calls, marks) => Kept::Queue(std::mem::take(calls), std::mem::take(marks)),
+        }
+    }
+
+    /// Puts back the calls that [`take`](Calls::take) took of this place, in the place of those it has.
+    fn put(&mut self, kept: Kept<'env, Q>) {
+        match (self, kept) {
+            (Calls::Cpu(_, calls), Kept::Cpu(kept)) => *calls = kept,
+            (Calls::Queue(_, calls, marks), Kept::Queue(kept, kept_marks)) => (*calls, *marks) = (kept, kept_marks),
+            // A place's calls are of its kind.
+            (Calls::Cpu(..), Kept::Queue(..)) | (Calls::Queue(..), Kept::Cpu(..)) => {}
+        }
+    }
+
+    /// Whether the place has any.
+    fn is_empty(&self) -> bool {
+        match self {
+            Calls::Cpu(_, calls) => calls.is_empty(),
+            Calls::Queue(_, calls, _) => calls.is_empty(),
+        }
+    }
+}
+
+/// The calls of a place, apart from it.
+enum Kept<'env, Q: Queue> {
+    Cpu(Vec<cpu::Call<'env>>),
+    Queue(Vec<queue::Call<'env>>, Vec<OnceCell<Q::Mark>>),
+}
+
+/// A page of a graph that it is not at, and what is written to it: its calls, of each place, as in the plan, and the
+/// first that is refused.
+struct Page<'env, Q: Queue> {
+    number: usize,
+    plan: Written,
+    calls: Vec<Kept<'env, Q>>,
+    refused: Option<(&'static Location<'static>, &'static str)>,
 }
 
 /// A graph of calls. Places and memory join it, calls are written to it, and it is run, as often as it is asked:
@@ -169,7 +213,10 @@ pub struct Graph<'env, Q: Queue = Gpu> {
     calls: Vec<Calls<'env, Q>>,
     /// The first call that is at another graph's place or of another's memory, and what a run says of it.
     refused: Option<(&'static Location<'static>, &'static str)>,
-    /// What the memory is reached by, dropped after the calls.
+    /// The page that the plan, the calls and `refused` are of, and the others that have calls.
+    page: usize,
+    pages: Vec<Page<'env, Q>>,
+    /// What the memory is reached by, dropped after the calls of each page.
     memory: Vec<Held<'env>>,
 }
 
@@ -185,7 +232,7 @@ impl<Q: Queue> Default for Graph<'_, Q> {
     fn default() -> Self {
         static GRAPHS: AtomicU64 = AtomicU64::new(0);
         let id = GRAPHS.fetch_add(1, Relaxed);
-        Graph { id, plan: Plan::default(), calls: vec![], refused: None, memory: vec![] }
+        Graph { id, plan: Plan::default(), calls: vec![], refused: None, page: 0, pages: vec![], memory: vec![] }
     }
 }
 
@@ -242,9 +289,10 @@ impl<'env, Q: Queue> Graph<'env, Q> {
     }
 
     /// Makes what `memory` dereferences to the graph's memory in the place of what `x` was, which it drops, and `x` is
-    /// of it from then: a buffer of another length, say. It drops the calls first, as [`clear`](Graph::clear) does,
-    /// which were lent what `x` was. Memory that [`memory`](Graph::memory) does not take, and another graph's, are
-    /// errors, which leave the graph and `x` as they were:
+    /// of it from then: a buffer of another length, say. It drops the calls of each page first, as
+    /// [`clear_pages`](Graph::clear_pages) does, which may have been lent what `x` was. Memory that
+    /// [`memory`](Graph::memory) does not take, and another graph's, are errors, which leave the graph and `x` as they
+    /// were:
     ///
     /// ```
     /// use kernite_graph::{Cpu, Graph};
@@ -271,16 +319,17 @@ impl<'env, Q: Queue> Graph<'env, Q> {
         let (held, base, len) = Held::hold(memory)?;
         let old = self.memory.get_mut(x.number).ok_or_else(|| Error::of(MEMORY))?;
         let old = std::mem::replace(old, held);
-        self.clear();
+        self.clear_pages();
         (x.base, x.len) = (base, len);
         // No call reaches what `x` was, and the host reached it by `x` alone, which is borrowed and reaches the new.
         drop(old);
         Ok(())
     }
 
-    /// Drops the calls written so far, and with them what they have borrowed. The places and the memory stay the
-    /// graph's, and the memory is as the calls have left it, for others to be written: those that load what the graph
-    /// works on, say, each at the place that it is near, are run once, and then come those that work on it.
+    /// Drops the calls written so far to the page the graph is at, and with them what they have borrowed. The places
+    /// and the memory stay the graph's, and the memory is as the calls have left it, for others to be written: those
+    /// that load what the graph works on, say, each at the place that it is near, are run once, and then come those
+    /// that work on it.
     ///
     /// ```
     /// use kernite_graph::{Cpu, Graph};
@@ -309,6 +358,61 @@ impl<'env, Q: Queue> Graph<'env, Q> {
                 }
             }
         }
+    }
+
+    /// Drops the calls of each page, as [`clear`](Graph::clear) drops those of the page the graph is at.
+    pub fn clear_pages(&mut self) {
+        self.pages.clear();
+        self.clear();
+    }
+
+    /// Turns to page `page` of the graph's calls, and gives whether it has any. A graph keeps the calls written to each
+    /// page apart, and is at one at a time, page 0 at first: calls written are written to it, a run makes those alone,
+    /// and [`clear`](Graph::clear) drops those alone. So a program that runs calls of a few kinds, a step of each
+    /// count of tokens say, writes each once, and turns to its page to run it again:
+    ///
+    /// ```
+    /// use kernite_graph::{Cpu, Graph};
+    ///
+    /// let mut g = Graph::new();
+    /// let cpu0 = g.cpu(Cpu::on(&kernite_cpu::cpus()?[..1])?);
+    /// let mut x = g.memory(vec![1; 4])?;
+    /// for _ in 0..3 {
+    ///     for (page, by) in [(1, 2), (2, 3)] {
+    ///         if !g.turn(page) {
+    ///             cpu0.call(&mut g, x.part_mut(..), move |x| x.iter_mut().for_each(|x| *x *= by));
+    ///         }
+    ///         g.run()?;
+    ///     }
+    /// }
+    /// assert_eq!(x.host(&g)?, [216; 4]);
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    ///
+    /// A call of another graph's memory makes each run of its page fail, as it makes each run of a graph of one page.
+    /// [`replace`](Graph::replace) and [`clear_pages`](Graph::clear_pages) drop the calls of each page.
+    pub fn turn(&mut self, page: usize) -> bool {
+        if page != self.page {
+            let written = self.written();
+            let calls = self.calls.iter_mut().map(Calls::take).collect();
+            let left = Page { number: self.page, plan: self.plan.take(), calls, refused: self.refused.take() };
+            if let Some(at) = self.pages.iter().position(|kept| kept.number == page) {
+                let found = self.pages.swap_remove(at);
+                self.plan.put(found.plan);
+                self.calls.iter_mut().zip(found.calls).for_each(|(calls, kept)| calls.put(kept));
+                self.refused = found.refused;
+            }
+            if written {
+                self.pages.push(left);
+            }
+            self.page = page;
+        }
+        self.written()
+    }
+
+    /// Whether the page the graph is at has calls, or a call refused.
+    fn written(&self) -> bool {
+        self.refused.is_some() || self.calls.iter().any(|calls| !calls.is_empty())
     }
 
     /// The call written at `at` is at another graph's place, or of another's memory, as `why` says.

@@ -69,6 +69,12 @@ struct Place {
     steps: Vec<Step>,
 }
 
+/// The calls of a plan, apart from it, of each place and of each memory: what [`Plan::take`] takes.
+pub struct Written {
+    steps: Vec<Vec<Step>>,
+    uses: Vec<Vec<(Use, First)>>,
+}
+
 /// The calls of a graph in the order they were written, each with what it waits for.
 #[derive(Default)]
 pub struct Plan {
@@ -94,6 +100,20 @@ impl Plan {
     pub fn clear(&mut self) {
         self.places.iter_mut().for_each(|place| place.steps.clear());
         self.uses.iter_mut().for_each(Vec::clear);
+    }
+
+    /// Takes the calls, which leaves it with none, as [`clear`](Plan::clear) does.
+    pub fn take(&mut self) -> Written {
+        let steps = self.places.iter_mut().map(|place| std::mem::take(&mut place.steps)).collect();
+        Written { steps, uses: self.uses.iter_mut().map(std::mem::take).collect() }
+    }
+
+    /// Puts back the calls that [`take`](Plan::take) took, in the place of those it has, which it drops: of places and
+    /// memories that have joined since, none.
+    pub fn put(&mut self, written: Written) {
+        let (mut steps, mut uses) = (written.steps.into_iter(), written.uses.into_iter());
+        self.places.iter_mut().for_each(|place| place.steps = steps.next().unwrap_or_default());
+        self.uses.iter_mut().for_each(|of| *of = uses.next().unwrap_or_default());
     }
 
     /// The calls of `place`.
