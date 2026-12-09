@@ -689,6 +689,11 @@ has `i < n`, as it does after any `ret`, `exit` or `trap` under an `if`.
 - Where a bound holds in more than one way, by a compare or by the grid's shape, the launch holds it where one of them
   holds, and the error names each: `` `64 >= grid.threads[0]` or `64 >= n` ``. kernite keeps 16 ways a bound at most; a
   compare that keeps threads apart on every launch, a column against the row's step, is not counted among them.
+- A condition that another says is not one of its own: of a kernel that reads `x[i]` and `x[2 * i + 1]` for `i` below
+  `n`, the launch holds `x.len() >= 2 * n` alone, for a launch that holds it holds `x.len() >= n`; and of conditions of
+  one bound or another, one whose every bound covers one of another's is left out. The accesses of an unrolled loop,
+  each a step past the one before, so ask for one condition, and the launcher checks fewer. Lean proves, in
+  `lean/Kernite/Bounds.lean`, that a launch that holds those kept holds those left out.
 - A factor is held in 127 bits and a sign; a number that needs more is not followed.
 - Jumps: a load or a store is inside the memory where the compares on every way to it keep it, so a compare after it on
   one way round a loop keeps nothing. A number that a loop changes by the same step each round, the step unchanged in

@@ -459,6 +459,42 @@ fn saxpy_is_safe_and_its_launch_holds_what_it_reaches() -> Result {
     Ok(())
 }
 
+/// A condition that another says is no condition of its own: of a kernel that reads element `i` of `x` and element
+/// `2 * i + 1`, a launch holds `x.len() >= 2 * n` alone, for a launch that holds it holds `x.len() >= n`. So of one
+/// bound or another: where `i` is below `m` as well, `x.len() >= 2 * n` or `x.len() >= 2 * m` says the same of `n`
+/// and `m`.
+#[test]
+fn a_launch_holds_no_condition_that_another_says() -> Result {
+    let reads = [
+        "let (at, far, out): (u64, u64, u64);",
+        "mad.wide.u32(at, i, 4, x);",
+        "mad.wide.u32(far, i, 8, x);",
+        "add.u64(far, far, 4);",
+        "mad.wide.u32(out, i, 4, y);",
+        "let (a, b): (f32, f32);",
+        "ld.global.f32(a, [at]);",
+        "ld.global.f32(b, [far]);",
+        "add.rn.f32(a, a, b);",
+        "st.global.f32([out], a);",
+    ];
+    let src = module("", &kernel("x: *const f32, y: *mut f32, n: u32", &below_n(&reads)));
+    assert_eq!(
+        requires(&src, "k")?,
+        ["-2*Param(2) + 1*Len(0) >= 0 (Inside(0))", "-1*Param(2) + 1*Len(1) >= 0 (Inside(1))"]
+    );
+    let lines: Vec<&str> =
+        below_n(&["setp.ge.u32(past, i, m);", "if past { ret(); }"]).into_iter().chain(reads).collect();
+    let src = module("", &kernel("x: *const f32, y: *mut f32, n: u32, m: u32", &lines));
+    assert_eq!(
+        requires(&src, "k")?,
+        [
+            "-2*Param(2) + 1*Len(0) >= 0 or -2*Param(3) + 1*Len(0) >= 0 (Inside(0))",
+            "-1*Param(2) + 1*Len(1) >= 0 or -1*Param(3) + 1*Len(1) >= 0 (Inside(1))"
+        ]
+    );
+    Ok(())
+}
+
 /// A launch holds an access where one of the bounds the proof found of it holds, and the proof keeps the first 16 of
 /// them: of an element at an index that 17 compares keep below 17 parameters, the compares that come last, so that a
 /// launch where only the first compare's parameter is in the memory is refused.
@@ -1305,7 +1341,8 @@ fn the_proof_follows_the_sums_products_and_shifts_of_a_threads_numbers() -> Resu
     assert_eq!(plain, ["-1*Param(1) + 1*Len(0) >= 0 (Inside(0))"]);
     // A sum and a difference that give the index back.
     assert_eq!(holds(&to(&["add.u32(j, i, 1);", "sub.u32(k, j, 1);", "mad.wide.u32(at, k, 4, y);"]))?, plain);
-    // A product of 32 bits, that of the block's index and its size, and the index it adds to.
+    // A product of 32 bits, that of the block's index and its size, and the index it adds to: that neither wraps the
+    // grid's size says, which the launcher checks of each launch.
     let by_mul = [
         "let (block, size, thread): (u32, u32, u32);",
         "mov.u32(block, ctaid.x);",
@@ -1315,10 +1352,7 @@ fn the_proof_follows_the_sums_products_and_shifts_of_a_threads_numbers() -> Resu
         "add.u32(k, j, thread);",
         "mad.wide.u32(at, k, 4, y);",
     ];
-    assert_eq!(
-        holds(&to(&by_mul))?,
-        ["-1*Param(1) + 1*Len(0) >= 0 (Inside(0))", "1*Threads(0) + -1*Threads(0)*Blocks(0) + 4294967295 >= 0 (Fits)"]
-    );
+    assert_eq!(holds(&to(&by_mul))?, plain);
     // A product of 64 bits, and the sum of the address and it.
     assert_eq!(holds(&to(&["mul.wide.u32(w, i, 4);", "add.u64(at, y, w);"]))?, plain);
     // A shift, which is the product by 4, in 32 bits or in 64.
@@ -1512,13 +1546,14 @@ fn reverse(memory: &str) -> String {
 #[test]
 fn threads_that_write_their_own_shared_words_and_wait_before_they_read_are_safe() -> Result {
     let global = ["-1*Param(2) + 1*Len(0) >= 0 (Inside(0))", "-1*Param(2) + 1*Len(1) >= 0 (Inside(1))"];
-    // The launch's memory has a float for each thread only if the launch says so, and `ntid.x - tid.x` fits 32 bits.
+    // The launch's memory has a float for each thread only if the launch says so; that `ntid.x - tid.x` fits 32 bits
+    // the grid's size says.
     for (memory, shared) in [
-        ("shared<[f32; 256], 16>", &["-1*Threads(0) + 256 >= 0 (SharedInside)"][..]),
-        ("shared<[f32]>", &["-4*Threads(0) + 1*Shared >= 0 (SharedInside)", "-1*Threads(0) + 4294967295 >= 0 (Fits)"]),
+        ("shared<[f32; 256], 16>", "-1*Threads(0) + 256 >= 0 (SharedInside)"),
+        ("shared<[f32]>", "-4*Threads(0) + 1*Shared >= 0 (SharedInside)"),
     ] {
         let src = reverse(memory);
-        assert_eq!(requires(&src, "k")?, [shared, &global].concat(), "{memory}");
+        assert_eq!(requires(&src, "k")?, [&[shared][..], &global].concat(), "{memory}");
         assert_eq!(kernite::ptx_str(&src)?, kernite::ptx_str(&trusted(&src))?, "{memory}");
     }
     let shared = ["-1*Threads(0) + 256 >= 0 (SharedInside)"];
@@ -2698,7 +2733,6 @@ fn a_blocks_digit_may_be_past_those_of_other_axes() -> Result {
         requires(&src, "k")?,
         [
             "-1*Threads(0) + -1*Blocks(0)*Param(1) + -32*Blocks(1) + 1*Param(1) + 4294967328 >= 0 (Fits)",
-            "-1*Threads(0) + -32*Blocks(1) + 4294967328 >= 0 (Fits)",
             "-1*Threads(1) + 1 >= 0 (Apart(0))",
             "-1*Threads(0) + -1*Blocks(0)*Param(1) + -32*Blocks(1) + 1*Param(1) + 1*Len(0) + 32 >= 0 or \
              -1*Blocks(0)*Param(1) + -32*Blocks(1) + 1*Param(1) + 1*Len(0) >= 0 or -1*Blocks(0)*Param(1) + 1*Len(0) >= 0 \
@@ -4084,7 +4118,6 @@ fn an_mbarrier_may_go_round_after_round_with_a_barrier_between() -> Result {
         "-1*Threads(0)*Blocks(0) + -1*Threads(0)*Blocks(0)*Param(2) + 4294967296 >= 0 (Fits)",
         "-512*Blocks(0)*Param(2) + 1*Len(0) >= 0 (Inside(0))",
         "-1*Blocks(0)*Param(2) + 2147483648 >= 0 (Fits)",
-        "-1*Param(2) + 4294967295 >= 0 (Fits)",
         "-1*Param(3) + 1*Len(1) >= 0 (Inside(1))",
         "Aligned(0, 16)",
     ];
