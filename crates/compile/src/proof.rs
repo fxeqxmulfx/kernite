@@ -475,6 +475,10 @@ impl Conditions {
         };
         let either: Vec<(Vec<(Number, i128)>, Why)> =
             std::mem::take(&mut self.either).into_iter().filter(|(sums, _)| !held(sums)).collect();
+        // Nor is one whose every sum covers one of another's, nor a sum that another covers, the grid's say: a launch
+        // that holds the other holds it.
+        let either = strongest(either, |a, b| b.iter().all(|sum| a.iter().any(|other| covers(other, sum))));
+        let needs = strongest(self.needs.into_iter().map(|(p, (c, why))| ((p, c), why)).collect(), covers);
         let skip = AXES.map(grid);
         let aligned =
             self.aligned.into_iter().map(|(i, bytes)| Requirement { sums: vec![], why: Why::Aligned(i, bytes) });
@@ -482,10 +486,10 @@ impl Conditions {
         let warps = self.warps.then(|| Requirement { sums: vec![], why: Why::Warps });
         let rows = self.rows.then(|| Requirement { sums: vec![], why: Why::Rows });
         let cluster = self.cluster.map(|n| Requirement { sums: vec![], why: Why::Cluster(n) });
-        self.needs
+        needs
             .into_iter()
-            .filter(|(p, (c, _))| !skip.iter().any(|skip| (p, *c) == (&skip.0, skip.1)))
-            .map(|(p, (c, why))| (vec![(p, c)], why))
+            .filter(|(sum, _)| !skip.contains(sum))
+            .map(|(sum, why)| (vec![sum], why))
             .chain(either)
             .map(|(sums, why)| Requirement { sums: sums.into_iter().map(terms).collect(), why })
             .chain(aligned)
@@ -495,6 +499,18 @@ impl Conditions {
             .chain(cluster)
             .collect()
     }
+}
+
+/// Of `all`, in their order, those that no other covers: where `covers(a, b)`, a launch that holds `b` holds `a`.
+fn strongest<T>(all: Vec<(T, Why)>, covers: impl Fn(&T, &T) -> bool) -> Vec<(T, Why)> {
+    let mut kept: Vec<(T, Why)> = vec![];
+    for (a, why) in all {
+        if !kept.iter().any(|(b, _)| covers(&a, b)) {
+            kept.retain(|(b, _)| !covers(b, &a));
+            kept.push((a, why));
+        }
+    }
+    kept
 }
 
 /// The terms of `p + c >= 0`, a sum of the launch's numbers alone, as [`Requirement`] has them.

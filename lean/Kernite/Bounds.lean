@@ -235,6 +235,16 @@ theorem covers_sound {v : Env} (h : v.Valid) {a b : Poly} (more : Nonneg (shift 
   simp only [eval_sub] at this
   omega
 
+/-- `strongest` of `proof.rs`: of conditions of one bound or another, `as` is left out where another, `bs`, has each of
+its bounds covered by one of those of `as`, as `covers_sound` has it: a launch that holds one of `bs` holds one of
+`as`. So is a condition of one bound alone that another covers, as `bs` and `as` of one bound each. -/
+theorem either_covers_sound {v : Env} (h : v.Valid) {as bs : List Poly}
+    (more : ∀ b ∈ bs, ∃ a ∈ as, Nonneg (shift (sub a b))) (holds : ∃ b ∈ bs, 0 ≤ eval v b) :
+    ∃ a ∈ as, 0 ≤ eval v a := by
+  obtain ⟨b, member, held⟩ := holds
+  obtain ⟨a, among, cover⟩ := more b member
+  exact ⟨a, among, covers_sound h cover held⟩
+
 /-! ## What the launcher checks -/
 
 /-- A number that no thread of a launch differs in, which is what a condition on the launch is over: GUIDE.md, "A safe

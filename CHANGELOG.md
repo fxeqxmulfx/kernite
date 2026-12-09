@@ -7,6 +7,11 @@ release gives it its version.
 
 ## Unreleased
 
+- A safe kernel's launch checks no condition that another says: of `x.len() >= n` and `x.len() >= 2 * n`, the second
+  alone, and of conditions of one bound or another, none whose every bound covers one of another's. Each access of an
+  unrolled loop asked for a condition of its own: a kernel of attention that reads 32 keys a loop checked 194 on each
+  launch, and checks 26, which takes a launch that the launcher's memory has not seen from 7.5 µs on the host to 6. Lean
+  proves, in `lean/Kernite/Bounds.lean`, that a launch that holds those kept holds those left out.
 - A safe GPU kernel may reach memory by atomics: `atom` and `red` of global or shared memory, and `ld` and `st` that
   are `.relaxed`, `.acquire` or `.release`, of scope `.gpu` or `.sys` in global memory; and order by `membar` and
   `fence`. A pointer whose memory an atomic reaches is reached by atomics alone, each of whole elements, at a multiple
