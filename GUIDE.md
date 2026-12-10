@@ -676,6 +676,11 @@ kernel keeps what it is lent until it is done: `read`, `write`, `host` and a dro
   thread of a block reaches each barrier;
 - warps, below: every thread of a block reaches each instruction its warp runs together, as a barrier.
 
+A load or a store may take a cache eviction policy, `.L2::cache_hint`, that `createpolicy` makes: a policy reaches no
+memory, `createpolicy.range` none at the address it takes either, and changes only how long L2 keeps bytes, never what
+an access moves. Weights a kernel reads once, under `createpolicy.fractional.L2__evict_first.b64(policy, 1.0)`, leave L2
+before what the kernels after it read again.
+
 What keeps the threads apart is the thread's index, `ctaid.x * ntid.x + tid.x` (`global_index` of
 [`examples/my-app`](examples/my-app/src/gpu.rs)), and what keeps it inside the memory is a compare: the threads whose
 index is not below `n` end, `setp.ge.u32(past, i, n); if past { ret(); }`, and kernite knows that a thread that goes on

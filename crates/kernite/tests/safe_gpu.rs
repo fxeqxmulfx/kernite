@@ -123,6 +123,30 @@ fn a_load_of_a_const_pointers_memory_may_go_through_the_non_coherent_cache() -> 
     Ok(())
 }
 
+/// A cache policy reaches no memory, and a load or a store takes it as a hint, which changes where L2 keeps bytes and
+/// never what the access moves: each form of `createpolicy` is safe, a range's at an address of a pointer's too, and so
+/// is a load that takes a policy, one made of any 64 bits by `createpolicy.cvt` too.
+#[test]
+fn a_kernel_may_make_a_cache_policy_and_load_under_it() -> Result {
+    let forms = [
+        "createpolicy.fractional.L2__evict_first.b64(policy, 1.0);",
+        "createpolicy.fractional.L2__evict_last.L2__evict_unchanged.b64(policy, 0.5);",
+        "createpolicy.range.global.L2__evict_last.b64(policy, [x], 128, 256);",
+        "createpolicy.cvt.L2.b64(policy, 0);",
+    ];
+    for made in forms {
+        let load = format!("let policy: b64;\n    {made}\n    ld.global.L2__cache_hint.f32(xi, [at_x], policy);");
+        let src = module("", &SAXPY.replace("ld.global.f32(xi, [at_x]);", &load));
+        assert!(src.contains("L2__cache_hint.f32"), "{src}");
+        assert_eq!(
+            requires(&src, "saxpy")?,
+            ["-1*Param(3) + 1*Len(1) >= 0 (Inside(1))", "-1*Param(3) + 1*Len(2) >= 0 (Inside(2))"],
+            "{made}"
+        );
+    }
+    Ok(())
+}
+
 /// A gather: each thread loads an index, and reads the element at it of other memory, which a compare keeps inside.
 const GATHER: &str = r#"pub extern "ptx-kernel" fn gather(ids: *const u32, x: *const f32, y: *mut f32, n: u32, m: u32) {
     let i: u32;
