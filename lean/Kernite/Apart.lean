@@ -2,8 +2,8 @@
 The rule by which kernite's proof keeps the threads of a grid apart (`Proof::apart` of `crates/compile/src/proof.rs`):
 each thread has a part of its own of a pointer's memory, the same for every access to it. Its offset is a number of one
 digit for each index whose step it has, the thread's along an axis or the block's, as in a number written in several
-bases, and the loops move it by whole grids of a digit. GUIDE.md, "A safe GPU kernel": "kernite tells such an address as
-a number of one digit for each index".
+bases, and the loops move it by whole grids of a digit, or by multiples of a step above all of its digits. GUIDE.md,
+"A safe GPU kernel": "kernite tells such an address as a number of one digit for each index".
 -/
 
 namespace Kernite
@@ -134,11 +134,13 @@ theorem nested {α : Type} {step add add' : α → Int} {bytes bytes' : Int} (ax
       omega
 
 /-- The part of a pointer's memory that a thread has for itself, on one launch: its offset is `shift`, the same for each
-thread, and a digit for each index of `order`, which is from the digit whose step is the smallest. -/
+thread, and a digit for each index of `order`, which is from the digit whose step is the smallest; and, where `top` is
+not 0, a multiple of `top`, a step that holds what all of the digits add. -/
 structure Frame where
   shift : Int
   axes : Fin 3 → Axis
   order : List Digit
+  top : Int
 
 /-- The step of digit `g`: what one more of its index adds. -/
 def Frame.step (f : Frame) (g : Digit) : Int := (f.axes g.1).step g.2
@@ -181,6 +183,11 @@ def Frame.adds (f : Frame) (b t : Fin 3 → Int) (loops : Digit → Int) : Digit
 /-- GUIDE.md, "A safe GPU kernel": "A loop moves a thread's part by whole grids of one digit". -/
 def Frame.Moves (f : Frame) (threads blocks : Fin 3 → Int) (loops : Digit → Int) : Prop :=
   ∀ g ∈ f.order, ∃ k, loops g = f.step g * Digit.count threads blocks g * k
+
+/-- GUIDE.md, "A safe GPU kernel": "or by multiples of a step that holds what all of its digits add": the bytes at
+`start` into the part, past what the digits add by `add`, are within the frame's top step, where it has one. -/
+def Frame.Topped (f : Frame) (start bytes : Int) (add : Digit → Int) : Prop :=
+  f.top ≠ 0 → 0 ≤ start + (f.order.map add).sum ∧ start + (f.order.map add).sum + bytes ≤ f.top
 
 /-- Two threads that differ along an axis differ in a digit the offset has, as they have one index along each other. -/
 theorem Frame.Holds.differ_used {f : Frame} {threads blocks : Fin 3 → Int} (holds : f.Holds threads blocks) {d : Fin 3}
@@ -257,5 +264,33 @@ theorem apart_sound {f : Frame} {threads blocks b t b' t' : Fin 3 → Int} {loop
     ⟨(d, block), used, fun same => differs ((each (d, block) used).1 same)⟩
   unfold Frame.address
   omega
+
+/-- Two threads of a grid, each reaching bytes within its own part moved by a multiple of the top step, `q` and `q'`,
+reach no byte in common: where the multiples differ, by the top or more, which holds what the digits add; and else as
+`apart_sound` says. -/
+theorem apart_topped {f : Frame} {threads blocks b t b' t' : Fin 3 → Int} {loops loops' : Digit → Int}
+    {start start' bytes bytes' q q' : Int} (holds : f.Holds threads blocks) (moved : 0 < bytes')
+    (inside : f.Within start bytes) (inside' : f.Within start' bytes')
+    (moves : f.Moves threads blocks loops) (moves' : f.Moves threads blocks loops')
+    (stacked : f.Stacked (f.adds b t loops)) (stacked' : f.Stacked (f.adds b' t' loops'))
+    (topped : f.Topped start bytes (f.adds b t loops)) (topped' : f.Topped start' bytes' (f.adds b' t' loops'))
+    (range : ∀ d, 0 ≤ b d ∧ b d < blocks d ∧ 0 ≤ t d ∧ t d < threads d)
+    (range' : ∀ d, 0 ≤ b' d ∧ b' d < blocks d ∧ 0 ≤ t' d ∧ t' d < threads d)
+    (pin : f.Pinned b t) (pin' : f.Pinned b' t') (others : ∃ d, b d ≠ b' d ∨ t d ≠ t' d) :
+    f.address start (f.adds b t loops) + f.top * q + bytes ≤ f.address start' (f.adds b' t' loops') + f.top * q'
+      ∨ f.address start' (f.adds b' t' loops') + f.top * q' + bytes'
+        ≤ f.address start (f.adds b t loops) + f.top * q := by
+  have same := apart_sound holds moved inside inside' moves moves' stacked stacked' range range' pin pin' others
+  by_cases equal : f.top * q = f.top * q'
+  · omega
+  · have zero : f.top ≠ 0 := fun z => equal (by rw [z, Int.zero_mul, Int.zero_mul])
+    obtain ⟨low, high⟩ := topped zero
+    obtain ⟨low', high'⟩ := topped' zero
+    have pos : 0 < f.top := by omega
+    have differ : q - q' ≠ 0 := fun d => equal (by rw [show q = q' by omega])
+    have far := step_or_more (Int.le_of_lt pos) differ
+    rw [Int.mul_sub] at far
+    unfold Frame.address
+    omega
 
 end Kernite

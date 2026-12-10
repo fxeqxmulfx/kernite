@@ -708,7 +708,9 @@ has `i < n`, as it does after any `ret`, `exit` or `trap` under an `if`.
   changes, or two ways leave different, is not followed. Loops count up or down and nest. A grid-stride loop,
   `ntid.x * nctaid.x` a round, keeps each thread's part; a step of `ntid.x` alone does not. A number worked out round a
   loop that an address or a compare reads must be kept from wrapping by compares, with what the launch holds,
-  `n + ntid.x * nctaid.x <= 2^32`; else it is an error at its instruction.
+  `n + ntid.x * nctaid.x <= 2^32`; else it is an error at its instruction. A loop's number that a compare keeps above
+  another keeps an address that goes down with it below where it is there: the rows `row + rows - j` past
+  `if j > row`, below `rows`.
 - Memory is at a multiple of the bytes of one of its numbers, as Rust lays it out, and kernite takes it to be at no
   more. `ld.global.v4.f32` asks the launch for 16 bytes, `.v2.f32` for 8. A `Buffer` is at a multiple of 256;
   `xs.part(4..)` of a `Buffer<f32>` at 16, `xs.part(1..)` 4 past; a lent slice is where the host has it.
@@ -727,12 +729,17 @@ has `i < n`, as it does after any `ret`, `exit` or `trap` under an `if`.
   order whose steps rise: the rows `16 * ctaid.x + 4 * tid.z + tid.x` of blocks `[4][8][..]`, whose lanes `mma` parts,
   ask `` `4 >= grid.threads[0]` `` where no compare keeps `tid.x` below 4, and a token `ctaid.x` of `per` rows, of rows
   `32 * ctaid.y + tid.x`, asks `` `per >= 32 * grid.blocks[1]` `` where no compare keeps its rows below `per`. `col < n`
-  with another `n` is an error. A loop moves a thread's part by whole grids of one digit. An address with no index along
-  an axis that another address has keeps its threads along that axis to one, which the launch holds,
+  with another `n` is an error. A loop moves a thread's part by whole grids of one digit, or by multiples of a step that
+  holds what all of its digits add with the bytes of the access, the part's top: the greatest number that divides the
+  factors of the loops that move it by no whole grid, which the numbers the same for each thread that it divides move it
+  by too. A ring of rows of 128 floats that a loop writes the next of each round, `(row - j) * 128 + 32 * ctaid.x +
+  tid.x` down from `row` and `(row + rows - j) * 128 + ..` round past row 0, keeps each thread's float apart where the
+  compares keep the 4 blocks' 32 threads within a row; of rows of 64 it is refused. An address with no index along an
+  axis that another address has keeps its threads along that axis to one, which the launch holds,
   `` `1 >= grid.threads[1]` ``; so does each address of a pointer with no index of the block's along an axis,
   `` `1 >= grid.blocks[0]` ``, or of the thread's, or the compares keep the threads that reach it to one index there:
-  blocks that each do a part, the part of `ctaid.x == 8` past `ctaid.x >= 8` and `ctaid.x <= 8`. A `setp.ne` that fails
-  says nothing.
+  blocks that each do a part, the part of `ctaid.x == 8` past `ctaid.x >= 8` and `ctaid.x <= 8`, and the blocks of
+  token 0 alone, past `ctaid.z >= 1`, along an axis it has no index of at all. A `setp.ne` that fails says nothing.
 - The grid runs along x, and along y and z only where an address has an index along them, with fewer than 2^32 threads
   along each, so that `ctaid.x * ntid.x + tid.x` numbers each of them apart in 32 bits; memory of another GPU than the
   kernels' is refused. The code is that of the `unsafe` kernel: the checks run on the host.

@@ -4277,3 +4277,95 @@ fn an_mbarrier_of_rounds_that_kernite_cannot_prove_safe_is_refused() -> Result {
     assert!(wrong.is_empty(), "{}", wrong.join("\n\n"));
     Ok(())
 }
+
+/// Kernel `k` of a ring of `rows` rows of `width` floats, of which the threads `32 ctaid.x + tid.x` below 128 write
+/// each a float of the row of each of `tokens` tokens in turn: the rows go down from `row`, and past row 0 on from the
+/// last.
+fn ring(width: u32) -> String {
+    let row = |value: &str| {
+        [
+            format!("mad.lo.u32(e, r, {width}, i);"),
+            "mad.wide.u32(at, e, 4, y);".into(),
+            format!("st.global.f32([at], {value});"),
+        ]
+    };
+    let lines: Vec<String> = [
+        "let (t, bx, i, j, r, e): (u32, u32, u32, u32, u32, u32);",
+        "let at: u64;",
+        "let p: pred;",
+        "mov.u32(t, tid.x);",
+        "mov.u32(bx, ctaid.x);",
+        "setp.ge.u32(p, t, 32); if p { ret(); }",
+        "setp.ge.u32(p, bx, 4); if p { ret(); }",
+        "mad.lo.u32(i, bx, 32, t);",
+        "mov.u32(j, 0);",
+        "label(top);",
+        "setp.ge.u32(p, j, tokens); if p { bra(done); }",
+        "setp.gt.u32(p, j, row); if p { bra(wrapped); }",
+        "sub.u32(r, row, j);",
+    ]
+    .into_iter()
+    .map(String::from)
+    .chain(row("1.0"))
+    .chain(["bra(next);", "label(wrapped);", "add.u32(r, row, rows);", "sub.u32(r, r, j);"].map(String::from))
+    .chain(row("2.0"))
+    .chain(["label(next);", "add.u32(j, j, 1);", "bra(top);", "label(done);"].map(String::from))
+    .collect();
+    looping("y: *mut f32, rows: u32, row: u32, tokens: u32", &lines)
+}
+
+/// A loop may move a thread's part by a step that holds what all of its digits add, as by a row of a ring that each
+/// round writes the next of, down from one row and round from the last: the part's top. The bound of the rows past
+/// the round is what the compare that sends a token there keeps it above. Rows narrower than the threads' floats are
+/// refused, as two threads may write one float in different rounds.
+#[test]
+fn a_loop_may_move_a_threads_part_by_a_step_that_holds_all_of_its_digits() -> Result {
+    let src = ring(128);
+    let held = requires(&src, "k")?;
+    // The rows down from `row` are inside where the ring has row `row`; those past the round, which the compare keeps
+    // `j` above `row` for, where it has `rows`; and `row + rows - j` does not wrap.
+    for want in [
+        " or -128*Param(2) + 1*Len(0) + -128 >= 0 (Inside(0))",
+        " or -128*Param(1) + 1*Len(0) >= 0 (Inside(0))",
+        "1*Param(1) + 1*Param(2) + -1*Param(3) + 1 >= 0 (Fits)",
+    ] {
+        assert!(held.iter().any(|r| r.ends_with(want)), "{want}: {held:#?}");
+    }
+    assert_eq!(kernite::ptx_str(&src)?, kernite::ptx_str(&trusted(&src))?);
+    let narrow = ring(64);
+    refused(&narrow, "[at], 1.0", "`st.global.f32` writes at an address that is not only its thread's")?;
+    Ok(())
+}
+
+/// Blocks along an axis that an address has no index of may share its memory where a compare keeps those that reach it
+/// to one index there, as the blocks of token 0 alone keep a ring: the launch is not held to one block along it.
+#[test]
+fn a_compare_that_keeps_the_blocks_reaching_memory_to_one_index_of_an_axis_keeps_them_apart_along_it() -> Result {
+    let lines = |keep: &'static str| {
+        kernel(
+            "q: *mut f32, ring: *mut f32",
+            &[
+                "let (t, bz, e, at): (u32, u32, u32, u64);",
+                "let p: pred;",
+                "mov.u32(t, tid.x);",
+                "mov.u32(bz, ctaid.z);",
+                "setp.ge.u32(p, t, 128); if p { ret(); }",
+                "mad.lo.u32(e, bz, 128, t);",
+                "mad.wide.u32(at, e, 4, q);",
+                "st.global.f32([at], 1.0);",
+                keep,
+                "mad.wide.u32(at, t, 4, ring);",
+                "st.global.f32([at], 2.0);",
+            ],
+        )
+    };
+    let one = "-1*Blocks(2) + 1 >= 0 (Apart(1))";
+    let src = lines("setp.ge.u32(p, bz, 1); if p { ret(); }");
+    let held = requires(&src, "k")?;
+    assert!(!held.iter().any(|r| r == one), "{held:?}");
+    assert_eq!(kernite::ptx_str(&src)?, kernite::ptx_str(&trusted(&src))?);
+    // Blocks 0 and 1 along z may both reach it.
+    let held = requires(&lines("setp.ge.u32(p, bz, 2); if p { ret(); }"), "k")?;
+    assert!(held.iter().any(|r| r == one), "{held:?}");
+    Ok(())
+}

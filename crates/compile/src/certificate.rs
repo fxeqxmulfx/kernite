@@ -650,7 +650,7 @@ impl Certificate {
                 let pins: Vec<String> = f.pins.iter().map(pin).collect();
                 let (shift, axes, order, pins) =
                     (self.poly(&f.shift), axes.join(", "), order.join(", "), pins.join(", "));
-                format!("({pointer}, ⟨{shift}, {axes}, [{order}], [{pins}]⟩)")
+                format!("({pointer}, ⟨{shift}, {axes}, [{order}], [{pins}], {}⟩)", integer(f.top))
             })
             .collect();
         let (conditions, laid) = conditions(requires);

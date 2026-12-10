@@ -55,6 +55,9 @@ structure Part where
   /-- The indices of a thread's or a block's that the offset has not, and that the compares keep to one number at each
   access, with that number. -/
   pins : List (Atom × Int)
+  /-- A step above all of the digits, which what the offset has past them moves the part by multiples of; 0 where there
+  is none. -/
+  top : Int
 
 /-- A number the kernel works out, which must not wrap past what `bits` bits hold, or below 0. -/
 structure Worked where
@@ -415,7 +418,7 @@ def blocks (d : Fin 3) : Poly := atom (.launch (.blocks d))
 checked against it. -/
 def Part.whole : Part :=
   ⟨[], ⟨const 1, threads 0⟩, ⟨const 1, threads 1⟩, ⟨const 1, threads 2⟩,
-    [(0, false), (0, true), (1, false), (1, true), (2, false), (2, true)], []⟩
+    [(0, false), (0, true), (1, false), (1, true), (2, false), (2, true)], [], 0⟩
 
 /-- The step of its digit `g`: what multiplies the block's index along `g.1` where `g.2`, and else the thread's. -/
 def Part.step (f : Part) (g : Digit) : Poly := if g.2 then (f.axis g.1).block else (f.axis g.1).thread
@@ -430,6 +433,7 @@ def Part.at (f : Part) (v : Env) : Frame where
   axes d := ⟨eval v (f.axis d).thread, eval v (f.axis d).block, isZero (f.axis d).thread, isZero (f.axis d).block,
     f.pins.lookup (.thread d), f.pins.lookup (.block d)⟩
   order := f.order
+  top := f.top
 
 /-- What a launch holds along `d` for the threads to keep to their parts: `Axis.Holds`; and the order has the digit of
 each index along `d` whose step is not 0, and no other. -/
@@ -528,8 +532,25 @@ def addsAlong (f : Part) (offset : Poly) : List Digit → Poly
   | [] => []
   | g :: gs => add (adds f offset g) (addsAlong f offset gs)
 
-/-- What is left of the offset past the shift and what the thread adds: the bytes into its part, where a number. -/
-def start (f : Part) (offset : Poly) : Poly := norm (sub (sub offset f.shift) (addsAlong f offset f.order))
+/-- What is left of the offset past the shift and what the thread adds. -/
+def rest (f : Part) (offset : Poly) : Poly := norm (sub (sub offset f.shift) (addsAlong f offset f.order))
+
+/-- Of what is left, what moves the part by multiples of its top step: each product of atoms whose factor it divides. -/
+def lifted (f : Part) (offset : Poly) : Poly :=
+  if f.top = 0 then [] else (rest f offset).filter fun m => !m.atoms.isEmpty && m.coef % f.top == 0
+
+/-- What is left past that too: the bytes into its part, where a number. -/
+def start (f : Part) (offset : Poly) : Poly := norm (sub (rest f offset) (lifted f offset))
+
+/-- What moves the part by multiples of its top step is a multiple of it. -/
+theorem lifted_dvd (f : Part) (offset : Poly) (v : Env) : f.top ∣ eval v (lifted f offset) := by
+  apply dvd_eval
+  intro m hm
+  unfold lifted at hm
+  split at hm
+  · simp at hm
+  · simp only [List.mem_filter, Bool.and_eq_true, beq_iff_eq] at hm
+    exact Int.dvd_of_emod_eq_zero hm.2.2
 
 /-- The number `p` is, if it has no atom. -/
 def constant (p : Poly) : Option Int :=
@@ -573,12 +594,19 @@ def stackedOk (facts : List Poly) (c : Conditions) (f : Part) (offset : Poly) : 
         (proves facts c (addsAlong f offset before) &&
           proves facts c (sub (sub (f.step g) (f.step first)) (addsAlong f offset before)))
 
+/-- Whether the bytes of an access, `at_` bytes into its part past what all the digits add, are within the part's top
+step, where it has one, on each launch that holds the conditions: `Frame.Topped`. -/
+def toppedOk (facts : List Poly) (c : Conditions) (f : Part) (offset : Poly) (at_ bytes : Int) : Bool :=
+  f.top == 0 ||
+    proves facts c (add (const at_) (addsAlong f offset f.order)) &&
+      proves facts c (sub (const (f.top - at_ - bytes)) (addsAlong f offset f.order))
+
 /-- An access of a pointer the kernel may write, in its thread's part. -/
 def apartOk (facts : List Poly) (c : Conditions) (f : Part) (offset : Poly) (bytes : Int) : Bool :=
   f.order.isEmpty ||
     (constant (start f offset)).any fun at_ =>
       (f.order.head?.all fun first => decide (0 ≤ at_) && implied c.sums (sub (f.step first) (const (at_ + bytes)))) &&
-        stackedOk facts c f offset
+        stackedOk facts c f offset && toppedOk facts c f offset at_ bytes
 
 theorem eval_addsAlong (f : Part) (offset : Poly) (gs : List Digit) (v : Env) (add' : Digit → Int)
     (each : ∀ g ∈ gs, eval v (adds f offset g) = add' g) : eval v (addsAlong f offset gs) = (gs.map add').sum := by
@@ -605,17 +633,20 @@ theorem apart_found {c : Grid} {l : Launch} (meets : c.Meets l) {f : Part}
     (ok : partOk c.conditions.sums f = true) {facts : List Poly} {offset : Poly} {bytes : Int}
     (is : apartOk facts c.conditions f offset bytes = true) :
     (f.at (given l)).order = [] ∨ ∃ at_, (f.at (given l)).Within at_ bytes
-      ∧ ∀ v, v.Valid → l.Gives v → (∀ g ∈ facts, 0 ≤ eval v g) → ∃ loops : Digit → Int,
+      ∧ ∀ v, v.Valid → l.Gives v → (∀ g ∈ facts, 0 ≤ eval v g) → ∃ loops : Digit → Int, ∃ q : Int,
         (f.at (given l)).Moves (fun d => l.numbers (.threads d)) (fun d => l.numbers (.blocks d)) loops
         ∧ (f.at (given l)).Stacked ((f.at (given l)).adds (fun d => v (.block d)) (fun d => v (.thread d)) loops)
+        ∧ (f.at (given l)).Topped at_ bytes
+          ((f.at (given l)).adds (fun d => v (.block d)) (fun d => v (.thread d)) loops)
         ∧ eval v offset = (f.at (given l)).address at_
-          ((f.at (given l)).adds (fun d => v (.block d)) (fun d => v (.thread d)) loops) := by
+          ((f.at (given l)).adds (fun d => v (.block d)) (fun d => v (.thread d)) loops)
+          + (f.at (given l)).top * q := by
   simp only [apartOk, Bool.or_eq_true] at is
   rcases is with none | is
   · exact Or.inl (by simpa [Part.at] using none)
   obtain ⟨at_, found, is⟩ := any_get is
-  rw [Bool.and_eq_true] at is
-  obtain ⟨within, stacked⟩ := is
+  rw [Bool.and_eq_true, Bool.and_eq_true] at is
+  obtain ⟨⟨within, stacked⟩, topped⟩ := is
   have shift_only : launchOnly f.shift = true := by
     simp only [partOk, Bool.and_eq_true] at ok
     exact ok.1.1
@@ -635,7 +666,7 @@ theorem apart_found {c : Grid} {l : Launch} (meets : c.Meets l) {f : Part}
       (axis_only first.1).2).1
     exact ⟨within.1, by omega⟩
   · have same : SameLaunch v (given l) := given_same gives_v
-    refine ⟨fun g => eval v (mul (f.grid g) (rounds f offset g)), ?_, ?_, ?_⟩
+    refine ⟨fun g => eval v (mul (f.grid g) (rounds f offset g)), eval v (lifted f offset) / f.top, ?_, ?_, ?_, ?_⟩
     all_goals
       have each : ∀ g, eval v (adds f offset g) = (f.at (given l)).adds (fun d => v (.block d)) (fun d => v (.thread d))
           (fun g => eval v (mul (f.grid g) (rounds f offset g))) g := by
@@ -668,11 +699,25 @@ theorem apart_found {c : Grid} {l : Launch} (meets : c.Meets l) {f : Part}
         rw [sum] at low
         simp only [eval_sub, sum, steps] at high
         exact ⟨low, by omega⟩
+    · intro zero
+      have top : (f.at (given l)).top = f.top := rfl
+      have order : (f.at (given l)).order = f.order := rfl
+      rw [top] at zero ⊢
+      rw [order]
+      simp only [toppedOk, Bool.or_eq_true, beq_iff_eq, zero, false_or, Bool.and_eq_true] at topped
+      obtain ⟨r, least, is⟩ := bounded meets topped.1
+      obtain ⟨r', least', is'⟩ := bounded meets topped.2
+      have low := Int.le_trans (is v gives_v) (least_le valid held least)
+      have high := Int.le_trans (is' v gives_v) (least_le valid held least')
+      have sum := eval_addsAlong f offset f.order v _ fun e _ => each e
+      simp only [eval_add, eval_sub, eval_const, sum] at low high
+      omega
     · have value := eval_constant found v
-      rw [start, eval_norm] at value
+      rw [start, eval_norm, eval_sub, rest, eval_norm] at value
       simp only [eval_sub] at value
       have sum := eval_addsAlong f offset f.order v _ fun e _ => each e
       have shift := eval_only same shift_only
+      have lift := Int.mul_ediv_cancel' (lifted_dvd f offset v)
       simp only [Frame.address, Part.at] at sum ⊢
       omega
 

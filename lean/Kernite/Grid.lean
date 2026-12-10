@@ -115,14 +115,17 @@ structure Proved {Place : Type} (k : Kernel Place) (l : Launch) where
   kernel writes only that part", and "A safe kernel on a grid", "where the slice is `&mut`, no two threads write one
   element of it, and none reads one that another writes". Where the offset has no index, the grid has one thread. Else,
   where the facts of the place hold, it is the thread's digits: GUIDE.md, "A safe GPU kernel": "which the compares keep,
-  `col < cols` here, or the steps themselves do". -/
+  `col < cols` here, or the steps themselves do", and past them a multiple of the top: "or by multiples of a step that
+  holds what all of its digits add". -/
   apart : ∀ x, k.accesses x → (k.pointers x.pointer).writable = true → (k.pointers x.pointer).atomic = false →
     (frame x.pointer).order = [] ∨ ∃ start, (frame x.pointer).Within start x.bytes
-      ∧ ∀ v, v.Valid → l.Gives v → (∀ f ∈ facts x.place, 0 ≤ eval v f) → ∃ loops : Digit → Int,
+      ∧ ∀ v, v.Valid → l.Gives v → (∀ f ∈ facts x.place, 0 ≤ eval v f) → ∃ loops : Digit → Int, ∃ q : Int,
         (frame x.pointer).Moves (fun d => l.numbers (.threads d)) (fun d => l.numbers (.blocks d)) loops
         ∧ (frame x.pointer).Stacked ((frame x.pointer).adds (fun d => v (.block d)) (fun d => v (.thread d)) loops)
-        ∧ eval v x.offset = (frame x.pointer).address start
+        ∧ (frame x.pointer).Topped start x.bytes
           ((frame x.pointer).adds (fun d => v (.block d)) (fun d => v (.thread d)) loops)
+        ∧ eval v x.offset = (frame x.pointer).address start
+          ((frame x.pointer).adds (fun d => v (.block d)) (fun d => v (.thread d)) loops) + (frame x.pointer).top * q
   /-- GUIDE.md, "A safe GPU kernel": "or the compares keep the threads that reach it to one index there". -/
   pinned : ∀ x, k.accesses x → (k.pointers x.pointer).writable = true → (k.pointers x.pointer).atomic = false →
     ∀ v, v.Valid → l.Gives v →
@@ -220,11 +223,12 @@ theorem grid_race_free (proved : Proved k l) (memory : Lent k l) {v w : Env} {x 
       simp at used
     obtain ⟨start, within, at_x⟩ := (proved.apart x first.access writable atomic).resolve_left order
     obtain ⟨start', within', at_y⟩ := (proved.apart y second.access writable' atomic').resolve_left (same ▸ order)
-    obtain ⟨loops, moves, stacked, eq⟩ := at_x v valid first.launch held
-    obtain ⟨loops', moves', stacked', eq'⟩ := at_y w valid' second.launch held'
-    rw [← same] at within' moves' stacked' eq'
-    have := apart_sound (proved.frames _ writable atomic) (proved.moved y second.access) within within' moves moves'
-      stacked stacked' (range v valid first.launch) (range w valid' second.launch) pin pin' ⟨d, differ⟩
+    obtain ⟨loops, q, moves, stacked, topped, eq⟩ := at_x v valid first.launch held
+    obtain ⟨loops', q', moves', stacked', topped', eq'⟩ := at_y w valid' second.launch held'
+    rw [← same] at within' moves' stacked' topped' eq'
+    have := apart_topped (q := q) (q' := q') (proved.frames _ writable atomic) (proved.moved y second.access) within
+      within' moves moves'
+      stacked stacked' topped topped' (range v valid first.launch) (range w valid' second.launch) pin pin' ⟨d, differ⟩
     unfold Access.address
     rw [← same, eq, eq']
     omega

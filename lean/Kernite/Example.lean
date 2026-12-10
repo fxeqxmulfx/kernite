@@ -40,7 +40,7 @@ def unused : Axis := ⟨0, 0, true, true, none, none⟩
 /-- Each thread's part of `y` is its float: a digit of the thread's index along x, and one of the block's. -/
 def part (l : Launch) : Frame :=
   ⟨0, fun d => if d = 0 then ⟨4, 4 * l.numbers (.threads 0), false, false, none, none⟩ else unused,
-    [(0, false), (0, true)]⟩
+    [(0, false), (0, true)], 0⟩
 
 /-- A launch that holds what the launcher checks: `x.len() >= n` and `y.len() >= n`, and a grid along x alone. -/
 structure Holds (l : Launch) : Prop where
@@ -113,12 +113,14 @@ def proved {l : Launch} (holds : Holds l) : GpuProved saxpy l where
     · exact inside holds 1 (Or.inr rfl)
   apart x access writable _ := by
     have part4 : ∃ start, (part l).Within start 4 ∧ ∀ v : Env, v.Valid → l.Gives v →
-        (∀ f ∈ (if true then [below] else []), 0 ≤ eval v f) → ∃ loops : Digit → Int,
+        (∀ f ∈ (if true then [below] else []), 0 ≤ eval v f) → ∃ loops : Digit → Int, ∃ q : Int,
           (part l).Moves (fun d => l.numbers (.threads d)) (fun d => l.numbers (.blocks d)) loops
           ∧ (part l).Stacked ((part l).adds (fun d => v (.block d)) (fun d => v (.thread d)) loops)
-          ∧ eval v offset
-            = (part l).address start ((part l).adds (fun d => v (.block d)) (fun d => v (.thread d)) loops) := by
-      refine ⟨0, fun first head => ?_, fun v valid gives _ => ⟨fun _ => 0, fun _ _ => ⟨0, by simp⟩, ?_, ?_⟩⟩
+          ∧ (part l).Topped start 4 ((part l).adds (fun d => v (.block d)) (fun d => v (.thread d)) loops)
+          ∧ eval v offset = (part l).address start ((part l).adds (fun d => v (.block d)) (fun d => v (.thread d))
+            loops) + (part l).top * q := by
+      refine ⟨0, fun first head => ?_, fun v valid gives _ =>
+        ⟨fun _ => 0, 0, fun _ _ => ⟨0, by simp⟩, ?_, fun none => (none rfl).elim, ?_⟩⟩
       · cases head
         simp [part, Frame.step, Axis.step]
       · -- Before the block's digit is the thread's, which stays within a block's step.
@@ -137,7 +139,7 @@ def proved {l : Launch} (holds : Holds l) : GpuProved saxpy l where
         | _ :: _ :: rest, is => cases rest <;> simp [part] at is
       · simp only [offset, index, part, Frame.address, Frame.adds, Frame.step, Axis.step, Digit.index, eval_mul,
           eval_const, eval_cons, eval_nil, product, gives (.threads 0), List.map_cons, List.map_nil, List.sum_cons,
-          List.sum_nil, ↓reduceIte, Bool.false_eq_true]
+          List.sum_nil, ↓reduceIte, Bool.false_eq_true, Int.mul_zero, Int.add_zero]
         grind
     rcases access with rfl | rfl | rfl <;> exact Or.inr part4
 
@@ -168,7 +170,7 @@ def tiled (l : Launch) : Frame :=
   ⟨0, fun d => if d = 0 then ⟨4, 4 * l.numbers (.threads 0), false, false, none, none⟩
     else if d = 1 then
       ⟨4 * l.numbers (.param 0), 4 * l.numbers (.param 0) * l.numbers (.threads 1), false, false, none, none⟩
-    else unused, [(0, false), (0, true), (1, false), (1, true)]⟩
+    else unused, [(0, false), (0, true), (1, false), (1, true)], 0⟩
 
 /-- A launch that holds what the launcher checks: `y.len() >= rows * cols`, and a grid along x and y alone. -/
 structure Fits (l : Launch) : Prop where
@@ -246,7 +248,7 @@ theorem matrix_proved {l : Launch} (fits : Fits l) : Nonempty (GpuProved matrix 
     apart := fun x access _ _ => by
       cases access
       refine Or.inr ⟨0, fun first head => ?_, fun v valid gives held =>
-        ⟨fun _ => 0, fun _ _ => ⟨0, by simp⟩, ?_, ?_⟩⟩
+        ⟨fun _ => 0, 0, fun _ _ => ⟨0, by simp⟩, ?_, fun none => (none rfl).elim, ?_⟩⟩
       · cases head
         simp [tiled, Frame.step, Axis.step]
       · -- Before the block's digit along x is the thread's, and before the row's the column's, which stays within a
@@ -293,7 +295,7 @@ theorem matrix_proved {l : Launch} (fits : Fits l) : Nonempty (GpuProved matrix 
       · simp only [element, row, Example.column, index, tiled, Frame.address, Frame.adds, Frame.step, Axis.step,
           Digit.index, eval_mul, eval_add, eval_const, eval_atom, eval_cons, eval_nil, product, gives (.threads 0),
           gives (.threads 1), gives (.param 0), List.map_cons, List.map_nil, List.sum_cons, List.sum_nil, ↓reduceIte,
-          Bool.false_eq_true]
+          Bool.false_eq_true, Int.mul_zero, Int.add_zero]
         simp
         grind }⟩
 

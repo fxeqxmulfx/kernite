@@ -253,7 +253,8 @@ def out (facts : List Poly) (next : Poly → Bool) (s : Poly) (m : Monomial) : B
 it at most: the first of a thread's numbers with a factor below 0 is taken out by each fact that has it, or else for the
 most its atoms are; and where no thread's is left, each of the launch's numbers with a factor below 0 is taken out once
 by each fact that has it, for a bound, as `whole` of `Search` of `proof.rs` takes one for a bound that holds on every
-launch. -/
+launch, and each of a loop's numbers with a factor above 0 by each fact that has it, for a bound, as `above` of `Search`
+takes the first. -/
 def search (facts : List Poly) (wanted : Poly → Bool) : Nat → Poly → Bool
   | 0, s => (bound false s).any wanted
   | depth + 1, s =>
@@ -263,7 +264,9 @@ def search (facts : List Poly) (wanted : Poly → Bool) : Nat → Poly → Bool
         (decide (m.coef ≤ 0) && !m.atoms.any Atom.moves &&
           search facts wanted depth (norm (add (sub s [m]) (mul (const m.coef) (uppers m.atoms)))))) ||
       (s.find? fun m => decide (m.coef < 0) && m.atoms.any Atom.varies).isNone &&
-        s.any fun m => decide (m.coef < 0) && out facts (fun s => (bound false s).any wanted) s m
+        (s.any (fun m => decide (m.coef < 0) && out facts (fun s => (bound false s).any wanted) s m) ||
+          s.any fun m => decide (0 < m.coef) && m.atoms.any Atom.moves &&
+            out facts (fun s => (bound false s).any wanted) s m)
 
 /-- Taking the monomial `m` out of `s` by a fact that has it, as [`out`] does, keeps to the rules of `Least`. -/
 theorem out_sound {facts : List Poly} {wanted next : Poly → Bool}
@@ -303,9 +306,13 @@ theorem search_sound {facts : List Poly} {wanted : Poly → Bool} (depth : Nat) 
       · simp only [Bool.and_eq_true, decide_eq_true_eq, Bool.not_eq_true'] at h
         obtain ⟨r, least, is⟩ := ih _ h.2
         exact ⟨r, .most m h.1.1 h.1.2 (.same (fun v => by rw [eval_norm]) least), is⟩
-    · obtain ⟨m, _, h⟩ := List.any_eq_true.1 h.2
-      simp only [Bool.and_eq_true] at h
-      exact out_sound (next := fun s => (bound false s).any wanted) (fun _ => bound_sound) h.2
+    · rcases h.2 with h | h
+      · obtain ⟨m, _, h⟩ := List.any_eq_true.1 h
+        simp only [Bool.and_eq_true] at h
+        exact out_sound (next := fun s => (bound false s).any wanted) (fun _ => bound_sound) h.2
+      · obtain ⟨m, _, h⟩ := List.any_eq_true.1 h
+        simp only [Bool.and_eq_true] at h
+        exact out_sound (next := fun s => (bound false s).any wanted) (fun _ => bound_sound) h.2
 
 /-- How many facts a number may take: `DEPTH` of `proof.rs`. -/
 def depth : Nat := 8
