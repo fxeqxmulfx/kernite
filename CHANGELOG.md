@@ -7,6 +7,13 @@ release gives it its version.
 
 ## Unreleased
 
+- A safe x86 kernel may prefetch at any address. `prefetcht0`, `prefetcht1`, `prefetcht2` and `prefetchnta` take an
+  address, as `lea` does, and reach no memory at it, and x86 faults at no address a prefetch is given; so a kernel asks
+  for a slice's bytes some way on, past its end too, with no compare, where the address had to lie inside the slice as
+  a load's does. A prefetch's operand has no size before its brackets now, `prefetcht0([p])`, as `lea`'s has none.
+  `clflush`, which faults where nothing is mapped, is checked as before. A kernel of NVFP4 experts that asks for the
+  bytes 512 on as it reads each group's took 56 microseconds for one expert of a token on 13 cores of a Xeon E5-2680 v4,
+  against 65, and one of MXFP8 experts 83, against 104.
 - A safe kernel's loop may move a thread's part of memory by multiples of a step that holds what all of its digits add,
   the part's top, as a loop that writes the next row of a ring each round does, down from one row and round from the
   last past row 0: the top is the greatest number that divides the factors of the loops that move it by no whole grid of

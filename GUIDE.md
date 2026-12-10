@@ -293,6 +293,10 @@ back a number, a pointer or nothing. An array or a slice holds Rust's numbers or
   elements the instruction reaches from the index: `lea(j, [i + 8])`, `cmp(j, xs.len)` and `ja(done)` keep eight. The
   displacement counts in, and the last element it reaches is rounded up. `[xs + 4]` is inside where `xs.len` has been
   compared with 2 or more. None is before the start: `[xs + i * 4 - 4]` is an error.
+- A prefetch, `prefetcht0([xs + i + 512])`, takes an address, with no size before the brackets, as `lea` does, and
+  reaches no memory at it; x86 faults at no address a prefetch is given. So a safe kernel prefetches past a slice's
+  end, or at an address in a gpr, with no compare. `clflush`, which faults where nothing is mapped, is checked as a
+  load is.
 - A compare is a `cmp` of two whole gprs or of one and a number known now, or a `test` of a gpr with itself, read by a
   conditional jump or a `cmov`, with only `mov`, `lea`, jumps and `cmov`s between. `jb`, `jae`, `ja`, `jbe`, `je` and
   `jne`, and their other names, say what they say, and a signed condition, `jl` say, says nothing.

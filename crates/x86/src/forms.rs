@@ -140,7 +140,9 @@ mulx @bmi2 : =r32, =r32, r32/m32, edx ; =r64, =r64, r64/m64, rdx
 # The rest of the general instructions.
 nop : () ; ~r16/r32/r64 ; ~m16/m32/m64
 pause lfence mfence sfence clc stc cmc int3 ud2 : ()
-clflush prefetcht0 prefetcht1 prefetcht2 prefetchnta : m8
+clflush : m8
+# A prefetch takes an address, which it reaches no memory at: x86 faults at no address it is given.
+prefetcht0 prefetcht1 prefetcht2 prefetchnta : m
 lock.add lock.adc lock.sub lock.sbb lock.and lock.or lock.xor [8 16 32 64] : +mN, rN ; +mN, iN
 lock.inc lock.dec lock.neg lock.not [8 16 32 64] : +mN
 lock.btc lock.btr lock.bts [16] : +mN, rN ; +mN, #0-15

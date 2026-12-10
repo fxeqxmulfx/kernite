@@ -2037,8 +2037,10 @@ impl Kernel {
             None => None,
         };
         let far = || format!("{} bytes are too far for an address", m.disp);
+        // `lea` puts an address in a register; a prefetch, the other instruction that takes one, puts it nowhere.
         if self.safe
             && kind == Kind::Addr
+            && name == "lea"
             && let Some((memory, _)) = held.and_then(|v| self.declared(v))
         {
             return Err(format!(
@@ -2904,16 +2906,19 @@ impl Target for Kernel {
                 _ => format!("x86 has no instruction `{name}` that kernite knows"),
             }));
         };
-        if name == "lea" {
-            if let Some((i, s)) = grid.first() {
-                return Err(Fault::at(
-                    *i,
-                    format!("`{s}` is read, as in `mov(t, {s})`; `lea` takes the address of the kernel's memory"),
-                ));
-            }
-            if let Some(i) = args.iter().position(|a| matches!(a, Given::Sized(..))) {
-                return Err(Fault::at(i, "`lea` takes an address and reaches no memory: no size before the brackets"));
-            }
+        if name == "lea"
+            && let Some((i, s)) = grid.first()
+        {
+            return Err(Fault::at(
+                *i,
+                format!("`{s}` is read, as in `mov(t, {s})`; `lea` takes the address of the kernel's memory"),
+            ));
+        }
+        if matches!(name, "lea" | "prefetcht0" | "prefetcht1" | "prefetcht2" | "prefetchnta")
+            && let Some(i) = args.iter().position(|a| matches!(a, Given::Sized(..)))
+        {
+            let message = format!("`{name}` takes an address and reaches no memory: no size before the brackets");
+            return Err(Fault::at(i, message));
         }
         let mut shapes = vec![];
         for (i, a) in args.iter().enumerate() {
