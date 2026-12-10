@@ -7,6 +7,22 @@ release gives it its version.
 
 ## Unreleased
 
+- A safe kernel's loop may move a thread's part of memory by multiples of a step that holds what all of its digits add,
+  the part's top, as a loop that writes the next row of a ring each round does, down from one row and round from the
+  last past row 0: the top is the greatest number that divides the factors of the loops that move it by no whole grid of
+  a digit, and the numbers the same for each thread that it divides move it by it too. A compare that keeps a loop's
+  number above another keeps an address that goes down with it below where it is there, so that the rows of the ring
+  round past row 0, `row + rows - j` past `if j > row`, ask the launch for `rows` rows and not for `row + rows`; and a
+  compare that keeps the blocks that reach a pointer's memory to one index along an axis that its addresses have no
+  index of keeps them apart along it, as it did along an axis that they have the thread's index of alone, so that the
+  blocks of token 0 alone may keep a ring, past `if ctaid.z >= 1 { ret(); }`, where the launch was held to one block
+  along z. A decoder's step of 8 tokens each alone wrote K and V into their caches and rings by a launch for each token,
+  one after another, and writes them by one: 336 launches a step fewer, and 1.7% faster. Lean proves, in
+  `lean/Kernite/Apart.lean`, that threads whose parts the loops move by multiples of the top reach no byte in common;
+  its check of a certificate, `lean/Kernite/Certificate.lean`, takes each access's numbers that the top divides for such
+  multiples, and its search, `lean/Kernite/Check.lean`, takes a loop's number above 0 out by a fact too, once and for a
+  bound, where no thread's number below 0 is left, as kernite's does. A kernel that kernite proved before keeps its
+  proof and what it asks.
 - A wait that spins keeps the CPU's units of vector multiplies on: a kept thread's for its next launch, the caller's
   for its threads, a block's at a barrier, and a graph's place's, queue's and run's, by `kernite_cpu::pause()`, which is
   `spin_loop` and, on an x86-64 CPU with AVX, one 256-bit multiply. Such a CPU turns them off when no multiply has come

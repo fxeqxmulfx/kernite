@@ -630,23 +630,14 @@ impl<'a> Search<'a> {
     }
 
     /// Takes the first of the numbers of a thread's out of `slack`, if it has one, in each way there is; else each of
-    /// the launch's that is below 0 by each fact that has it, for one that holds on every launch.
+    /// the launch's that is below 0 by each fact that has it, for one that holds on every launch, and the first of a
+    /// loop's above 0 by each fact that has it, for a bound.
     fn take(&mut self, slack: &Number, depth: u32) {
         let Some((k, c)) = slack.terms().find(|&(k, c)| c < 0 && varies(k)) else {
-            let has = |k| self.address.terms().any(|(j, _)| j == k);
-            if !slack.terms().any(|(k, f)| f > 0 && !moving(k) && varies(k) && has(k))
-                && let Some(found) = bound(slack, false)
-                && (self.wanted)(&found)
-                && !self.found.contains(&found)
-            {
-                // One that holds on every launch is as good as all there are.
-                if always(&found) {
-                    (self.tries, self.found) = (0, vec![]);
-                }
-                self.found.push(found);
-            }
+            self.keep(slack);
             if depth > 0 {
                 self.whole(slack);
+                self.above(slack);
             }
             return;
         };
@@ -659,6 +650,44 @@ impl<'a> Search<'a> {
         let most = bound(&Poly::term(k.to_vec(), 1), true).and_then(|p| p.scale(c));
         if let Some(next) = most.and_then(|most| slack.sub(&term)?.add(&most)) {
             self.search(&next, depth);
+        }
+    }
+
+    /// Keeps the bound of `slack`, which has no thread's number below 0, where `wanted` takes it and no thread's number
+    /// above 0 that the address has would be lost: one that holds on every launch, as the only one.
+    fn keep(&mut self, slack: &Number) {
+        let has = |k| self.address.terms().any(|(j, _)| j == k);
+        if !slack.terms().any(|(k, f)| f > 0 && !moving(k) && varies(k) && has(k))
+            && let Some(found) = bound(slack, false)
+            && (self.wanted)(&found)
+            && !self.found.contains(&found)
+            && self.found.len() < BOUNDS
+        {
+            // One that holds on every launch is as good as all there are.
+            if always(&found) {
+                (self.tries, self.found) = (0, vec![]);
+            }
+            self.found.push(found);
+        }
+    }
+
+    /// Of `slack`, which has no thread's number below 0, the first of a loop's numbers above 0 taken out by each fact
+    /// that has it, where that leaves no thread's number below 0, for a bound: a loop's number is no less than what a
+    /// fact keeps it from being below, `j > row` say, as of an address that goes down as the loop goes round, so the
+    /// bound is the greater. A bound that holds on every launch, found already, is as good as all.
+    fn above(&mut self, slack: &Number) {
+        let Some((k, c)) = slack.terms().find(|&(k, c)| c > 0 && moving(k)) else { return };
+        for f in self.facts.iter().rev() {
+            for (j, g) in f.terms() {
+                if self.tries == 0 {
+                    return;
+                }
+                let next =
+                    taken(slack, (k, c), f, (j, g)).filter(|next| !next.terms().any(|(k, c)| c < 0 && varies(k)));
+                if let Some(next) = next {
+                    self.keep(&next);
+                }
+            }
         }
     }
 
@@ -757,7 +786,7 @@ pub fn facts<Op>(
 /// The part of a pointer's memory that a thread has for itself, as each access to it says: its offset is `shift`, the
 /// same for every thread, and what multiplies the block's index and the thread's along each axis, `axes`, and its
 /// bytes are within the step of the first digit of `order`, if there is one. What the loops of the kernel add to the
-/// offset moves a thread's part by whole grids of a digit.
+/// offset moves a thread's part by whole grids of a digit, or by multiples of `top`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Frame {
     pub(crate) shift: Number,
@@ -768,6 +797,10 @@ pub(crate) struct Frame {
     /// The indices that the offset has not and that compares keep to one number at each access: the threads that
     /// reach the memory are apart along their axes, as if a launch had one thread or block there.
     pub(crate) pins: Vec<(Atom, i128)>,
+    /// A step above all of the digits, which what they add, with the bytes of an access, stays within, and which the
+    /// loops that move the part by no whole grid of a digit move it by multiples of, as the numbers of the shift may;
+    /// 0 where there is none.
+    pub(crate) top: i128,
 }
 
 /// One digit of a frame: of the thread's index in its block along axis `at.0`, or of the block's in its grid where
@@ -806,6 +839,15 @@ fn digits(d: u8, (thread, block): &(Number, Number)) -> Option<Vec<Digit>> {
         }
     }
     Some(each)
+}
+
+/// Whether the loop of factor `f` times `k` moves an offset by whole grids of `digit`: its grid is one term, of which
+/// `k` has the product, and whose factor divides `f`.
+fn whole(digit: &Digit, k: &[Term<Atom>], f: i128) -> bool {
+    match digit.grid.terms().collect::<Vec<_>>().as_slice() {
+        [(j, g)] => without(k, j).is_some() && f.checked_rem(*g) == Some(0),
+        _ => false,
+    }
 }
 
 /// Each order of `items`.
@@ -1041,6 +1083,25 @@ impl Proof {
         let (shift, at) = shift.split();
         let end = at.checked_add(bytes).ok_or(not)?;
         let known = self.frames.get(&pointer).cloned();
+        let each: Option<Vec<Vec<Digit>>> = AXES.into_iter().zip(&axes).map(|(d, steps)| digits(d, steps)).collect();
+        let used: Vec<Digit> = each.ok_or(not)?.into_iter().flatten().collect();
+        // The loops that move the part by no whole grid of a digit move it by multiples of its top, the greatest
+        // number that divides each of their factors; and the numbers of the shift that are such multiples are the
+        // top's too, so that a part a loop goes down or round in is one.
+        let top = match &known {
+            Some(f) => f.top,
+            None => {
+                let others = loops.iter().filter(|&&(k, f)| !used.iter().any(|d| whole(d, k, f)));
+                others.fold(0, |g, &(_, f)| gcd(g, f))
+            }
+        };
+        let shift = match top {
+            0 => shift,
+            _ => {
+                let mut kept = shift.terms().filter(|&(_, f)| f % top != 0);
+                kept.try_fold(Poly::default(), |sum, (k, f)| sum.add(&Poly::term(k.to_vec(), f))).ok_or(not)?
+            }
+        };
         if known.as_ref().is_some_and(|f| f.shift != shift || f.axes != axes) {
             return Err(not);
         }
@@ -1048,16 +1109,15 @@ impl Proof {
             return Err(not);
         }
         let mut pins = known.as_ref().map_or_else(Vec::new, |f| f.pins.clone());
-        let each: Option<Vec<Vec<Digit>>> = AXES.into_iter().zip(&axes).map(|(d, steps)| digits(d, steps)).collect();
-        let used: Vec<Digit> = each.ok_or(not)?.into_iter().flatten().collect();
         if known.is_none() {
-            // Each thread has a part of its own: along x, and along each other axis whose indices the offset has, a
-            // block has one thread if the offset has no thread, and one block if it has no block, but where the
-            // compares keep that index to one number.
+            // Each thread has a part of its own: along x, along each other axis whose indices the offset has, and
+            // along one whose index the compares keep to one number, a block has one thread if the offset has no
+            // thread, and one block if it has no block, but where the compares keep that index to one number.
             let mut holds = true;
             let zero = Number::default();
             let beyond = |d| used.iter().any(|digit| digit.at.0 == d);
-            for (d, (thread, block)) in AXES.into_iter().zip(&axes).filter(|&(d, _)| d == 0 || beyond(d)) {
+            let kept = |d| self.pinned(Atom::Thread(d)).is_some() || self.pinned(Atom::Block(d)).is_some();
+            for (d, (thread, block)) in AXES.into_iter().zip(&axes).filter(|&(d, _)| d == 0 || beyond(d) || kept(d)) {
                 for (none, index, quantity) in
                     [(thread, Atom::Thread(d), Quantity::Threads(d)), (block, Atom::Block(d), Quantity::Blocks(d))]
                 {
@@ -1077,18 +1137,18 @@ impl Proof {
         // holds on a launch that the launcher checks of a block's step; or else the first that holds on one that it
         // checks of any digit's step.
         let (order, needs) = match &known {
-            Some(f) => (f.order.clone(), self.stacked(&f.order, &used, &loops, Rooms::Any).ok_or(not)?),
+            Some(f) => (f.order.clone(), self.stacked(&f.order, &used, &loops, (top, end), Rooms::Any).ok_or(not)?),
             None => {
                 let at: Vec<(u8, bool)> = used.iter().map(|digit| digit.at).collect();
                 let every = orders(&at)
                     .into_iter()
-                    .find_map(|order| Some((self.stacked(&order, &used, &loops, Rooms::None)?, order)));
+                    .find_map(|order| Some((self.stacked(&order, &used, &loops, (top, end), Rooms::None)?, order)));
                 let together = || {
                     let axes: Vec<u8> = AXES.into_iter().filter(|&d| at.iter().any(|&(e, _)| e == d)).collect();
                     orders(&axes).into_iter().find_map(|axes| {
                         let order: Vec<(u8, bool)> =
                             axes.iter().flat_map(|&d| at.iter().copied().filter(move |&(e, _)| e == d)).collect();
-                        Some((self.stacked(&order, &used, &loops, Rooms::Blocks)?, order))
+                        Some((self.stacked(&order, &used, &loops, (top, end), Rooms::Blocks)?, order))
                     })
                 };
                 // Of the orders whose steps rise, a number of the launch's past each constant, as no launch holds
@@ -1108,7 +1168,7 @@ impl Proof {
                     orders(&at)
                         .into_iter()
                         .filter(rising)
-                        .find_map(|order| Some((self.stacked(&order, &used, &loops, Rooms::Any)?, order)))
+                        .find_map(|order| Some((self.stacked(&order, &used, &loops, (top, end), Rooms::Any)?, order)))
                 };
                 let (needs, order) = every.or_else(together).or_else(any).ok_or(not)?;
                 (order, needs)
@@ -1129,8 +1189,14 @@ impl Proof {
         if !inside {
             return Err(not);
         }
-        *c.parted.entry(pointer).or_default() |= order.iter().fold(0, |bits, &(d, _)| bits | 1 << d);
-        self.frames.insert(pointer, Frame { shift, axes, order, pins });
+        // The axes its digits are along keep the pointer's threads apart, and so do those its pins are along.
+        let axis = |index: &Atom| match index {
+            Atom::Thread(d) | Atom::Block(d) => 1 << d,
+            _ => 0,
+        };
+        let pinned = pins.iter().fold(0, |bits, (index, _)| bits | axis(index));
+        *c.parted.entry(pointer).or_default() |= order.iter().fold(pinned, |bits, &(d, _)| bits | 1 << d);
+        self.frames.insert(pointer, Frame { shift, axes, order, pins, top });
         Ok(())
     }
 
@@ -1138,13 +1204,16 @@ impl Proof {
     /// the offset, each a list of numbers of which one at least is not less than 0; or `None` where kernite finds no
     /// such numbers, or where some are not so on every launch, but where `rooms` lets the launch hold, of a digit
     /// whose step the compares here do not keep what the digits before it add within, that its step holds the whole
-    /// grid of the digit right before it. Each loop moves the offset by whole grids of a digit, and what the digits
-    /// before each add stays from 0 to its step less the first's, which the part of a thread is within.
+    /// grid of the digit right before it. Each loop moves the offset by whole grids of a digit, or by multiples of
+    /// `top.0`, and what the digits before each add stays from 0 to its step less the first's, which the part of a
+    /// thread is within; and where there is a top, what all add, with the `top.1` bytes into the part that an access
+    /// ends at, stays from 0 to it.
     fn stacked(
         &self,
         order: &[(u8, bool)],
         used: &[Digit],
         loops: &[(&[Term<Atom>], i128)],
+        (top, end): (i128, i128),
         rooms: Rooms,
     ) -> Option<Vec<Vec<Number>>> {
         let ordered: Vec<&Digit> = order.iter().filter_map(|&at| used.iter().find(|digit| digit.at == at)).collect();
@@ -1152,13 +1221,14 @@ impl Proof {
         // The rounds of each loop are in the last digit whose whole grid its step is a multiple of.
         let mut digits: Vec<Number> = ordered.iter().map(|digit| digit.digit.clone()).collect();
         for &(k, f) in loops {
-            let whole = |digit: &&Digit| match digit.grid.terms().collect::<Vec<_>>().as_slice() {
-                [(j, g)] => without(k, j).is_some() && f.checked_rem(*g) == Some(0),
-                _ => false,
-            };
-            let place = ordered.iter().rposition(whole)?;
-            let digit = digits.get_mut(place)?;
-            *digit = digit.add(&Poly::term(k.to_vec(), f))?;
+            match ordered.iter().rposition(|digit| whole(digit, k, f)) {
+                Some(place) => {
+                    let digit = digits.get_mut(place)?;
+                    *digit = digit.add(&Poly::term(k.to_vec(), f))?;
+                }
+                None if top != 0 && f % top == 0 => {}
+                None => return None,
+            }
         }
         // Whether `p` is not less than 0 for any thread where the facts hold, whatever the launch is.
         let holds = |p: &Number| {
@@ -1192,6 +1262,9 @@ impl Proof {
             }
             lower = lower.add(adds)?;
             before = Some(digit);
+        }
+        if top != 0 && !(holds(&lower) && holds(&Poly::int(top.checked_sub(end)?).sub(&lower)?)) {
+            return None;
         }
         Some(needs)
     }
