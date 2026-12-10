@@ -7,6 +7,11 @@ release gives it its version.
 
 ## Unreleased
 
+- A safe GPU kernel may make a cache eviction policy, `createpolicy`, of each form, and load or store under one,
+  `.L2::cache_hint`: a policy reaches no memory, `createpolicy.range` none at the address it takes either, and changes
+  only how long L2 keeps bytes, never what an access moves. A decoder whose dense weights each token reads once, under
+  `.L2::evict_first`, decoded 107.7 tokens a second on an RTX 5070 Ti, against 106.5, and its kernels that read little
+  took less time: a short convolution 1.1 microseconds, against 1.4.
 - A safe x86 kernel may prefetch at any address. `prefetcht0`, `prefetcht1`, `prefetcht2` and `prefetchnta` take an
   address, as `lea` does, and reach no memory at it, and x86 faults at no address a prefetch is given; so a kernel asks
   for a slice's bytes some way on, past its end too, with no compare, where the address had to lie inside the slice as

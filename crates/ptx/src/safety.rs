@@ -40,6 +40,11 @@ const ATOMIC: &str = "atom red";
 /// The instructions that order what threads reach and wait for nothing: they reach no memory, so each is safe.
 const ORDERS: &str = "membar fence";
 
+/// The instructions that make a cache eviction policy, which a load or a store takes as a hint, `.L2::cache_hint`: they
+/// reach no memory, `createpolicy.range` none at the address it takes either, and a policy changes only how long the L2
+/// cache keeps bytes, never what an access moves, so each is safe.
+const POLICIES: &str = "createpolicy";
+
 /// The instructions that wait for the grids before the kernel on its stream, or let those after it start: they reach
 /// no memory, so each is safe, and kernite-cuda starts a kernel that waits before it reaches global memory early, as
 /// it is.
@@ -58,8 +63,8 @@ const REFUSED: &[(&str, &str)] = &[
     ("brx", "jumps through a table of labels"),
     ("call", "calls a function"),
     (
-        "cvta getctarank ldu prefetch prefetchu applypriority discard createpolicy stacksave stackrestore alloca \
-         tensormap clusterlaunchcontrol",
+        "cvta getctarank ldu prefetch prefetchu applypriority discard stacksave stackrestore alloca tensormap \
+         clusterlaunchcontrol",
         "reaches memory in a way kernite does not follow",
     ),
 ];
@@ -175,7 +180,7 @@ fn why_not(op: &str) -> Option<&'static str> {
     let has = |list: &str| list.split_whitespace().any(|o| o == op);
     if matches!(op, "ld" | "st" | "bra")
         || ENDS.contains(&op)
-        || [PURE, WARP, ATOMIC, ORDERS, GRIDS].into_iter().any(has)
+        || [PURE, WARP, ATOMIC, ORDERS, POLICIES, GRIDS].into_iter().any(has)
     {
         return None;
     }
@@ -1726,6 +1731,7 @@ mod tests {
             words(WARP),
             words(ATOMIC),
             words(ORDERS),
+            words(POLICIES),
             words(GRIDS),
             vec!["ld", "st", "bra"],
             ENDS.to_vec(),
@@ -1753,10 +1759,10 @@ mod tests {
     #[test]
     fn the_proof_follows_the_instructions_that_use_no_memory_but_a_pointers_and_refuses_the_rest() {
         let followed = ["add", "mad", "setp", "mov", "cvt", "ld", "st", "bra", "ret", "exit", "trap", "shfl", "mma"];
-        for op in followed.into_iter().chain(["atom", "red", "membar", "fence", "griddepcontrol"]) {
+        for op in followed.into_iter().chain(["atom", "red", "membar", "fence", "createpolicy", "griddepcontrol"]) {
             assert_eq!(why_not(op), None, "{op}");
         }
-        for op in ["bar", "cp", "tex", "brx", "cvta", "call", "grid", "wmma"] {
+        for op in ["bar", "cp", "tex", "brx", "cvta", "applypriority", "call", "grid", "wmma"] {
             assert!(why_not(op).is_some(), "{op}");
         }
         let refused = refused("bar.arrive", "bar").message;
