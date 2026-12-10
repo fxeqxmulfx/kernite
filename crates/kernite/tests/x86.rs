@@ -1125,6 +1125,10 @@ fn a_wrong_operand_is_named_by_what_the_instruction_wants() -> Result {
             "2:25: `lea` takes an address and reaches no memory: no size before the brackets",
         ),
         (
+            "prefetcht0(byte[x]);",
+            "2:16: `prefetcht0` takes an address and reaches no memory: no size before the brackets",
+        ),
+        (
             "let v: ymm; zero(v); vmovups([[1.0; 8]], v);",
             "2:30: `vmovups` writes this memory, which holds data known now and is read-only",
         ),

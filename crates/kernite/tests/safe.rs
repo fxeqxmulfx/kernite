@@ -694,6 +694,22 @@ fn a_nop_reaches_no_memory_so_a_safe_kernel_takes_it_at_any_address() -> Result 
     Ok(())
 }
 
+/// A prefetch takes an address, which it reaches no memory at, and x86 faults at no address a prefetch is given: so a
+/// safe kernel prefetches past a slice's end, and at an address in a gpr. `clflush`, which faults where nothing is
+/// mapped, is checked as a load is.
+#[test]
+fn a_prefetch_reaches_no_memory_so_a_safe_kernel_takes_it_at_any_address() -> Result {
+    let body = "prefetcht0([xs + i + 512]);\nprefetchnta([i + 64]);";
+    let src = format!("pub extern \"sysv64\" fn k(xs: &[u8], i: u64) {{\n{body}\n}}\n");
+    assert_eq!(code(&src)?, ["prefetcht0 [rdi + rdx*1 + 512]", "prefetchnta [rdx + 64]", "ret"]);
+    assert_eq!(
+        code(&src.replace("prefetcht0", "clflush")).err().ok_or("code gave Ok")?,
+        "2:9: `clflush` reaches `[xs + i + 512]`, which kernite cannot keep inside `xs`: no compare on every way to it \
+         keeps `i + 513` at or below `xs.len`, so a kernel that does is an `unsafe fn`"
+    );
+    Ok(())
+}
+
 /// A kernel runs only where each function it calls does, so what it needs of the CPU is what it needs itself and what
 /// each function it calls needs, in turn. A safe kernel is called without a check of the CPU at each call, and this is
 /// what its wrapper says the CPU must have.

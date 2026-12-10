@@ -284,10 +284,12 @@ pub fn print(c: &Allocated<Op>, reach: Vec<String>, sanitize: Option<Sanitizer>)
                     })
                 };
                 let mut operands: Vec<String> = Vec::with_capacity(inst.args.len());
+                let address = ["lea", "prefetcht0", "prefetcht1", "prefetcht2", "prefetchnta"];
+                let sized = !address.contains(&inst.op.name());
                 for a in &inst.args {
                     operands.push(match a.operand {
                         Operand::Reg(r, w) => name(r, w)?,
-                        Operand::Mem(m) => memory(&m, c, from, inst.op != Op::Lea, vector_index(&m))?,
+                        Operand::Mem(m) => memory(&m, c, from, sized, vector_index(&m))?,
                         Operand::Imm(imm) if imm.hex => format!("{:#04x}", imm.value),
                         Operand::Imm(imm) => imm.value.to_string(),
                         Operand::Label(l) => jump_target(l, i, &numbers, &places)?,
@@ -421,9 +423,9 @@ fn numbered<'a, T>(items: &'a [T], at: u32, what: &str) -> Result<&'a T, String>
 }
 
 /// A memory operand; a slot's address is its offset in the frame from `from` past the stack pointer, which is as far
-/// below it as the frame's `below`. `sized` puts the access's size in front, which every instruction but `lea` wants.
-/// `vector_index` is the width of its vector of indices, if it is at one; an index that is a vector of no width given,
-/// which whoever built the instruction left out, is an error.
+/// below it as the frame's `below`. `sized` puts the access's size in front, which every instruction wants but `lea`
+/// and a prefetch, which take an address alone. `vector_index` is the width of its vector of indices, if it is at
+/// one; an index that is a vector of no width given, which whoever built the instruction left out, is an error.
 fn memory(
     m: &Mem<PReg>,
     c: &Allocated<Op>,
