@@ -237,8 +237,9 @@ fn a_thread_may_read_at_an_index_of_div_or_rem_that_a_compare_bounds() -> Result
 
 /// A number a thread loaded is bounded by the compares on it alone: a read at it that no compare keeps inside is
 /// refused, and so is arithmetic on it that none keeps from wrapping, a write at it, which another thread may make too,
-/// and a read of memory the kernel writes at it; and what a load under a guard leaves is not followed, as it may be
-/// what the register held before.
+/// and a read of memory the kernel writes at it. What a load under a guard leaves is not followed, as it may be what
+/// the register held before; what two ways to a join leave different, one loaded and one not, is any number, which the
+/// compare bounds as it bounds a loaded one, and a read at it that no compare keeps inside is refused.
 #[test]
 fn a_number_a_thread_loaded_is_bounded_by_the_compares_on_it_alone() -> Result {
     let k = GATHER.replace("fn gather(", "fn k(");
@@ -266,6 +267,18 @@ fn a_number_a_thread_loaded_is_bounded_by_the_compares_on_it_alone() -> Result {
     let lost =
         "`ld.global.nc.f32` reaches memory at an address that kernite cannot follow to a pointer of the kernel's";
     refused(&module("", &guarded), "[from]", lost)?;
+    let gathered = requires(&module("", &k), "k")?;
+    let joined = guarded.replace(
+        "    mov.u32(e, 0);\n    if wrong {\n        ld.global.nc.u32(e, [at]);\n    }",
+        "    mov.u32(e, m);\n    if wrong {\n        bra(joined);\n    }\n    ld.global.nc.u32(e, [at]);\n    \
+         label(joined);",
+    );
+    // The load past the jump reaches `ids` where `i` is below `n` and below `m`.
+    let ids = "-1*Param(3) + 1*Len(0) >= 0 or -1*Param(4) + 1*Len(0) >= 0 (Inside(0))";
+    let rest = gathered.iter().filter(|r| !r.ends_with("(Inside(0))")).cloned();
+    assert_eq!(requires(&module("", &joined), "k")?, rest.chain([ids.to_string()]).collect::<Vec<_>>());
+    let bound = "    setp.ge.u32(wrong, e, m);\n    if wrong {\n        ret();\n    }\n";
+    refused(&module("", &joined.replace(bound, "")), "[from]", unbound)?;
     Ok(())
 }
 
@@ -2028,7 +2041,7 @@ fn what_kernite_cannot_prove_of_a_loop_is_refused_unless_the_kernel_is_unsafe() 
         &["if past {", "    bra(mid);", "}", "label(top);", "add.u32(k, k, 1);", "label(mid);"],
         &["setp.lt.u32(past, k, n);", "if past {", "    bra(top);", "}"],
     ]);
-    // A number that one way gives the index and the other the index and 1.
+    // A number that one way gives the index and the other the index and 1: any number, which no compare bounds.
     let two_ways = lines(&[
         &own,
         &["let past: pred;"],
@@ -2053,7 +2066,7 @@ fn what_kernite_cannot_prove_of_a_loop_is_refused_unless_the_kernel_is_unsafe() 
     let waits = "makes threads wait for each other";
     let cases = [
         (params, twice, "[at], 1.0", format!("`st.global.f32` writes {not_only}")),
-        (params, two_ways, "[at], 1.0", format!("`st.global.f32` {lost}")),
+        (params, two_ways, "[at], 1.0", format!("`st.global.f32` {no_compare}")),
         (params, barrier, "arrive(", format!("`bar.arrive` {waits}")),
         (params, after, "[at], 1.0", format!("`st.global.f32` {no_compare}")),
         (params, one_way, "[at], 1.0", format!("`st.global.f32` {no_compare}")),

@@ -32,8 +32,8 @@ pub use cfg::{Pending, Sources, derived, edges, forward, on_every_path, pending,
 pub use error::Error;
 use kernite_core::{Arg, Inst, Item, PReg, Program};
 pub use numbers::{
-    ENTERED, Followed, Place, Poly, Strides, TOO_BIG, Term, Vars, follow, fraction, gcd, most_read, moved, number,
-    rounds, sources, times,
+    ENTERED, Followed, Place, Poly, Strides, TOO_BIG, Term, Vars, WAYS, follow, fraction, gcd, most_read, moved,
+    number, rounds, sources, times,
 };
 pub use port::{Machine, Spill};
 pub use proof::{

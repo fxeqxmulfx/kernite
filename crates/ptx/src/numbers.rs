@@ -11,7 +11,7 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 
 use kernite_compile::{
-    Atom, Cmp, Conditions, Followed, Quantity, Term, Vars, follow, grid_atom, launch, may_fit, sources,
+    Atom, Cmp, Conditions, Followed, Quantity, Term, Vars, WAYS, follow, grid_atom, launch, may_fit, sources,
 };
 use kernite_core::{Item, Program, VReg};
 use kernite_lang::{Mem, Operand as Given, Span};
@@ -55,9 +55,14 @@ const EACH_LOADS: &str = "what each thread loads from memory";
 /// which a compare bounds as well as any.
 const EACH_WORKS: &str = "what each thread works out by ";
 
-/// Whether a kernel proved safe follows a number of its own, not worked out for `why`, as any number not below 0.
+/// Whether a kernel proved safe follows a number of its own, not worked out for `why`, as any number not below 0: one
+/// that a thread loads, or works out by an instruction that kernite does not follow, and one that two ways to a join
+/// leave different. Whichever way a register got its bits, they are a number not below 0, which only a compare bounds;
+/// and a number is no address that kernite follows, of a pointer or of a variable of shared memory, so that two ways
+/// that leave an address different still leave none. What an instruction under a guard leaves is not followed: a
+/// count that guarded adds keep, which no compare bounds, a compare of it may read where no address does.
 fn any(why: &str) -> bool {
-    why == EACH_LOADS || why.starts_with(EACH_WORKS)
+    why == EACH_LOADS || why == WAYS || why.starts_with(EACH_WORKS)
 }
 
 /// Whether the instruction `name` asks of the answer of `clusterlaunchcontrol.try_cancel` the index along an axis of
