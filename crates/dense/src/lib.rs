@@ -1776,16 +1776,16 @@ pub mod kernels {
         label(finished);
     }
 
-    /// `y[t][r]`, row `r` of `w` times `x[t]`, for `r < rows = 4 quads` and `t < tokens`: `w` BF16 `[rows][2 words]`
-    /// as words of two values, `x` f32 `[tokens][2 words]`, `rows` a multiple of 16 and `words` of 8. `mma` takes each
-    /// value of `x` rounded to the nearest BF16, and sums in f32.
+    /// `y[t][r]`, row `r` of `w` times `x[t]`, for `r < rows = 4 quads` and `t < tokens`: `w` BF16 `[rows][8 runs]`
+    /// as words of two values, `x` f32 `[tokens][8 runs]`, `rows` a multiple of 16. `mma` takes each value of `x`
+    /// rounded to the nearest BF16, and sums in f32.
     ///
     /// A block is a warp, `[4][8]`, so that lane `tid.x + 4 tid.y` has the parts of the tiles that `mma` gives it. It
-    /// has 4 tiles of 16 rows, `ctaid.x + m nctaid.x`, of 4 tiles of 8 tokens, `ctaid.y + n nctaid.y`: each run of 16
-    /// values of a row, it loads each tile's part once, for 16 products. Then the lanes trade the tiles' parts by
+    /// has 4 tiles of 16 rows, `ctaid.x + m nctaid.x`, of 4 tiles of 8 tokens, `ctaid.y + n nctaid.y`: each 4 runs of a
+    /// row, it loads each tile's part once, a run a lane, for 32 products. Then the lanes trade the tiles' parts by
     /// shuffles until each has 4 rows of a token of each, quad `ctaid.x * ntid.x + tid.x` of token `ctaid.y * ntid.y +
     /// tid.y` of the first, and the others a grid's width on, which it writes.
-    pub extern "ptx-kernel" fn gemm(w: *const u32, x: *const f32, y: *mut f32, quads: u32, words: u32, tokens: u32) {
+    pub extern "ptx-kernel" fn gemm(w: *const u32, x: *const f32, y: *mut f32, quads: u32, runs: u32, tokens: u32) {
         let (c, g, q, e, row, t, total, rows, nbx, nby): (u32, u32, u32, u32, u32, u32, u32, u32, u32, u32);
         let (tile, past, inside): (u32, pred, pred);
         let at: u64;
@@ -1798,68 +1798,100 @@ pub mod kernels {
         for i in 0..64 {
             mov.f32(acc[i], 0.0);
         }
-        mov.u32(q, 0);
-        label(top);
-        setp.ge.u32(past, q, words);
-        if past {
-            bra(done);
-        }
-        let a: [bf16x2; 16];
-        let b: [bf16x2; 8];
-        // Of tile m's rows g and g + 8, and their values 2c and 2c + 1 and 8 after, of the 16 at word q.
-        mul.lo.u32(total, rows, words);
+        // Each round takes 4 runs of 8 values of each row and token, of which lane `c` loads run c at once: of a row of
+        // w 16 bytes, of a token of x two of 4 floats. The `mma`s of the round take its words as words c and c + 4 of a
+        // run of 8, the first two and then the last two: as both terms take each word of a lane alike, each product is
+        // of one value of the row and the same of the token. Where the rows' and tokens' runs start is worked out once.
+        let (xruns, total_x, cr, u): (u32, u32, u32, u32);
+        let starts: [u32; 8];
+        let xstarts: [u32; 4];
+        let kin: pred;
+        shl.b32(xruns, runs, 1);
+        mul.lo.u32(total, rows, runs);
+        mul.lo.u32(total_x, tokens, xruns);
+        shl.b32(cr, c, 1);
         for m in 0..4 {
             mov.u32(tile, ctaid.x);
             mad.lo.u32(tile, nbx, m as u32, tile);
             for h in 0..2 {
                 mad.lo.u32(row, tile, 16, g);
                 add.u32(row, row, 8 * h as u32);
-                for s in 0..2 {
-                    cvt.rn.bf16x2.f32(a[4 * m + 2 * s + h], 0.0, 0.0);
-                    add.u32(e, q, c);
-                    add.u32(e, e, 4 * s as u32);
-                    mad.lo.u32(e, row, words, e);
-                    setp.lt.u32(inside, e, total);
-                    mad.wide.u32(at, e, 4, w);
-                    if inside {
-                        ld.global.nc.b32(a[4 * m + 2 * s + h], [at]);
-                    }
-                }
+                mad.lo.u32(starts[2 * m + h], row, runs, c);
             }
         }
-        // Of tile n's token g.
-        mul.lo.u32(total, tokens, words);
         for n in 0..4 {
             mov.u32(tile, ctaid.y);
             mad.lo.u32(tile, nby, n as u32, tile);
             mad.lo.u32(t, tile, 8, g);
-            for s in 0..2 {
-                let (lo, hi): (f32, f32);
-                mov.f32(lo, 0.0);
-                mov.f32(hi, 0.0);
-                add.u32(e, q, c);
-                add.u32(e, e, 4 * s as u32);
-                mad.lo.u32(e, t, words, e);
-                setp.lt.u32(inside, e, total);
-                mad.wide.u32(at, e, 8, x);
-                if inside {
-                    ld.global.nc.v2.f32((lo, hi), [at]);
-                }
-                cvt.rn.bf16x2.f32(b[2 * n + s], hi, lo);
+            mad.lo.u32(xstarts[n], t, xruns, cr);
+        }
+        let a: [bf16x2; 32];
+        let b: [bf16x2; 16];
+        let v: [f32; 32];
+        for i in 0..32 {
+            cvt.rn.bf16x2.f32(a[i], 0.0, 0.0);
+            mov.f32(v[i], 0.0);
+        }
+        for i in 0..16 {
+            cvt.rn.bf16x2.f32(b[i], 0.0, 0.0);
+        }
+        mov.u32(q, 0);
+        label(top);
+        setp.ge.u32(past, q, runs);
+        if past {
+            bra(done);
+        }
+        for i in 0..8 {
+            add.u32(u, starts[i], q);
+            setp.lt.u32(inside, u, total);
+            mad.wide.u32(at, u, 16, w);
+            if inside {
+                ld.global.nc.v4.b32((a[4 * i], a[4 * i + 1], a[4 * i + 2], a[4 * i + 3]), [at]);
             }
         }
         for n in 0..4 {
-            for m in 0..4 {
-                let k = 16 * n + 4 * m;
-                mma.sync.aligned.m16n8k16.row.col.f32.bf16.bf16.f32(
-                    (acc[k], acc[k + 1], acc[k + 2], acc[k + 3]),
-                    (a[4 * m], a[4 * m + 1], a[4 * m + 2], a[4 * m + 3]),
-                    (b[2 * n], b[2 * n + 1]),
-                    (acc[k], acc[k + 1], acc[k + 2], acc[k + 3]),
-                );
+            mad.lo.u32(u, q, 2, xstarts[n]);
+            for p in 0..2 {
+                let o = 8 * n + 4 * p;
+                add.u32(e, u, p as u32);
+                setp.lt.u32(inside, e, total_x);
+                mad.wide.u32(at, e, 16, x);
+                if inside {
+                    ld.global.nc.v4.f32((v[o], v[o + 1], v[o + 2], v[o + 3]), [at]);
+                }
+            }
+            for i in 0..4 {
+                cvt.rn.bf16x2.f32(b[4 * n + i], v[8 * n + 2 * i + 1], v[8 * n + 2 * i]);
             }
         }
-        add.u32(q, q, 8);
+        // Past the row's last run, where its runs are no multiple of 4, the lane's run is of the next row or token, or
+        // none: its terms are 0.
+        add.u32(e, q, c);
+        setp.lt.u32(kin, e, runs);
+        if !kin {
+            for i in 0..32 {
+                cvt.rn.bf16x2.f32(a[i], 0.0, 0.0);
+            }
+            for i in 0..16 {
+                cvt.rn.bf16x2.f32(b[i], 0.0, 0.0);
+            }
+        }
+        // Rows g and g + 8 of tile m are `a[8 m]` and `a[8 m + 4]`; of each, the first two words for the first `mma`.
+        for k2 in 0..2 {
+            for n in 0..4 {
+                for m in 0..4 {
+                    let k = 16 * n + 4 * m;
+                    let (r0, r1) = (8 * m + 2 * k2, 8 * m + 4 + 2 * k2);
+                    mma.sync.aligned.m16n8k16.row.col.f32.bf16.bf16.f32(
+                        (acc[k], acc[k + 1], acc[k + 2], acc[k + 3]),
+                        (a[r0], a[r1], a[r0 + 1], a[r1 + 1]),
+                        (b[4 * n + 2 * k2], b[4 * n + 2 * k2 + 1]),
+                        (acc[k], acc[k + 1], acc[k + 2], acc[k + 3]),
+                    );
+                }
+            }
+        }
+        add.u32(q, q, 4);
         bra(top);
         label(done);
         // Lane `c + 4 g` has rows g and g + 8 of a tile, `acc[2 h + p]`, of tokens 2c + p. It takes rows 4c + i of
