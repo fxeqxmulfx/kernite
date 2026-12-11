@@ -1,10 +1,12 @@
 //! Which calls of a graph wait for which.
 //!
 //! A call waits for each call before it that it must not run beside: one that writes what it reads or writes, and one
-//! that reads what it writes. The calls of a place run in the order they were written, so a call waits for calls of
-//! other places alone, and of each place for its first so many: the last of them is the one it must not run beside.
-//! What one of those calls has waited for has ended by then, so the call does not wait for it again.
+//! that reads what it writes; and for those that the program says it is after. The calls of a place run in the order
+//! they were written, so a call waits for calls of other places alone, and of each place for its first so many: the
+//! last of them is the one it must wait for. What one of those calls has waited for has ended by then, so the call does
+//! not wait for it again.
 
+use std::borrow::Cow;
 use std::panic::Location;
 
 /// A part of a memory that a call reads or writes: the elements of it from `from` up to `to`.
@@ -47,8 +49,8 @@ pub struct First {
 pub struct Step {
     /// Where it was written.
     pub at: &'static Location<'static>,
-    /// The name of what it calls.
-    pub name: &'static str,
+    /// What the program calls it.
+    pub label: Cow<'static, str>,
     /// The calls it begins after the end of, which its thread waits for.
     pub after: Vec<First>,
     /// The calls at its own device that its work begins after the end of, which the device waits for.
@@ -69,10 +71,11 @@ struct Place {
     steps: Vec<Step>,
 }
 
-/// The calls of a plan, apart from it, of each place and of each memory: what [`Plan::take`] takes.
+/// The calls of a plan, apart from it, of each place and of each memory, and their order: what [`Plan::take`] takes.
 pub struct Written {
     steps: Vec<Vec<Step>>,
     uses: Vec<Vec<(Use, First)>>,
+    order: Vec<usize>,
 }
 
 /// The calls of a graph in the order they were written, each with what it waits for.
@@ -81,6 +84,8 @@ pub struct Plan {
     places: Vec<Place>,
     /// For each memory, the uses of it that a call to come may have to wait for, and where each is.
     uses: Vec<Vec<(Use, First)>>,
+    /// The place of each call, in the order they were written.
+    order: Vec<usize>,
 }
 
 impl Plan {
@@ -100,12 +105,14 @@ impl Plan {
     pub fn clear(&mut self) {
         self.places.iter_mut().for_each(|place| place.steps.clear());
         self.uses.iter_mut().for_each(Vec::clear);
+        self.order.clear();
     }
 
     /// Takes the calls, which leaves it with none, as [`clear`](Plan::clear) does.
     pub fn take(&mut self) -> Written {
         let steps = self.places.iter_mut().map(|place| std::mem::take(&mut place.steps)).collect();
-        Written { steps, uses: self.uses.iter_mut().map(std::mem::take).collect() }
+        let uses = self.uses.iter_mut().map(std::mem::take).collect();
+        Written { steps, uses, order: std::mem::take(&mut self.order) }
     }
 
     /// Puts back the calls that [`take`](Plan::take) took, in the place of those it has, which it drops: of places and
@@ -114,6 +121,7 @@ impl Plan {
         let (mut steps, mut uses) = (written.steps.into_iter(), written.uses.into_iter());
         self.places.iter_mut().for_each(|place| place.steps = steps.next().unwrap_or_default());
         self.uses.iter_mut().for_each(|of| *of = uses.next().unwrap_or_default());
+        self.order = written.order;
     }
 
     /// The calls of `place`.
@@ -121,17 +129,35 @@ impl Plan {
         self.places.get(place).map_or(&[], |place| &place.steps)
     }
 
+    /// Each call, in the order they were written: where it is, and its step.
+    pub fn written(&self) -> impl Iterator<Item = (First, &Step)> {
+        let mut seen = vec![0; self.places.len()];
+        self.order.iter().filter_map(move |&place| {
+            let calls = seen.get_mut(place)?;
+            *calls += 1;
+            Some((First { calls: *calls, place }, self.steps(place).get(*calls - 1)?))
+        })
+    }
+
     /// The call that is the last of the calls `first` says.
     fn step(&self, first: First) -> Option<&Step> {
         self.steps(first.place).get(first.calls.checked_sub(1)?)
     }
 
-    /// Writes a call at `place`, named `name`, after the calls written before, which makes `uses` of memory.
-    pub fn call(&mut self, place: usize, at: &'static Location<'static>, name: &'static str, uses: &[Use]) {
+    /// Writes a call at `place`, labeled `label`, after the calls written before, which makes `uses` of memory and is
+    /// after the calls `after` says besides: of each place, those that are written.
+    pub fn call(
+        &mut self,
+        place: usize,
+        at: &'static Location<'static>,
+        label: Cow<'static, str>,
+        uses: &[Use],
+        after: &[First],
+    ) {
         let mut ended = self.steps(place).last().map_or_else(Vec::new, |last| last.ended.clone());
         ended.resize(self.places.len(), 0);
         let me = First { calls: self.steps(place).len() + 1, place };
-        let waits = self.waits(place, &ended, uses);
+        let waits = self.waits(place, &ended, uses, after);
 
         let (mut after, mut behind) = (vec![], vec![]);
         let device = self.places.get(place).map(|place| place.device);
@@ -148,8 +174,9 @@ impl Plan {
         if let Some(mine) = ended.get_mut(place) {
             *mine = me.calls;
         }
-        if let Some(place) = self.places.get_mut(place) {
-            place.steps.push(Step { at, name, after, behind, awaited: false, followed: false, ended });
+        if let Some(at_place) = self.places.get_mut(place) {
+            at_place.steps.push(Step { at, label, after, behind, awaited: false, followed: false, ended });
+            self.order.push(place);
         }
 
         for used in uses {
@@ -159,10 +186,15 @@ impl Plan {
         }
     }
 
-    /// The calls of other places than `place` that a call there waits for, as it makes `uses`, where `ended` says how
-    /// many calls of each place have ended once the call before it at `place` has.
-    fn waits(&self, place: usize, ended: &[usize], uses: &[Use]) -> Vec<First> {
+    /// The calls of other places than `place` that a call there waits for, as it makes `uses` and is after `after`,
+    /// where `ended` says how many calls of each place have ended once the call before it at `place` has.
+    fn waits(&self, place: usize, ended: &[usize], uses: &[Use], after: &[First]) -> Vec<First> {
         let mut needs = vec![0; self.places.len()];
+        for first in after {
+            if let Some(need) = needs.get_mut(first.place) {
+                *need = first.calls.min(self.steps(first.place).len()).max(*need);
+            }
+        }
         for used in uses {
             for (earlier, first) in self.uses.get(used.memory).into_iter().flatten() {
                 if let Some(need) = needs.get_mut(first.place).filter(|_| used.conflicts(earlier)) {
@@ -213,7 +245,7 @@ mod tests {
     /// Writes a call at `place` that makes `uses`, and gives what it waits for: what its thread does, and what its
     /// device does, each as the place and how many of its calls.
     fn call(plan: &mut Plan, place: usize, uses: &[Use]) -> [Vec<(usize, usize)>; 2] {
-        plan.call(place, Location::caller(), "", uses);
+        plan.call(place, Location::caller(), "".into(), uses, &[]);
         let pairs = |firsts: &[First]| firsts.iter().map(|first| (first.place, first.calls)).collect();
         plan.steps(place).last().map_or_else(Default::default, |step| [pairs(&step.after), pairs(&step.behind)])
     }
@@ -325,6 +357,42 @@ mod tests {
         assert_eq!(call(&mut plan, 0, &[write(0, 8)]), [vec![(late, 1)], vec![]]);
     }
 
+    /// A call waits for the calls it is said to be after, as for those it conflicts with: for the last of each place
+    /// alone, for none at its own place or that it waits for already, and for none of a place that has not so many.
+    #[test]
+    fn a_call_waits_for_the_calls_it_is_said_to_be_after() {
+        let mut plan = plan(&[0, 1, 2]);
+        call(&mut plan, 0, &[write(0, 4)]);
+        call(&mut plan, 0, &[write(4, 8)]);
+        call(&mut plan, 1, &[write(8, 12)]);
+        let after = |plan: &mut Plan, place, after: &[(usize, usize)]| {
+            let after: Vec<First> = after.iter().map(|&(place, calls)| First { calls, place }).collect();
+            plan.call(place, Location::caller(), "".into(), &[], &after);
+            plan.steps(place).last().map(|step| (step.after.clone(), step.behind.clone()))
+        };
+        let firsts = |pairs: &[(usize, usize)]| pairs.iter().map(|&(place, calls)| First { calls, place }).collect();
+        let waits = after(&mut plan, 2, &[(0, 1), (0, 2), (1, 1), (2, 0)]);
+        assert_eq!(waits, Some((firsts(&[(0, 2), (1, 1)]), vec![])), "the last of each other place");
+        assert_eq!(after(&mut plan, 2, &[(0, 2)]), Some((vec![], vec![])), "a call it waits for already");
+        assert_eq!(after(&mut plan, 1, &[(1, 1)]), Some((vec![], vec![])), "a call of its own place");
+        assert_eq!(after(&mut plan, 1, &[(2, 9)]), Some((firsts(&[(2, 2)]), vec![])), "more calls than there are");
+    }
+
+    /// Each call, as `written` lists them, in the order they were written, with its place and its number there.
+    #[test]
+    fn the_calls_are_listed_in_the_order_they_were_written() {
+        let mut plan = plan(&[0, 1]);
+        for place in [1, 0, 1, 1, 0] {
+            call(&mut plan, place, &[]);
+        }
+        let listed: Vec<(usize, usize)> = plan.written().map(|(first, _)| (first.place, first.calls)).collect();
+        assert_eq!(listed, [(1, 1), (0, 1), (1, 2), (1, 3), (0, 2)]);
+        let taken = plan.take();
+        assert_eq!(plan.written().count(), 0);
+        plan.put(taken);
+        assert_eq!(plan.written().count(), 5);
+    }
+
     /// Numbers that are the same on every run, by xorshift.
     struct Numbers(u64);
 
@@ -338,10 +406,12 @@ mod tests {
         }
     }
 
-    /// A call of a drawn plan: its place, how many calls there are there up to it, it counted, and its uses.
+    /// A call of a drawn plan: its place, how many calls there are there up to it, it counted, its uses, and the calls
+    /// before it, by their number, that it is said to be after.
     struct Drawn {
         first: First,
         uses: Vec<Use>,
+        after: Vec<usize>,
     }
 
     impl Drawn {
@@ -360,9 +430,10 @@ mod tests {
         })
     }
 
-    /// Of plans drawn at random: each call ends before the calls after it that conflict with it begin, by what they
-    /// wait for and by the order of the places; each wait is for a call that conflicts, and is needed; and it is the
-    /// device's where both calls are at one, and a thread's where they are not.
+    /// Of plans drawn at random: each call ends before the calls after it that conflict with it, or are said to be
+    /// after it, begin, by what they wait for and by the order of the places; each wait is for a call that conflicts or
+    /// that the call is said to be after, and is needed; and it is the device's where both calls are at one, and a
+    /// thread's where they are not.
     #[test]
     fn the_waits_of_plans_drawn_at_random_keep_each_conflict_in_order_and_none_is_spare() -> Result {
         let devices = [0, 0, 2, 3];
@@ -378,8 +449,11 @@ mod tests {
                     Use { memory: numbers.below(memories), from, to: from + len, writes: numbers.below(3) == 0 }
                 });
                 let uses: Vec<Use> = uses.collect();
-                plan.call(place, Location::caller(), "", &uses);
-                calls.push(Drawn { first: First { calls: plan.steps(place).len(), place }, uses });
+                let after: Vec<usize> =
+                    (0..numbers.below(3)).filter_map(|_| calls.len().checked_sub(1 + numbers.below(8))).collect();
+                let firsts: Vec<First> = after.iter().map(|&j| calls[j].first).collect();
+                plan.call(place, Location::caller(), "".into(), &uses, &firsts);
+                calls.push(Drawn { first: First { calls: plan.steps(place).len(), place }, uses, after });
             }
             let step = |call: &Drawn| plan.step(call.first).ok_or("a call has no step");
             // For each call, those that have ended when it begins.
@@ -395,13 +469,14 @@ mod tests {
                 ended[i] = all(waits.iter().copied().chain(before), &ended);
                 for (j, earlier) in calls[..i].iter().enumerate() {
                     assert!(
-                        !call.conflicts(earlier) || ended[i][j],
+                        !(call.conflicts(earlier) || call.after.contains(&j)) || ended[i][j],
                         "seed {seed}: call {i} does not wait for call {j}"
                     );
                 }
                 for wait in &waits {
                     let rest = all(waits.iter().copied().filter(|other| other != wait).chain(before), &ended);
-                    assert!(call.conflicts(&calls[*wait]), "seed {seed}: call {i} waits for call {wait} for nothing");
+                    let needed = call.conflicts(&calls[*wait]) || call.after.contains(wait);
+                    assert!(needed, "seed {seed}: call {i} waits for call {wait} for nothing");
                     assert!(!rest[*wait], "seed {seed}: call {i} waits for call {wait}, which has ended by then");
                 }
             }

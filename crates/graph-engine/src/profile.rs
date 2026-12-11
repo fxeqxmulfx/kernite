@@ -1,18 +1,19 @@
 //! What the calls of some runs took.
 
+use std::borrow::Cow;
 use std::fmt;
 use std::time::Duration;
 
 use kernite_graph::Timing;
 
-/// What the calls of some runs of a graph took, added up by their names, at each place: how long they waited, for a
+/// What the calls of some runs of a graph took, added up by their labels, at each place: how long they waited, for a
 /// call at another place say, and how long they ran. Displayed, it is a table, of milliseconds a run.
 #[derive(Clone, Debug, Default)]
 pub struct Profile {
     /// How many runs they were.
     pub runs: u32,
-    /// Of each name, at each place, what its calls took. Those of a place are at its number, if it has any.
-    pub calls: Vec<(&'static str, Vec<Taken>)>,
+    /// Of each label, at each place, what its calls took. Those of a place are at its number, if it has any.
+    pub calls: Vec<(Cow<'static, str>, Vec<Taken>)>,
 }
 
 /// What some calls at a place took.
@@ -47,10 +48,10 @@ impl Profile {
             let began = timing.began.max(*last);
             let taken = Taken { calls: 1, waited: began - *last, ran: timing.ended.saturating_sub(began) };
             *last = timing.ended.max(*last);
-            let of = match self.calls.iter().position(|(name, _)| *name == timing.name) {
+            let of = match self.calls.iter().position(|(label, _)| *label == timing.label) {
                 Some(at) => at,
                 None => {
-                    self.calls.push((timing.name, vec![]));
+                    self.calls.push((timing.label.clone(), vec![]));
                     self.calls.len() - 1
                 }
             };
@@ -71,20 +72,20 @@ impl Profile {
 }
 
 impl fmt::Display for Profile {
-    /// A line for each name, those first whose calls took a place the longest, and one for all: at each place, the
+    /// A line for each label, those first whose calls took a place the longest, and one for all: at each place, the
     /// milliseconds a run that they waited and ran, and how many they were.
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         writeln!(f, "{} runs; ms a run, waited + ran, and the calls, at each place", self.runs)?;
         let most = |at_places: &[Taken]| at_places.iter().map(|taken| taken.waited + taken.ran).max();
-        let mut lines: Vec<_> = self.calls.iter().map(|(name, at_places)| (*name, at_places.clone())).collect();
+        let mut lines: Vec<_> = self.calls.iter().map(|(label, at_places)| (&**label, at_places.clone())).collect();
         lines.sort_by_key(|(_, at_places)| std::cmp::Reverse(most(at_places)));
         let runs = self.runs.max(1);
         let ms = |time: Duration| time.as_secs_f64() * 1e3 / f64::from(runs);
         let all = self.all();
         let places = all.len();
-        for (name, mut at_places) in lines.into_iter().chain([("in all", all)]) {
+        for (label, mut at_places) in lines.into_iter().chain([("in all", all)]) {
             at_places.resize(places, Taken::default());
-            write!(f, "{name:24}")?;
+            write!(f, "{label:24}")?;
             for taken in at_places {
                 write!(f, "  {:8.3} + {:8.3} ({:5})", ms(taken.waited), ms(taken.ran), taken.calls / runs)?;
             }
@@ -109,18 +110,19 @@ mod tests {
         Duration::from_millis(n)
     }
 
-    /// The call named `name` at `place`, from `began` to `ended`, in milliseconds.
-    fn timing(name: &'static str, place: usize, began: u64, ended: u64) -> Timing {
-        Timing { at: Location::caller(), name, place, began: ms(began), ended: ms(ended) }
+    /// The call labeled `label` at `place`, from `began` to `ended`, in milliseconds.
+    fn timing(label: &'static str, place: usize, began: u64, ended: u64) -> Timing {
+        Timing { at: Location::caller(), label: label.into(), place, began: ms(began), ended: ms(ended) }
     }
 
     fn taken(calls: u32, waited: u64, ran: u64) -> Taken {
         Taken { calls, waited: ms(waited), ran: ms(ran) }
     }
 
-    /// Calls are added up by name and place, over runs: what each waited since the one before it at its place, and ran.
+    /// Calls are added up by label and place, over runs: what each waited since the one before it at its place, and
+    /// ran.
     #[test]
-    fn calls_are_added_up_by_name_and_place() -> Result {
+    fn calls_are_added_up_by_label_and_place() -> Result {
         let mut profile = Profile::default();
         assert_eq!((profile.runs, profile.all()), (0, vec![]));
         profile.add(&[timing("a", 0, 1, 3), timing("b", 2, 2, 10), timing("a", 0, 4, 9), timing("b", 2, 13, 14)]);
@@ -128,8 +130,8 @@ mod tests {
         assert_eq!(profile.runs, 2);
         let none = Taken::default();
         let [(a, of_a), (b, of_b)] = &profile.calls[..] else { return Err(format!("{profile:?}").into()) };
-        assert_eq!((*a, &of_a[..1]), ("a", &[taken(3, 1 + 1, 2 + 5 + 5)][..]));
-        assert_eq!((*b, &of_b[..]), ("b", &[taken(1, 2, 1), none, taken(2, 2 + 3, 8 + 1)][..]));
+        assert_eq!((&**a, &of_a[..1]), ("a", &[taken(3, 1 + 1, 2 + 5 + 5)][..]));
+        assert_eq!((&**b, &of_b[..]), ("b", &[taken(1, 2, 1), none, taken(2, 2 + 3, 8 + 1)][..]));
         assert_eq!(profile.all(), [taken(4, 4, 13), none, taken(2, 5, 9)]);
         Ok(())
     }
@@ -144,7 +146,7 @@ mod tests {
         assert_eq!(profile.all(), [taken(4, 6, 15)]);
     }
 
-    /// Displayed, the names whose calls took a place the longest are first, and all are last, in milliseconds a run.
+    /// Displayed, the labels whose calls took a place the longest are first, and all are last, in milliseconds a run.
     #[test]
     fn a_profile_displayed_is_a_table() {
         let mut profile = Profile::default();

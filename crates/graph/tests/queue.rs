@@ -8,6 +8,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::panic::{self, AssertUnwindSafe};
 use std::rc::Rc;
+use std::sync::atomic::{AtomicU64, Ordering::SeqCst};
 use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
@@ -310,7 +311,7 @@ fn a_timed_run_marks_the_end_of_each_call() -> Result {
         queue.call(g, x.part_mut(..1), move |x| its.work(NONE, x, |_, x| append(x, 1)));
         cpu0.call(g, x.part_mut(..1), |x| append(x, 2));
         for (digit, name) in [(3, "three"), (4, "four")] {
-            queue.named(name).call(g, x.part_mut(1..), move |x| its.work(NONE, x, move |_, x| append(x, digit)));
+            queue.labeled(name).call(g, x.part_mut(1..), move |x| its.work(NONE, x, move |_, x| append(x, digit)));
         }
         g.run()?;
         assert_eq!(its.marks.get(), 1, "the calls that are waited for");
@@ -318,12 +319,12 @@ fn a_timed_run_marks_the_end_of_each_call() -> Result {
             x.host_mut(g)?.fill(0);
             let timings = g.run_timed()?;
             assert_eq!(x.host(g)?, [12, 34]);
-            let (queued, waits): (Vec<Timing>, Vec<Timing>) = timings.iter().partition(|timing| timing.place == 0);
+            let (queued, waits): (Vec<&Timing>, Vec<&Timing>) = timings.iter().partition(|timing| timing.place == 0);
             let ([first, _, _], [waits]) = (&queued[..], &waits[..]) else {
                 return Err(format!("not three calls at the queue and one at the CPU: {timings:?}").into());
             };
             assert!([first.began, first.ended, waits.began, waits.ended].is_sorted(), "{timings:?}");
-            assert!(queued.iter().map(|timing| timing.name).eq(["", "three", "four"]), "{timings:?}");
+            assert!(queued.iter().map(|timing| &timing.label).eq(["", "three", "four"]), "{timings:?}");
             let in_order =
                 queued.is_sorted_by_key(|timing| timing.began) && queued.is_sorted_by_key(|timing| timing.ended);
             assert!(in_order, "{timings:?}");
@@ -333,6 +334,25 @@ fn a_timed_run_marks_the_end_of_each_call() -> Result {
     })?;
     assert_eq!(x, [1212, 3434]);
     Ok(())
+}
+
+/// A call at a CPU after one at a queue, of no memory that both reach, begins once the queue's work has ended: it sees
+/// what that work set, which the queue marks for it.
+#[test]
+fn a_call_at_a_cpu_after_one_at_a_queue_begins_once_its_work_has_ended() -> Result {
+    static SET: AtomicU64 = AtomicU64::new(0);
+    let (device, mut cpu0) = (Rc::new(Device::default()), cpu()?);
+    let mut queue = device.queue();
+    let (its, mut x, mut seen) = (&device, [0; 1], [0; 1]);
+    graph(|g| -> Result {
+        let (queue, cpu0) = (g.queue(&mut queue), g.cpu(&mut cpu0));
+        let (mut x, mut seen) = (g.memory(&mut x[..])?, g.memory(&mut seen[..])?);
+        let set = queue.call(g, x.part_mut(..), move |x| its.work(NONE, x, |_, _| SET.store(7, SeqCst)));
+        cpu0.after([set]).call(g, seen.part_mut(..), |seen| seen[0] = SET.load(SeqCst));
+        g.run()?;
+        assert_eq!((seen.host(g)?, its.marks.get()), (&[7][..], 1), "the call at the queue is marked");
+        Ok(())
+    })
 }
 
 /// The work of two queues whose calls share no memory is on the device at once, beside a CPU's call.
@@ -508,9 +528,9 @@ fn graphs_drawn_at_random_leave_what_their_calls_leave_made_one_after_another() 
                     place => {
                         let device = [here, here, there][place - 2];
                         let work = move |reads: [&[u64]; 2], writes: &mut [u64]| mix(call, reads, writes);
-                        queues[place - 2].call(g, access, move |(a, b, c)| device.work([a, b], c, work));
+                        queues[place - 2].call(g, access, move |(a, b, c)| device.work([a, b], c, work))
                     }
-                }
+                };
                 calls.push((call, of, parts));
             }
             for run in 0..3 {
@@ -568,9 +588,9 @@ fn pages_drawn_at_random_leave_what_their_calls_leave_made_one_after_another() -
                     place => {
                         let device = [here, here, there][place - 2];
                         let work = move |reads: [&[u64]; 2], writes: &mut [u64]| mix(call, reads, writes);
-                        queues[place - 2].call(g, access, move |(a, b, c)| device.work([a, b], c, work));
+                        queues[place - 2].call(g, access, move |(a, b, c)| device.work([a, b], c, work))
                     }
-                }
+                };
                 pages[page].push((call, of, parts));
             }
             let mut marks = None;

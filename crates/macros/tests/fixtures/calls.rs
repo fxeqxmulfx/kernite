@@ -360,7 +360,7 @@ mod tests {
         Ok(())
     }
 
-    /// The error of a call goes out of the run, and says where the call is written: its place.
+    /// The error of a call goes out of the run, and says where the call is written, and its label: its place.
     #[test]
     fn the_error_of_a_call_says_where_it_is_written() -> Result {
         let ([mut cpu0, _], runs) = (places()?, AtomicUsize::new(0));
@@ -374,11 +374,11 @@ mod tests {
                 cpu0: fails_once(&mut x, runs);
                 cpu0: all::<u32, 1>(&mut x[2..], 3);
             }
-            let at = |line| format!("the call at {}:{line}:17: ", file!());
+            let at = |line, label| format!("the call at {}:{line}:17 ({label}): ", file!());
             let e = g.run().err().ok_or("run gave Ok")?;
-            assert_eq!(e.to_string(), at(line) + "the first run");
+            assert_eq!(e.to_string(), at(line, "fails_once") + "the first run");
             let e = g.run().err().ok_or("run gave Ok")?;
-            assert_eq!(e.to_string(), at(line + 1) + "a part from element 2 up to 1 of memory of 1 elements");
+            assert_eq!(e.to_string(), at(line + 1, "all") + "a part from element 2 up to 1 of memory of 1 elements");
             Ok(())
         })?;
         assert_eq!(x, [6]);
@@ -404,9 +404,9 @@ mod tests {
         Ok(())
     }
 
-    /// A call is named by the function that it is of, or the method, and one of what has no name by none.
+    /// A call is labeled by the function that it is of, or the method, and one of what has no name by nothing.
     #[test]
-    fn a_call_is_named_by_its_function() -> Result {
+    fn a_call_is_labeled_by_its_function() -> Result {
         let [mut cpu0, _] = places()?;
         let (pair, mut x, mut sums) = ([Adds(vec![1, 2]), Adds(vec![10, 20])], [1; 5], [0; 1]);
         let timings = graph(|g| {
@@ -424,8 +424,8 @@ mod tests {
             }
             g.run_timed()
         })?;
-        let names: Vec<&str> = timings.iter().map(|timing| timing.name).collect();
-        assert_eq!(names, ["bump", "all", "fill", "total", "to", "many", "set", ""]);
+        let labels: Vec<&str> = timings.iter().map(|timing| &*timing.label).collect();
+        assert_eq!(labels, ["bump", "all", "fill", "total", "to", "many", "set", ""]);
         assert_eq!((x, sums), ([7, 7, 7, 2, 2], [7 + 7 + 2 + 2]));
         Ok(())
     }

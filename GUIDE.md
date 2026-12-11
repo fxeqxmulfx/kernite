@@ -1376,6 +1376,14 @@ waiting; the sums wait for the second copy and run at once.
 - A call waits for each call before it that writes what it reads or writes, or reads what it writes, and for the calls
   before it at its own place; for nothing else. The result is that of the calls made in order. The tests draw graphs at
   random and hold each to that.
+- A call written gives a `Call`, of the graph's page alone, which a call written after it may be after as well as those
+  it must wait for: `let set = gpu0.call(..); cpu1.after([set]).call(..)`, for what memory of the graph does not say,
+  state a closure holds say. A wait more never lets two calls run at once that would not, and as a call is after calls
+  written before it alone, none waits for one that waits for it. A call after one of another graph or page, or one that
+  `g.clear()` dropped, fails each run of the page: `.. a call it is after is not of the page's calls`.
+- `cpu0.labeled("qkv")`, or `labeled(format!("qkv of layer {layer}"))`, labels a call, and `calls!` labels each by its
+  function. `g.calls()` lists the page's calls in order, each with its label, where it is written, its place and the
+  calls of other places it waits for, none that another of them has; `g.dot()` draws them in Graphviz's DOT.
 - A graph owns or borrows its places and memory, `g.cpu(cpu0)` or `g.cpu(&mut cpu0)`, until dropped; one that borrows
   nothing is `Graph<'static>`, for a struct. A place or memory of another graph makes each run fail with no call made:
   `the call at src/main.rs:20:9: the memory is another graph's`. A graph stays on its thread.
@@ -1406,10 +1414,11 @@ waiting; the sums wait for the second copy and run at once.
 - `g.run()` makes the calls written so far and returns when the last has ended; each run starts from the first call, on
   what the last run and the host left. An error ends the run, the calls begun finish, and the error names the call:
   `the call at src/main.rs:20:9: ..`. A panic ends it too and goes on in the graph's thread. The graph runs again after
-  either. `g.clear()` drops the calls of the page the graph is at and keeps places and memory, so loading calls run
-  once and others are written after. `g.replace(&mut x, memory)?` drops the calls of each page, as `g.clear_pages()`
-  does, then what `x` was, and `x` is `memory` from then, of its own length: a buffer made larger for a long input, and
-  smaller after. Another graph's memory is an error that changes nothing. Lean proves, in
+  either. An error of a labeled call says the label after where it is written, `the call at src/main.rs:20:9 (qkv of
+  layer 3): ..`. `g.clear()` drops the calls of the page the graph is at and keeps places and memory, so loading calls
+  run once and others are written after. `g.replace(&mut x, memory)?` drops the calls of each page, as
+  `g.clear_pages()` does, then what `x` was, and `x` is `memory` from then, of its own length: a buffer made larger for
+  a long input, and smaller after. Another graph's memory is an error that changes nothing. Lean proves, in
   [`lean/Kernite/Graph.lean`](lean/Kernite/Graph.lean), that a run's calls and the host reach only memory the graph
   holds, whatever a program does, pages and all.
 - `g.turn(page)` turns to a page of calls, page 0 at first, and gives whether it has any: the graph keeps the calls of
@@ -1417,9 +1426,9 @@ waiting; the sums wait for the second copy and run at once.
   calls that its first run made. So a program whose runs are of a few kinds writes each once, a decoder's step of each
   count of tokens say: `if !g.turn(tokens) { write(&mut g, tokens) } g.run()?`. A call of another graph's memory fails
   the runs of its page alone.
-- `g.run_timed()` gives a `Timing` a call, in the order they began: where it is written, its function's name, its
-  place's number, its begin and end since the run began. A call by hand is named by `cpu0.named("sort").call(..)`. A GPU
-  call begins when made and ends when the graph's thread saw its work end.
+- `g.run_timed()` gives a `Timing` a call, in the order they began: where it is written, its label, its place's number,
+  its begin and end since the run began. A GPU call begins when made and ends when the graph's thread saw its work
+  end.
 - On two Xeon E5-2680 v4 and a GTX 1050: a run of 1 CPU call 0.6 µs, of 100 1.2 µs; a call in a chain across sockets 0.3
   µs; a run of 1 GPU launch 5.2 µs (5.1 by hand), of 100 196 µs (191); launch and CPU call by turns 1.8 µs a call, two
   streams 2.3 µs; writing a call 0.6 µs.

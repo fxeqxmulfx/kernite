@@ -162,7 +162,7 @@ pub fn drive<Q: Queue>(lanes: &[Lane<Q>], calls: &mut [IterMut<Call>], progress:
                 && let Some(call) = calls.next()
             {
                 if let Err(why) = lane.make(step, call, lanes, progress) {
-                    return progress.stop(Failure::Error(Error::at(step.at, why)));
+                    return progress.stop(Failure::Error(Error::at(step.at, step.label.clone(), why)));
                 }
                 moved = true;
             }
@@ -174,7 +174,7 @@ pub fn drive<Q: Queue>(lanes: &[Lane<Q>], calls: &mut [IterMut<Call>], progress:
                         lane.pass(first, step, progress);
                         moved = true;
                     }
-                    Err(why) => return progress.stop(Failure::Error(Error::at(step.at, why))),
+                    Err(why) => return progress.stop(Failure::Error(Error::at(step.at, step.label.clone(), why))),
                 }
             }
         }

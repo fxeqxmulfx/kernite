@@ -1,5 +1,6 @@
 //! Why a place was not made, or a graph did not run to its end.
 
+use std::borrow::Cow;
 use std::fmt;
 use std::panic::Location;
 
@@ -9,8 +10,8 @@ pub type AnyError = Box<dyn std::error::Error + Send + Sync>;
 /// Why a place or memory was not made, or a graph did not run to its end.
 #[derive(Debug)]
 pub struct Error {
-    /// Where the call that failed was written; none if no call did.
-    call: Option<&'static Location<'static>>,
+    /// Where the call that failed was written, and its label; none if no call did.
+    call: Option<(&'static Location<'static>, Cow<'static, str>)>,
     why: AnyError,
 }
 
@@ -20,9 +21,9 @@ impl Error {
         Error { call: None, why: why.into() }
     }
 
-    /// The error of the call written at `call`.
-    pub(crate) fn at(call: &'static Location<'static>, why: AnyError) -> Error {
-        Error { call: Some(call), why }
+    /// The error of the call written at `call`, labeled `label`.
+    pub(crate) fn at(call: &'static Location<'static>, label: Cow<'static, str>, why: AnyError) -> Error {
+        Error { call: Some((call, label)), why }
     }
 
     /// What the call returned, or what the system or the GPU said.
@@ -33,8 +34,9 @@ impl Error {
 
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        match self.call {
-            Some(call) => write!(f, "the call at {call}: {}", self.why),
+        match &self.call {
+            Some((call, label)) if label.is_empty() => write!(f, "the call at {call}: {}", self.why),
+            Some((call, label)) => write!(f, "the call at {call} ({label}): {}", self.why),
             None => self.why.fmt(f),
         }
     }
