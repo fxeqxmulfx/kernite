@@ -54,5 +54,9 @@ struct KerniteGraph;
 struct KerniteGraphEngine;
 
 #[cfg(doctest)]
+#[doc = include_str!("../../../crates/dense/README.md")]
+struct KerniteDense;
+
+#[cfg(doctest)]
 #[doc = include_str!("../../../README.md")]
 struct Repository;

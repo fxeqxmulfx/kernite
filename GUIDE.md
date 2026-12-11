@@ -1503,6 +1503,7 @@ Each crate depends only on the layers inside it; `crates/kernite/tests/architect
 | runtime | `kernite-cpu` | an x86 grid's threads, their CPUs and parts of slices; a module's memory |
 | runtime | `kernite-graph` | graphs of calls, CPU and GPU places, the `Queue` port |
 | runtime | `kernite-graph-engine` | NUMA nodes, cores, places on them, near memory, profiles |
+| kernels | `kernite-dense` | dense products of tokens each alone, the same bit for bit of any count of tokens; the exact most likely token of a vocabulary head |
 
 ## Guarantees
 

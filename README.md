@@ -48,8 +48,9 @@ a part of its own: [kernite-cuda's README](crates/cuda) has one.
 ## Crates
 
 A crate of kernels adds `kernite-macros`, `kernite-cuda` or `kernite-cpu` where its kernels need them, `kernite-graph`
-where it calls them as a graph, and `kernite-graph-engine` where it has a machine to itself. The rest are the layers
-behind `kernite-macros`, each depending only on those below it.
+where it calls them as a graph, `kernite-graph-engine` where it has a machine to itself, and `kernite-dense` where it
+takes dense products of tokens, a model's say. The rest are the layers behind `kernite-macros`, each depending only on
+those below it.
 
 - [`kernite-macros`](crates/macros): `#[kernite_macros::kernels]` on a module compiles each function that names an ABI.
 - [`kernite-cuda`](crates/cuda): the CUDA driver, opened when a GPU is asked for: memory on it, modules, launches.
@@ -58,6 +59,8 @@ behind `kernite-macros`, each depending only on those below it.
   wait for.
 - [`kernite-graph-engine`](crates/graph-engine): a graph, with a place on each NUMA node of a machine, memory near it,
   and a profile of its runs.
+- [`kernite-dense`](crates/dense): kernels of dense products of tokens each alone, the same bit for bit of any count
+  of tokens, and of the exact most likely token of a vocabulary head.
 - [`kernite-launch`](crates/launch): what a launch of a safe kernel must hold, which kernite-cuda and kernite-cpu
   check.
 - [`kernite`](crates/kernite): kernels compiled from text, `x86_str` and `ptx_str`, for tools and tests.
