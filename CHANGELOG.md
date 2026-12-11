@@ -16,6 +16,13 @@ release gives it its version.
   greatest, `gemv_mma` sums theirs alone, and `best` picks it. A decoder that took them from its own crate of kernels
   decodes as fast: 119.0 tokens a second on an RTX 5070 Ti, against 118.9, and 389.6 where it takes 8 tokens each
   alone, against 389.4.
+- Lean checks a certificate some 15 times as fast: `lean/` builds its modules as native code, `precompileModules`, which
+  `lake lean` loads, where `lake env lean` ran each check in Lean's interpreter; and a certificate sets no limit of
+  heartbeats, so that Lean reads a big kernel's whole. One of `gemv_mma` of kernite-dense took 87 seconds, against more
+  than 1000, and 8 that Lean had refused at the limit pass. A sum that a launch must hold, one of a few, goes into a
+  bound by the times of any of its products of a number of the launch's, not its first alone: of two such conditions
+  kernite keeps the stronger, whose sum goes into the bound of the other's claim by another product, and Lean refused
+  that claim of `gemv_mma` of two inputs, where kernite proved it.
 - A safe GPU kernel may make a cache eviction policy, `createpolicy`, of each form, and load or store under one,
   `.L2::cache_hint`: a policy reaches no memory, `createpolicy.range` none at the address it takes either, and changes
   only how long L2 keeps bytes, never what an access moves. A decoder whose dense weights each token reads once, under

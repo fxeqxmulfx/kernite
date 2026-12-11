@@ -185,18 +185,21 @@ theorem holds_sound {v : Env} (runs : Runs v) {p : Poly} (is : holds p = true) :
     omega
   · exact runs.nonneg a
 
-/-- How many times `s`, a sum the launcher checks, goes into `p`, by the first of its products that is of an atom. -/
-def ratio (p s : Poly) : Option Int :=
-  ((norm s).find? fun m => !m.atoms.isEmpty).bind fun m =>
-    ((norm p).find? fun n => n.atoms == m.atoms).bind fun n =>
-      if n.coef % m.coef = 0 then some (n.coef / m.coef) else none
+/-- How many times `s`, a sum the launcher checks, goes into `p`, by each of its products that is of an atom: the
+launcher's own sum is one of `p`'s bound in a whole number of times, but one that covers it, of a smaller number by
+some product, goes into it by another. -/
+def ratios (p s : Poly) : List Int :=
+  (norm s).filterMap fun m =>
+    if m.atoms.isEmpty then none else
+      ((norm p).find? fun n => n.atoms == m.atoms).bind fun n =>
+        if n.coef % m.coef = 0 then some (n.coef / m.coef) else none
 
 /-- Whether `p`, a number of the launch's alone, is not below 0 wherever no sum of `sums` is, on a launch that runs a
 thread: as it is so whatever the launch is, or as it is less some times one of them, once or as often as the sum goes
 into it. `need` of `proof.rs` makes each condition so. -/
 def implied (sums : List Poly) (p : Poly) : Bool :=
   launchOnly p && (holds p || sums.any fun s =>
-    holds (sub p s) || (ratio p s).any fun g => decide (0 ≤ g) && holds (sub p (mul (const g) s)))
+    holds (sub p s) || (ratios p s).any fun g => decide (0 ≤ g) && holds (sub p (mul (const g) s)))
 
 theorem implied_sound {sums : List Poly} {p : Poly} (is : implied sums p = true) {v : Env} (runs : Runs v)
     (checked : ∀ s ∈ sums, 0 ≤ eval v s) : 0 ≤ eval v p := by
@@ -210,7 +213,7 @@ theorem implied_sound {sums : List Poly} {p : Poly} (is : implied sums p = true)
       simp only [eval_sub] at rest
       have := checked s hs
       omega
-    · obtain ⟨g, _, both⟩ := any_get times
+    · obtain ⟨g, _, both⟩ := List.any_eq_true.1 times
       simp only [Bool.and_eq_true, decide_eq_true_eq] at both
       have rest := holds_sound runs both.2
       simp only [eval_sub, eval_mul, eval_const] at rest
