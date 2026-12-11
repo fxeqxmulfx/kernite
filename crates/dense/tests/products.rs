@@ -205,15 +205,15 @@ fn gemv_mma_of_halves_products_and_three_inputs_is_the_reference() -> Result {
 }
 
 /// The products of `gemm` are within f32's rounding of the matrix's times the input rounded to BF16, of counts of rows
-/// and tokens that are not whole tiles of a block, a block for each 64 rows and 32 tokens; and past the tokens'
-/// products it writes nothing.
+/// and tokens that are not whole tiles of a block, a block for each 64 rows and 32 tokens, and of rows of runs of 8
+/// values that are a multiple of 4 runs, of 2 and of none; and past the tokens' products it writes nothing.
 #[test]
 fn gemm_is_the_reference_of_the_input_in_bf16() -> Result {
     let Some(cuda) = gpu()? else { return Ok(()) };
     let k = Kernels::load(&cuda)?;
     let mut u = numbers(17);
-    let cols = 2304;
-    for (rows, tokens) in [(80usize, 37usize), (1024, 64), (16, 1)] {
+    let shapes = [(80usize, 37usize, 2304usize), (1024, 64, 2304), (16, 1, 2304), (80, 37, 1200), (48, 9, 2312)];
+    for (rows, tokens, cols) in shapes {
         let (halves, words) = matrix(rows * cols, &mut u);
         let x: Vec<f32> = (0..tokens * cols).map(|_| 4.0 * u()).collect();
         // Each input rounded to the nearest BF16, the even of two as near.
@@ -226,11 +226,11 @@ fn gemm_is_the_reference_of_the_input_in_bf16() -> Result {
             .collect();
         let want = products(&halves, cols, &rounded, None, 0.0);
         let mut y = cuda.upload(&vec![BEYOND; (tokens + 1) * rows])?;
-        let [q, w, n] = [rows / 4, cols / 2, tokens].map(|v| v as u32);
+        let [q, w, n] = [rows / 4, cols / 8, tokens].map(|v| v as u32);
         let blocks = grid([rows.div_ceil(64), tokens.div_ceil(32), 1], [4, 8, 1]);
         k.gemm(blocks, &cuda.upload(&words)?, &cuda.upload(&x)?, &mut y, q, w, n)?;
         let got = y.read()?;
-        let what = format!("{rows} rows of {tokens} tokens");
+        let what = format!("{rows} rows of {cols} of {tokens} tokens");
         assert_eq!(near(&got, &want, 1e-6), Ok(()), "{what}");
         assert!(got[tokens * rows..].iter().all(|&v| v == BEYOND), "{what}");
     }
