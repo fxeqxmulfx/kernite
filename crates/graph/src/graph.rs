@@ -1,5 +1,6 @@
 //! A graph of calls: what is written of it, and its runs.
 
+use std::borrow::Cow;
 use std::cell::OnceCell;
 use std::marker::PhantomData;
 use std::ops::{Deref, DerefMut};
@@ -10,11 +11,12 @@ use std::time::Duration;
 
 use kernite_cpu::{Grid, SPIN};
 
+use crate::calls::{self, Call, Listed};
 use crate::cpu::{self, Cpu};
 use crate::error::Error;
 use crate::gpu::Gpu;
 use crate::memory::{Access, Hosted, Mem, Memory, Outcome};
-use crate::plan::{Plan, Written};
+use crate::plan::{First, Plan, Written};
 use crate::progress::{Failure, Progress, Timer, Timing};
 use crate::queue::{self, Queue};
 
@@ -23,6 +25,12 @@ const PLACE: &str = "the place is another graph's";
 
 /// What it says where a call is given another graph's memory, and what the host is told that asks another graph for it.
 const MEMORY: &str = "the memory is another graph's";
+
+/// What it says where a call is after one that is not of the page it is written to.
+const AFTER: &str = "a call it is after is not of the page's calls";
+
+/// Where a call was written that is refused, its label, and why it is refused.
+type Refused = (&'static Location<'static>, Cow<'static, str>, &'static str);
 
 /// A place that a graph has to itself until it is dropped, which [`Graph::cpu`] and [`Graph::queue`] take: one that it
 /// is given, or one that it is lent.
@@ -132,13 +140,14 @@ enum Kept<'env, Q: Queue> {
     Queue(Vec<queue::Call<'env>>, Vec<OnceCell<Q::Mark>>),
 }
 
-/// A page of a graph that it is not at, and what is written to it: its calls, of each place, as in the plan, and the
-/// first that is refused.
+/// A page of a graph that it is not at, and what is written to it: its calls, of each place, as in the plan, the first
+/// that is refused, and the sheet that its calls are of.
 struct Page<'env, Q: Queue> {
     number: usize,
     plan: Written,
     calls: Vec<Kept<'env, Q>>,
-    refused: Option<(&'static Location<'static>, &'static str)>,
+    refused: Option<Refused>,
+    sheet: u64,
 }
 
 /// A graph of calls. Places and memory join it, calls are written to it, and it is run, as often as it is asked:
@@ -211,9 +220,13 @@ pub struct Graph<'env, Q: Queue = Gpu> {
     plan: Plan,
     /// The calls of each place, which are as many as the plan has there, and in their order.
     calls: Vec<Calls<'env, Q>>,
-    /// The first call that is at another graph's place or of another's memory, and what a run says of it.
-    refused: Option<(&'static Location<'static>, &'static str)>,
-    /// The page that the plan, the calls and `refused` are of, and the others that have calls.
+    /// The first call that is at another graph's place, of another's memory or after a call of another page, and what a
+    /// run says of it.
+    refused: Option<Refused>,
+    /// The sheet that the calls of the page are of: a number that changes as the page's calls are dropped, so that a
+    /// [`Call`] is of them alone.
+    sheet: u64,
+    /// The page that the plan, the calls, `refused` and `sheet` are of, and the others that have calls.
     page: usize,
     pages: Vec<Page<'env, Q>>,
     /// What the memory is reached by, dropped after the calls of each page.
@@ -232,7 +245,8 @@ impl<Q: Queue> Default for Graph<'_, Q> {
     fn default() -> Self {
         static GRAPHS: AtomicU64 = AtomicU64::new(0);
         let id = GRAPHS.fetch_add(1, Relaxed);
-        Graph { id, plan: Plan::default(), calls: vec![], refused: None, page: 0, pages: vec![], memory: vec![] }
+        let (plan, sheet) = (Plan::default(), calls::sheet());
+        Graph { id, plan, calls: vec![], refused: None, sheet, page: 0, pages: vec![], memory: vec![] }
     }
 }
 
@@ -240,7 +254,7 @@ impl<'env, Q: Queue> Graph<'env, Q> {
     /// Makes `cpu` a place of the graph, which has it to itself: a [`Cpu`], or a `&mut Cpu` that outlasts the graph.
     pub fn cpu(&mut self, cpu: impl Into<Own<'env, Cpu>>) -> CpuPlace {
         let (cpu, place) = (cpu.into(), self.plan.place(self.calls.len()));
-        let made = CpuPlace { graph: self.id, place, cpus: cpu.cpus, spin: cpu.spin, name: "" };
+        let made = CpuPlace { graph: self.id, place, cpus: cpu.cpus, spin: cpu.spin };
         self.calls.push(Calls::Cpu(cpu, vec![]));
         made
     }
@@ -253,7 +267,7 @@ impl<'env, Q: Queue> Graph<'env, Q> {
         let device = self.calls.iter().position(beside).unwrap_or(self.calls.len());
         let place = self.plan.place(device);
         self.calls.push(Calls::Queue(queue, vec![], vec![]));
-        QueuePlace { graph: self.id, place, name: "", of: PhantomData }
+        QueuePlace { graph: self.id, place, of: PhantomData }
     }
 
     /// Makes what `memory` dereferences to memory of the graph, which its calls read and write: the elements of a
@@ -349,6 +363,7 @@ impl<'env, Q: Queue> Graph<'env, Q> {
     pub fn clear(&mut self) {
         self.plan.clear();
         self.refused = None;
+        self.sheet = calls::sheet();
         for calls in &mut self.calls {
             match calls {
                 Calls::Cpu(_, calls) => calls.clear(),
@@ -395,12 +410,14 @@ impl<'env, Q: Queue> Graph<'env, Q> {
         if page != self.page {
             let written = self.written();
             let calls = self.calls.iter_mut().map(Calls::take).collect();
-            let left = Page { number: self.page, plan: self.plan.take(), calls, refused: self.refused.take() };
+            let (plan, refused) = (self.plan.take(), self.refused.take());
+            let left = Page { number: self.page, plan, calls, refused, sheet: self.sheet };
+            self.sheet = calls::sheet();
             if let Some(at) = self.pages.iter().position(|kept| kept.number == page) {
                 let found = self.pages.swap_remove(at);
                 self.plan.put(found.plan);
                 self.calls.iter_mut().zip(found.calls).for_each(|(calls, kept)| calls.put(kept));
-                self.refused = found.refused;
+                (self.refused, self.sheet) = (found.refused, found.sheet);
             }
             if written {
                 self.pages.push(left);
@@ -415,9 +432,62 @@ impl<'env, Q: Queue> Graph<'env, Q> {
         self.refused.is_some() || self.calls.iter().any(|calls| !calls.is_empty())
     }
 
-    /// The call written at `at` is at another graph's place, or of another's memory, as `why` says.
-    fn refuse(&mut self, at: &'static Location<'static>, why: &'static str) {
-        self.refused.get_or_insert((at, why));
+    /// The call written at `at`, labeled `label`, is at another graph's place, of another's memory, or after a call of
+    /// another page, as `why` says: it is refused, and is no call that one after it may wait for.
+    fn refuse(&mut self, at: &'static Location<'static>, label: Cow<'static, str>, why: &'static str) -> Call {
+        self.refused.get_or_insert((at, label, why));
+        Call { sheet: self.sheet, place: 0, calls: 0 }
+    }
+
+    /// Where the calls `after` are, if each is of the page the graph is at.
+    fn firsts(&self, after: &[Call]) -> Option<Vec<First>> {
+        let first = |call: &Call| (call.sheet == self.sheet).then_some(First { calls: call.calls, place: call.place });
+        after.iter().map(first).collect()
+    }
+
+    /// The call written last at `place`.
+    fn last(&self, place: usize) -> Call {
+        Call { sheet: self.sheet, place, calls: self.plan.steps(place).len() }
+    }
+
+    /// The calls written to the page the graph is at, in the order they were written, each with its label, where it is
+    /// written, its place, and the calls of other places that it waits for. So a program sees what its calls wait for,
+    /// and a test checks it:
+    ///
+    /// ```
+    /// use kernite_graph::{Cpu, Graph};
+    ///
+    /// let cpus = kernite_cpu::cpus()?;
+    /// let mut g = Graph::new();
+    /// let (cpu0, cpu1) = (g.cpu(Cpu::on(&cpus[..1])?), g.cpu(Cpu::on(&cpus[cpus.len() - 1..])?));
+    /// let mut x = g.memory(vec![0; 8])?;
+    /// let fill = cpu0.labeled("fill").call(&mut g, x.part_mut(..), |x| x.fill(1));
+    /// let half = cpu1.labeled("half").call(&mut g, x.part(..4), |x| println!("{x:?}"));
+    /// let rest = cpu0.labeled("rest").call(&mut g, x.part(4..), |x| println!("{x:?}"));
+    /// let calls = g.calls();
+    /// let labels: Vec<&str> = calls.iter().map(|listed| listed.label).collect();
+    /// assert_eq!(labels, ["fill", "half", "rest"]);
+    /// assert_eq!((calls[1].call, calls[2].call), (half, rest));
+    /// assert_eq!(calls[1].waits, [fill], "half reads what fill wrote, at the other place");
+    /// assert_eq!(calls[2].waits, [], "rest is after fill at its own place");
+    /// println!("{}", g.dot());
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn calls(&self) -> Vec<Listed<'_>> {
+        let call = |first: &First| Call { sheet: self.sheet, place: first.place, calls: first.calls };
+        let listed = self.plan.written().map(|(first, step)| {
+            let mut waits: Vec<Call> = step.after.iter().chain(&step.behind).map(call).collect();
+            waits.sort_unstable_by_key(|wait| wait.place);
+            Listed { call: call(&first), label: &step.label, at: step.at, place: first.place, waits }
+        });
+        listed.collect()
+    }
+
+    /// The calls of the page the graph is at, as [`calls`](Graph::calls) lists them, in Graphviz's DOT: a cluster of
+    /// each place's calls in their order, each by its label and where it is written, and an arrow to each call from
+    /// those it waits for. `dot -Tsvg` draws it.
+    pub fn dot(&self) -> String {
+        calls::dot(&self.calls())
     }
 
     /// Runs the calls written so far, each at its place, and returns once the last has ended. They leave what they
@@ -446,13 +516,16 @@ impl<'env, Q: Queue> Graph<'env, Q> {
     /// let mut g = Graph::new();
     /// let cpu0 = g.cpu(Cpu::on(&kernite_cpu::cpus()?[..1])?);
     /// let mut x = g.memory(vec![1; 100])?;
-    /// cpu0.named("double").call(&mut g, x.part_mut(..), |x| x.iter_mut().for_each(|x| *x *= 2));
-    /// cpu0.named("sort").call(&mut g, x.part_mut(..), |x| x.sort());
+    /// for by in [2, 3] {
+    ///     let times = move |x: &mut [i32]| x.iter_mut().for_each(|x| *x *= by);
+    ///     cpu0.labeled(format!("times {by}")).call(&mut g, x.part_mut(..), times);
+    /// }
+    /// cpu0.labeled("sort").call(&mut g, x.part_mut(..), |x| x.sort());
     /// let timings = g.run_timed()?;
     /// for timing in &timings {
-    ///     println!("{}: {:?} after {:?}", timing.name, timing.ended - timing.began, timing.began);
+    ///     println!("{}: {:?} after {:?}", timing.label, timing.ended - timing.began, timing.began);
     /// }
-    /// assert_eq!(timings.iter().map(|timing| timing.name).collect::<Vec<_>>(), ["double", "sort"]);
+    /// assert_eq!(timings.iter().map(|timing| &timing.label).collect::<Vec<_>>(), ["times 2", "times 3", "sort"]);
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     ///
@@ -467,8 +540,8 @@ impl<'env, Q: Queue> Graph<'env, Q> {
 
     /// Makes the calls of a run, which `progress` is of.
     fn make(&mut self, progress: &Arc<Progress>) -> Result<(), Error> {
-        if let Some((at, why)) = self.refused {
-            return Err(Error::at(at, why.into()));
+        if let Some((at, label, why)) = &self.refused {
+            return Err(Error::at(at, label.clone(), (*why).into()));
         }
         let spins = self.calls.iter().filter_map(|calls| match calls {
             Calls::Cpu(cpu, _) => Some(cpu.spin),
@@ -561,7 +634,28 @@ pub struct CpuPlace {
     place: usize,
     cpus: &'static [usize],
     spin: Duration,
-    name: &'static str,
+}
+
+/// A call to be written at a place, a [`CpuPlace`] or a [`QueuePlace`], with its label and the calls that it is after
+/// besides those it must wait for: what [`CpuPlace::labeled`] and [`CpuPlace::after`] give, and their `call` writes.
+#[must_use = "it is written by its `call`"]
+pub struct Calling<P> {
+    place: P,
+    label: Cow<'static, str>,
+    after: Vec<Call>,
+}
+
+impl<P> Calling<P> {
+    /// The call, labeled `label` in the place of what it was.
+    pub fn labeled(self, label: impl Into<Cow<'static, str>>) -> Calling<P> {
+        Calling { label: label.into(), ..self }
+    }
+
+    /// The call, after `calls` as well.
+    pub fn after(mut self, calls: impl IntoIterator<Item = Call>) -> Calling<P> {
+        self.after.extend(calls);
+        self
+    }
 }
 
 impl CpuPlace {
@@ -588,14 +682,57 @@ impl CpuPlace {
         Grid::new(blocks, threads).on(self.cpus).spin(self.spin)
     }
 
-    /// The place, with `name` as that of the calls written at it, by which a [timed run](Graph::run_timed) lists them.
-    /// `calls!` names a call by the function that it is of.
-    pub fn named(self, name: &'static str) -> CpuPlace {
-        CpuPlace { name, ..self }
+    /// A call to be written at the place, labeled `label`: `"qkv"`, or `format!("qkv of layer {layer}")`, by which
+    /// [`calls`](Graph::calls) lists it, a [timed run](Graph::run_timed) times it, and an error of its says where it
+    /// was: `the call at src/main.rs:20:9 (qkv of layer 3): ..`. `calls!` labels a call by the function that it is of.
+    pub fn labeled(self, label: impl Into<Cow<'static, str>>) -> Calling<CpuPlace> {
+        Calling { place: self, label: label.into(), after: vec![] }
     }
 
-    /// Writes a call at this place, after the calls written before. Each run makes it on the place's thread, once the
-    /// calls have ended that it waits for, and gives `call` the parts of memory that `access` says.
+    /// A call to be written at the place, after `calls` as well as those it must wait for: those that write what it
+    /// reads, say. So it waits for what the memory of the graph does not say, a call that sets what a closure holds
+    /// and another reads:
+    ///
+    /// ```
+    /// use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+    ///
+    /// use kernite_graph::{Cpu, Graph};
+    ///
+    /// static SET: AtomicU32 = AtomicU32::new(0);
+    ///
+    /// let cpus = kernite_cpu::cpus()?;
+    /// let mut g = Graph::new();
+    /// let (cpu0, cpu1) = (g.cpu(Cpu::on(&cpus[..1])?), g.cpu(Cpu::on(&cpus[cpus.len() - 1..])?));
+    /// let mut seen = g.memory(vec![0])?;
+    /// let set = cpu0.call(&mut g, (), |()| SET.store(7, Relaxed));
+    /// cpu1.after([set]).call(&mut g, seen.part_mut(..), |seen| seen[0] = SET.load(Relaxed));
+    /// g.run()?;
+    /// assert_eq!(seen.host(&g)?, [7]);
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    ///
+    /// A call is after calls written before it alone, as it is after a [`Call`] that its `call` gave, so no call waits
+    /// for one that waits for it. A call after one that is not of the calls of the page it is written to, one of
+    /// another graph or page, or one that [`clear`](Graph::clear) dropped, is an error of each run of the page:
+    ///
+    /// ```
+    /// # use kernite_graph::{Cpu, Graph};
+    /// # let cpus = kernite_cpu::cpus()?;
+    /// let mut g = Graph::new();
+    /// let cpu0 = g.cpu(Cpu::on(&cpus[..1])?);
+    /// let dropped = cpu0.call(&mut g, (), |()| {});
+    /// g.clear();
+    /// cpu0.after([dropped]).call(&mut g, (), |()| {});
+    /// let error = g.run().expect_err("a call after a call that was dropped");
+    /// assert!(error.to_string().ends_with(": a call it is after is not of the page's calls"), "{error}");
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn after(self, calls: impl IntoIterator<Item = Call>) -> Calling<CpuPlace> {
+        self.labeled("").after(calls)
+    }
+
+    /// Writes a call at this place, after the calls written before, and gives it. Each run makes it on the place's
+    /// thread, once the calls have ended that it waits for, and gives `call` the parts of memory that `access` says.
     ///
     /// ```
     /// use kernite_graph::{Cpu, Graph};
@@ -623,24 +760,39 @@ impl CpuPlace {
     /// # }
     /// ```
     #[track_caller]
-    pub fn call<'env, Q: Queue, A, F, R>(self, graph: &mut Graph<'env, Q>, access: A, mut call: F)
+    pub fn call<'env, Q: Queue, A, F, R>(self, graph: &mut Graph<'env, Q>, access: A, call: F) -> Call
     where
         A: Access<Cpu, Kept: Send>,
         F: for<'a> FnMut(A::Given<'a>) -> R + Send + 'env,
         R: Outcome,
     {
-        let (at, mut uses) = (Location::caller(), vec![]);
-        let Some(Calls::Cpu(cpu, calls)) = graph.calls.get_mut(self.place).filter(|_| self.graph == graph.id) else {
-            return graph.refuse(at, PLACE);
+        self.labeled("").call(graph, access, call)
+    }
+}
+
+impl Calling<CpuPlace> {
+    /// Writes the call, as [`CpuPlace::call`] does.
+    #[track_caller]
+    pub fn call<'env, Q: Queue, A, F, R>(self, graph: &mut Graph<'env, Q>, access: A, mut call: F) -> Call
+    where
+        A: Access<Cpu, Kept: Send>,
+        F: for<'a> FnMut(A::Given<'a>) -> R + Send + 'env,
+        R: Outcome,
+    {
+        let (at, mut uses, Calling { place, label, after }) = (Location::caller(), vec![], self);
+        let Some(after) = graph.firsts(&after) else { return graph.refuse(at, label, AFTER) };
+        let Some(Calls::Cpu(cpu, calls)) = graph.calls.get_mut(place.place).filter(|_| place.graph == graph.id) else {
+            return graph.refuse(at, label, PLACE);
         };
-        let Some(kept) = access.keep(graph.id, cpu, &mut uses) else { return graph.refuse(at, MEMORY) };
+        let Some(kept) = access.keep(graph.id, cpu, &mut uses) else { return graph.refuse(at, label, MEMORY) };
         calls.push(Box::new(move || {
             // SAFETY: the memory is the graph's until that is dropped. A run makes the call once the calls have ended
             // that write what it reads or reach what it writes, and begins none such after it until it has ended. No
             // part that it writes overlaps another of its own, as each borrowed its memory.
             call(unsafe { A::give(&kept) }?).outcome()
         }));
-        graph.plan.call(self.place, at, self.name, &uses);
+        graph.plan.call(place.place, at, label, &uses, &after);
+        graph.last(place.place)
     }
 }
 
@@ -648,7 +800,6 @@ impl CpuPlace {
 pub struct QueuePlace<Q: Queue = Gpu> {
     graph: u64,
     place: usize,
-    name: &'static str,
     of: PhantomData<fn(&Q)>,
 }
 
@@ -661,34 +812,55 @@ impl<Q: Queue> Clone for QueuePlace<Q> {
 impl<Q: Queue> Copy for QueuePlace<Q> {}
 
 impl<Q: Queue> QueuePlace<Q> {
-    /// The place, with `name` as that of the calls written at it, as [`CpuPlace::named`] gives one.
-    pub fn named(self, name: &'static str) -> QueuePlace<Q> {
-        QueuePlace { name, ..self }
+    /// A call to be written at the place, labeled `label`, as [`CpuPlace::labeled`] gives one.
+    pub fn labeled(self, label: impl Into<Cow<'static, str>>) -> Calling<QueuePlace<Q>> {
+        Calling { place: self, label: label.into(), after: vec![] }
     }
 
-    /// Writes a call at this place, after the calls written before. Each run makes it on the thread that runs the
-    /// graph, and gives `call` the parts of memory that `access` says, and the work that `call` gives the GPU goes to
-    /// this queue. The call has ended once that work has.
+    /// A call to be written at the place, after `calls` as well as those it must wait for, as [`CpuPlace::after`]
+    /// gives one.
+    pub fn after(self, calls: impl IntoIterator<Item = Call>) -> Calling<QueuePlace<Q>> {
+        self.labeled("").after(calls)
+    }
+
+    /// Writes a call at this place, after the calls written before, and gives it. Each run makes it on the thread that
+    /// runs the graph, and gives `call` the parts of memory that `access` says, and the work that `call` gives the GPU
+    /// goes to this queue. The call has ended once that work has.
     ///
     /// Its work waits, on the GPU, for that of the calls at its own GPU which it waits for, and it is made before they
     /// have ended. It is made once the others that it waits for have.
     #[track_caller]
-    pub fn call<'env, A, F, R>(self, graph: &mut Graph<'env, Q>, access: A, mut call: F)
+    pub fn call<'env, A, F, R>(self, graph: &mut Graph<'env, Q>, access: A, call: F) -> Call
     where
         A: Access<Q>,
         F: for<'a> FnMut(A::Given<'a>) -> R + 'env,
         R: Outcome,
     {
-        let (at, mut uses) = (Location::caller(), vec![]);
-        let of = graph.calls.get_mut(self.place).filter(|_| self.graph == graph.id);
-        let Some(Calls::Queue(queue, calls, marks)) = of else { return graph.refuse(at, PLACE) };
-        let Some(kept) = access.keep(graph.id, queue, &mut uses) else { return graph.refuse(at, MEMORY) };
+        self.labeled("").call(graph, access, call)
+    }
+}
+
+impl<Q: Queue> Calling<QueuePlace<Q>> {
+    /// Writes the call, as [`QueuePlace::call`] does.
+    #[track_caller]
+    pub fn call<'env, A, F, R>(self, graph: &mut Graph<'env, Q>, access: A, mut call: F) -> Call
+    where
+        A: Access<Q>,
+        F: for<'a> FnMut(A::Given<'a>) -> R + 'env,
+        R: Outcome,
+    {
+        let (at, mut uses, Calling { place, label, after }) = (Location::caller(), vec![], self);
+        let Some(after) = graph.firsts(&after) else { return graph.refuse(at, label, AFTER) };
+        let of = graph.calls.get_mut(place.place).filter(|_| place.graph == graph.id);
+        let Some(Calls::Queue(queue, calls, marks)) = of else { return graph.refuse(at, label, PLACE) };
+        let Some(kept) = access.keep(graph.id, queue, &mut uses) else { return graph.refuse(at, label, MEMORY) };
         calls.push(Box::new(move || {
             // SAFETY: as in `CpuPlace::call`, where a call has ended once its work has. Of the calls at its own device
             // that it waits for, the work has ended before its own begins.
             call(unsafe { A::give(&kept) }?).outcome()
         }));
         marks.push(OnceCell::new());
-        graph.plan.call(self.place, at, self.name, &uses);
+        graph.plan.call(place.place, at, label, &uses, &after);
+        graph.last(place.place)
     }
 }

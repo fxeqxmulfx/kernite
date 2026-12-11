@@ -2,6 +2,7 @@
 //! and whether a call has failed, which stops them; and when each call began and ended, of a run that is timed.
 
 use std::any::Any;
+use std::borrow::Cow;
 use std::mem;
 use std::panic::Location;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
@@ -24,13 +25,13 @@ pub enum Failure {
 
 /// When a call of a run began and ended, as [`Graph::run_timed`](crate::Graph::run_timed) gives it: since the run
 /// began.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct Timing {
     /// Where the call is written.
     pub at: &'static Location<'static>,
-    /// The name of the function that the call is of, which `calls!` gives it, or the one that
-    /// [`CpuPlace::named`](crate::CpuPlace::named) does; empty if neither has.
-    pub name: &'static str,
+    /// Its label: the name of the function that the call is of, which `calls!` gives it, or the one that
+    /// [`CpuPlace::labeled`](crate::CpuPlace::labeled) does; empty if neither has.
+    pub label: Cow<'static, str>,
     /// The number of its place: how many joined the graph before it.
     pub place: usize,
     /// When it began.
@@ -58,7 +59,7 @@ impl Timer {
 
     /// The call whose step is `step`, at the place numbered `place`, which began then, has ended.
     pub fn time(&self, step: &Step, place: usize, began: Duration) {
-        let timing = Timing { at: step.at, name: step.name, place, began, ended: self.now() };
+        let timing = Timing { at: step.at, label: step.label.clone(), place, began, ended: self.now() };
         lock(&self.timings).push(timing);
     }
 

@@ -7,6 +7,16 @@ release gives it its version.
 
 ## Unreleased
 
+- kernite-graph: a call written gives a `Call`, by which one written after it waits for it as well as for those it must,
+  `cpu1.after([set]).call(..)`, where no memory of the graph says that it must: a call that reads what a closure of
+  another place's sets, say. A call is after calls written before it alone, so none waits for one that waits for it,
+  and a wait more lets no calls run at once that would not; a call after one of another graph or page, or one that
+  `clear` dropped, fails each run of its page. A call is labeled by `place.labeled(..)`, a `&'static str` or a
+  `String`, `format!("qkv of layer {layer}")`, in the place of `place.named(..)`, which took a `&'static str` alone, and
+  a `Timing` has the label, `label: Cow<'static, str>`, in the place of `name`. An error of a labeled call says the
+  label, `the call at src/main.rs:20:9 (qkv of layer 3): ..`. `g.calls()` lists the calls of the page, in order, each
+  with its label, where it is written, its place, and the calls of other places it waits for; `g.dot()` draws them in
+  Graphviz's DOT. kernite-graph-engine's `Profile` adds up calls by their labels.
 - kernite-dense, a crate of kernels of a model's decoder on NVIDIA GPUs, Ampere's and after, of `sm_80`: a BF16
   matrix, as a checkpoint stores it, times tokens' f32 vectors each alone, normed by their rms or not, `gemv` on the
   CUDA cores and `gemv_mma` on the tensor cores, of 8 tokens as fast as one, each token's products the same bit for

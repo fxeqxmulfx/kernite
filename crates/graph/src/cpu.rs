@@ -182,7 +182,7 @@ fn make(
             return;
         }
         if let Err(why) = made(step, call) {
-            return progress.stop(Failure::Error(Error::at(step.at, why)));
+            return progress.stop(Failure::Error(Error::at(step.at, step.label.clone(), why)));
         }
         if step.awaited {
             progress.end(First { calls: before + 1, place });

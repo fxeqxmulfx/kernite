@@ -143,7 +143,7 @@ fn written<'t>(
     out.extend(place.iter().cloned());
     let mut name = Literal::string(&name(callee));
     name.set_span(at);
-    for (method, given) in [("named", TokenTree::from(name).into()), ("call", call)] {
+    for (method, given) in [("labeled", TokenTree::from(name).into()), ("call", call)] {
         out.extend([punct('.', first.span()), Ident::new(method, first.span()).into()]);
         out.extend([group(Delimiter::Parenthesis, given, end)]);
     }

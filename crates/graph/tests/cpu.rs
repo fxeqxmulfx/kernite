@@ -127,7 +127,7 @@ fn each_call_finds_what_the_calls_before_it_wrote() -> Result {
                     steps[0] += 1;
                 }),
                 _ => cpu0.call(g, (x.part_mut(..),), move |(x,)| next(x)),
-            }
+            };
         }
         for _ in 0..3 {
             x.host_mut(g)?[0] = 1;
@@ -286,7 +286,7 @@ fn a_timed_run_gives_when_each_call_began_and_ended() -> Result {
         let mut x = g.memory(&mut x[..])?;
         line = line!() + 2;
         for _ in 0..3 {
-            cpu0.named("one").call(g, x.part_mut(..), |x| x[0] = x[0] * 10 + 1);
+            cpu0.labeled("one").call(g, x.part_mut(..), |x| x[0] = x[0] * 10 + 1);
             cpu1.call(g, x.part_mut(..), |x| x[0] = x[0] * 10 + 2);
         }
         g.run()?;
@@ -299,7 +299,7 @@ fn a_timed_run_gives_when_each_call_began_and_ended() -> Result {
     assert_eq!([of(0).count(), of(1).count(), timings.len()], [3, 3, 6]);
     for timing in &timings {
         assert_eq!(timing.at.file(), file!());
-        assert_eq!((timing.name, timing.at.line()), [("one", line), ("", line + 1)][timing.place]);
+        assert_eq!((&*timing.label, timing.at.line()), [("one", line), ("", line + 1)][timing.place]);
     }
     // By turns: each began once the one before it had ended, and ended after it began.
     let times: Vec<Duration> = of(0).zip(of(1)).flat_map(|(a, b)| [a.began, a.ended, b.began, b.ended]).collect();
@@ -476,6 +476,115 @@ fn what_is_another_graphs_is_an_error_of_the_run_and_of_the_host() -> Result {
     assert_eq!(x.host(&other).err().ok_or("host gave Ok")?.to_string(), want);
     assert_eq!(y.host_mut(&g).err().ok_or("host_mut gave Ok")?.to_string(), want);
     assert_eq!((x.host_mut(&g)?, y.host(&other)?), (&mut [1; 4][..], &[2; 4][..]));
+    Ok(())
+}
+
+/// A call after another at the other place, of no memory that both reach, begins once that has ended, in each run: each
+/// of a chain sees what the one before it left in what both closures hold.
+#[test]
+fn a_call_after_another_waits_for_it_where_no_memory_says_so() -> Result {
+    let [mut cpu0, mut cpu1] = places()?;
+    let (held, mut seen) = (Arc::new(AtomicUsize::new(0)), [0; 1]);
+    graph(|g| -> Result {
+        let (cpu0, cpu1) = (g.cpu(&mut cpu0), g.cpu(&mut cpu1));
+        let mut seen = g.memory(&mut seen[..])?;
+        let mut last = None;
+        for step in 1..=200 {
+            let held = Arc::clone(&held);
+            let at = if step % 2 == 0 { cpu0 } else { cpu1 };
+            let bump = move || {
+                // A call that ran beside the one before it would find what that one had not yet left.
+                let found = held.load(SeqCst);
+                thread::yield_now();
+                held.store(found * 3 % 1_000_003 + step, SeqCst);
+            };
+            last = Some(match step {
+                200 => at.after(last).call(g, seen.part_mut(..), move |seen| {
+                    bump();
+                    seen[0] = 1;
+                }),
+                _ => at.after(last).labeled(format!("step {step}")).call(g, (), move |()| bump()),
+            });
+        }
+        let want = (1..=200).fold(0, |held, step| held * 3 % 1_000_003 + step);
+        for _ in 0..20 {
+            held.store(0, SeqCst);
+            g.run()?;
+            assert_eq!(held.load(SeqCst), want);
+        }
+        let listed = g.calls();
+        assert_eq!(listed.len(), 200);
+        for (i, call) in listed.iter().enumerate().skip(1) {
+            assert_eq!(call.waits, [listed[i - 1].call], "call {i} waits for the one before it alone");
+            assert_eq!(call.label, if i == 199 { String::new() } else { format!("step {}", i + 1) });
+        }
+        Ok(())
+    })?;
+    assert_eq!(seen, [1]);
+    Ok(())
+}
+
+/// A call after one that is not of the page's calls is refused, and so is each run of the page: one of another graph,
+/// of another page, or one that was dropped. One of a page that the graph turned from and back to is of its calls.
+#[test]
+fn a_call_after_one_of_other_calls_is_an_error_of_the_run() -> Result {
+    let [cpu0, cpu1] = places()?;
+    let (mut g, mut other) = (Graph::new(), Graph::new());
+    let (cpu0, cpu1) = (g.cpu(cpu0), other.cpu(cpu1));
+    let theirs = cpu1.call(&mut other, (), |()| {});
+    let first = cpu0.call(&mut g, (), |()| {});
+    g.turn(1);
+    let line = line!() + 1;
+    cpu0.labeled("late").after([first]).call(&mut g, (), |()| {});
+    let want = format!("the call at {}:{line}:41 (late): a call it is after is not of the page's calls", file!());
+    assert_eq!(g.run().err().ok_or("run gave Ok")?.to_string(), want);
+    g.clear();
+    let mine = cpu0.call(&mut g, (), |()| {});
+    cpu0.after([mine, theirs]).call(&mut g, (), |()| {});
+    assert!(g.run().is_err(), "a call after another graph's");
+    g.clear();
+    let mine = cpu0.call(&mut g, (), |()| {});
+    g.clear();
+    cpu0.after([mine]).call(&mut g, (), |()| {});
+    assert!(g.run().is_err(), "a call after one that was dropped");
+    g.turn(0);
+    let again = cpu0.after([first]).call(&mut g, (), |()| {});
+    g.run()?;
+    assert_eq!(g.calls().iter().map(|listed| listed.call).collect::<Vec<_>>(), [first, again]);
+    other.run()?;
+    Ok(())
+}
+
+/// The DOT of a graph has a cluster of each place, its calls by their labels and where they are written, in their
+/// order, and an arrow to each from those of the other place it waits for.
+#[test]
+fn the_dot_of_a_graph_draws_its_calls_and_what_they_wait_for() -> Result {
+    let [cpu0, cpu1] = places()?;
+    let mut g = Graph::new();
+    let (cpu0, cpu1) = (g.cpu(cpu0), g.cpu(cpu1));
+    let mut x = g.memory(vec![0; 4])?;
+    let line = line!() + 1;
+    cpu0.labeled("fill \"x\"").call(&mut g, x.part_mut(..), |x| x.fill(1));
+    cpu1.call(&mut g, x.part(..), |_| {});
+    cpu0.labeled("again").call(&mut g, x.part_mut(..), |x| x.fill(2));
+    let at = |line, column| format!("{}:{line}:{column}", file!());
+    let lines: Vec<String> = vec![
+        "digraph {".into(),
+        "    subgraph cluster_0 {".into(),
+        "        label = \"place 0\";".into(),
+        format!("        \"0.1\" [label = \"fill \\\"x\\\"\\n{}\"];", at(line, 32)),
+        format!("        \"0.2\" [label = \"again\\n{}\"];", at(line + 2, 27)),
+        "        \"0.1\" -> \"0.2\" [style = dotted];".into(),
+        "    }".into(),
+        "    subgraph cluster_1 {".into(),
+        "        label = \"place 1\";".into(),
+        format!("        \"1.1\" [label = \"{}\"];", at(line + 1, 10)),
+        "    }".into(),
+        "    \"0.1\" -> \"1.1\";".into(),
+        "    \"1.1\" -> \"0.2\";".into(),
+        "}\n".into(),
+    ];
+    assert_eq!(g.dot(), lines.join("\n"));
     Ok(())
 }
 

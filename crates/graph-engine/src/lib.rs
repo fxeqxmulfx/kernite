@@ -20,7 +20,7 @@
 //! for (p, (at, x)) in e.cpus.iter().copied().zip(&mut x).enumerate() {
 //!     // Each thread of the place writes some columns of each row, in whole cache lines.
 //!     let threads = e.nodes[p].cpus().len();
-//!     at.named("bump").call(&mut e.graph, x.part_mut(..), move |x| {
+//!     at.labeled("bump").call(&mut e.graph, x.part_mut(..), move |x| {
 //!         launch_parts(at.grid(threads, 1), Rows::new(x, 1000).by_columns(16), |_, mut x| {
 //!             for row in x.rows() {
 //!                 x.row_mut(row).unwrap_or_default().iter_mut().for_each(|x| *x += p as f32 + 1.0);

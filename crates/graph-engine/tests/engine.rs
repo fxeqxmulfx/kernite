@@ -96,7 +96,7 @@ fn a_run_is_added_to_the_profile_if_there_is_one() -> Result {
     let ([cpu0, cpu1], made) = (e.cpus, Arc::new(AtomicUsize::new(0)));
     for (at, name) in [(cpu0, "a"), (cpu1, "b"), (cpu0, "a")] {
         let made = Arc::clone(&made);
-        at.named(name).call(&mut e.graph, (), move |()| _ = made.fetch_add(1, SeqCst));
+        at.labeled(name).call(&mut e.graph, (), move |()| _ = made.fetch_add(1, SeqCst));
     }
     e.run()?;
     assert!(e.profile.is_none());
@@ -106,8 +106,11 @@ fn a_run_is_added_to_the_profile_if_there_is_one() -> Result {
     let profile = e.profile.take().ok_or("no profile")?;
     e.run()?;
     assert_eq!((made.load(SeqCst), profile.runs), (12, 2));
-    let mut calls: Vec<(&str, Vec<u32>)> =
-        profile.calls.iter().map(|(name, taken)| (*name, taken.iter().map(|taken| taken.calls).collect())).collect();
+    let mut calls: Vec<(&str, Vec<u32>)> = profile
+        .calls
+        .iter()
+        .map(|(label, taken)| (&**label, taken.iter().map(|taken| taken.calls).collect()))
+        .collect();
     calls.sort();
     assert_eq!(calls[0].0, "a");
     assert_eq!((calls[0].1[0], &calls[1]), (4, &("b", vec![0, 2])));
@@ -150,11 +153,11 @@ fn a_gpu_is_one_more_place_of_the_graph() -> Result {
     let mut a = e.graph.memory(Box::new(cuda.alloc::<u32>(100)?))?;
     let of_call = cuda.clone();
     cpu0.call(&mut e.graph, x.part_mut(..), |x| x.fill(3));
-    gpu0.named("up").call(&mut e.graph, (x.part(..), a.part_mut(..)), move |(x, mut a)| of_call.copy(&mut a, &x));
+    gpu0.labeled("up").call(&mut e.graph, (x.part(..), a.part_mut(..)), move |(x, mut a)| of_call.copy(&mut a, &x));
     e.profile = Some(Profile::default());
     e.run()?;
     let profile = e.profile.ok_or("no profile")?;
-    let up = profile.calls.iter().find(|(name, _)| *name == "up").ok_or("no call is named so")?;
+    let up = profile.calls.iter().find(|(label, _)| *label == "up").ok_or("no call is labeled so")?;
     assert_eq!(up.1.iter().map(|taken| taken.calls).collect::<Vec<_>>(), [0, 1]);
     Ok(())
 }

@@ -62,6 +62,7 @@
 //! them to threads that outlast it, which Rust has no types for. So the modules that do it have `unsafe`, and each
 //! block says why it holds. What keeps two calls apart is the plan, in safe code of its own.
 
+mod calls;
 // The modules that the crate's lints let have `unsafe` in them.
 #[allow(unsafe_code)]
 mod cpu;
@@ -77,10 +78,11 @@ mod progress;
 #[allow(unsafe_code)]
 mod queue;
 
+pub use calls::{Call, Listed};
 pub use cpu::Cpu;
 pub use error::{AnyError, Error};
 pub use gpu::{Common, Gpu};
-pub use graph::{CpuPlace, Graph, Own, QueuePlace};
+pub use graph::{Calling, CpuPlace, Graph, Own, QueuePlace};
 pub use memory::{Access, Hosted, Mem, Memory, Outcome, Reach, Read, Write};
 #[doc(hidden)]
 pub use memory::{Arg, Receiver};
