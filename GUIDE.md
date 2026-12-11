@@ -691,7 +691,11 @@ has `i < n`, as it does after any `ret`, `exit` or `trap` under an `if`.
   the addresses that `mad.wide` and `add` make of a pointer and a number. A loaded whole number is any number not below
   0, bounded by compares on it alone: a gather at a loaded index `e` is safe after `if e >= rows { ret(); }`
   (`gather_rows` of `fixtures/safe_gpu_loops.rs` of `crates/macros`). So is an integer that another instruction on
-  registers alone works out, `div`, `rem`, `and` or `shr` say: `rem.u32(r, q, n)` then `if r >= n { ret(); }`.
+  registers alone works out, `div`, `rem`, `and` or `shr` say: `rem.u32(r, q, n)` then `if r >= n { ret(); }`; and one
+  that two ways to a join leave different, a row loaded where `i < n` and `rows` where not, `mov.u32(e, rows); if past
+  { bra(read); } ld.global.nc.u32(e, [at]); label(read);`, which `min.u32(r, e, rows)` then `if r > rows { .. }`
+  bounds before a loop, once, for each round's reads. An address that two ways leave different is a number, of no
+  pointer or variable that kernite follows.
 - The compares on the way to a number keep it from wrapping below 0 too, and a compare's fact takes out a number of the
   launch's, with the thread's that it adds, where that leaves one that holds on every launch: the blocks past the
   first `split` that `if c < split { bra(first); }` sends on, `c` of `ctaid.z`, have `c - split`, and reach rows
@@ -714,12 +718,12 @@ has `i < n`, as it does after any `ret`, `exit` or `trap` under an `if`.
 - Jumps: a load or a store is inside the memory where the compares on every way to it keep it, so a compare after it on
   one way round a loop keeps nothing. A number that a loop changes by the same step each round, the step unchanged in
   the loop, kernite follows as what it is where the loop starts and the step times the rounds; any other number a loop
-  changes, or two ways leave different, is not followed. Loops count up or down and nest. A grid-stride loop,
-  `ntid.x * nctaid.x` a round, keeps each thread's part; a step of `ntid.x` alone does not. A number worked out round a
-  loop that an address or a compare reads must be kept from wrapping by compares, with what the launch holds,
-  `n + ntid.x * nctaid.x <= 2^32`; else it is an error at its instruction. A loop's number that a compare keeps above
-  another keeps an address that goes down with it below where it is there: the rows `row + rows - j` past
-  `if j > row`, below `rows`.
+  changes is not followed, and one that two ways leave different is any number. Loops count up or down and nest. A
+  grid-stride loop, `ntid.x * nctaid.x` a round, keeps each thread's part; a step of `ntid.x` alone does not. A number
+  worked out round a loop that an address or a compare reads must be kept from wrapping by compares, with what the
+  launch holds, `n + ntid.x * nctaid.x <= 2^32`; else it is an error at its instruction. A loop's number that a
+  compare keeps above another keeps an address that goes down with it below where it is there: the rows
+  `row + rows - j` past `if j > row`, below `rows`.
 - Memory is at a multiple of the bytes of one of its numbers, as Rust lays it out, and kernite takes it to be at no
   more. `ld.global.v4.f32` asks the launch for 16 bytes, `.v2.f32` for 8. A `Buffer` is at a multiple of 256;
   `xs.part(4..)` of a `Buffer<f32>` at 16, `xs.part(1..)` 4 past; a lent slice is where the host has it.

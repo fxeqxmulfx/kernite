@@ -388,8 +388,9 @@ pub struct Followed<A> {
     why: BTreeMap<(usize, u32), String>,
 }
 
-/// What a join of ways makes of a variable they give different numbers.
-const WAYS: &str = "a number that depends on the way a thread came";
+/// What a join of ways makes of a variable they give different numbers: in a kernel proved safe, any number not below
+/// 0, as the bits of a register are, which the compares on it bound.
+pub const WAYS: &str = "a number that depends on the way a thread came";
 /// What a loop makes of a variable that does not grow by one step each time round it.
 const ROUND: &str = "a number that does not change by one step each time round a loop";
 /// What a loop makes of a variable that holds what a loop that went round before left.

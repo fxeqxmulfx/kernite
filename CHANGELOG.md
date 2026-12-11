@@ -7,6 +7,12 @@ release gives it its version.
 
 ## Unreleased
 
+- A safe GPU kernel may read at a number that two ways to a join leave different, where a compare bounds it: kernite
+  follows it as any number not below 0, as it does a loaded one, where it took it for no number at all. A row loaded
+  where a thread has one and a bound where not, joined, `min`, then compared, bounds each round's reads of a loop at
+  once, where a load of it each round waited each round; an address that two ways leave different is still none that
+  kernite follows. Lean's certificate already took such a number for one of its own, which each way to the join
+  changes.
 - kernite-graph: a call written gives a `Call`, by which one written after it waits for it as well as for those it must,
   `cpu1.after([set]).call(..)`, where no memory of the graph says that it must: a call that reads what a closure of
   another place's sets, say. A call is after calls written before it alone, so none waits for one that waits for it,
