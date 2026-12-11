@@ -1,0 +1,17 @@
+[package]
+name = "kernite-dense"
+description = "Dense products of tokens each alone on NVIDIA GPUs, the same bit for bit of any count of tokens, and the exact most likely token of a vocabulary head, which reads only the rows that may hold it"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[dependencies]
+kernite-macros = { workspace = true }
+kernite-cuda = { workspace = true }
+
+[lints]
+workspace = true

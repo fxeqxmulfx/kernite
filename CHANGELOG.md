@@ -1,12 +1,28 @@
 # Changelog
 
-Every crate of kernite has the same version, and each release publishes all thirteen to crates.io. A release that may
+Every crate of kernite has the same version, and each release publishes all fourteen to crates.io. A release that may
 break a crate built on the one before raises the minor version, as Cargo reads it: 0.6.0 may break what built with
 0.5.0, and 0.3.2 may not break what built with 0.3.1. Unreleased is what master has that no release has yet, and a
 release gives it its version.
 
 ## Unreleased
 
+- kernite-dense, a crate of kernels of a model's decoder on NVIDIA GPUs, Ampere's and after, of `sm_80`: a BF16
+  matrix, as a checkpoint stores it, times tokens' f32 vectors each alone, normed by their rms or not, `gemv` on the
+  CUDA cores and `gemv_mma` on the tensor cores, of 8 tokens as fast as one, each token's products the same bit for
+  bit of any count of tokens; `gemm` of a prompt's tokens at once; `rms_norm`; and the most likely token of a
+  vocabulary head, exact, as `softcap` and `argmax` give it of all the logits: a 6-bit sketch of the head, `sketch`,
+  bounds each tile of 16 rows' logits, `sketch_input` and `screen`, `limit` keeps the tiles that may hold a token's
+  greatest, `gemv_mma` sums theirs alone, and `best` picks it. A decoder that took them from its own crate of kernels
+  decodes as fast: 119.0 tokens a second on an RTX 5070 Ti, against 118.9, and 389.6 where it takes 8 tokens each
+  alone, against 389.4.
+- Lean checks a certificate some 15 times as fast: `lean/` builds its modules as native code, `precompileModules`, which
+  `lake lean` loads, where `lake env lean` ran each check in Lean's interpreter; and a certificate sets no limit of
+  heartbeats, so that Lean reads a big kernel's whole. One of `gemv_mma` of kernite-dense took 87 seconds, against more
+  than 1000, and 8 that Lean had refused at the limit pass. A sum that a launch must hold, one of a few, goes into a
+  bound by the times of any of its products of a number of the launch's, not its first alone: of two such conditions
+  kernite keeps the stronger, whose sum goes into the bound of the other's claim by another product, and Lean refused
+  that claim of `gemv_mma` of two inputs, where kernite proved it.
 - A safe GPU kernel may make a cache eviction policy, `createpolicy`, of each form, and load or store under one,
   `.L2::cache_hint`: a policy reaches no memory, `createpolicy.range` none at the address it takes either, and changes
   only how long L2 keeps bytes, never what an access moves. A decoder whose dense weights each token reads once, under

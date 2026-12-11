@@ -761,7 +761,7 @@ between, but two atomics that each reach its element whole.
 `KERNITE_CERTIFY`, a path from the root, has each safe kernel on a grid and each safe x86 kernel that takes a slice
 write there its certificate, a Lean module named after it, `saxpy-1b2c3d4e5f607182.lean`; empty asks for none, and a
 relative path is an error at each safe kernel. Cargo builds the crate again when it changes; `x86_str` and `ptx_str`
-write theirs as they compile. `lake env lean` in `lean/` checks one: every access of a grid's kernel to its memory and
+write theirs as they compile. `lake lean` in `lean/` checks one: every access of a grid's kernel to its memory and
 its shared memory, and every address of an x86 kernel in a slice, inside and aligned, and no race. A certificate that
 fails names its claim, a bug of kernite's. The checks run by `#eval`, trusted as Lean's compiler is; the instructions
 are as kernite reads them, and what it checks while reading, an address of an array, the stack or a static at a number
@@ -1503,6 +1503,7 @@ Each crate depends only on the layers inside it; `crates/kernite/tests/architect
 | runtime | `kernite-cpu` | an x86 grid's threads, their CPUs and parts of slices; a module's memory |
 | runtime | `kernite-graph` | graphs of calls, CPU and GPU places, the `Queue` port |
 | runtime | `kernite-graph-engine` | NUMA nodes, cores, places on them, near memory, profiles |
+| kernels | `kernite-dense` | dense products of tokens each alone, the same bit for bit of any count of tokens; the exact most likely token of a vocabulary head |
 
 ## Guarantees
 

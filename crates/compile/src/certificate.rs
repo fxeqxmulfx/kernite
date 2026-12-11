@@ -682,7 +682,8 @@ impl Certificate {
         });
         let _ = write!(
             out,
-            "import Kernite.Certificate\nopen Kernite Kernite.Certificate\nset_option maxRecDepth 100000\n\n\
+            "import Kernite.Certificate\nopen Kernite Kernite.Certificate\nset_option maxRecDepth 100000\n\
+             set_option maxHeartbeats 0\n\n\
              /- `{name}`, as kernite proved it. -/\n\
              namespace Certified\n\n\
              def certificate : Grid := {{\n\

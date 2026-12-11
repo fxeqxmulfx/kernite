@@ -21,6 +21,7 @@ kernite-cuda = { workspace = true }
 kernite-cpu = { workspace = true }
 kernite-graph = { workspace = true }
 kernite-graph-engine = { workspace = true }
+kernite-dense = { workspace = true }
 
 [lints]
 workspace = true

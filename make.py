@@ -285,21 +285,23 @@ def check():
     if lake is None:
         print("no lake here: skipped; set LAKE to run it")
         return
-    # Builds lean/, where a warning, a `sorry` say, and a theorem that rests on an axiom beyond Lean's own fail. elan
-    # takes the toolchain that `lean-toolchain` names where lake runs.
-    sh([lake, "build", "-q", "--wfail"], cwd=LEAN)
+    # Builds lean/, where a warning, a `sorry` say, and a theorem that rests on an axiom beyond Lean's own fail, and
+    # the shared library of its native code, which each `lake lean` of `certify` loads: built here, not by many of them
+    # at once. elan takes the toolchain that `lean-toolchain` names where lake runs.
+    sh([lake, "build", "-q", "--wfail", "Kernite", "Kernite:shared"], cwd=LEAN)
     certify(lake, certificates)
 
 
 def certify(lake: str | Path, certificates: Path):
     """Checks with Lean, a few at a time, each certificate in certificates, and fails on one Lean refuses."""
     files = sorted(certificates.rglob("*.lean"))
-    print(f"lake env lean, of {len(files)} certificates")
+    print(f"lake lean, of {len(files)} certificates")
     if not files:
         sys.exit("no kernel wrote a certificate")
 
+    # `lake lean` loads lean/'s modules as the native code the build compiled, where `lake env lean` interprets them.
     def checked(file: Path) -> subprocess.CompletedProcess:
-        return subprocess.run([lake, "env", "lean", file], cwd=LEAN, capture_output=True, text=True)
+        return subprocess.run([lake, "lean", file], cwd=LEAN, capture_output=True, text=True)
 
     with ThreadPoolExecutor(max(1, (os.cpu_count() or 2) // 2)) as pool:
         refused = [(file, said) for file, said in zip(files, pool.map(checked, files)) if said.returncode]

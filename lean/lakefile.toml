@@ -3,3 +3,5 @@ defaultTargets = ["Kernite"]
 
 [[lean_lib]]
 name = "Kernite"
+# The checks of a certificate run as native code, not in the interpreter: some 15 times as fast.
+precompileModules = true
