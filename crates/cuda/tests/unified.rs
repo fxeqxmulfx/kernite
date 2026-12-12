@@ -478,7 +478,7 @@ fn a_frozen_slice_is_copied_from_while_threads_read_it_and_is_unlocked_when_drop
     let Some(frozen) = locked_or_skip(cuda.freeze(shared.clone(), |w| &w[1..]))? else { return Ok(()) };
     assert_eq!((frozen.len(), Memory::ptr(&frozen).addr()), (n - 1, shared[1..].as_ptr() as u64));
     let mut landing = cuda.alloc::<u32>(n - 3)?;
-    cuda.copy(&mut landing, &frozen.part(2..).ok_or("past the end")?)?;
+    cuda.copy(&mut landing, &frozen.part(2..)?)?;
     let sums = std::thread::scope(|s| {
         let readers: Vec<_> = (0..4).map(|_| s.spawn(|| shared.iter().map(|&w| u64::from(w)).sum::<u64>())).collect();
         readers.into_iter().map(|r| r.join()).collect::<Vec<_>>()

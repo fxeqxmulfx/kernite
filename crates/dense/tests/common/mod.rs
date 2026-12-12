@@ -2,7 +2,7 @@
 //! values; and references in f64.
 #![allow(dead_code, reason = "a test file takes what it needs of this module, and rustc calls the rest dead")]
 
-use kernite_cuda::{Cuda, Grid};
+use kernite_cuda::Cuda;
 
 pub type Result<T = (), E = Box<dyn std::error::Error + Send + Sync>> = std::result::Result<T, E>;
 
@@ -17,11 +17,6 @@ pub fn gpu() -> Result<Option<Cuda>> {
         return Ok(None);
     }
     Ok(Some(Cuda::new()?))
-}
-
-/// A grid of `blocks` of `threads`.
-pub fn grid(blocks: [usize; 3], threads: [usize; 3]) -> Grid {
-    Grid { blocks: blocks.map(|n| n as u32), threads: threads.map(|n| n as u32), shared: 0 }
 }
 
 /// Numbers from -0.5 to 0.5.

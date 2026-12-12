@@ -19,6 +19,13 @@ release gives it its version.
   `Writing`, which `write` lends, as to a graph: `place.call(g, ..)` takes either, `G: Writes<'e, Q>`. No closure that
   `write` gives may keep the env, the `Writing`, or a call of what it borrows past `write`; rustc refuses each.
 - kernite-graph: `&x` is all of memory `x` for a call to read, as `x.part(..)` is, and `&mut x` to write.
+- kernite-cuda: `part` and `part_mut`, of a buffer, a part, a frozen or a unified memory, give a `Result` in the place
+  of an `Option`: a range that ends past the end or before it starts is an `Error` of `part` or `part_mut` that says
+  which elements of how many, `part: elements 3..10 of 8`, so that `xs.part(3..10)?` is what
+  `xs.part(3..10).ok_or("past the end")?` was.
+- kernite-cuda: `Grid::of(blocks, threads)` is a grid of `[usize; 3]` each, the counts a program works out: one past a
+  `u32` is `u32::MAX`, which the launch refuses, ``cuLaunchKernel: `softcap` numbers its threads in 32 bits ..``, where
+  `n as u32` cut it short.
 - A safe GPU kernel may read at a number that two ways to a join leave different, where a compare bounds it: kernite
   follows it as any number not below 0, as it does a loaded one, where it took it for no number at all. A row loaded
   where a thread has one and a bound where not, joined, `min`, then compared, bounds each round's reads of a loop at

@@ -587,9 +587,12 @@ write, and Rust calls it with no `unsafe`. The driver here is NVIDIA's 620.70.10
 - Without waiting: `memory.atomics()` gives the memory as atomics of each element's size, for a hand-over with a running
   kernel by `st.release.sys` and `ld.acquire.sys`; `unsafe { host_now() }` and `host_now_mut()` lend slices with no
   wait. [`hand_off.rs`](examples/my-app/src/hand_off.rs) has a GPU kernel hand jobs to a CPU grid while it runs.
-- `xs.part(3..10)` and `xs.part_mut(3..10)` are elements of memory, taken by copies and safe launches as the memory is.
-  A part gives parts of itself the same way, `part.part_mut(1..4)`, borrowing it: a graph's call, lent a part, takes
-  the elements it works out as it runs.
+- `xs.part(3..10)?` and `xs.part_mut(3..10)?` are elements of memory, taken by copies and safe launches as the memory
+  is; a range past the end is an error that says it, `part: elements 3..10 of 8`. A part gives parts of itself the
+  same way, `part.part_mut(1..4)?`, borrowing it: a graph's call, lent a part, takes the elements it works out as it
+  runs.
+- `Grid::of([blocks, 1, 1], [threads, 1, 1])` is a grid of counts as a program has them, `usize`: one past a `u32` is
+  `u32::MAX`, which the launch refuses, where a cast would cut it short.
   `cuda.copy(&mut to, &from)` and `zero()` queue on the current stream; a slice lent is no copy's. `Ptr::new(at)` and
   `unsafe` `copy_at`, `zero_at`, `write_at` and `read_at` work at addresses.
 - The launch of an `unsafe fn` kernel is `unsafe`: each pointer is to a buffer or unified memory as long as the kernel

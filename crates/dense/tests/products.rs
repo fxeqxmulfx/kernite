@@ -3,8 +3,8 @@
 
 mod common;
 
-use common::{BEYOND, Result, gpu, grid, matrix, near, norm, numbers, products, value};
-use kernite_cuda::Buffer;
+use common::{BEYOND, Result, gpu, matrix, near, norm, numbers, products, value};
+use kernite_cuda::{Buffer, Grid};
 use kernite_dense::kernels::Kernels;
 
 /// The products of `gemv` are within the rounding of f32 of the matrix's times the input, normed or not, of each count
@@ -24,7 +24,7 @@ fn gemv_of_each_count_of_rows_sums_as_the_reference() -> Result {
         let quads = (cols / 8) as u32;
         let run = |r: usize, p: usize| -> Result<Vec<f32>> {
             let mut y = cuda.upload(&vec![BEYOND; (tokens + 1) * rows])?;
-            let grid = grid([tokens, rows / r, 1], [threads, 1, 1]);
+            let grid = Grid::of([tokens, rows / r, 1], [threads, 1, 1]);
             let (rw, xs, n, one) = (rows as u32, tokens as u32 * quads, tokens as u32, u32::MAX);
             macro_rules! go {
                 ($r:literal, $p:literal) => {
@@ -60,7 +60,7 @@ fn gemv_of_each_count_of_rows_sums_as_the_reference() -> Result {
 
 /// The grid of `gemv_mma` of `rows` rows of `tokens` and `products`, of `warps` warps a block.
 fn mma_grid(rows: usize, tokens: usize, products: usize, warps: usize) -> kernite_cuda::Grid {
-    grid([rows.div_ceil(16), tokens.div_ceil(8), products], [4, 8, warps])
+    Grid::of([rows.div_ceil(16), tokens.div_ceil(8), products], [4, 8, warps])
 }
 
 /// The products of `gemv_mma` are within f32's rounding of the matrix's times the input, normed or not, of each count
@@ -230,7 +230,7 @@ fn gemm_is_the_reference_of_the_input_in_bf16() -> Result {
         let (words, x) = (cuda.upload(&words)?, cuda.upload(&x)?);
         for warps in 1..=4 {
             let mut y = cuda.upload(&vec![BEYOND; (tokens + 1) * rows])?;
-            let blocks = grid([rows.div_ceil(64), tokens.div_ceil(32), 1], [4, 8, warps]);
+            let blocks = Grid::of([rows.div_ceil(64), tokens.div_ceil(32), 1], [4, 8, warps]);
             match warps {
                 1 => k.gemm::<1>(blocks, &words, &x, &mut y, q, w, n),
                 _ => k.gemm::<4>(blocks, &words, &x, &mut y, q, w, n),
@@ -257,7 +257,7 @@ fn rms_norm_is_the_reference() -> Result {
         let w: Vec<f32> = (0..n).map(|_| 1.0 + u()).collect();
         let mut y = cuda.upload(&vec![BEYOND; tokens * stride])?;
         let [n32, t32, s32] = [n, tokens, stride].map(|v| v as u32);
-        let block = grid([1, 1, tokens], [threads, 1, 1]);
+        let block = Grid::of([1, 1, tokens], [threads, 1, 1]);
         k.rms_norm(block, &cuda.upload(&x)?, &cuda.upload(&w)?, &mut y, n32, t32, s32, eps)?;
         let got = y.read()?;
         for t in 0..tokens {
