@@ -1517,7 +1517,7 @@ fn a_clone_is_the_same_gpu_two_of_one_gpu_are_equal_and_memory_says_whether_it_i
     let one = gpus[0] == gpus[1];
     assert!(a == clone && a == again && (a == b) == one && (b == clone) == one, "GPUs {gpus:?}");
     let (xs, ys) = (a.upload(&[1.0f32; 1000])?, a.pinned::<f32>(1000)?);
-    let (part, other) = (xs.part(3..).ok_or("part gave None")?, ys.part(5..).ok_or("part gave None")?);
+    let (part, other) = (xs.part(3..)?, ys.part(5..)?);
     let cudas = [&a, &clone, &again, &b];
     let want = [true, true, true, one];
     assert_eq!([on(&xs, &cudas), on(&ys, &cudas), on(&part, &cudas), on(&other, &cudas)], [want; 4], "GPUs {gpus:?}");

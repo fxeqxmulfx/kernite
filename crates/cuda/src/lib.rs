@@ -97,7 +97,6 @@ mod stream;
 mod unified;
 
 use reserve::{Access, Properties, Reservation, pieces};
-use safe::bounds;
 
 pub use copy::{Beside, Settled};
 pub use event::{Event, Timed, Untimed};
@@ -892,21 +891,20 @@ impl<T: Plain> Buffer<T> {
     }
 
     /// Its elements in `range`, borrowed, for a kernel that is no `unsafe fn` and a copy to be lent that part alone:
-    /// `xs.part(3..10)` is elements 3 to 9, and `xs.part(3..)` is elements 3 to the last. `None` if `range` ends past
-    /// the end or before it starts, as [`at`](Buffer::at) gives `None` for an element past it.
-    pub fn part(&self, range: impl RangeBounds<usize>) -> Option<Part<&Buffer<T>>> {
-        let (from, len) = bounds(range, self.len)?;
-        Some(Part::new(self, self.at(from)?, len))
+    /// `xs.part(3..10)` is elements 3 to 9, and `xs.part(3..)` is elements 3 to the last. An error, of `part`, that
+    /// says which elements and how many there are, `part: elements 3..10 of 8`, if `range` ends past the end or
+    /// before it starts, so that `?` gives it on.
+    pub fn part(&self, range: impl RangeBounds<usize>) -> Result<Part<&Buffer<T>>, Error> {
+        safe::part::<_, T>(self, self.ptr, self.len, range, "part")
     }
 
     /// Its elements in `range`, borrowed mutably, for a kernel that is no `unsafe fn` and a copy to write that part
     /// alone: `xs.part_mut(3..10)` is elements 3 to 9. It borrows the buffer mutably, as `&mut xs[3..10]` borrows a
-    /// slice, so the host holds nothing of the buffer, and no kernel is lent it, while the part lasts. `None` if
-    /// `range` ends past the end or before it starts.
-    pub fn part_mut(&mut self, range: impl RangeBounds<usize>) -> Option<Part<&mut Buffer<T>>> {
-        let (from, len) = bounds(range, self.len)?;
-        let at = self.at(from)?;
-        Some(Part::new(self, at, len))
+    /// slice, so the host holds nothing of the buffer, and no kernel is lent it, while the part lasts. An error, of
+    /// `part_mut`, if `range` ends past the end or before it starts.
+    pub fn part_mut(&mut self, range: impl RangeBounds<usize>) -> Result<Part<&mut Buffer<T>>, Error> {
+        let (ptr, len) = (self.ptr, self.len);
+        safe::part::<_, T>(self, ptr, len, range, "part_mut")
     }
 
     /// How many elements it has.
@@ -1057,6 +1055,38 @@ pub fn arg<T: Param>(x: &T) -> *const c_void {
     (x as *const T).cast()
 }
 
+/// An integer that a launcher takes for a kernel's integer parameter of type `T`: any integer, `usize` say, which the
+/// launch takes as a `T`, and is an error where a `T` does not hold it, with no kernel run:
+/// ``cuLaunchKernel: `scale` is given 4294967296 for `n`, which a u32 does not hold``.
+pub trait Number<T>: sealed::Sealed + Copy + fmt::Display {
+    /// The number as a `T`, if a `T` holds it.
+    #[doc(hidden)]
+    fn number(self) -> Option<T>;
+}
+
+macro_rules! number {
+    ($($from:ty),*) => { $(number!(@ $from; u8, u16, u32, u64, usize, i8, i16, i32, i64, isize);)* };
+    (@ $from:ty; $($to:ty),*) => {
+        $(impl Number<$to> for $from {
+            fn number(self) -> Option<$to> {
+                <$to>::try_from(self).ok()
+            }
+        })*
+    };
+}
+
+number!(u8, u16, u32, u64, usize, i8, i16, i32, i64, isize);
+
+/// `n`, which a launcher of `kernel` is given for its parameter `param`, as a `T`; or the error that a `T` does not
+/// hold it.
+#[doc(hidden)]
+pub fn number<T, N: Number<T>>(n: N, kernel: &str, param: &str) -> Result<T, Error> {
+    n.number().ok_or_else(|| {
+        let to = std::any::type_name::<T>();
+        Error::new("cuLaunchKernel", format!("`{kernel}` is given {n} for `{param}`, which a {to} does not hold"))
+    })
+}
+
 /// How many blocks a kernel is launched in, how many threads each block has, what it reads
 /// as `nctaid` and `ntid`; and the shared memory the launch gives each block.
 ///
@@ -1095,6 +1125,14 @@ impl Grid {
     /// kernel declares.
     pub fn new(blocks: u32, threads: u32) -> Grid {
         Grid { blocks: [blocks, 1, 1], threads: [threads, 1, 1], shared: 0 }
+    }
+
+    /// `blocks` blocks along x, y and z, of `threads` threads along each, as a program counts them, and no shared
+    /// memory but what the kernel declares. A count past a `u32` is `u32::MAX`, which the launch refuses, as it refuses
+    /// any grid past the GPU's: ``cuLaunchKernel: .. 4294967295 blocks along x ..``, where a cast would cut it short.
+    pub fn of(blocks: [usize; 3], threads: [usize; 3]) -> Grid {
+        let held = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
+        Grid { blocks: blocks.map(held), threads: threads.map(held), shared: 0 }
     }
 
     /// The grid with `bytes` of shared memory for each block, for the kernel's `shared<[T]>`.
@@ -1830,10 +1868,10 @@ mod tests {
         let said = "cuLaunchKernel: the memory is on another GPU than the kernels are loaded on";
         let e = there.lend(&module).err().ok_or("lend gave Ok")?;
         assert_eq!(e.to_string(), said, "a buffer of another GPU");
-        let e = there.part(1..).ok_or("part gave None")?.lend(&module).err().ok_or("lend gave Ok")?;
+        let e = there.part(1..)?.lend(&module).err().ok_or("lend gave Ok")?;
         assert_eq!(e.to_string(), said, "a part of a buffer of another GPU");
         assert_eq!(here.lend(&module)?.1, 4, "a buffer of this GPU");
-        assert_eq!(here.part(1..).ok_or("part gave None")?.lend(&module)?.1, 3, "a part of a buffer of this GPU");
+        assert_eq!(here.part(1..)?.lend(&module)?.1, 3, "a part of a buffer of this GPU");
         Ok(())
     }
 
@@ -3325,7 +3363,7 @@ mod tests {
         assert_eq!(asked(), [format!("copy 16 bytes from {first:#x} to {second:#x} on 0x0 in 1")]);
         running(&stream, || cuda.copy(&mut to, &from))?;
         assert_eq!(asked(), [format!("copy 16 bytes from {first:#x} to {second:#x} on 0x100 in 1")]);
-        let tail = from.part(1..).ok_or("part gave None")?;
+        let tail = from.part(1..)?;
         let mut end = cuda.alloc::<u32>(3)?;
         asked();
         cuda.copy(&mut end, &tail)?;
@@ -3335,7 +3373,7 @@ mod tests {
         let mut middle = cuda.alloc::<u32>(4)?;
         let into = middle.ptr().addr() + 4;
         asked();
-        cuda.copy(&mut middle.part_mut(1..3).ok_or("part_mut gave None")?, &from.part(..2).ok_or("part gave None")?)?;
+        cuda.copy(&mut middle.part_mut(1..3)?, &from.part(..2)?)?;
         assert_eq!(asked(), [format!("copy 8 bytes from {first:#x} to {into:#x} on 0x0 in 1")]);
         Ok(())
     }
@@ -3532,10 +3570,10 @@ mod tests {
         assert_eq!(e.to_string(), gpu, "from memory of another GPU");
         let e = cuda.copy(&mut there, &here).err().ok_or("copy gave Ok")?;
         assert_eq!(e.to_string(), gpu, "to memory of another GPU");
-        let part = there.part(1..).ok_or("part gave None")?;
+        let part = there.part(1..)?;
         let e = cuda.copy(&mut tail, &part).err().ok_or("copy gave Ok")?;
         assert_eq!(e.to_string(), gpu, "from a part of memory of another GPU");
-        let e = cuda.copy(&mut there.part_mut(1..).ok_or("part_mut gave None")?, &tail).err().ok_or("copy gave Ok")?;
+        let e = cuda.copy(&mut there.part_mut(1..)?, &tail).err().ok_or("copy gave Ok")?;
         assert_eq!(e.to_string(), gpu, "to a part of memory of another GPU");
         assert!(asked().is_empty(), "the driver was asked");
         Ok(())

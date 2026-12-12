@@ -92,20 +92,20 @@ fn a_kernel_reads_a_part_of_a_buffer_and_writes_a_part_of_one_and_no_other_eleme
     let module = load(&cuda)?;
     let (from, mut to) = (cuda.upload(&sources())?, cuda.upload(&canaries())?);
     // Elements 3 to 9 of the first, to elements 5 to 11 of the second.
-    twice(&module, &from.part(3..10).ok_or("part gave None")?, &mut to.part_mut(5..12).ok_or("part_mut gave None")?)?;
+    twice(&module, &from.part(3..10)?, &mut to.part_mut(5..12)?)?;
     assert_eq!(to.read()?, after(&sources()[3..10], 5), "elements 3 to 9 of the first, to 5 to 11");
     // Elements 3 to the last, to the first elements of a second buffer: the part reaches the end.
     let mut other = cuda.upload(&canaries())?;
-    twice(&module, &from.part(3..).ok_or("part gave None")?, &mut other.part_mut(..13).ok_or("part_mut gave None")?)?;
+    twice(&module, &from.part(3..)?, &mut other.part_mut(..13)?)?;
     assert_eq!(other.read()?, after(&sources()[3..], 0), "elements 3 to 15");
     // What the kernel read, it did not change.
     assert_eq!(from.read()?, sources());
     // A part is written whole by a kernel over all of its elements, and no more.
     let mut all = cuda.upload(&canaries())?;
-    twice(&module, &from.part(..).ok_or("part gave None")?, &mut all.part_mut(..).ok_or("part_mut gave None")?)?;
+    twice(&module, &from.part(..)?, &mut all.part_mut(..)?)?;
     assert_eq!(all.read()?, sources().iter().map(|word| word << 1).collect::<Vec<_>>(), "the whole buffer");
     // A part of no elements is lent with none, and the kernel does nothing.
-    twice(&module, &from.part(16..).ok_or("part gave None")?, &mut all.part_mut(7..7).ok_or("part_mut gave None")?)?;
+    twice(&module, &from.part(16..)?, &mut all.part_mut(7..7)?)?;
     assert_eq!(all.read()?, sources().iter().map(|word| word << 1).collect::<Vec<_>>(), "no element");
     Ok(())
 }
@@ -121,26 +121,18 @@ fn a_kernel_reads_and_writes_a_part_of_each_kind_of_unified_memory_and_no_other_
         // A part to read: elements 3 to 9 of the memory, to elements 5 to 11 of a buffer.
         memory.host_mut()?.copy_from_slice(&sources());
         let mut buffer = cuda.upload(&canaries())?;
-        let part = memory.part(3..10).ok_or("part gave None")?;
-        twice(&module, &part, &mut buffer.part_mut(5..12).ok_or("part_mut gave None")?)?;
+        let part = memory.part(3..10)?;
+        twice(&module, &part, &mut buffer.part_mut(5..12)?)?;
         assert_eq!(buffer.read()?, after(&sources()[3..10], 5), "a part of {what} to read");
         assert_eq!(memory.host()?, sources(), "{what}, which the kernel read");
         // A part to write: elements 3 to 9 of the memory, from elements 5 to 11 of a buffer.
         memory.host_mut()?.copy_from_slice(&canaries());
         let buffer = cuda.upload(&sources())?;
-        twice(
-            &module,
-            &buffer.part(5..12).ok_or("part gave None")?,
-            &mut memory.part_mut(3..10).ok_or("part_mut gave None")?,
-        )?;
+        twice(&module, &buffer.part(5..12)?, &mut memory.part_mut(3..10)?)?;
         assert_eq!(memory.host()?, after(&sources()[5..12], 3), "a part of {what} to write");
         // A part to the end of the memory.
         memory.host_mut()?.copy_from_slice(&canaries());
-        twice(
-            &module,
-            &buffer.part(..13).ok_or("part gave None")?,
-            &mut memory.part_mut(3..).ok_or("part_mut gave None")?,
-        )?;
+        twice(&module, &buffer.part(..13)?, &mut memory.part_mut(3..)?)?;
         assert_eq!(memory.host()?, after(&sources()[..13], 3), "a part of {what} to its end");
     }
     Ok(())
@@ -154,25 +146,25 @@ fn a_part_of_a_part_is_its_elements_of_the_parts_range_and_none_past_its_end() -
     let Some((cuda, _alone)) = cuda() else { return Ok(()) };
     let module = load(&cuda)?;
     let (from, mut to) = (cuda.upload(&sources())?, cuda.upload(&canaries())?);
-    let read = from.part(4..14).ok_or("part gave None")?;
-    let mut write = to.part_mut(2..12).ok_or("part_mut gave None")?;
-    assert!(read.part(5..11).is_none() && write.part_mut(..11).is_none() && write.part(..=10).is_none());
-    assert!(read.part(10..).is_some_and(|part| part.is_empty()) && write.part(3..).is_some_and(|part| part.len() == 7));
-    let source = read.part(3..10).ok_or("part gave None")?;
-    twice(&module, &source, &mut write.part_mut(1..8).ok_or("part_mut gave None")?)?;
-    assert_eq!(write.part(1..8).ok_or("part gave None")?.read()?, after(&sources()[7..14], 3)[3..10]);
+    let read = from.part(4..14)?;
+    let mut write = to.part_mut(2..12)?;
+    assert!(read.part(5..11).is_err() && write.part_mut(..11).is_err() && write.part(..=10).is_err());
+    assert!(read.part(10..).is_ok_and(|part| part.is_empty()) && write.part(3..).is_ok_and(|part| part.len() == 7));
+    let source = read.part(3..10)?;
+    twice(&module, &source, &mut write.part_mut(1..8)?)?;
+    assert_eq!(write.part(1..8)?.read()?, after(&sources()[7..14], 3)[3..10]);
     assert_eq!(to.read()?, after(&sources()[7..14], 3), "elements 7 to 13, to 3 to 9");
     let lent_for_good = lent(&cuda, WORDS).map(|memory| ("a slice lent for good", memory));
     for (what, mut memory) in kinds(&cuda, WORDS)?.into_iter().chain(lent_for_good) {
         memory.host_mut()?.copy_from_slice(&canaries());
-        let mut part = memory.part_mut(2..12).ok_or("part_mut gave None")?;
-        assert!(part.part_mut(..11).is_none() && part.part(..10).is_some(), "{what}");
-        twice(&module, &source, &mut part.part_mut(1..8).ok_or("part_mut gave None")?)?;
+        let mut part = memory.part_mut(2..12)?;
+        assert!(part.part_mut(..11).is_err() && part.part(..10).is_ok(), "{what}");
+        twice(&module, &source, &mut part.part_mut(1..8)?)?;
         assert_eq!(memory.host()?, after(&sources()[7..14], 3), "a part of a part of {what} to write");
         memory.host_mut()?.copy_from_slice(&sources());
-        let part = memory.part(4..14).ok_or("part gave None")?;
+        let part = memory.part(4..14)?;
         let mut buffer = cuda.upload(&canaries())?;
-        twice(&module, &part.part(3..10).ok_or("part gave None")?, &mut buffer.part_mut(3..10).ok_or("part_mut")?)?;
+        twice(&module, &part.part(3..10)?, &mut buffer.part_mut(3..10)?)?;
         assert_eq!(buffer.read()?, after(&sources()[7..14], 3), "a part of a part of {what} to read");
     }
     Ok(())
@@ -183,25 +175,20 @@ fn a_part_of_a_part_is_its_elements_of_the_parts_range_and_none_past_its_end() -
 /// element, is not.
 #[test]
 #[expect(clippy::reversed_empty_ranges, reason = "a range back to front is what the test refuses")]
-fn a_part_past_the_end_is_none_and_one_at_the_end_is_not() -> Result {
+fn a_part_past_the_end_is_an_error_and_one_at_the_end_is_not() -> Result {
     let Some((cuda, _alone)) = cuda() else { return Ok(()) };
     let mut buffer = cuda.alloc::<u32>(WORDS)?;
-    assert!(buffer.part(5..3).is_none() && buffer.part(0..17).is_none() && buffer.part_mut(17..).is_none());
-    assert!(
-        buffer.part(..=16).is_none() && buffer.part(usize::MAX..).is_none() && buffer.part(..=usize::MAX).is_none()
-    );
+    assert!(buffer.part(5..3).is_err() && buffer.part(0..17).is_err() && buffer.part_mut(17..).is_err());
+    assert!(buffer.part(..=16).is_err() && buffer.part(usize::MAX..).is_err() && buffer.part(..=usize::MAX).is_err());
     for range in [0..16, 16..16, 15..16, 3..3] {
-        assert_eq!(buffer.part(range.clone()).map(|part| part.read().map(|words| words.len())), Some(Ok(range.len())));
-        assert!(buffer.part_mut(range).is_some());
+        assert_eq!(buffer.part(range.clone())?.read()?.len(), range.len());
+        assert!(buffer.part_mut(range).is_ok());
     }
     let lent_for_good = lent(&cuda, WORDS).map(|memory| ("a slice lent for good", memory));
     for (what, mut memory) in kinds(&cuda, WORDS)?.into_iter().chain(lent_for_good) {
-        assert!(
-            memory.part(5..3).is_none() && memory.part(0..17).is_none() && memory.part_mut(17..).is_none(),
-            "{what}"
-        );
-        assert!(memory.part(..=16).is_none() && memory.part(usize::MAX..).is_none(), "{what}");
-        assert!(memory.part(0..16).is_some() && memory.part(16..).is_some() && memory.part_mut(..).is_some(), "{what}");
+        assert!(memory.part(5..3).is_err() && memory.part(0..17).is_err() && memory.part_mut(17..).is_err(), "{what}");
+        assert!(memory.part(..=16).is_err() && memory.part(usize::MAX..).is_err(), "{what}");
+        assert!(memory.part(0..16).is_ok() && memory.part(16..).is_ok() && memory.part_mut(..).is_ok(), "{what}");
     }
     Ok(())
 }
@@ -214,24 +201,24 @@ fn the_host_writes_and_reads_a_part_of_a_buffer_and_no_other_element_changes() -
     let Some((cuda, _alone)) = cuda() else { return Ok(()) };
     let mut buffer = cuda.upload(&canaries())?;
     let words = [0x11u32, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77];
-    buffer.part_mut(3..10).ok_or("part_mut gave None")?.write(&words)?;
+    buffer.part_mut(3..10)?.write(&words)?;
     let mut want = canaries();
     want[3..10].copy_from_slice(&words);
     assert_eq!(buffer.read()?, want, "a part written");
-    assert_eq!(buffer.part(3..10).ok_or("part gave None")?.read()?, words, "a part read");
-    assert_eq!(buffer.part(2..4).ok_or("part gave None")?.read()?, [canaries()[2], words[0]], "a part across an end");
+    assert_eq!(buffer.part(3..10)?.read()?, words, "a part read");
+    assert_eq!(buffer.part(2..4)?.read()?, [canaries()[2], words[0]], "a part across an end");
     let mut out = [0u32; 7];
-    buffer.part(8..15).ok_or("part gave None")?.read_into(&mut out)?;
+    buffer.part(8..15)?.read_into(&mut out)?;
     assert_eq!(out, want[8..15], "a part read into a slice");
     // The part is the memory of the host's calls for as long as it lasts, and the buffer is whole again after.
-    let mut part = buffer.part_mut(0..4).ok_or("part_mut gave None")?;
+    let mut part = buffer.part_mut(0..4)?;
     part.write(&[1, 2, 3, 4])?;
     assert_eq!(part.read()?, [1, 2, 3, 4], "a part mutable, read");
     want[..4].copy_from_slice(&[1, 2, 3, 4]);
     assert_eq!(buffer.read()?, want, "the elements of a part, and no other, were written");
     // A slice of another length is refused, and nothing is written or read.
     let said = |what: &str| format!("a part of a buffer of 4 elements {what}");
-    let mut part = buffer.part_mut(0..4).ok_or("part_mut gave None")?;
+    let mut part = buffer.part_mut(0..4)?;
     let e = part.write(&[9; 3]).err().ok_or("write gave Ok")?;
     assert_eq!(e.to_string(), format!("cuMemcpyHtoD: {}", said("written with 3")));
     let e = part.write(&[9; 5]).err().ok_or("write gave Ok")?;

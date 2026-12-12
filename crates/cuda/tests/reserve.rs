@@ -386,8 +386,8 @@ fn a_copy_over_a_split_from_or_to_memory_the_host_reaches_is_made_a_side_at_a_ti
     assert_eq!(cache.read()?, written);
     // A part over the split, as the buffer.
     let part = words(2 * WORDS, 8);
-    cache.part_mut(WORDS..3 * WORDS).ok_or("past the end")?.write(&part)?;
-    assert_eq!(cache.part(WORDS..3 * WORDS).ok_or("past the end")?.read()?, part);
+    cache.part_mut(WORDS..3 * WORDS)?.write(&part)?;
+    assert_eq!(cache.part(WORDS..3 * WORDS)?.read()?, part);
     let held = [&written[..WORDS], &part].concat();
     // To page-locked memory and back.
     let mut staged = cuda.pinned::<u32>(3 * WORDS)?;

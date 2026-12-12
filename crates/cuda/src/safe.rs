@@ -132,7 +132,7 @@ shared!(Arc);
 /// let from = cuda.pinned::<f32>(16)?;
 /// let mut to = cuda.alloc::<f32>(16)?;
 /// // Elements 2 to 4 of `from` over elements 5 to 7 of `to`, queued as any copy is.
-/// cuda.copy(&mut to.part_mut(5..8).ok_or("past the end")?, &from.part(2..5).ok_or("past the end")?)?;
+/// cuda.copy(&mut to.part_mut(5..8)?, &from.part(2..5)?)?;
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 ///
@@ -142,7 +142,7 @@ shared!(Arc);
 /// ```compile_fail,E0502
 /// # let cuda = kernite_cuda::Cuda::new()?;
 /// let mut xs = cuda.alloc::<f32>(16)?;
-/// let mut part = xs.part_mut(3..10).ok_or("past the end")?;
+/// let mut part = xs.part_mut(3..10)?;
 /// let all = xs.read()?;
 /// part.write(&[0.0; 7])?;
 /// # Ok::<(), Box<dyn std::error::Error>>(())
@@ -151,8 +151,8 @@ shared!(Arc);
 /// ```compile_fail,E0499
 /// # let cuda = kernite_cuda::Cuda::new()?;
 /// let mut xs = cuda.alloc::<f32>(16)?;
-/// let mut first = xs.part_mut(..8).ok_or("past the end")?;
-/// let mut second = xs.part_mut(8..).ok_or("past the end")?;
+/// let mut first = xs.part_mut(..8)?;
+/// let mut second = xs.part_mut(8..)?;
 /// first.write(&[0.0; 8])?;
 /// second.write(&[0.0; 8])?;
 /// # Ok::<(), Box<dyn std::error::Error>>(())
@@ -164,7 +164,7 @@ shared!(Arc);
 /// # let cuda = kernite_cuda::Cuda::new()?;
 /// fn launch(_: &mut impl kernite_cuda::MemoryMut<f32>) {}
 /// let xs = cuda.alloc::<f32>(16)?;
-/// launch(&mut xs.part(3..10).ok_or("past the end")?);
+/// launch(&mut xs.part(3..10)?);
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 ///
@@ -174,9 +174,9 @@ shared!(Arc);
 /// ```compile_fail,E0499
 /// # let cuda = kernite_cuda::Cuda::new()?;
 /// let mut xs = cuda.alloc::<f32>(16)?;
-/// let mut part = xs.part_mut(2..12).ok_or("past the end")?;
-/// let mut first = part.part_mut(..4).ok_or("past the end")?;
-/// let mut second = part.part_mut(4..).ok_or("past the end")?;
+/// let mut part = xs.part_mut(2..12)?;
+/// let mut first = part.part_mut(..4)?;
+/// let mut second = part.part_mut(4..)?;
 /// first.write(&[0.0; 4])?;
 /// second.write(&[0.0; 6])?;
 /// # Ok::<(), Box<dyn std::error::Error>>(())
@@ -192,11 +192,6 @@ pub struct Part<R> {
 }
 
 impl<R> Part<R> {
-    /// The `len` elements of `of` from the one at `at`.
-    pub(super) fn new<T>(of: R, at: Ptr<T>, len: usize) -> Part<R> {
-        Part { of, addr: at.addr(), len }
-    }
-
     /// How many elements it has.
     pub fn len(&self) -> usize {
         self.len
@@ -207,12 +202,6 @@ impl<R> Part<R> {
         self.len == 0
     }
 
-    /// Its elements `from` on, `len` of them, of `size` bytes each, of memory `of`: `None` past its end.
-    fn within<O>(&self, of: O, range: impl RangeBounds<usize>, size: usize) -> Option<Part<O>> {
-        let (from, len) = bounds(range, self.len)?;
-        Some(Part { of, addr: self.addr.checked_add(u64::try_from(from.checked_mul(size)?).ok()?)?, len })
-    }
-
     /// How many of its elements are before the split of a buffer, where `cut` elements of the memory at `at` that it
     /// is a part of are.
     fn cut<T>(&self, at: Ptr<T>, cut: usize) -> usize {
@@ -220,19 +209,35 @@ impl<R> Part<R> {
     }
 }
 
-/// Where `range` starts and how many elements it takes of `len`: `None` if it ends past the end, or before it starts.
-pub(super) fn bounds(range: impl RangeBounds<usize>, len: usize) -> Option<(usize, usize)> {
+/// Elements `range` of memory `of`, whose `len` elements of `T` are at `addr`, as `call` gives them: an error of `call`
+/// that says which and how many there are, `part: elements 3..10 of 8`, where `range` ends past the end or before it
+/// starts.
+pub(super) fn part<O, T>(
+    of: O,
+    addr: u64,
+    len: usize,
+    range: impl RangeBounds<usize>,
+    call: &'static str,
+) -> Result<Part<O>, Error> {
     let from = match range.start_bound() {
-        Bound::Included(&i) => i,
-        Bound::Excluded(&i) => i.checked_add(1)?,
-        Bound::Unbounded => 0,
+        Bound::Included(&i) => Some(i),
+        Bound::Excluded(&i) => i.checked_add(1),
+        Bound::Unbounded => Some(0),
     };
     let to = match range.end_bound() {
-        Bound::Included(&i) => i.checked_add(1)?,
-        Bound::Excluded(&i) => i,
-        Bound::Unbounded => len,
+        Bound::Included(&i) => i.checked_add(1),
+        Bound::Excluded(&i) => Some(i),
+        Bound::Unbounded => Some(len),
     };
-    (from <= to && to <= len).then(|| (from, to - from))
+    match (from, to) {
+        (Some(from), Some(to)) if from <= to && to <= len => {
+            Ok(Part { of, addr: addr + (from * size_of::<T>()) as u64, len: to - from })
+        }
+        _ => {
+            let shown = |i: Option<usize>| i.map_or_else(|| "2^64".to_string(), |i| i.to_string());
+            Err(Error::new(call, format!("elements {}..{} of {len}", shown(from), shown(to))))
+        }
+    }
 }
 
 impl<R> sealed::Sealed for Part<R> {}
@@ -291,25 +296,23 @@ macro_rules! parts {
     ($memory:ty) => {
         impl<'a, T: Plain> Part<&'a $memory> {
             /// Its elements in `range`, as the memory's [`part`](Buffer::part) gives them of it: `xs.part(3..10)` is
-            /// its elements 3 to 9. `None` if `range` ends past its end or before it starts.
-            pub fn part(&self, range: impl RangeBounds<usize>) -> Option<Part<&'a $memory>> {
-                self.within(self.of, range, size_of::<T>())
+            /// its elements 3 to 9. An error if `range` ends past its end or before it starts.
+            pub fn part(&self, range: impl RangeBounds<usize>) -> Result<Part<&'a $memory>, Error> {
+                part::<_, T>(self.of, self.addr, self.len, range, "part")
             }
         }
 
         impl<T: Plain> Part<&mut $memory> {
-            /// Its elements in `range`, to read, borrowing it: `None` if `range` ends past its end or before it
+            /// Its elements in `range`, to read, borrowing it: an error if `range` ends past its end or before it
             /// starts.
-            pub fn part(&self, range: impl RangeBounds<usize>) -> Option<Part<&$memory>> {
-                self.within(&*self.of, range, size_of::<T>())
+            pub fn part(&self, range: impl RangeBounds<usize>) -> Result<Part<&$memory>, Error> {
+                part::<_, T>(&*self.of, self.addr, self.len, range, "part")
             }
 
             /// Its elements in `range`, to write, borrowing it mutably, as [`part_mut`](Buffer::part_mut) borrows the
-            /// memory: `None` if `range` ends past its end or before it starts.
-            pub fn part_mut(&mut self, range: impl RangeBounds<usize>) -> Option<Part<&mut $memory>> {
-                let (from, len) = bounds(range, self.len)?;
-                let addr = self.addr.checked_add(u64::try_from(from.checked_mul(size_of::<T>())?).ok()?)?;
-                Some(Part { of: &mut *self.of, addr, len })
+            /// memory: an error if `range` ends past its end or before it starts.
+            pub fn part_mut(&mut self, range: impl RangeBounds<usize>) -> Result<Part<&mut $memory>, Error> {
+                part::<_, T>(&mut *self.of, self.addr, self.len, range, "part_mut")
             }
         }
     };
@@ -340,9 +343,14 @@ mod tests {
 
     use super::*;
 
+    /// Where a part of `range` of `len` elements starts and how many it takes, or none if it is an error.
+    fn bounds(range: impl RangeBounds<usize>, len: usize) -> Option<(usize, usize)> {
+        part::<_, u32>((), 0, len, range, "part").ok().map(|p| (p.addr as usize / 4, p.len))
+    }
+
     /// A range of the elements of 16 is where it starts and how many it takes, whichever way it is written, as a
-    /// slice's is: `3..=2` is empty, at 3. One that ends past the end or before it starts is none, and so is a bound
-    /// that is past what a number holds.
+    /// slice's is: `3..=2` is empty, at 3. One that ends past the end or before it starts is an error, of the call
+    /// named, that says which elements of how many, and so is a bound that is past what a number holds.
     #[test]
     #[expect(clippy::reversed_empty_ranges, reason = "a range back to front is what the test refuses")]
     fn a_range_is_where_it_starts_and_how_many_it_takes_and_none_ends_past_the_end_or_before_the_start() {
@@ -372,6 +380,13 @@ mod tests {
         assert_eq!(bounds((Bound::Excluded(usize::MAX), Bound::Unbounded), 16), None);
         assert_eq!(bounds(0..0, 0), Some((0, 0)));
         assert_eq!(bounds(1..1, 0), None);
+        let said = |e: Result<Part<()>, Error>| e.err().map(|e| e.to_string());
+        assert_eq!(said(part::<_, u32>((), 0, 16, 5..17, "part")).as_deref(), Some("part: elements 5..17 of 16"));
+        assert_eq!(said(part::<_, u32>((), 0, 16, 5..3, "part_mut")).as_deref(), Some("part_mut: elements 5..3 of 16"));
+        assert_eq!(
+            said(part::<_, u32>((), 0, 16, ..=usize::MAX, "part")).as_deref(),
+            Some("part: elements 0..2^64 of 16")
+        );
     }
 
     #[test]

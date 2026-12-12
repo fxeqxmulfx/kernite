@@ -99,8 +99,10 @@ mod tests {
             let (four, grid) = (cuda.alloc::<u32>(4)?, kernite_cuda::Grid::new(1, 1));
             match launch.split_once(' ') {
                 // SAFETY: the element is past the slice only where memcheck runs the process, and holds the store back.
-                Some(("first", at)) => unsafe { first::Kernels::load(&cuda)?.store(grid, four.ptr(), at.parse()?) }?,
-                Some((_, at)) => unsafe { later::Kernels::load(&cuda)?.store(grid, four.ptr(), at.parse()?) }?,
+                Some(("first", at)) => {
+                    unsafe { first::Kernels::load(&cuda)?.store(grid, four.ptr(), at.parse::<u32>()?) }?
+                }
+                Some((_, at)) => unsafe { later::Kernels::load(&cuda)?.store(grid, four.ptr(), at.parse::<u32>()?) }?,
                 None if launch == "leak" => std::mem::forget(four),
                 None if launch == "race" => {
                     // SAFETY: each faults as its tool watches for, in a process that the tool runs: no thread reads or

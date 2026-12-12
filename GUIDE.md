@@ -587,9 +587,12 @@ write, and Rust calls it with no `unsafe`. The driver here is NVIDIA's 620.70.10
 - Without waiting: `memory.atomics()` gives the memory as atomics of each element's size, for a hand-over with a running
   kernel by `st.release.sys` and `ld.acquire.sys`; `unsafe { host_now() }` and `host_now_mut()` lend slices with no
   wait. [`hand_off.rs`](examples/my-app/src/hand_off.rs) has a GPU kernel hand jobs to a CPU grid while it runs.
-- `xs.part(3..10)` and `xs.part_mut(3..10)` are elements of memory, taken by copies and safe launches as the memory is.
-  A part gives parts of itself the same way, `part.part_mut(1..4)`, borrowing it: a graph's call, lent a part, takes
-  the elements it works out as it runs.
+- `xs.part(3..10)?` and `xs.part_mut(3..10)?` are elements of memory, taken by copies and safe launches as the memory
+  is; a range past the end is an error that says it, `part: elements 3..10 of 8`. A part gives parts of itself the
+  same way, `part.part_mut(1..4)?`, borrowing it: a graph's call, lent a part, takes the elements it works out as it
+  runs.
+- `Grid::of([blocks, 1, 1], [threads, 1, 1])` is a grid of counts as a program has them, `usize`: one past a `u32` is
+  `u32::MAX`, which the launch refuses, where a cast would cut it short.
   `cuda.copy(&mut to, &from)` and `zero()` queue on the current stream; a slice lent is no copy's. `Ptr::new(at)` and
   `unsafe` `copy_at`, `zero_at`, `write_at` and `read_at` work at addresses.
 - The launch of an `unsafe fn` kernel is `unsafe`: each pointer is to a buffer or unified memory as long as the kernel
@@ -660,12 +663,14 @@ write, and Rust calls it with no `unsafe`. The driver here is NVIDIA's 620.70.10
 ## A safe GPU kernel
 
 A GPU kernel that is no `unsafe fn` is one kernite proves safe where it compiles it; its launcher is called with no
-`unsafe`, in a crate that forbids `unsafe_code` too. It takes `&xs` where the kernel takes a `*const f32`, memory it
-reads, and `&mut ys` where it takes a `*mut f32`, memory it writes: a `Buffer`, managed or page-locked memory, a slice
-lent or registered for good, `cuda.lend(Vec::leak(v))` or `cuda.register(Vec::leak(v))`, or a part, `xs.part(3..10)`,
-`ys.part_mut(3..10)`. A slice lent for less is refused: a `mem::forget` of the lend would give it back while the kernel
-writes it. Rust keeps the host from touching `ys` while the launcher has it, and from lending the same memory twice; the
-kernel keeps what it is lent until it is done: `read`, `write`, `host` and a drop wait for it. kernite proves that:
+`unsafe`, in a crate that forbids `unsafe_code` too. It takes any integer where the kernel takes one, a `usize` for a
+`u32` say, and one the type does not hold is an error of the launch. It takes `&xs` where the kernel takes a
+`*const f32`, memory it reads, and `&mut ys` where it takes a `*mut f32`, memory it writes: a `Buffer`, managed or
+page-locked memory, a slice lent or registered for good, `cuda.lend(Vec::leak(v))` or `cuda.register(Vec::leak(v))`, or
+a part, `xs.part(3..10)`, `ys.part_mut(3..10)`. A slice lent for less is refused: a `mem::forget` of the lend would give
+it back while the kernel writes it. Rust keeps the host from touching `ys` while the launcher has it, and from lending
+the same memory twice; the kernel keeps what it is lent until it is done: `read`, `write`, `host` and a drop wait for
+it. kernite proves that:
 
 - each load and store of global memory is of whole elements, one for each of its scalars, at an address worked out from
   one of the kernel's pointers, at a multiple of the bytes it moves, and inside the memory the launcher lent for it;
@@ -1391,6 +1396,10 @@ waiting; the sums wait for the second copy and run at once.
 - A graph owns or borrows its places and memory, `g.cpu(cpu0)` or `g.cpu(&mut cpu0)`, until dropped; one that borrows
   nothing is `Graph<'static>`, for a struct. A place or memory of another graph makes each run fail with no call made:
   `the call at src/main.rs:20:9: the memory is another graph's`. A graph stays on its thread.
+- A graph holds what its calls use, `Graph::new().with(model)`, and lends it them: `g.write(|model, g| ..)` writes calls
+  whose closures borrow it, `let w = &model.weights; gpu0.call(g, &mut y, move |y| k.scale(.., &w.norm, y))`, in a graph
+  of `'static`, which a struct has, with no `Rc` of each thing a call uses. `g.env()` reads it, `g.env_mut()` changes
+  it, and drops the calls of each page first. Rust refuses a closure that keeps what `write` lends past it.
 - `Cpu::on(&[0, 1, 2, 3])` makes calls one at a time on a thread of its own on the first CPU.
   `cpu0.grid(blocks, threads)` is a `'static` grid with a thread on each of its CPUs, the place's thread first, for a
   launch: `cpu0: unsafe { kernels::normalize(cpu0.grid(1, 4), &raw mut x, &raw mut sums, n) }`. Waiting threads spin 200
@@ -1412,9 +1421,9 @@ waiting; the sums wait for the second copy and run at once.
   then. A call returns `()`, `Result<(), E>`, or a value into an element, `sums[0] = cpu::sum(&y[..500])`. Any function
   is called so: `disk: file.read_exact_at(&mut x[..n], 0)`. Rust's borrow check holds the calls,
   `cpu0: copy(&x[..10], &mut x[10..])` is refused, at the tokens. A part past the memory is an error when the call is
-  made: `a part from element 500 up to 1001 of memory of 1000 elements`. A call by hand: `cpu0.call(&mut g, (x.part(..),
-  y.part_mut(..)), |(x, y)| ..)`, nesting tuples past 12 parts. The crate needs a dependency named `kernite-graph`, not
-  renamed.
+  made: `a part from element 500 up to 1001 of memory of 1000 elements`. A call by hand:
+  `cpu0.call(&mut g, (&x, y.part_mut(..4)), |(x, y)| ..)`, `&x` all of `x` to read and `&mut x` to write, nesting
+  tuples past 12 parts. The crate needs a dependency named `kernite-graph`, not renamed.
 - `g.run()` makes the calls written so far and returns when the last has ended; each run starts from the first call, on
   what the last run and the host left. An error ends the run, the calls begun finish, and the error names the call:
   `the call at src/main.rs:20:9: ..`. A panic ends it too and goes on in the graph's thread. The graph runs again after

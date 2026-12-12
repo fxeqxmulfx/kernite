@@ -111,11 +111,11 @@ macro_rules! device {
             }
 
             fn elements_in(&self, range: Range<usize>) -> Option<Part<&Self>> {
-                self.part(range)
+                self.part(range).ok()
             }
 
             fn elements_mut_in(&mut self, range: Range<usize>) -> Option<Part<&mut Self>> {
-                self.part_mut(range)
+                self.part_mut(range).ok()
             }
         }
 

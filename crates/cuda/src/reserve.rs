@@ -1066,9 +1066,9 @@ mod tests {
         // side are one.
         buffer.write(&[1; 3 * WORDS])?;
         buffer.read()?;
-        buffer.part(WORDS..3 * WORDS).ok_or("past the end")?.read()?;
-        buffer.part_mut(0..2 * WORDS).ok_or("past the end")?.write(&[1; 2 * WORDS])?;
-        buffer.part(2 * WORDS + 1..3 * WORDS).ok_or("past the end")?.read()?;
+        buffer.part(WORDS..3 * WORDS)?.read()?;
+        buffer.part_mut(0..2 * WORDS)?.write(&[1; 2 * WORDS])?;
+        buffer.part(2 * WORDS + 1..3 * WORDS)?.read()?;
         let (gpu, host) = (format!("0 {}", 2 * GRANULE), format!("{} {GRANULE}", 2 * GRANULE));
         let copies = [
             format!("cuMemcpyHtoD {gpu}"),
@@ -1089,7 +1089,7 @@ mod tests {
         calls();
         cuda.copy(&mut other, &buffer)?;
         other.copy_from(&buffer)?;
-        cuda.copy(&mut other.part_mut(0..WORDS).ok_or("past the end")?, &buffer.part(0..WORDS).ok_or("past the end")?)?;
+        cuda.copy(&mut other.part_mut(0..WORDS)?, &buffer.part(0..WORDS)?)?;
         let granules =
             |call: &str| (0..3).map(|n| format!("{call} {} {} {GRANULE}", n * GRANULE, n * GRANULE)).collect();
         let one = [format!("cuMemcpyAsync 0 0 {GRANULE}")].to_vec();

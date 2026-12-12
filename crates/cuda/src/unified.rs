@@ -9,7 +9,7 @@ use std::rc::Rc;
 use std::slice;
 use std::sync::atomic::{AtomicI32, AtomicI64, AtomicU32, AtomicU64};
 
-use super::safe::{Part, bounds};
+use super::safe::Part;
 use super::{Cuda, Driver, Error, Memory, MemoryMut, Plain, Ptr, bytes, sealed};
 
 mod placement;
@@ -345,7 +345,7 @@ impl Cuda {
     /// let weights = Arc::new(vec![1.0f32; 1 << 20]);
     /// let frozen = cuda.freeze(weights.clone(), |w| &w[..])?;
     /// let mut landing = cuda.alloc::<f32>(1024)?;
-    /// cuda.copy(&mut landing, &frozen.part(..1024).ok_or("past the end")?)?;
+    /// cuda.copy(&mut landing, &frozen.part(..1024)?)?;
     /// // Threads read `weights` while the copy runs.
     /// assert_eq!(weights[1023], 1.0);
     /// # Ok::<(), Box<dyn std::error::Error>>(())
@@ -399,11 +399,10 @@ impl<O, T: Plain> Frozen<O, T> {
         self.len == 0
     }
 
-    /// Its elements in `range`, for a copy and a safe kernel to read that part alone. `None` if `range` ends past the
-    /// end or before it starts.
-    pub fn part(&self, range: impl RangeBounds<usize>) -> Option<Part<&Frozen<O, T>>> {
-        let (from, len) = bounds(range, self.len)?;
-        Some(Part::new(self, Ptr::<T>::element(self.ptr.addr() as u64, self.len, from)?, len))
+    /// Its elements in `range`, for a copy and a safe kernel to read that part alone. An error, of `part`, if `range`
+    /// ends past the end or before it starts.
+    pub fn part(&self, range: impl RangeBounds<usize>) -> Result<Part<&Frozen<O, T>>, Error> {
+        super::safe::part::<_, T>(self, self.ptr.addr() as u64, self.len, range, "part")
     }
 }
 
@@ -785,8 +784,8 @@ impl<T: Plain> Unified<'static, T> {
     /// Its elements in `range`, borrowed, for a kernel that is no `unsafe fn` and a copy to be lent that part alone, as
     /// [`Buffer::part`](super::Buffer::part) gives them: `xs.part(3..10)` is elements 3 to 9. It is for memory of
     /// `'static` alone, as [`Memory`] is: a slice lent or registered for less would be the host's again at a
-    /// `mem::forget` of its `Unified`, with the kernel or the copy still to be done. `None` if `range` ends past the
-    /// end or before it starts.
+    /// `mem::forget` of its `Unified`, with the kernel or the copy still to be done. An error, of `part`, if `range`
+    /// ends past the end or before it starts.
     ///
     /// ```compile_fail,E0597
     /// # let cuda = kernite_cuda::Cuda::new()?;
@@ -795,18 +794,16 @@ impl<T: Plain> Unified<'static, T> {
     /// let part = lent.part(1..3);
     /// # Ok::<(), kernite_cuda::Error>(())
     /// ```
-    pub fn part(&self, range: impl RangeBounds<usize>) -> Option<Part<&Unified<'static, T>>> {
-        let (from, len) = bounds(range, self.len)?;
-        Some(Part::new(self, self.at(from)?, len))
+    pub fn part(&self, range: impl RangeBounds<usize>) -> Result<Part<&Unified<'static, T>>, Error> {
+        super::safe::part::<_, T>(self, self.addr(), self.len, range, "part")
     }
 
     /// Its elements in `range`, borrowed mutably, for a kernel that is no `unsafe fn` and a copy to write that part
     /// alone, as [`Buffer::part_mut`](super::Buffer::part_mut) gives them. The host holds no slice of the memory while
-    /// the part lasts. `None` if `range` ends past the end or before it starts.
-    pub fn part_mut(&mut self, range: impl RangeBounds<usize>) -> Option<Part<&mut Unified<'static, T>>> {
-        let (from, len) = bounds(range, self.len)?;
-        let at = self.at(from)?;
-        Some(Part::new(self, at, len))
+    /// the part lasts. An error, of `part_mut`, if `range` ends past the end or before it starts.
+    pub fn part_mut(&mut self, range: impl RangeBounds<usize>) -> Result<Part<&mut Unified<'static, T>>, Error> {
+        let (addr, len) = (self.addr(), self.len);
+        super::safe::part::<_, T>(self, addr, len, range, "part_mut")
     }
 
     /// Sets every element to zero, on the current stream of its GPU, after the work that stream was given before, and
@@ -1424,9 +1421,9 @@ pub(crate) mod tests {
         assert_eq!((frozen.len(), Memory::ptr(&frozen).addr()), (2, (at + 4) as u64));
         // 2 is CU_MEMHOSTREGISTER_DEVICEMAP.
         assert_eq!(REGISTERED.take(), [(at + 4, 8, 2)]);
-        let part = frozen.part(1..).ok_or("past the end")?;
+        let part = frozen.part(1..)?;
         assert_eq!((part.len(), Memory::ptr(&part).addr()), (1, (at + 8) as u64));
-        assert!(frozen.part(3..).is_none());
+        assert!(frozen.part(3..).is_err());
         assert!(UNREGISTERED.with_borrow(Vec::is_empty), "it is locked until it is dropped");
         drop(frozen);
         assert_eq!(UNREGISTERED.take(), [at + 4]);
@@ -1635,11 +1632,11 @@ pub(crate) mod tests {
         let buffer =
             Buffer::<u32> { driver: cuda.driver.clone(), ptr: 4096, len: 4, reservation: None, of: PhantomData };
         for (from, want) in [(0, (4096, 4)), (1, (4100, 3)), (4, (4112, 0))] {
-            let (at, left) = buffer.part(from..).ok_or("part gave None")?.lend(&module)?;
+            let (at, left) = buffer.part(from..)?.lend(&module)?;
             assert_eq!((at.addr(), left), want, "from {from}");
         }
-        let lent = |part: Option<Part<&Buffer<u32>>>| -> Result<(u64, usize)> {
-            let (at, len) = part.ok_or("part gave None")?.lend(&module)?;
+        let lent = |part: Result<Part<&Buffer<u32>>, Error>| -> Result<(u64, usize)> {
+            let (at, len) = part?.lend(&module)?;
             Ok((at.addr(), len))
         };
         assert_eq!(lent(buffer.part(1..3))?, (4100, 2));
@@ -1648,7 +1645,7 @@ pub(crate) mod tests {
         assert_eq!(lent(buffer.part(..))?, (4096, 4));
         assert_eq!(lent(buffer.part(2..2))?, (4104, 0));
         for past in [buffer.part(5..), buffer.part(0..5), buffer.part(3..2), buffer.part(..=4)] {
-            assert!(past.is_none());
+            assert!(past.is_err());
         }
         Ok(())
     }

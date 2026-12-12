@@ -5,8 +5,31 @@ break a crate built on the one before raises the minor version, as Cargo reads i
 0.5.0, and 0.3.2 may not break what built with 0.3.1. Unreleased is what master has that no release has yet, and a
 release gives it its version.
 
-## Unreleased
+## 0.10.0 (2026-12-12)
 
+- Breaks: a launcher's integer parameter is `impl Number<uN>`, so a value whose type Rust inferred from the parameter
+  is written with its type, `s.parse::<u32>()?`; `Graph` has a third parameter, what it holds for its calls,
+  `Graph<'env, Q, E = ()>`, and a place's `call` takes `&mut G`, `G: Writes<'e, Q>`, a graph or a `Writing`;
+  kernite-cuda's `part` and `part_mut` give a `Result` in the place of an `Option`.
+- A GPU kernel's launcher takes any integer where the kernel takes an integer, `impl Number<u32>` for a `u32`: a
+  `usize`, say, which the launch converts, and is an error where the type does not hold it, with no kernel run:
+  ``cuLaunchKernel: `softcap` is given 4294967296 for `n`, which a u32 does not hold``, where `n as u32` cut it short. A
+  float, a `bool` and a half are taken as before. What Rust inferred from the parameter's type it infers no more:
+  `kernels.f(grid, s.parse()?)` is `s.parse::<u32>()?`.
+- kernite-graph: a graph holds what its calls use, `Graph::new().with(model)`, and lends it them:
+  `g.write(|model, g| ..)` writes calls whose closures borrow it, `&'e`, where a graph of `'static` took closures that
+  borrow nothing, so that each call had an `Rc` of its own of what it used. The graph drops it after its calls;
+  `g.env()` reads it, and `g.env_mut()` changes it once it has dropped the calls of each page. A call is written to a
+  `Writing`, which `write` lends, as to a graph: `place.call(g, ..)` takes either, `G: Writes<'e, Q>`. No closure that
+  `write` gives may keep the env, the `Writing`, or a call of what it borrows past `write`; rustc refuses each.
+- kernite-graph: `&x` is all of memory `x` for a call to read, as `x.part(..)` is, and `&mut x` to write.
+- kernite-cuda: `part` and `part_mut`, of a buffer, a part, a frozen or a unified memory, give a `Result` in the place
+  of an `Option`: a range that ends past the end or before it starts is an `Error` of `part` or `part_mut` that says
+  which elements of how many, `part: elements 3..10 of 8`, so that `xs.part(3..10)?` is what
+  `xs.part(3..10).ok_or("past the end")?` was.
+- kernite-cuda: `Grid::of(blocks, threads)` is a grid of `[usize; 3]` each, the counts a program works out: one past a
+  `u32` is `u32::MAX`, which the launch refuses, ``cuLaunchKernel: `softcap` numbers its threads in 32 bits ..``, where
+  `n as u32` cut it short.
 - A safe GPU kernel may read at a number that two ways to a join leave different, where a compare bounds it: kernite
   follows it as any number not below 0, as it does a loaded one, where it took it for no number at all. A row loaded
   where a thread has one and a bound where not, joined, `min`, then compared, bounds each round's reads of a loop at

@@ -3,8 +3,8 @@
 
 mod common;
 
-use common::{Result, gpu, grid, numbers, words};
-use kernite_cuda::{Buffer, Cuda};
+use common::{Result, gpu, numbers, words};
+use kernite_cuda::{Buffer, Cuda, Grid};
 use kernite_dense::kernels::Kernels;
 
 /// The index that `argmax` gives is that of the greatest of the floats by `total_cmp`, the last of those equal, as
@@ -27,7 +27,7 @@ fn argmax_gives_the_last_greatest() -> Result {
             let mut runs = x.clone();
             runs.resize(4 * quads, f32::NAN);
             let mut best = cuda.alloc::<u32>(1)?;
-            k.argmax(grid([1, 1, 1], [1024, 1, 1]), &cuda.upload(&runs)?, quads as u32, n as u32, &mut best)?;
+            k.argmax(Grid::of([1, 1, 1], [1024, 1, 1]), &cuda.upload(&runs)?, quads as u32, n as u32, &mut best)?;
             let want = (0..n).max_by(|&a, &b| x[a].total_cmp(&x[b])).ok_or("no floats")?;
             assert_eq!(best.read()?[0] as usize, want, "of {n} floats");
         }
@@ -46,10 +46,43 @@ fn the_soft_cap_is_near_cap_tanh() -> Result {
     let ends: Vec<f32> = (0..1 << 20).map(|i| i as f32 * 4e-4).collect();
     let x: Vec<f32> = ends.iter().flat_map(|&v| [v, -v, f32::from_bits(v.to_bits() + 1)]).collect();
     let mut y = cuda.upload(&x)?;
-    k.softcap(grid([x.len().div_ceil(256), 1, 1], [256, 1, 1]), &mut y, x.len() as u32, cap)?;
+    k.softcap(Grid::of([x.len().div_ceil(256), 1, 1], [256, 1, 1]), &mut y, x.len(), cap)?;
     let far = |(v, got): (&f32, &f32)| (f64::from(*got) - 30.0 * (f64::from(*v) / 30.0).tanh()).abs();
     let worst = x.iter().zip(&y.read()?).map(far).fold(0.0, f64::max);
     assert!(worst < 1e-5, "the soft cap is {worst} from cap tanh(v / cap)");
+    Ok(())
+}
+
+/// A launcher takes any integer for a kernel's `u32`, a `usize` say, and one that a `u32` does not hold is an error of
+/// the launch, which runs no kernel.
+#[test]
+fn a_launch_takes_any_integer_that_the_parameter_holds() -> Result {
+    let Some(cuda) = gpu()? else { return Ok(()) };
+    let k = Kernels::load(&cuda)?;
+    let mut y = cuda.upload(&[60.0f32, 1.0])?;
+    let past = 1usize << 32;
+    let e = k.softcap(Grid::of([1, 1, 1], [256, 1, 1]), &mut y, past, 30.0).err().ok_or("a launch past a u32")?;
+    let said = "cuLaunchKernel: `softcap` is given 4294967296 for `n`, which a u32 does not hold";
+    assert_eq!(e.to_string(), said);
+    assert_eq!(y.read()?, [60.0, 1.0]);
+    k.softcap(Grid::of([1, 1, 1], [256, 1, 1]), &mut y, 1usize, 30.0)?;
+    assert!((y.read()?[0] - 30.0 * 2f32.tanh()).abs() < 1e-5);
+    Ok(())
+}
+
+/// A grid of more blocks than a `u32` holds is one of `u32::MAX` blocks, which the launch refuses, as a grid past the
+/// GPU's, with no kernel run.
+#[test]
+fn a_grid_past_a_u32_is_refused_by_the_launch() -> Result {
+    let Some(cuda) = gpu()? else { return Ok(()) };
+    let k = Kernels::load(&cuda)?;
+    let mut y = cuda.upload(&[60.0f32])?;
+    let grid = Grid::of([1 << 33, 1, 1], [256, 1, 1]);
+    assert_eq!(grid.blocks, [u32::MAX, 1, 1]);
+    let e = k.softcap(grid, &mut y, 1, 30.0).err().ok_or("a launch of a grid past a u32")?;
+    println!("{e}");
+    assert!(e.to_string().starts_with("cuLaunchKernel: "), "{e}");
+    assert_eq!(y.read()?, [60.0]);
     Ok(())
 }
 
@@ -63,7 +96,7 @@ fn sketch(cuda: &Cuda, k: &Kernels, w: &Buffer<u32>, rows: usize, cols: usize) -
     let mut codes = cuda.alloc::<u32>(tiles * 16 * cols * 3 / 16)?;
     let (mut s, mut e) = (cuda.alloc::<f32>(rows)?, cuda.alloc::<f32>(rows)?);
     let [r32, chunks, supers] = [rows, cols / 16, cols / 128].map(|x| x as u32);
-    let block = grid([tiles, 3, 1], [4, 8, (cols / 128).max(16)]);
+    let block = Grid::of([tiles, 3, 1], [4, 8, (cols / 128).max(16)]);
     k.sketch(block, w, &mut codes, &mut s, &mut e, r32, chunks, supers, ROUNDING)?;
     Ok((codes, s, e))
 }
@@ -125,23 +158,32 @@ fn the_screened_head_gives_the_most_likely_token_of_the_full_head() -> Result {
         let what = format!("{count} tokens, the norm's weights {times} times");
         // Each token's logits of all the head, and their most likely capped.
         let (c32, xs) = (count as u32, (count as u32 - 1) * q + q);
-        let products = grid([tiles, count.div_ceil(8), 1], [4, 8, 8]);
+        let products = Grid::of([tiles, count.div_ceil(8), 1], [4, 8, 8]);
         let (mut y, mut most) = (cuda.alloc::<f32>(count * rows)?, cuda.alloc::<u32>(count)?);
         let keep = cuda.upload(&vec![1u32; tiles])?;
         k.gemv_mma::<8, 1, 0>(
             products, &w, &x, &x, &g, &mut y, r32, q, eps, 0, 0, xs, 0, 1, none, none, 0, q, q, q, r32, c32, &keep,
         )?;
         let logits = y.read()?;
-        k.softcap(grid([(count * rows).div_ceil(256), 1, 1], [256, 1, 1]), &mut y, (count * rows) as u32, cap)?;
-        let block = grid([count, 1, 1], [1024, 1, 1]);
+        k.softcap(Grid::of([(count * rows).div_ceil(256), 1, 1], [256, 1, 1]), &mut y, (count * rows) as u32, cap)?;
+        let block = Grid::of([count, 1, 1], [1024, 1, 1]);
         k.argmax(block, &y, q32, v32, &mut most)?;
         let want = most.read()?;
         // The screen's, which sums only the rows of the tiles it keeps.
         let (mut xq, mut xsc) = (cuda.alloc::<u32>(8 * n / 2)?, cuda.alloc::<f32>(8 * 4)?);
         let (mut lo, mut hi) = (cuda.alloc::<f32>(8 * tiles)?, cuda.alloc::<f32>(8 * tiles)?);
         let (mut keep, mut y) = (cuda.alloc::<u32>(tiles)?, cuda.alloc::<f32>(count * rows)?);
-        k.sketch_input(grid([count, 1, 1], [quads.next_multiple_of(32), 1, 1]), &x, &g, &mut xq, &mut xsc, q, eps, 1)?;
-        let screen = grid([tiles, 1, 1], [4, 8, 9]);
+        k.sketch_input(
+            Grid::of([count, 1, 1], [quads.next_multiple_of(32), 1, 1]),
+            &x,
+            &g,
+            &mut xq,
+            &mut xsc,
+            q,
+            eps,
+            1,
+        )?;
+        let screen = Grid::of([tiles, 1, 1], [4, 8, 9]);
         k.screen::<0>(
             screen,
             &codes,
@@ -161,7 +203,7 @@ fn the_screened_head_gives_the_most_likely_token_of_the_full_head() -> Result {
             &xsc,
             0.0,
         )?;
-        k.limit(grid([1, 1, 1], [1024, 1, 1]), &lo, &hi, &xsc, &mut keep, t32, c32, cap)?;
+        k.limit(Grid::of([1, 1, 1], [1024, 1, 1]), &lo, &hi, &xsc, &mut keep, t32, c32, cap)?;
         k.gemv_mma::<8, 1, 1>(
             products, &w, &x, &x, &g, &mut y, r32, q, eps, 0, 0, xs, 0, 1, none, none, 0, q, q, q, r32, c32, &keep,
         )?;

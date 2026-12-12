@@ -760,7 +760,7 @@ fn borrow<const N: usize>(all: &mut [Buffer<f32>], names: [Buf; N]) -> Op<[&mut 
 
 /// The weights of `l` in the parameters `p`, from where `l` starts: what a kernel is lent for them.
 fn weights(p: &Buffer<f32>, l: Layer) -> Op<Part<&Buffer<f32>>> {
-    p.part(l.at..).ok_or_else(|| format!("{l:?} is past the end of the parameters"))
+    p.part(l.at..).map_err(|e| format!("{l:?} is past the end of the parameters: {e}"))
 }
 
 /// What the driver says, once it says a call failed: there is no going on without the GPU.
@@ -872,7 +872,7 @@ impl Ops for Gpu {
         if self.count <= n {
             return Err(format!("a target for each of {n} rows"));
         }
-        let targets = self.tokens.part(1..).ok_or("a document's tokens end before its targets")?;
+        let targets = said(self.tokens.part(1..))?;
         let ks = &self.kernels;
         let [d, probs] = borrow(&mut self.bufs, [Buf::DLogits, Buf::Probs])?;
         launch(rows(0, n)?, VP as u32, |grid| said(ks.xent(grid, d, probs, &targets, 1.0 / n as f32)))

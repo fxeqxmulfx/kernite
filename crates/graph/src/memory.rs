@@ -378,6 +378,40 @@ impl<P: ?Sized, M: Reach<P> + ?Sized> Access<P> for Write<'_, M> {
     }
 }
 
+impl<M: Memory + ?Sized> Sealed for &Mem<M> {}
+
+/// All of the memory for a call to read, as [`Mem::part`] gives it of `..`: `&x`.
+impl<P: ?Sized, M: Reach<P> + ?Sized> Access<P> for &Mem<M> {
+    type Given<'a> = <M::Lend as Lend>::Read<'a>;
+    type Kept = Kept<M::Lend>;
+
+    fn keep(self, graph: u64, place: &P, uses: &mut Vec<Use>) -> Option<Kept<M::Lend>> {
+        self.part(..).keep(graph, place, uses)
+    }
+
+    unsafe fn give<'a>(kept: &Kept<M::Lend>) -> Result<Self::Given<'a>, AnyError> {
+        // SAFETY: the caller's.
+        unsafe { <Read<'_, M> as Access<P>>::give(kept) }
+    }
+}
+
+impl<M: Memory + ?Sized> Sealed for &mut Mem<M> {}
+
+/// All of the memory for a call to read and write, as [`Mem::part_mut`] gives it of `..`: `&mut x`.
+impl<P: ?Sized, M: Reach<P> + ?Sized> Access<P> for &mut Mem<M> {
+    type Given<'a> = <M::Lend as Lend>::Write<'a>;
+    type Kept = Kept<M::Lend>;
+
+    fn keep(self, graph: u64, place: &P, uses: &mut Vec<Use>) -> Option<Kept<M::Lend>> {
+        self.part_mut(..).keep(graph, place, uses)
+    }
+
+    unsafe fn give<'a>(kept: &Kept<M::Lend>) -> Result<Self::Given<'a>, AnyError> {
+        // SAFETY: the caller's.
+        unsafe { <Write<'_, M> as Access<P>>::give(kept) }
+    }
+}
+
 macro_rules! tuples {
     ($(($($a:ident $n:tt),*))*) => { $(
         impl<$($a: Sealed),*> Sealed for ($($a,)*) {}

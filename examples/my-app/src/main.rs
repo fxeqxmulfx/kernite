@@ -3891,11 +3891,10 @@ mod tests {
             }
             bits(&y)
         };
-        let (none, none_mut) = ("part gave None", "part_mut gave None");
         let (xs, mut ys) = (cuda.upload(&x)?, cuda.upload(&y)?);
         for (from, to) in [(3, 10), (3, 16)] {
             ys.write(&y)?;
-            let (read, written) = (xs.part(from..to).ok_or(none)?, &mut ys.part_mut(from..to).ok_or(none_mut)?);
+            let (read, written) = (xs.part(from..to)?, &mut ys.part_mut(from..to)?);
             kernels.saxpy(grid, 1.5, &read, written, (to - from) as u32)?;
             assert_eq!(bits(&ys.read()?), after(from, to), "buffers, elements {from} to {}", to - 1);
         }
@@ -3909,19 +3908,19 @@ mod tests {
             xs.host_mut()?.copy_from_slice(&x);
             for (from, to) in [(3, 10), (3, 16)] {
                 ys.host_mut()?.copy_from_slice(&y);
-                let (read, written) = (xs.part(from..to).ok_or(none)?, &mut ys.part_mut(from..to).ok_or(none_mut)?);
+                let (read, written) = (xs.part(from..to)?, &mut ys.part_mut(from..to)?);
                 kernels.saxpy(grid, 1.5, &read, written, (to - from) as u32)?;
                 assert_eq!(bits(ys.host()?), after(from, to), "{what}, elements {from} to {}", to - 1);
             }
         }
         // `n` is 10 and the memory has the 10 floats, but the part of `x` has 7 and the part of `y` has 7.
         let (xs, mut ys) = (cuda.upload(&x)?, cuda.upload(&y)?);
-        let (x_part, y_part) = (xs.part(3..10).ok_or(none)?, &mut ys.part_mut(3..10).ok_or(none_mut)?);
+        let (x_part, y_part) = (xs.part(3..10)?, &mut ys.part_mut(3..10)?);
         let got = kernels.saxpy(grid, 1.5, &x_part, y_part, 10).err().map(|e| e.to_string());
         let want =
             refused_unless("x.len() >= n", "each element it reaches of `x` is inside it", "`x.len()` is 7, `n` is 10");
         assert_eq!(got, Some(want), "a part of `x` with fewer than `n`");
-        let (x_part, y_part) = (xs.part(3..).ok_or(none)?, &mut ys.part_mut(3..10).ok_or(none_mut)?);
+        let (x_part, y_part) = (xs.part(3..)?, &mut ys.part_mut(3..10)?);
         let got = kernels.saxpy(grid, 1.5, &x_part, y_part, 10).err().map(|e| e.to_string());
         let want =
             refused_unless("y.len() >= n", "each element it reaches of `y` is inside it", "`y.len()` is 7, `n` is 10");
@@ -3970,12 +3969,12 @@ mod tests {
         let mut ys = cuda.upload(&y)?;
         assert_eq!(xs.ptr().addr() % 256, 0, "a buffer is at a multiple of 256 bytes");
         // From the second float, 1003 of them, which hold the 250 fours: 4 bytes past a multiple of 16.
-        let second = xs.part(1..).ok_or("a buffer of 1004 floats has a second")?;
+        let second = xs.part(1..)?;
         let got = kernels.scale4(grid, 3.0, &second, &mut ys, 250).err().map(|e| e.to_string());
         assert_eq!(got, Some(refused(xs.ptr().addr() + 4, 4)));
         assert_eq!(bits(&ys.read()?), bits(&y), "no kernel ran");
         // From the fifth, 16 bytes on: the fours are scaled.
-        let fifth = xs.part(4..).ok_or("a buffer of 1004 floats has a fifth")?;
+        let fifth = xs.part(4..)?;
         kernels.scale4(grid, 3.0, &fifth, &mut ys, 250)?;
         let want: Vec<f32> = x[4..].iter().map(|x| 3.0 * x).collect();
         assert_eq!(bits(&ys.read()?), bits(&want));
