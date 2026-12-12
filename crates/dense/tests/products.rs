@@ -205,8 +205,9 @@ fn gemv_mma_of_halves_products_and_three_inputs_is_the_reference() -> Result {
 }
 
 /// The products of `gemm` are within f32's rounding of the matrix's times the input rounded to BF16, of counts of rows
-/// and tokens that are not whole tiles of a block, a block for each 64 rows and 32 tokens, and of rows of runs of 8
-/// values that are a multiple of 4 runs, of 2 and of none; and past the tokens' products it writes nothing.
+/// and tokens that are not whole tiles of a block, a block for each 64 rows and 32 tokens, of 1 to 4 warps, by the
+/// instance of 1 and of 4, and of rows of runs of 8 values that are a multiple of 4 runs, of 2 and of none; and past
+/// the tokens' products it writes nothing.
 #[test]
 fn gemm_is_the_reference_of_the_input_in_bf16() -> Result {
     let Some(cuda) = gpu()? else { return Ok(()) };
@@ -225,14 +226,20 @@ fn gemm_is_the_reference_of_the_input_in_bf16() -> Result {
             })
             .collect();
         let want = products(&halves, cols, &rounded, None, 0.0);
-        let mut y = cuda.upload(&vec![BEYOND; (tokens + 1) * rows])?;
         let [q, w, n] = [rows / 4, cols / 8, tokens].map(|v| v as u32);
-        let blocks = grid([rows.div_ceil(64), tokens.div_ceil(32), 1], [4, 8, 1]);
-        k.gemm(blocks, &cuda.upload(&words)?, &cuda.upload(&x)?, &mut y, q, w, n)?;
-        let got = y.read()?;
-        let what = format!("{rows} rows of {cols} of {tokens} tokens");
-        assert_eq!(near(&got, &want, 1e-6), Ok(()), "{what}");
-        assert!(got[tokens * rows..].iter().all(|&v| v == BEYOND), "{what}");
+        let (words, x) = (cuda.upload(&words)?, cuda.upload(&x)?);
+        for warps in 1..=4 {
+            let mut y = cuda.upload(&vec![BEYOND; (tokens + 1) * rows])?;
+            let blocks = grid([rows.div_ceil(64), tokens.div_ceil(32), 1], [4, 8, warps]);
+            match warps {
+                1 => k.gemm::<1>(blocks, &words, &x, &mut y, q, w, n),
+                _ => k.gemm::<4>(blocks, &words, &x, &mut y, q, w, n),
+            }?;
+            let got = y.read()?;
+            let what = format!("{rows} rows of {cols} of {tokens} tokens, {warps} warps");
+            assert_eq!(near(&got, &want, 1e-6), Ok(()), "{what}");
+            assert!(got[tokens * rows..].iter().all(|&v| v == BEYOND), "{what}");
+        }
     }
     Ok(())
 }

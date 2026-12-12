@@ -28,11 +28,12 @@ release gives it its version.
   and `gemv_mma` on the tensor cores, of 8 tokens as fast as one, each token's products the same bit for bit of any
   count of tokens; `gemm` of a prompt's tokens at once, of rows of any count of runs of 8 values, near the tensor cores'
   speed: a product of 6592 rows of 2304 values by 2048 tokens in 0.97 ms on an RTX 5070 Ti, 64 TFLOPS, where loads of a
-  word at a time took 2.0 ms; `rms_norm`; and the most likely token of a vocabulary head, exact, as `softcap` and
-  `argmax` give it of all the logits: a 6-bit sketch of the head, `sketch`, bounds each tile of 16 rows' logits,
-  `sketch_input` and `screen`, `limit` keeps the tiles that may hold a token's greatest, `gemv_mma` sums theirs alone,
-  and `best` picks it. A decoder that took them from its own crate of kernels decodes as fast: 119.0 tokens a second on
-  an RTX 5070 Ti, against 118.9, and 389.6 where it takes 8 tokens each alone, against 389.4.
+  word at a time took 2.0 ms, and `gemm::<4>`, of 4 warps a block that split each row's values, of fewer: 64 rows of
+  4608 values in 52 us, against 135 of a warp; `rms_norm`; and the most likely token of a vocabulary head, exact, as
+  `softcap` and `argmax` give it of all the logits: a 6-bit sketch of the head, `sketch`, bounds each tile of 16 rows'
+  logits, `sketch_input` and `screen`, `limit` keeps the tiles that may hold a token's greatest, `gemv_mma` sums theirs
+  alone, and `best` picks it. A decoder that took them from its own crate of kernels decodes as fast: 119.0 tokens a
+  second on an RTX 5070 Ti, against 118.9, and 389.6 where it takes 8 tokens each alone, against 389.4.
 - Lean checks a certificate some 15 times as fast: `lean/` builds its modules as native code, `precompileModules`, which
   `lake lean` loads, where `lake env lean` ran each check in Lean's interpreter; and a certificate sets no limit of
   heartbeats, so that Lean reads a big kernel's whole. One of `gemv_mma` of kernite-dense took 87 seconds, against more
