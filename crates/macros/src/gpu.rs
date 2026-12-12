@@ -357,7 +357,8 @@ fn launcher(f: &Fn, launched: Option<&[Launched]>, top: &[TokenTree], places: To
              hold, with no kernel run: the grid runs along x and the axes whose index the kernel's addresses have, \
              fewer than 2^32 threads along each; the memory it is lent is as long as the kernel's reads and writes \
              need; and it is at a multiple of the \
-             bytes the kernel moves at once, where that is more than one number.\"]\n#[doc = \"\"]\n"
+             bytes the kernel moves at once, where that is more than one number. An integer parameter takes any \
+             integer, a `usize` say, and one that its type does not hold is an error too.\"]\n#[doc = \"\"]\n"
         );
     }
     docs.splice(lead..lead, parse(&written));
@@ -387,6 +388,8 @@ fn launcher(f: &Fn, launched: Option<&[Launched]>, top: &[TokenTree], places: To
     // the number each is, or how many elements the memory has, where that memory is, and the arguments the driver is
     // given.
     let (mut lends, mut names, mut values, mut addresses, mut args) = (String::new(), vec![], vec![], vec![], vec![]);
+    // An integer parameter takes any integer, which is the parameter's type from the first line of the body on.
+    let mut numbers = String::new();
     for (j, Written { head, name, ty }) in written_params(f, top).into_iter().enumerate() {
         params.extend(head);
         names.push(format!("{:?}", lang::unraw(&name.to_string())));
@@ -420,11 +423,23 @@ fn launcher(f: &Fn, launched: Option<&[Launched]>, top: &[TokenTree], places: To
             }
             None => {
                 args.push(format!("::kernite_cuda::arg(&{name})"));
-                // A number a condition may be over; a float is none.
-                let integer = number_name(&ty).is_some_and(|n| !n.starts_with('f'));
-                values.push(if integer { format!("{name} as ::core::primitive::i128") } else { "0".to_string() });
+                // A number a condition may be over; a float is none, nor is a `bool`.
+                let integer = number_name(&ty).filter(|n| !n.starts_with('f') && *n != "bool");
+                values.push(if integer.is_some() { format!("{name} as ::core::primitive::i128") } else { "0".into() });
                 addresses.push("0".to_string());
-                params.extend(number_type(&ty).or_else(|| half(&ty)).unwrap_or_else(|| refused(&ty)));
+                match (integer, number_type(&ty)) {
+                    (Some(n), Some(number)) => {
+                        numbers += &format!(
+                            "let {name}: ::core::primitive::{n} = ::kernite_cuda::number({name}, {:?}, {:?})?; ",
+                            f.name,
+                            lang::unraw(&name.to_string())
+                        );
+                        params.extend(parse("impl ::kernite_cuda::Number<"));
+                        params.extend(number);
+                        params.extend(parse(">"));
+                    }
+                    _ => params.extend(number_type(&ty).or_else(|| half(&ty)).unwrap_or_else(|| refused(&ty))),
+                }
             }
         }
         params.extend(parse(","));
@@ -439,10 +454,10 @@ fn launcher(f: &Fn, launched: Option<&[Launched]>, top: &[TokenTree], places: To
     out.extend(body(f, launched, top, checks, &never, |index, requires| {
         let launch = format!("unsafe {{ self.module.{how}({index}, $__kernite_grid, &[{}]) }}", args.join(", "));
         if f.unsafe_fn {
-            return launch;
+            return format!("{numbers}{launch}");
         }
         format!(
-            "{lends}::kernite_cuda::holds(&$__kernite_grid, {:?}, &[{}], &[{}], &[{}], {requires})?; {launch}",
+            "{numbers}{lends}::kernite_cuda::holds(&$__kernite_grid, {:?}, &[{}], &[{}], &[{}], {requires})?; {launch}",
             f.name,
             names.join(", "),
             values.join(", "),

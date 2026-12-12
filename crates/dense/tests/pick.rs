@@ -46,10 +46,27 @@ fn the_soft_cap_is_near_cap_tanh() -> Result {
     let ends: Vec<f32> = (0..1 << 20).map(|i| i as f32 * 4e-4).collect();
     let x: Vec<f32> = ends.iter().flat_map(|&v| [v, -v, f32::from_bits(v.to_bits() + 1)]).collect();
     let mut y = cuda.upload(&x)?;
-    k.softcap(grid([x.len().div_ceil(256), 1, 1], [256, 1, 1]), &mut y, x.len() as u32, cap)?;
+    k.softcap(grid([x.len().div_ceil(256), 1, 1], [256, 1, 1]), &mut y, x.len(), cap)?;
     let far = |(v, got): (&f32, &f32)| (f64::from(*got) - 30.0 * (f64::from(*v) / 30.0).tanh()).abs();
     let worst = x.iter().zip(&y.read()?).map(far).fold(0.0, f64::max);
     assert!(worst < 1e-5, "the soft cap is {worst} from cap tanh(v / cap)");
+    Ok(())
+}
+
+/// A launcher takes any integer for a kernel's `u32`, a `usize` say, and one that a `u32` does not hold is an error of
+/// the launch, which runs no kernel.
+#[test]
+fn a_launch_takes_any_integer_that_the_parameter_holds() -> Result {
+    let Some(cuda) = gpu()? else { return Ok(()) };
+    let k = Kernels::load(&cuda)?;
+    let mut y = cuda.upload(&[60.0f32, 1.0])?;
+    let past = 1usize << 32;
+    let e = k.softcap(grid([1, 1, 1], [256, 1, 1]), &mut y, past, 30.0).err().ok_or("a launch past a u32")?;
+    let said = "cuLaunchKernel: `softcap` is given 4294967296 for `n`, which a u32 does not hold";
+    assert_eq!(e.to_string(), said);
+    assert_eq!(y.read()?, [60.0, 1.0]);
+    k.softcap(grid([1, 1, 1], [256, 1, 1]), &mut y, 1usize, 30.0)?;
+    assert!((y.read()?[0] - 30.0 * 2f32.tanh()).abs() < 1e-5);
     Ok(())
 }
 

@@ -1057,6 +1057,38 @@ pub fn arg<T: Param>(x: &T) -> *const c_void {
     (x as *const T).cast()
 }
 
+/// An integer that a launcher takes for a kernel's integer parameter of type `T`: any integer, `usize` say, which the
+/// launch takes as a `T`, and is an error where a `T` does not hold it, with no kernel run:
+/// ``cuLaunchKernel: `scale` is given 4294967296 for `n`, which a u32 does not hold``.
+pub trait Number<T>: sealed::Sealed + Copy + fmt::Display {
+    /// The number as a `T`, if a `T` holds it.
+    #[doc(hidden)]
+    fn number(self) -> Option<T>;
+}
+
+macro_rules! number {
+    ($($from:ty),*) => { $(number!(@ $from; u8, u16, u32, u64, usize, i8, i16, i32, i64, isize);)* };
+    (@ $from:ty; $($to:ty),*) => {
+        $(impl Number<$to> for $from {
+            fn number(self) -> Option<$to> {
+                <$to>::try_from(self).ok()
+            }
+        })*
+    };
+}
+
+number!(u8, u16, u32, u64, usize, i8, i16, i32, i64, isize);
+
+/// `n`, which a launcher of `kernel` is given for its parameter `param`, as a `T`; or the error that a `T` does not
+/// hold it.
+#[doc(hidden)]
+pub fn number<T, N: Number<T>>(n: N, kernel: &str, param: &str) -> Result<T, Error> {
+    n.number().ok_or_else(|| {
+        let to = std::any::type_name::<T>();
+        Error::new("cuLaunchKernel", format!("`{kernel}` is given {n} for `{param}`, which a {to} does not hold"))
+    })
+}
+
 /// How many blocks a kernel is launched in, how many threads each block has, what it reads
 /// as `nctaid` and `ntid`; and the shared memory the launch gives each block.
 ///
