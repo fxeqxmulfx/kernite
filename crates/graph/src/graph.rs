@@ -5,6 +5,7 @@ use std::cell::OnceCell;
 use std::marker::PhantomData;
 use std::ops::{Deref, DerefMut};
 use std::panic::{self, AssertUnwindSafe, Location};
+use std::ptr::NonNull;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::time::Duration;
@@ -15,6 +16,7 @@ use crate::calls::{self, Call, Listed};
 use crate::cpu::{self, Cpu};
 use crate::error::Error;
 use crate::gpu::Gpu;
+use crate::memory::sealed::Sealed;
 use crate::memory::{Access, Hosted, Mem, Memory, Outcome};
 use crate::plan::{First, Plan, Written};
 use crate::progress::{Failure, Progress, Timer, Timing};
@@ -95,6 +97,38 @@ impl<'env> Held<'env> {
         let lent: &mut M::Target = unsafe { &mut *memory };
         let (base, len) = lent.base().map_err(Error::of)?;
         Ok((held, base, len))
+    }
+}
+
+/// What a graph holds for its calls to borrow, in a box of its own, so that it stays where it is as the graph is moved,
+/// and is reached by no `&mut` of the graph's while the calls written by [`Graph::write`] have borrowed it.
+struct Env<E> {
+    at: NonNull<E>,
+    /// The graph owns an `E`, which it drops.
+    owns: PhantomData<E>,
+}
+
+impl<E> Env<E> {
+    fn new(env: E) -> Env<E> {
+        Env { at: NonNull::from(Box::leak(Box::new(env))), owns: PhantomData }
+    }
+
+    fn get(&self) -> &E {
+        // SAFETY: it is a box's, which this alone drops, and nothing writes it but by `get_mut`, which borrows this.
+        unsafe { self.at.as_ref() }
+    }
+
+    fn get_mut(&mut self) -> &mut E {
+        // SAFETY: as in `get`; the borrow of this keeps it to the one reference.
+        unsafe { self.at.as_mut() }
+    }
+}
+
+impl<E> Drop for Env<E> {
+    fn drop(&mut self) {
+        // SAFETY: the address is a box's that was let go for this alone, and nothing borrows it: the graph drops it
+        // last, after the calls of each page.
+        drop(unsafe { Box::from_raw(self.at.as_ptr()) });
     }
 }
 
@@ -214,7 +248,7 @@ struct Page<'env, Q: Queue> {
 /// assert!(error.to_string().ends_with(": the memory is another graph's"), "{error}");
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
-pub struct Graph<'env, Q: Queue = Gpu> {
+pub struct Graph<'env, Q: Queue = Gpu, E = ()> {
     /// What no other graph of the process has.
     id: u64,
     plan: Plan,
@@ -231,6 +265,8 @@ pub struct Graph<'env, Q: Queue = Gpu> {
     pages: Vec<Page<'env, Q>>,
     /// What the memory is reached by, dropped after the calls of each page.
     memory: Vec<Held<'env>>,
+    /// What the calls written by [`write`](Graph::write) borrow, dropped last.
+    env: Env<E>,
 }
 
 impl<'env> Graph<'env> {
@@ -240,17 +276,94 @@ impl<'env> Graph<'env> {
     }
 }
 
-impl<Q: Queue> Default for Graph<'_, Q> {
+impl<Q: Queue, E: Default> Default for Graph<'_, Q, E> {
     /// A graph with no calls, whose queues are of any type.
     fn default() -> Self {
         static GRAPHS: AtomicU64 = AtomicU64::new(0);
         let id = GRAPHS.fetch_add(1, Relaxed);
-        let (plan, sheet) = (Plan::default(), calls::sheet());
-        Graph { id, plan, calls: vec![], refused: None, sheet, page: 0, pages: vec![], memory: vec![] }
+        let (plan, sheet, env) = (Plan::default(), calls::sheet(), Env::new(E::default()));
+        Graph { id, plan, calls: vec![], refused: None, sheet, page: 0, pages: vec![], memory: vec![], env }
     }
 }
 
 impl<'env, Q: Queue> Graph<'env, Q> {
+    /// The graph, which holds `env` for its calls to borrow, as [`write`](Graph::write) lends it them. Its places,
+    /// memory and calls stay.
+    pub fn with<E>(self, env: E) -> Graph<'env, Q, E> {
+        let Graph { id, plan, calls, refused, sheet, page, pages, memory, env: _ } = self;
+        Graph { id, plan, calls, refused, sheet, page, pages, memory, env: Env::new(env) }
+    }
+}
+
+impl<'env, Q: Queue, E> Graph<'env, Q, E> {
+    /// What the graph holds for its calls to borrow.
+    pub fn env(&self) -> &E {
+        self.env.get()
+    }
+
+    /// What the graph holds for its calls to borrow, to change: it drops the calls of each page first, as
+    /// [`clear_pages`](Graph::clear_pages) does, which may have borrowed it.
+    pub fn env_mut(&mut self) -> &mut E {
+        self.clear_pages();
+        self.env.get_mut()
+    }
+
+    /// Lends `write` what the graph holds, `env`, and the graph, to write calls that borrow it: a call is given a
+    /// closure that has `&'e` of it, or of what it holds, where a graph of `'static` takes a closure that has none, so
+    /// calls need no `Rc` of their own of what they use. The graph keeps it until it is dropped, after the calls:
+    ///
+    /// ```
+    /// use kernite_graph::{Cpu, Graph};
+    ///
+    /// /// What the calls use and no call writes.
+    /// struct Model {
+    ///     scale: Vec<f32>,
+    /// }
+    ///
+    /// let cpu0 = Cpu::on(&kernite_cpu::cpus()?[..1])?;
+    /// let mut g: Graph<'static, _, Model> = Graph::new().with(Model { scale: vec![2.0; 4] });
+    /// let cpu0 = g.cpu(cpu0);
+    /// let mut x = g.memory(vec![1.0f32; 4])?;
+    /// g.write(|model, g| {
+    ///     let scale = &model.scale;
+    ///     cpu0.call(g, &mut x, move |x| x.iter_mut().zip(scale).for_each(|(x, s)| *x *= s));
+    /// });
+    /// g.run()?;
+    /// assert_eq!(x.host(&g)?, [2.0; 4]);
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    ///
+    /// A call written so borrows nothing else that does not outlast every graph, so none outlasts what it borrows:
+    ///
+    /// ```compile_fail
+    /// # use kernite_graph::{Cpu, Graph};
+    /// # fn f(cpu0: Cpu) {
+    /// let mut g: Graph<'static, _, Vec<f32>> = Graph::new().with(vec![2.0]);
+    /// let cpu0 = g.cpu(cpu0);
+    /// let local = vec![1.0];
+    /// g.write(|_, g| cpu0.call(g, (), |()| println!("{local:?}")));
+    /// # }
+    /// ```
+    ///
+    /// and what is lent to `write` stays in it, the graph as well:
+    ///
+    /// ```compile_fail
+    /// # use kernite_graph::Graph;
+    /// let mut g: Graph<'static, _, Vec<f32>> = Graph::new().with(vec![2.0]);
+    /// let held = g.write(|env, _| env);
+    /// ```
+    pub fn write<R>(&mut self, write: impl for<'e> FnOnce(&'e E, &mut Writing<'e, 'env, Q, E>) -> R) -> R {
+        let env: *const E = self.env.get();
+        // SAFETY: `Writing` is `repr(transparent)` over the graph. The calls written to it borrow `env` for `'e` alone,
+        // and `env` is in its own box, which no method of `Writing` drops, moves or lends mutably, and which the graph
+        // drops after the calls of each page. `'e` is of this call alone, so no other `Writing` has it, and none is
+        // swapped for this one: which would lend another graph's calls what this graph holds.
+        let (writing, env) = unsafe { (&mut *(self as *mut Self).cast::<Writing<'_, 'env, Q, E>>(), &*env) };
+        write(env, writing)
+    }
+}
+
+impl<'env, Q: Queue, E> Graph<'env, Q, E> {
     /// Makes `cpu` a place of the graph, which has it to itself: a [`Cpu`], or a `&mut Cpu` that outlasts the graph.
     pub fn cpu(&mut self, cpu: impl Into<Own<'env, Cpu>>) -> CpuPlace {
         let (cpu, place) = (cpu.into(), self.plan.place(self.calls.len()));
@@ -603,7 +716,7 @@ impl<M: Hosted + ?Sized> Mem<M> {
     /// ```
     ///
     /// Another graph's memory is an error: `the memory is another graph's`.
-    pub fn host<'a, Q: Queue>(&'a self, graph: &'a Graph<'_, Q>) -> Result<&'a [M::Element], Error> {
+    pub fn host<'a, Q: Queue, E>(&'a self, graph: &'a Graph<'_, Q, E>) -> Result<&'a [M::Element], Error> {
         self.check(graph)?;
         // SAFETY: the memory is there, as the graph has it to itself. Its calls reach it in a run alone, which would
         // borrow the graph mutably, and it is borrowed for `'a`, as this is, by which alone the host writes it.
@@ -612,14 +725,14 @@ impl<M: Hosted + ?Sized> Mem<M> {
 
     /// The host's slice of it to write, between two runs of its graph, which is `graph`: what the calls have left, and
     /// what those of the next run find.
-    pub fn host_mut<'a, Q: Queue>(&'a mut self, graph: &'a Graph<'_, Q>) -> Result<&'a mut [M::Element], Error> {
+    pub fn host_mut<'a, Q: Queue, E>(&'a mut self, graph: &'a Graph<'_, Q, E>) -> Result<&'a mut [M::Element], Error> {
         self.check(graph)?;
         // SAFETY: as in `host`, and this is borrowed mutably, so the host has no other slice of the memory.
         Ok(unsafe { M::slice(self.base).all_mut() })
     }
 
     /// Whether it is memory of `graph`.
-    fn check<Q: Queue>(&self, graph: &Graph<'_, Q>) -> Result<(), Error> {
+    fn check<Q: Queue, E>(&self, graph: &Graph<'_, Q, E>) -> Result<(), Error> {
         match self.graph == graph.id {
             true => Ok(()),
             false => Err(Error::of(MEMORY)),
@@ -760,10 +873,11 @@ impl CpuPlace {
     /// # }
     /// ```
     #[track_caller]
-    pub fn call<'env, Q: Queue, A, F, R>(self, graph: &mut Graph<'env, Q>, access: A, call: F) -> Call
+    pub fn call<'e, Q: Queue, G, A, F, R>(self, graph: &mut G, access: A, call: F) -> Call
     where
+        G: Writes<'e, Q>,
         A: Access<Cpu, Kept: Send>,
-        F: for<'a> FnMut(A::Given<'a>) -> R + Send + 'env,
+        F: for<'a> FnMut(A::Given<'a>) -> R + Send + 'e,
         R: Outcome,
     {
         self.labeled("").call(graph, access, call)
@@ -773,26 +887,21 @@ impl CpuPlace {
 impl Calling<CpuPlace> {
     /// Writes the call, as [`CpuPlace::call`] does.
     #[track_caller]
-    pub fn call<'env, Q: Queue, A, F, R>(self, graph: &mut Graph<'env, Q>, access: A, mut call: F) -> Call
+    pub fn call<'e, Q: Queue, G, A, F, R>(self, graph: &mut G, access: A, mut call: F) -> Call
     where
+        G: Writes<'e, Q>,
         A: Access<Cpu, Kept: Send>,
-        F: for<'a> FnMut(A::Given<'a>) -> R + Send + 'env,
+        F: for<'a> FnMut(A::Given<'a>) -> R + Send + 'e,
         R: Outcome,
     {
-        let (at, mut uses, Calling { place, label, after }) = (Location::caller(), vec![], self);
-        let Some(after) = graph.firsts(&after) else { return graph.refuse(at, label, AFTER) };
-        let Some(Calls::Cpu(cpu, calls)) = graph.calls.get_mut(place.place).filter(|_| place.graph == graph.id) else {
-            return graph.refuse(at, label, PLACE);
-        };
-        let Some(kept) = access.keep(graph.id, cpu, &mut uses) else { return graph.refuse(at, label, MEMORY) };
-        calls.push(Box::new(move || {
-            // SAFETY: the memory is the graph's until that is dropped. A run makes the call once the calls have ended
-            // that write what it reads or reach what it writes, and begins none such after it until it has ended. No
-            // part that it writes overlaps another of its own, as each borrowed its memory.
-            call(unsafe { A::give(&kept) }?).outcome()
-        }));
-        graph.plan.call(place.place, at, label, &uses, &after);
-        graph.last(place.place)
+        graph.write_cpu(Location::caller(), self, access, |kept| {
+            Box::new(move || {
+                // SAFETY: the memory is the graph's until that is dropped. A run makes the call once the calls have
+                // ended that write what it reads or reach what it writes, and begins none such after it until it has
+                // ended. No part that it writes overlaps another of its own, as each borrowed its memory.
+                call(unsafe { A::give(&kept) }?).outcome()
+            })
+        })
     }
 }
 
@@ -830,10 +939,11 @@ impl<Q: Queue> QueuePlace<Q> {
     /// Its work waits, on the GPU, for that of the calls at its own GPU which it waits for, and it is made before they
     /// have ended. It is made once the others that it waits for have.
     #[track_caller]
-    pub fn call<'env, A, F, R>(self, graph: &mut Graph<'env, Q>, access: A, call: F) -> Call
+    pub fn call<'e, G, A, F, R>(self, graph: &mut G, access: A, call: F) -> Call
     where
+        G: Writes<'e, Q>,
         A: Access<Q>,
-        F: for<'a> FnMut(A::Given<'a>) -> R + 'env,
+        F: for<'a> FnMut(A::Given<'a>) -> R + 'e,
         R: Outcome,
     {
         self.labeled("").call(graph, access, call)
@@ -843,24 +953,171 @@ impl<Q: Queue> QueuePlace<Q> {
 impl<Q: Queue> Calling<QueuePlace<Q>> {
     /// Writes the call, as [`QueuePlace::call`] does.
     #[track_caller]
-    pub fn call<'env, A, F, R>(self, graph: &mut Graph<'env, Q>, access: A, mut call: F) -> Call
+    pub fn call<'e, G, A, F, R>(self, graph: &mut G, access: A, mut call: F) -> Call
     where
+        G: Writes<'e, Q>,
         A: Access<Q>,
-        F: for<'a> FnMut(A::Given<'a>) -> R + 'env,
+        F: for<'a> FnMut(A::Given<'a>) -> R + 'e,
         R: Outcome,
     {
-        let (at, mut uses, Calling { place, label, after }) = (Location::caller(), vec![], self);
-        let Some(after) = graph.firsts(&after) else { return graph.refuse(at, label, AFTER) };
-        let of = graph.calls.get_mut(place.place).filter(|_| place.graph == graph.id);
-        let Some(Calls::Queue(queue, calls, marks)) = of else { return graph.refuse(at, label, PLACE) };
-        let Some(kept) = access.keep(graph.id, queue, &mut uses) else { return graph.refuse(at, label, MEMORY) };
-        calls.push(Box::new(move || {
-            // SAFETY: as in `CpuPlace::call`, where a call has ended once its work has. Of the calls at its own device
-            // that it waits for, the work has ended before its own begins.
-            call(unsafe { A::give(&kept) }?).outcome()
-        }));
+        graph.write_queue(Location::caller(), self, access, |kept| {
+            Box::new(move || {
+                // SAFETY: as in `CpuPlace::call`, where a call has ended once its work has. Of the calls at its own
+                // device that it waits for, the work has ended before its own begins.
+                call(unsafe { A::give(&kept) }?).outcome()
+            })
+        })
+    }
+}
+
+/// Where calls are written: a [`Graph`], whose calls borrow what outlasts it, for `'env`; or the [`Writing`] that
+/// [`Graph::write`] lends, whose calls borrow what the graph holds as well, for `'e`.
+pub trait Writes<'e, Q: Queue>: Sealed {
+    /// Writes a call at a place of CPUs, which `call` makes of what the graph keeps of `access`.
+    #[doc(hidden)]
+    fn write_cpu<A: Access<Cpu, Kept: Send>>(
+        &mut self,
+        at: &'static Location<'static>,
+        calling: Calling<CpuPlace>,
+        access: A,
+        call: impl FnOnce(A::Kept) -> cpu::Call<'e>,
+    ) -> Call;
+
+    /// Writes a call at a queue, which `call` makes of what the graph keeps of `access`.
+    #[doc(hidden)]
+    fn write_queue<A: Access<Q>>(
+        &mut self,
+        at: &'static Location<'static>,
+        calling: Calling<QueuePlace<Q>>,
+        access: A,
+        call: impl FnOnce(A::Kept) -> queue::Call<'e>,
+    ) -> Call;
+}
+
+impl<Q: Queue, E> Sealed for Graph<'_, Q, E> {}
+
+impl<'env, Q: Queue, E> Writes<'env, Q> for Graph<'env, Q, E> {
+    fn write_cpu<A: Access<Cpu, Kept: Send>>(
+        &mut self,
+        at: &'static Location<'static>,
+        calling: Calling<CpuPlace>,
+        access: A,
+        call: impl FnOnce(A::Kept) -> cpu::Call<'env>,
+    ) -> Call {
+        let (mut uses, Calling { place, label, after }) = (vec![], calling);
+        let Some(after) = self.firsts(&after) else { return self.refuse(at, label, AFTER) };
+        let Some(Calls::Cpu(cpu, calls)) = self.calls.get_mut(place.place).filter(|_| place.graph == self.id) else {
+            return self.refuse(at, label, PLACE);
+        };
+        let Some(kept) = access.keep(self.id, cpu, &mut uses) else { return self.refuse(at, label, MEMORY) };
+        calls.push(call(kept));
+        self.plan.call(place.place, at, label, &uses, &after);
+        self.last(place.place)
+    }
+
+    fn write_queue<A: Access<Q>>(
+        &mut self,
+        at: &'static Location<'static>,
+        calling: Calling<QueuePlace<Q>>,
+        access: A,
+        call: impl FnOnce(A::Kept) -> queue::Call<'env>,
+    ) -> Call {
+        let (mut uses, Calling { place, label, after }) = (vec![], calling);
+        let Some(after) = self.firsts(&after) else { return self.refuse(at, label, AFTER) };
+        let of = self.calls.get_mut(place.place).filter(|_| place.graph == self.id);
+        let Some(Calls::Queue(queue, calls, marks)) = of else { return self.refuse(at, label, PLACE) };
+        let Some(kept) = access.keep(self.id, queue, &mut uses) else { return self.refuse(at, label, MEMORY) };
+        calls.push(call(kept));
         marks.push(OnceCell::new());
-        graph.plan.call(place.place, at, label, &uses, &after);
-        graph.last(place.place)
+        self.plan.call(place.place, at, label, &uses, &after);
+        self.last(place.place)
+    }
+}
+
+/// A graph as [`Graph::write`] lends it, whose calls may borrow what it holds, its `env`, for `'e`: a call is written
+/// to it as to a graph, and it has the graph's methods that write no call, and those that turn to a page and drop
+/// calls and memory, which leave the `env`. No two have one `'e`, so none is swapped for another, which would lend one
+/// graph's calls what another holds:
+///
+/// ```compile_fail,E0521
+/// # use kernite_graph::Graph;
+/// let mut g: Graph<'static, _, Vec<f32>> = Graph::new().with(vec![2.0]);
+/// let mut h: Graph<'static, _, Vec<f32>> = Graph::new().with(vec![3.0]);
+/// g.write(|_, g| h.write(|_, h| std::mem::swap(g, h)));
+/// ```
+#[repr(transparent)]
+pub struct Writing<'e, 'env, Q: Queue = Gpu, E = ()> {
+    graph: Graph<'env, Q, E>,
+    /// `'e`, which is of one call of `write` alone, as no other is the same.
+    of: PhantomData<fn(&'e ()) -> &'e ()>,
+}
+
+impl<'env, Q: Queue, E> Deref for Writing<'_, 'env, Q, E> {
+    type Target = Graph<'env, Q, E>;
+
+    fn deref(&self) -> &Graph<'env, Q, E> {
+        &self.graph
+    }
+}
+
+impl<'env, Q: Queue, E> Writing<'_, 'env, Q, E> {
+    /// Makes what `memory` dereferences to memory of the graph, as [`Graph::memory`] does.
+    pub fn memory<M>(&mut self, memory: M) -> Result<Mem<M::Target>, Error>
+    where
+        M: DerefMut<Target: Memory> + 'env,
+    {
+        self.graph.memory(memory)
+    }
+
+    /// Makes what `memory` dereferences to the graph's memory in the place of what `x` was, as [`Graph::replace`] does.
+    pub fn replace<M>(&mut self, x: &mut Mem<M::Target>, memory: M) -> Result<(), Error>
+    where
+        M: DerefMut<Target: Memory> + 'env,
+    {
+        self.graph.replace(x, memory)
+    }
+
+    /// Drops the calls of the page, as [`Graph::clear`] does.
+    pub fn clear(&mut self) {
+        self.graph.clear();
+    }
+
+    /// Drops the calls of each page, as [`Graph::clear_pages`] does.
+    pub fn clear_pages(&mut self) {
+        self.graph.clear_pages();
+    }
+
+    /// Turns to page `page`, as [`Graph::turn`] does.
+    pub fn turn(&mut self, page: usize) -> bool {
+        self.graph.turn(page)
+    }
+}
+
+impl<Q: Queue, E> Sealed for Writing<'_, '_, Q, E> {}
+
+impl<'e, Q: Queue, E> Writes<'e, Q> for Writing<'e, '_, Q, E> {
+    fn write_cpu<A: Access<Cpu, Kept: Send>>(
+        &mut self,
+        at: &'static Location<'static>,
+        calling: Calling<CpuPlace>,
+        access: A,
+        call: impl FnOnce(A::Kept) -> cpu::Call<'e>,
+    ) -> Call {
+        // SAFETY: what the call borrows for `'e` outlasts the graph's calls: what the graph holds, which it drops after
+        // them, as `Graph::write` says, or what that and the closure that writes the call outlast.
+        let longer = |call| unsafe { std::mem::transmute::<cpu::Call<'e>, cpu::Call<'_>>(call) };
+        self.graph.write_cpu(at, calling, access, |kept| longer(call(kept)))
+    }
+
+    fn write_queue<A: Access<Q>>(
+        &mut self,
+        at: &'static Location<'static>,
+        calling: Calling<QueuePlace<Q>>,
+        access: A,
+        call: impl FnOnce(A::Kept) -> queue::Call<'e>,
+    ) -> Call {
+        // SAFETY: as in `write_cpu`.
+        let longer = |call| unsafe { std::mem::transmute::<queue::Call<'e>, queue::Call<'_>>(call) };
+        self.graph.write_queue(at, calling, access, |kept| longer(call(kept)))
     }
 }

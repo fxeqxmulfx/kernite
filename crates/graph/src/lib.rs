@@ -9,8 +9,11 @@
 //!   often as it is asked.
 //! - [`Mem`] is memory of a graph's: a slice of the host's, a buffer of a GPU's, or memory that both reach. A call
 //!   reaches the parts of it that it says, [`x.part(..half)`](Mem::part) to read and
-//!   [`y.part_mut(half..)`](Mem::part_mut) to write, and is lent them as a function is, so rustc checks how it borrows
-//!   them.
+//!   [`y.part_mut(half..)`](Mem::part_mut) to write, `&x` and `&mut y` all of it, and is lent them as a function is, so
+//!   rustc checks how it borrows them.
+//! - A graph holds what its calls use and no call writes, a model's weights say, [`Graph::with`], and
+//!   [`Graph::write`] lends it to the calls it writes, so that a graph of `'static`, which a struct has, needs no `Rc`
+//!   of each thing a call uses.
 //!
 //! kernite-macros' `calls!` writes a call of a graph as the call of a function is written:
 //!
@@ -82,7 +85,7 @@ pub use calls::{Call, Listed};
 pub use cpu::Cpu;
 pub use error::{AnyError, Error};
 pub use gpu::{Common, Gpu};
-pub use graph::{Calling, CpuPlace, Graph, Own, QueuePlace};
+pub use graph::{Calling, CpuPlace, Graph, Own, QueuePlace, Writes, Writing};
 pub use memory::{Access, Hosted, Mem, Memory, Outcome, Reach, Read, Write};
 #[doc(hidden)]
 pub use memory::{Arg, Receiver};

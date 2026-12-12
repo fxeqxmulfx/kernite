@@ -5019,11 +5019,11 @@ fn rust_sees_the_result_a_kernel_cannot_have_as_it_sees_the_result_of_a_plain_ke
         not_a_type("36:59", "core::f16"),
         not_a_type("78:59", "core::f16"),
         not_a_type("143:70", "core::f16"),
+        not_allowed("139:74", "return types"),
         not_copy("20:65", "String"),
         not_allowed("32:65", "return types"),
         not_allowed("73:65", "return types"),
         not_dyn_compatible("212:64", "Copy"),
-        not_allowed("139:74", "return types"),
         size_unknown("16:64", "[i8]"),
         size_unknown("53:64", "[i8]"),
         not_copy("58:65", "String"),
@@ -7729,7 +7729,7 @@ fn what_calls_refuses_and_what_rust_does_of_its_calls_is_said_where_it_is() -> R
             "expected an array or slice, found `Part<&mut Buffer<f32>>`: pattern cannot match with input type \
              `Part<&mut Buffer<f32>>`",
         ),
-        ("81:14", "E0308", "mismatched types: expected `&mut Graph<'_, _>`, found `Graph<'_>`"),
+        ("81:14", "E0308", "mismatched types: expected `&mut _`, found `Graph<'_>`"),
     ];
     let mut lines: Vec<String> = refused.map(|(at, said)| format!("src/lib.rs:{at}: error: {said}")).into();
     lines.extend([no_value("62:9", "cpu9"), no_value("64:20", "z"), no_value("67:13", "three")]);

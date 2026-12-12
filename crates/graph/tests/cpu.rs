@@ -867,3 +867,51 @@ fn places_that_do_not_spin_are_woken() -> Result {
     assert_eq!(x, [1000]);
     Ok(())
 }
+
+/// What a graph holds, its env, is lent to the calls that `write` writes, at a place of their own thread too, as the
+/// graph is moved; it changes, with the calls of each page dropped, by `env_mut`; and it is dropped after the calls,
+/// which still have it as they are dropped.
+#[test]
+fn what_a_graph_holds_is_lent_to_its_calls_until_they_are_dropped() -> Result {
+    /// Says when it is dropped, and what it holds then.
+    struct Held(Vec<u64>, Arc<Mutex<Vec<String>>>);
+    impl Drop for Held {
+        fn drop(&mut self) {
+            self.1.lock().unwrap_or_else(PoisonError::into_inner).push(format!("env {:?}", self.0));
+        }
+    }
+    /// Says when the call that has it is dropped, and what the env holds then.
+    struct Seen<'e>(&'e Held);
+    impl Drop for Seen<'_> {
+        fn drop(&mut self) {
+            self.0.1.lock().unwrap_or_else(PoisonError::into_inner).push(format!("call {:?}", self.0.0));
+        }
+    }
+    let [cpu0, _] = places()?;
+    let said = Arc::new(Mutex::new(vec![]));
+    let mut g: Graph<'static, _, Held> = Graph::new().with(Held(vec![2, 3], said.clone()));
+    let cpu0 = g.cpu(cpu0);
+    let mut x = g.memory(vec![1u64; 2])?;
+    g.write(|held, g| {
+        let seen = Seen(held);
+        cpu0.call(g, &mut x, move |x| x.iter_mut().zip(&seen.0.0).for_each(|(x, by)| *x *= by));
+        assert_eq!(g.env().0, [2, 3]);
+    });
+    let mut moved = Box::new(g);
+    moved.run()?;
+    assert_eq!(x.host(&moved)?, [2, 3]);
+    moved.env_mut().0 = vec![5, 7];
+    assert_eq!(*said.lock().unwrap_or_else(PoisonError::into_inner), ["call [2, 3]"]);
+    moved.run()?;
+    assert_eq!(x.host(&moved)?, [2, 3], "env_mut dropped the calls");
+    moved.write(|held, g| {
+        let seen = Seen(held);
+        cpu0.call(g, &mut x, move |x| x.iter_mut().zip(&seen.0.0).for_each(|(x, by)| *x *= by));
+    });
+    moved.run()?;
+    assert_eq!(x.host(&moved)?, [10, 21]);
+    drop(moved);
+    let said = said.lock().unwrap_or_else(PoisonError::into_inner).clone();
+    assert_eq!(said, ["call [2, 3]", "call [5, 7]", "env [5, 7]"]);
+    Ok(())
+}

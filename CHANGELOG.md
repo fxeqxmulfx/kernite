@@ -7,6 +7,18 @@ release gives it its version.
 
 ## Unreleased
 
+- A GPU kernel's launcher takes any integer where the kernel takes an integer, `impl Number<u32>` for a `u32`: a
+  `usize`, say, which the launch converts, and is an error where the type does not hold it, with no kernel run:
+  ``cuLaunchKernel: `softcap` is given 4294967296 for `n`, which a u32 does not hold``, where `n as u32` cut it short. A
+  float, a `bool` and a half are taken as before. What Rust inferred from the parameter's type it infers no more:
+  `kernels.f(grid, s.parse()?)` is `s.parse::<u32>()?`.
+- kernite-graph: a graph holds what its calls use, `Graph::new().with(model)`, and lends it them:
+  `g.write(|model, g| ..)` writes calls whose closures borrow it, `&'e`, where a graph of `'static` took closures that
+  borrow nothing, so that each call had an `Rc` of its own of what it used. The graph drops it after its calls;
+  `g.env()` reads it, and `g.env_mut()` changes it once it has dropped the calls of each page. A call is written to a
+  `Writing`, which `write` lends, as to a graph: `place.call(g, ..)` takes either, `G: Writes<'e, Q>`. No closure that
+  `write` gives may keep the env, the `Writing`, or a call of what it borrows past `write`; rustc refuses each.
+- kernite-graph: `&x` is all of memory `x` for a call to read, as `x.part(..)` is, and `&mut x` to write.
 - A safe GPU kernel may read at a number that two ways to a join leave different, where a compare bounds it: kernite
   follows it as any number not below 0, as it does a loaded one, where it took it for no number at all. A row loaded
   where a thread has one and a bound where not, joined, `min`, then compared, bounds each round's reads of a loop at
