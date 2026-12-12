@@ -7,7 +7,7 @@ use kernite_cuda::{Buffer, Cuda, Event, Memory as _, MemoryMut, Part, Plain, Ptr
 
 use crate::error::{AnyError, Error};
 use crate::memory::sealed::{Seal, Sealed};
-use crate::memory::{Arg, Hosted, Lend, Memory, Reach, Slice, past};
+use crate::memory::{Arg, Holds, Hosted, Lend, Memory, Reach, Slice, past};
 use crate::queue::Queue;
 
 /// A stream of a GPU, as a place for the calls of graphs. The calls there are made on the thread that runs the graph:
@@ -205,6 +205,30 @@ impl<M: Device> Arg for Part<&mut M> {
     }
 }
 
+impl<T: Plain + 'static> Holds for Buffer<T> {
+    type Memory = Buffer<T>;
+
+    fn memory(&mut self) -> &mut Buffer<T> {
+        self
+    }
+}
+
+impl<T: Plain + 'static> Holds for Unified<'static, T> {
+    type Memory = Unified<'static, T>;
+
+    fn memory(&mut self) -> &mut Unified<'static, T> {
+        self
+    }
+}
+
+impl<T: Plain + 'static> Holds for Common<T> {
+    type Memory = Common<T>;
+
+    fn memory(&mut self) -> &mut Common<T> {
+        self
+    }
+}
+
 impl<T: Plain + 'static> Memory for Buffer<T> {
     type Base = *mut Buffer<T>;
 
@@ -260,11 +284,11 @@ impl<T: Plain + 'static> Reach<Gpu> for Unified<'static, T> {
 /// let cuda = (Cuda::count()? > 0).then(Cuda::new).transpose()?;
 /// let mut g = Graph::new();
 /// let cpu0 = g.cpu(Cpu::on(&kernite_cpu::cpus()?[..1])?);
-/// let mut x = g.memory(Box::new(Common::new(cuda.as_ref(), 1000)?))?;
+/// let mut x = g.memory(Common::new(cuda.as_ref(), 1000)?)?;
 /// cpu0.call(&mut g, x.part_mut(..), |x| x.fill(1));
 /// if let Some(cuda) = &cuda {
 ///     let gpu0 = g.queue(Gpu::new(cuda));
-///     let mut a = g.memory(Box::new(cuda.alloc(1000)?))?;
+///     let mut a = g.memory(cuda.alloc(1000)?)?;
 ///     gpu0.call(&mut g, (x.part(..), a.part_mut(..)), |(x, mut a)| cuda.copy(&mut a, &x));
 /// }
 /// g.run()?;

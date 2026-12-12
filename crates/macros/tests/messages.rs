@@ -7677,17 +7677,11 @@ fn what_calls_refuses_and_what_rust_does_of_its_calls_is_said_where_it_is() -> R
     ];
     let no_memory = "`Vec<f32>` is no memory of a graph's: the trait `kernite_graph::Memory` is not implemented for \
                      `Vec<f32>`";
-    let no_owner = |of: &str| {
-        format!(
-            "the trait bound `Buffer<f32>: {of}` is not satisfied: the trait `{of}` is not implemented for `Buffer<f32>`"
-        )
-    };
-    let (no_deref_mut, no_deref) = (no_owner("DerefMut"), no_owner("Deref"));
+    let no_holder = "`[f32; 4]` holds no memory for a graph: the trait `Holds` is not implemented for `[f32; 4]`";
     let rusts = [
-        ("42:22", "E0277", no_memory),
+        ("42:15", "E0277", no_memory),
         ("42:13", "E0277", no_memory),
-        ("43:22", "E0277", &no_deref_mut),
-        ("43:15", "E0277", &no_deref),
+        ("43:22", "E0277", no_holder),
         ("63:15", "E0425", "cannot find function `none` in this scope: not found in this scope"),
         ("65:15", "E0061", "this function takes 1 argument but 2 arguments were supplied"),
         (
@@ -7734,7 +7728,7 @@ fn what_calls_refuses_and_what_rust_does_of_its_calls_is_said_where_it_is() -> R
     let mut lines: Vec<String> = refused.map(|(at, said)| format!("src/lib.rs:{at}: error: {said}")).into();
     lines.extend([no_value("62:9", "cpu9"), no_value("64:20", "z"), no_value("67:13", "three")]);
     lines.extend(rusts.map(|(at, code, said)| format!("src/lib.rs:{at}: error[{code}]: {said}")));
-    lines.push("error: could not compile `calls_refused` (lib) due to 37 previous errors".into());
+    lines.push("error: could not compile `calls_refused` (lib) due to 36 previous errors".into());
     refuses("calls_refused", &lines.iter().map(String::as_str).collect::<Vec<_>>())
 }
 

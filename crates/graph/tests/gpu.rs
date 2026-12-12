@@ -430,7 +430,7 @@ fn common_memory_is_reached_by_the_host_and_by_a_gpu_where_there_is_one() -> Res
     let cpu0 = || -> Result<Cpu> { Ok(Cpu::on(&kernite_cpu::cpus()?[..1])?) };
     let written = |g: &mut Graph, cuda: Option<&Cuda>| -> Result<Mem<Common<u32>>> {
         let cpu0 = g.cpu(cpu0()?);
-        let mut x = g.memory(Box::new(Common::new(cuda, 4)?))?;
+        let mut x = g.memory(Common::new(cuda, 4)?)?;
         assert_eq!((x.len(), x.host(g)?), (4, &[0; 4][..]));
         x.host_mut(g)?[3] = 5;
         cpu0.call(g, x.part_mut(1..3), |x| x.fill(2));
@@ -449,7 +449,7 @@ fn common_memory_is_reached_by_the_host_and_by_a_gpu_where_there_is_one() -> Res
     let mut g = Graph::new();
     let mut x = written(&mut g, Some(&cuda))?;
     let gpu0 = g.queue(Gpu::new(&cuda));
-    let mut a = g.memory(Box::new(cuda.alloc::<u32>(4)?))?;
+    let mut a = g.memory(cuda.alloc::<u32>(4)?)?;
     gpu0.call(&mut g, (x.part(1..), a.part_mut(..3)), |(x, mut a)| cuda.copy(&mut a, &x));
     gpu0.call(&mut g, (a.part(..2), x.part_mut(..2)), |(a, mut x)| cuda.copy(&mut x, &a));
     g.run()?;

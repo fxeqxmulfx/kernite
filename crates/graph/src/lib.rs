@@ -86,7 +86,7 @@ pub use cpu::Cpu;
 pub use error::{AnyError, Error};
 pub use gpu::{Common, Gpu};
 pub use graph::{Calling, CpuPlace, Graph, Own, QueuePlace, Writes, Writing};
-pub use memory::{Access, Hosted, Mem, Memory, Outcome, Reach, Read, Write};
+pub use memory::{Access, Holds, Hosted, Mem, Memory, Outcome, Reach, Read, Write};
 #[doc(hidden)]
 pub use memory::{Arg, Receiver};
 pub use progress::Timing;

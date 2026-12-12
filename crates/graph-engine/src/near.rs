@@ -75,6 +75,14 @@ impl<T> DerefMut for Near<T> {
     }
 }
 
+impl<T> kernite_graph::Holds for Near<T> {
+    type Memory = [T];
+
+    fn memory(&mut self) -> &mut [T] {
+        self
+    }
+}
+
 impl Pool {
     /// The memory of the node numbered `node`, of which none is given out.
     pub fn new(node: usize) -> Pool {

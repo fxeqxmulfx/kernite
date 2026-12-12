@@ -38,6 +38,56 @@ pub trait Memory: Sealed {
     fn base(&mut self) -> Result<(Self::Base, usize), AnyError>;
 }
 
+/// What holds memory for a graph, as [`Graph::memory`](crate::Graph::memory) takes it: memory itself, a
+/// [`Buffer`](kernite_cuda::Buffer), [`Unified`](kernite_cuda::Unified) memory of `'static` or
+/// [`Common`](crate::Common) memory, or what lends memory, a `Box` of it, a `Vec`, a `&mut` of it for the graph's
+/// lifetime, or a type of another crate's, kernite-graph-engine's `Near` say, that lends it as `DerefMut` does. The
+/// graph keeps it, where it moves no more, and asks it once for the memory, which must be there until the graph drops
+/// it. An array of its own is none, as it would move with what holds it:
+///
+/// ```compile_fail,E0277
+/// # use kernite_graph::{Error, Graph};
+/// let mut g = Graph::new();
+/// let x = g.memory([0u32; 4])?;
+/// # Ok::<(), Error>(())
+/// ```
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` holds no memory for a graph",
+    note = "a graph takes a `Vec`, a buffer, unified memory of `'static`, common memory, a `Box` of one, or \
+            `&mut x[..]`"
+)]
+pub trait Holds {
+    /// The memory it holds.
+    type Memory: Memory + ?Sized;
+
+    /// The memory it holds, which the graph asks for once, when it takes it.
+    fn memory(&mut self) -> &mut Self::Memory;
+}
+
+impl<M: Memory + ?Sized> Holds for Box<M> {
+    type Memory = M;
+
+    fn memory(&mut self) -> &mut M {
+        self
+    }
+}
+
+impl<M: Memory + ?Sized> Holds for &mut M {
+    type Memory = M;
+
+    fn memory(&mut self) -> &mut M {
+        self
+    }
+}
+
+impl<T> Holds for Vec<T> {
+    type Memory = [T];
+
+    fn memory(&mut self) -> &mut [T] {
+        self
+    }
+}
+
 /// Memory that the host reaches, as a slice: a slice of its own, and unified and common memory. A call at a [`Cpu`] is
 /// given a part of it, where its elements are `Send` and `Sync`, and the host has all of it between two runs, by
 /// [`Mem::host`](crate::Mem::host). A buffer is none:

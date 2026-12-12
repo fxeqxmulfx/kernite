@@ -10,7 +10,8 @@ release gives it its version.
 - Breaks: a launcher's integer parameter is `impl Number<uN>`, so a value whose type Rust inferred from the parameter
   is written with its type, `s.parse::<u32>()?`; `Graph` has a third parameter, what it holds for its calls,
   `Graph<'env, Q, E = ()>`, and a place's `call` takes `&mut G`, `G: Writes<'e, Q>`, a graph or a `Writing`;
-  kernite-cuda's `part` and `part_mut` give a `Result` in the place of an `Option`.
+  kernite-cuda's `part` and `part_mut` give a `Result` in the place of an `Option`; `Graph::memory` and `replace` take
+  what `Holds` memory, where they took a `DerefMut` to it.
 - A GPU kernel's launcher takes any integer where the kernel takes an integer, `impl Number<u32>` for a `u32`: a
   `usize`, say, which the launch converts, and is an error where the type does not hold it, with no kernel run:
   ``cuLaunchKernel: `softcap` is given 4294967296 for `n`, which a u32 does not hold``, where `n as u32` cut it short. A
@@ -23,6 +24,11 @@ release gives it its version.
   `Writing`, which `write` lends, as to a graph: `place.call(g, ..)` takes either, `G: Writes<'e, Q>`. No closure that
   `write` gives may keep the env, the `Writing`, or a call of what it borrows past `write`; rustc refuses each.
 - kernite-graph: `&x` is all of memory `x` for a call to read, as `x.part(..)` is, and `&mut x` to write.
+- kernite-graph: `g.memory(x)` and `g.replace(&mut m, x)` take a buffer, unified memory of `'static` and common memory
+  as they are, `g.memory(cuda.alloc::<f32>(n)?)?`, where each was boxed: they take what `Holds` memory, a trait of the
+  memory itself, a `Box` of it, a `Vec`, a `&mut`, and kernite-graph-engine's `Near`, which a type of another crate
+  that lent memory as `DerefMut` implements as it implemented that. An array of its own holds none, since it would
+  move: `` `[u32; 4]` holds no memory for a graph ``.
 - kernite-cuda: `part` and `part_mut`, of a buffer, a part, a frozen or a unified memory, give a `Result` in the place
   of an `Option`: a range that ends past the end or before it starts is an `Error` of `part` or `part_mut` that says
   which elements of how many, `part: elements 3..10 of 8`, so that `xs.part(3..10)?` is what

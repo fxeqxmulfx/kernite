@@ -78,9 +78,9 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let cpu1 = g.cpu(Cpu::on(&[4, 5, 6, 7])?);
     let gpu0 = g.queue(Gpu::new(&cuda));
     // The host and the GPU both reach `x` and `y`, the GPU alone `a`, and the host alone `sums`.
-    let mut x = g.memory(Box::new(cuda.pinned::<u32>(1000)?))?;
-    let mut y = g.memory(Box::new(cuda.pinned::<u32>(1000)?))?;
-    let mut a = g.memory(Box::new(cuda.alloc::<u32>(1000)?))?;
+    let mut x = g.memory(cuda.pinned::<u32>(1000)?)?;
+    let mut y = g.memory(cuda.pinned::<u32>(1000)?)?;
+    let mut a = g.memory(cuda.alloc::<u32>(1000)?)?;
     let mut sums = g.memory(vec![0; 2])?;
     calls! { &mut g =>
         cpu0: cpu::fill(&mut x[..500], 1);
