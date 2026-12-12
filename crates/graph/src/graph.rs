@@ -3,7 +3,7 @@
 use std::borrow::Cow;
 use std::cell::OnceCell;
 use std::marker::PhantomData;
-use std::ops::{Deref, DerefMut};
+use std::ops::Deref;
 use std::panic::{self, AssertUnwindSafe, Location};
 use std::ptr::NonNull;
 use std::sync::Arc;
@@ -17,7 +17,7 @@ use crate::cpu::{self, Cpu};
 use crate::error::Error;
 use crate::gpu::Gpu;
 use crate::memory::sealed::Sealed;
-use crate::memory::{Access, Hosted, Mem, Memory, Outcome};
+use crate::memory::{Access, Holds, Hosted, Mem, Memory, Outcome};
 use crate::plan::{First, Plan, Written};
 use crate::progress::{Failure, Progress, Timer, Timing};
 use crate::queue::{self, Queue};
@@ -86,15 +86,12 @@ impl Drop for Held<'_> {
 
 impl<'env> Held<'env> {
     /// Holds `memory` in a box, and gives where what it lends is, and how many elements it has.
-    fn hold<M>(memory: M) -> Result<(Held<'env>, <M::Target as Memory>::Base, usize), Error>
-    where
-        M: DerefMut<Target: Memory> + 'env,
-    {
+    fn hold<M: Holds + 'env>(memory: M) -> Result<(Held<'env>, <M::Memory as Memory>::Base, usize), Error> {
         let memory = Box::into_raw(Box::new(memory));
         let held = Held(memory);
         // SAFETY: it is a box's, which `held` drops as it is dropped, and reaches here alone. So what it lends is lent
-        // until then.
-        let lent: &mut M::Target = unsafe { &mut *memory };
+        // until then, and stays where it is: it is asked for once.
+        let lent = unsafe { (*memory).memory() };
         let (base, len) = lent.base().map_err(Error::of)?;
         Ok((held, base, len))
     }
@@ -383,11 +380,12 @@ impl<'env, Q: Queue, E> Graph<'env, Q, E> {
         QueuePlace { graph: self.id, place, of: PhantomData }
     }
 
-    /// Makes what `memory` dereferences to memory of the graph, which its calls read and write: the elements of a
-    /// `Vec`, or of a slice lent as `&mut x[..]`, a [`Buffer`](kernite_cuda::Buffer), or
-    /// [`Unified`](kernite_cuda::Unified) memory of `'static`, in a `Box` or lent. The graph has it to itself, and the
-    /// host between two runs, by [`Mem::host`]. For memory that a GPU and the host both reach, this waits for the work
-    /// that the GPU was given before, as [`Unified::host_mut`] does, and is an error if that failed.
+    /// Makes the memory that `memory` [`Holds`] memory of the graph, which its calls read and write: the elements of a
+    /// `Vec`, or of a slice lent as `&mut x[..]`, a [`Buffer`](kernite_cuda::Buffer),
+    /// [`Unified`](kernite_cuda::Unified) memory of `'static` or [`Common`](crate::Common) memory, as it is, in a `Box`
+    /// or lent. The graph has it to itself, and the host between two runs, by [`Mem::host`]. For memory that a GPU and
+    /// the host both reach, this waits for the work that the GPU was given before, as [`Unified::host_mut`] does, and
+    /// is an error if that failed.
     ///
     /// rustc keeps the host from memory that is lent until the graph is dropped:
     ///
@@ -405,17 +403,14 @@ impl<'env, Q: Queue, E> Graph<'env, Q, E> {
     /// value.
     ///
     /// [`Unified::host_mut`]: kernite_cuda::Unified::host_mut
-    pub fn memory<M>(&mut self, memory: M) -> Result<Mem<M::Target>, Error>
-    where
-        M: DerefMut<Target: Memory> + 'env,
-    {
+    pub fn memory<M: Holds + 'env>(&mut self, memory: M) -> Result<Mem<M::Memory>, Error> {
         let (held, base, len) = Held::hold(memory)?;
         // The graph holds memory number `n` at `self.memory[n]`.
         self.memory.push(held);
         Ok(Mem { graph: self.id, number: self.plan.memory(), base, len })
     }
 
-    /// Makes what `memory` dereferences to the graph's memory in the place of what `x` was, which it drops, and `x` is
+    /// Makes the memory that `memory` holds the graph's in the place of what `x` was, which it drops, and `x` is
     /// of it from then: a buffer of another length, say. It drops the calls of each page first, as
     /// [`clear_pages`](Graph::clear_pages) does, which may have been lent what `x` was. Memory that
     /// [`memory`](Graph::memory) does not take, and another graph's, are errors, which leave the graph and `x` as they
@@ -436,10 +431,7 @@ impl<'env, Q: Queue, E> Graph<'env, Q, E> {
     /// assert_eq!(x.host(&g)?, [1, 1, 1, 1, 3, 3, 3, 3]);
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
-    pub fn replace<M>(&mut self, x: &mut Mem<M::Target>, memory: M) -> Result<(), Error>
-    where
-        M: DerefMut<Target: Memory> + 'env,
-    {
+    pub fn replace<M: Holds + 'env>(&mut self, x: &mut Mem<M::Memory>, memory: M) -> Result<(), Error> {
         if x.graph != self.id {
             return Err(Error::of(MEMORY));
         }
@@ -1061,19 +1053,13 @@ impl<'env, Q: Queue, E> Deref for Writing<'_, 'env, Q, E> {
 }
 
 impl<'env, Q: Queue, E> Writing<'_, 'env, Q, E> {
-    /// Makes what `memory` dereferences to memory of the graph, as [`Graph::memory`] does.
-    pub fn memory<M>(&mut self, memory: M) -> Result<Mem<M::Target>, Error>
-    where
-        M: DerefMut<Target: Memory> + 'env,
-    {
+    /// Makes the memory that `memory` holds memory of the graph, as [`Graph::memory`] does.
+    pub fn memory<M: Holds + 'env>(&mut self, memory: M) -> Result<Mem<M::Memory>, Error> {
         self.graph.memory(memory)
     }
 
-    /// Makes what `memory` dereferences to the graph's memory in the place of what `x` was, as [`Graph::replace`] does.
-    pub fn replace<M>(&mut self, x: &mut Mem<M::Target>, memory: M) -> Result<(), Error>
-    where
-        M: DerefMut<Target: Memory> + 'env,
-    {
+    /// Makes the memory that `memory` holds the graph's in the place of what `x` was, as [`Graph::replace`] does.
+    pub fn replace<M: Holds + 'env>(&mut self, x: &mut Mem<M::Memory>, memory: M) -> Result<(), Error> {
         self.graph.replace(x, memory)
     }
 

@@ -36,8 +36,8 @@ pub fn no_calls(cpu0: Cpu, x: Vec<f32>) -> Result<(), Error> {
     g.run()
 }
 
-/// Memory of a graph's that is none, and what dereferences to none.
-pub fn no_memory(x: &mut Vec<f32>, a: kernite_cuda::Buffer<f32>) -> Result<(), Error> {
+/// Memory of a graph's that is none, and what holds none.
+pub fn no_memory(x: &mut Vec<f32>, a: [f32; 4]) -> Result<(), Error> {
     let mut g = Graph::new();
     let _ = g.memory(x)?;
     let _ = g.memory(a)?;

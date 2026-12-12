@@ -149,8 +149,8 @@ fn a_gpu_is_one_more_place_of_the_graph() -> Result {
     let cuda = kernite_cuda::Cuda::new()?;
     let mut e = Engine::on(nodes::<1>()?, SPIN)?;
     let ([cpu0], gpu0) = (e.cpus, e.graph.queue(Gpu::new(&cuda)));
-    let mut x = e.graph.memory(Box::new(kernite_graph::Common::<u32>::new(Some(&cuda), 100)?))?;
-    let mut a = e.graph.memory(Box::new(cuda.alloc::<u32>(100)?))?;
+    let mut x = e.graph.memory(kernite_graph::Common::<u32>::new(Some(&cuda), 100)?)?;
+    let mut a = e.graph.memory(cuda.alloc::<u32>(100)?)?;
     let of_call = cuda.clone();
     cpu0.call(&mut e.graph, x.part_mut(..), |x| x.fill(3));
     gpu0.labeled("up").call(&mut e.graph, (x.part(..), a.part_mut(..)), move |(x, mut a)| of_call.copy(&mut a, &x));

@@ -1411,10 +1411,11 @@ waiting; the sums wait for the second copy and run at once.
   once and the GPU waits. A CPU call waiting on a GPU one begins when the graph's thread has seen it end: that thread
   polls, so give it a CPU no place has. `Queue` is the port another device implements, for `Graph::default()`.
 - `g.memory(x)` takes a slice (of a `Vec`, or `&mut x[..]`), a `Buffer`, `'static` `Unified` memory, or `Common` memory,
-  boxed or lent. `Common::new(Some(&cuda), n)?` is page-locked, `Common::new(None, n)?` the host's alone, so one graph
-  runs with a GPU or without. A CPU call is lent slices of `Send + Sync` elements; a GPU call is lent `Part`s, and
-  slices. Errors: `the memory is on another GPU than the call is at`, `the memory is the host's alone`. Between runs,
-  `x.host(&g)?` and `x.host_mut(&g)?`. Memory no call writes may stay outside the graph, by reference.
+  as it is, boxed or lent, `g.memory(cuda.alloc::<f32>(n)?)?`: what `Holds` memory, which another crate's owner
+  implements as `DerefMut`. `Common::new(Some(&cuda), n)?` is page-locked, `Common::new(None, n)?` the host's alone, so
+  one graph runs with a GPU or without. A CPU call is lent slices of `Send + Sync` elements; a GPU call is lent
+  `Part`s, and slices. Errors: `the memory is on another GPU than the call is at`, `the memory is the host's alone`.
+  Between runs, `x.host(&g)?` and `x.host_mut(&g)?`. Memory no call writes may stay outside the graph, by reference.
 - `calls!`: `place: f(args)`. `&x` lends to read, `&mut x` to write, all or a part, `&x[..500]`; `&mut layers[0][..]` is
   all of `layers[0]`; `&raw const x`, `&raw mut x[500..]` give the address, for an `unsafe fn` kernel in `unsafe {}`.
   Other arguments are `Copy` values, worked out once when the call is written. The receiver of a method is borrowed
