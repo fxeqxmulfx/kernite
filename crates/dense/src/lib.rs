@@ -1776,22 +1776,43 @@ pub mod kernels {
         label(finished);
     }
 
-    /// `y[t][r]`, row `r` of `w` times `x[t]`, for `r < rows = 4 quads` and `t < tokens`: `w` BF16 `[rows][8 runs]`
-    /// as words of two values, `x` f32 `[tokens][8 runs]`, `rows` a multiple of 16. `mma` takes each value of `x`
-    /// rounded to the nearest BF16, and sums in f32.
+    /// `y[t][r]`, row `r` of `w` times `x[t]`, for `r < rows = 4 quads` and `t < tokens`: `w` BF16 `[rows][8 runs]` as
+    /// words of two values, `x` f32 `[tokens][8 runs]`, `rows` a multiple of 16. `mma` takes each value of `x` rounded
+    /// to the nearest BF16, and sums in f32.
     ///
-    /// A block is a warp, `[4][8]`, so that lane `tid.x + 4 tid.y` has the parts of the tiles that `mma` gives it. It
-    /// has 4 tiles of 16 rows, `ctaid.x + m nctaid.x`, of 4 tiles of 8 tokens, `ctaid.y + n nctaid.y`: each 4 runs of a
-    /// row, it loads each tile's part once, a run a lane, for 32 products. Then the lanes trade the tiles' parts by
-    /// shuffles until each has 4 rows of a token of each, quad `ctaid.x * ntid.x + tid.x` of token `ctaid.y * ntid.y +
-    /// tid.y` of the first, and the others a grid's width on, which it writes.
-    pub extern "ptx-kernel" fn gemm(w: *const u32, x: *const f32, y: *mut f32, quads: u32, runs: u32, tokens: u32) {
+    /// A block is `[4][8]` lanes of a warp, so that lane `tid.x + 4 tid.y` has the parts of the tiles that `mma` gives
+    /// it, of `W` warps along z at most, and one where `W` is 1. It has 4 tiles of 16 rows, `ctaid.x + m nctaid.x`, of
+    /// 4 tiles of 8 tokens, `ctaid.y + n nctaid.y`: each 4 runs of a row, a warp loads each tile's part once, a run a
+    /// lane, for 32 products, warp `tid.z` of every `ntid.z`th 4 runs. Of more warps the first adds the others' sums to
+    /// its own, in their order, through shared memory, so that a product of fewer tiles than the GPU has room for takes
+    /// more warps: of 2048 tokens, 64 blocks of a warp took 135 us for 64 rows of 4608 values, and 4 warps 52; 16
+    /// blocks along x of rows of 2304, 253 us, and 197. The shared memory takes room of the L1 cache, which tiles of
+    /// rows that load one tile of tokens share: 1 warp a block took 960 us of 103 blocks along x, and 1360 with 2 KB of
+    /// it. Then the first warp's lanes trade the tiles' parts by shuffles until each has 4 rows of a token of each,
+    /// quad `ctaid.x * ntid.x + tid.x` of token `ctaid.y * ntid.y + tid.y` of the first, and the others a grid's width
+    /// on, which it writes.
+    #[instances(1, 4)]
+    pub extern "ptx-kernel" fn gemm<const W: usize>(
+        w: *const u32,
+        x: *const f32,
+        y: *mut f32,
+        quads: u32,
+        runs: u32,
+        tokens: u32,
+    ) {
         let (c, g, q, e, row, t, total, rows, nbx, nby): (u32, u32, u32, u32, u32, u32, u32, u32, u32, u32);
-        let (tile, past, inside): (u32, pred, pred);
+        let (tile, past, inside, z, nz): (u32, pred, pred, u32, u32);
         let at: u64;
         shl.b32(rows, quads, 2);
         mov.u32(c, tid.x);
         mov.u32(g, tid.y);
+        if W > 1 {
+            mov.u32(z, tid.z);
+            mov.u32(nz, ntid.z);
+        } else {
+            mov.u32(z, 0);
+            mov.u32(nz, 1);
+        }
         mov.u32(nbx, nctaid.x);
         mov.u32(nby, nctaid.y);
         let acc: [f32; 64];
@@ -1809,14 +1830,17 @@ pub mod kernels {
         shl.b32(xruns, runs, 1);
         mul.lo.u32(total, rows, runs);
         mul.lo.u32(total_x, tokens, xruns);
-        shl.b32(cr, c, 1);
+        // Warp z's first run is 4 z of every 4 nz.
+        let cz: u32;
+        mad.lo.u32(cz, z, 4, c);
+        shl.b32(cr, cz, 1);
         for m in 0..4 {
             mov.u32(tile, ctaid.x);
             mad.lo.u32(tile, nbx, m as u32, tile);
             for h in 0..2 {
                 mad.lo.u32(row, tile, 16, g);
                 add.u32(row, row, 8 * h as u32);
-                mad.lo.u32(starts[2 * m + h], row, runs, c);
+                mad.lo.u32(starts[2 * m + h], row, runs, cz);
             }
         }
         for n in 0..4 {
@@ -1866,7 +1890,7 @@ pub mod kernels {
         }
         // Past the row's last run, where its runs are no multiple of 4, the lane's run is of the next row or token, or
         // none: its terms are 0.
-        add.u32(e, q, c);
+        add.u32(e, q, cz);
         setp.lt.u32(kin, e, runs);
         if !kin {
             for i in 0..32 {
@@ -1891,9 +1915,42 @@ pub mod kernels {
                 }
             }
         }
-        add.u32(q, q, 4);
+        mad.lo.u32(q, nz, 4, q);
         bra(top);
         label(done);
+        // Of more warps, each lane's sums 4 at a time to shared memory, `[W warps][32 lanes][4]`, and the first warp's
+        // lane adds the others' to its own, in order.
+        if W > 1 {
+            let sums: shared<[f32; 128 * W], 16>;
+            let (base, lane, slot, more, lim): (u32, u32, u32, u32, u32);
+            let (first, has): (pred, pred);
+            let got: [f32; 4];
+            mov.u32(base, sums);
+            mad.lo.u32(lane, g, 64, base);
+            mad.lo.u32(lane, c, 16, lane);
+            mad.lo.u32(slot, z, 512, lane);
+            // The warps whose sums the lane adds: none but of the first.
+            setp.eq.u32(first, z, 0);
+            selp.u32(lim, nz, 0, first);
+            for h in 0..16 {
+                let k = 4 * h;
+                st.shared.v4.f32([slot], (acc[k], acc[k + 1], acc[k + 2], acc[k + 3]));
+                bar.sync(0);
+                for w in 1..W {
+                    mov.u32(more, w as u32);
+                    setp.lt.u32(has, more, lim);
+                    if has {
+                        ld.shared.v4.f32((got[0], got[1], got[2], got[3]), [lane + 512 * w as u32]);
+                    }
+                    for i in 0..4 {
+                        if has {
+                            add.rn.f32(acc[k + i], acc[k + i], got[i]);
+                        }
+                    }
+                }
+                bar.sync(0);
+            }
+        }
         // Lane `c + 4 g` has rows g and g + 8 of a tile, `acc[2 h + p]`, of tokens 2c + p. It takes rows 4c + i of
         // token g, of lane `g / 2 + 4 ((4c + i) % 8)`, its `acc[2 h + g % 2]` with h = 1 where c >= 2.
         let out: [f32; 64];
@@ -1931,6 +1988,12 @@ pub mod kernels {
         mad.lo.u32(t, t, e, g);
         mul.lo.u32(wy, e, nby);
         mov.u32(nr, 0);
+        if W > 1 {
+            setp.ge.u32(past, z, 1);
+            if past {
+                bra(stored);
+            }
+        }
         label(each_token);
         setp.ge.u32(past, nr, 4);
         if past {
