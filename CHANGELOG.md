@@ -5,7 +5,7 @@ break a crate built on the one before raises the minor version, as Cargo reads i
 0.5.0, and 0.3.2 may not break what built with 0.3.1. Unreleased is what master has that no release has yet, and a
 release gives it its version.
 
-## Unreleased
+## 0.10.1 (2026-12-13)
 
 - A safe kernel's shared memory: two threads' accesses at addresses whose steps are not each past what the threads
   along the others add, a padded tile, `tile[130 * tid.x + 16 * tid.z + tid.y + 8 * j]`, are apart where they are for
@@ -19,7 +19,6 @@ release gives it its version.
   128 tokens that stage both in shared memory, 3 steps of 32 values by `cp.async.ca`, and `ldmatrix`, each warp's
   copies between parts of its products: on an RTX 5070 Ti, 6656 rows of 2304 of 2048 tokens in 730 µs, 86 TFLOPS,
   where `gemm::<1>` took 955 µs of 6592, and 1024 rows in 126 µs where `gemm::<4>` takes 196 µs.
-
 - kernite-cuda: `copy_beside` takes a stream that a copy beside before gave back by its drop, and queues behind
   what that one queued there, where it made a stream each time: the driver took 5 to 12 µs to make one, of the 34 µs
   that a copy of 4 pieces took to queue. A prompt of inkling-rs's that queues some 1600 copies beside its kernels took
