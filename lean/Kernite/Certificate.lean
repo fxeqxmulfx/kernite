@@ -744,6 +744,12 @@ def fixedAlong (sums : List Poly) (a b : Reach) (k : Axes Int) : Bool :=
   axes.all fun e => k.get e != 0 || implied sums (sub (const 1) (threadsAlong e)) ||
     (a.pinned e && b.pinned e && a.least.get e == b.least.get e)
 
+/-- Whether the bytes of `a` are all on one side of those of `b`, by one of the ways `Ranges` has, on a launch that
+holds `sums`: `ranges` of `proof.rs`. -/
+def ranges (sums : List Poly) (a b : Reach) : Bool :=
+  nonneg (sub b.start a.finish) || nonneg (sub a.start b.finish) || implied sums (sub b.start a.finish) ||
+    implied sums (sub a.start b.finish)
+
 /-- Whether `a` and `b` are apart by one of the ways `Apart` has, on a launch that holds `sums`: `meet` of `proof.rs`
 says no. -/
 def apart (sums : List Poly) (a b : Reach) : Bool :=
@@ -753,12 +759,36 @@ def apart (sums : List Poly) (a b : Reach) : Bool :=
     (still a && still b &&
       ((decide (a.steps = b.steps) && (flat a.steps).any fun (u, k) => nested sums k && fixedAlong sums a b k &&
           (constant (norm (sub a.shift b.shift))).any fun d => distanceApart (a.line u k) (b.line u k) d) ||
-        nonneg (sub b.start a.finish) || nonneg (sub a.start b.finish)))
+        (decide (a.steps = b.steps) && fixedAlong sums a b a.steps &&
+          (constant (norm (sub a.shift b.shift))).any fun d => boxApart a b d) ||
+        ranges sums a b))
 
 theorem still_of {r : Reach} (h : still r = true) : r.Still := by
   intro m hm a ha
   have := List.all_eq_true.1 (List.all_eq_true.1 h m hm) a ha
   cases a <;> simp_all
+
+theorem ranges_of {sums : List Poly} {a b : Reach} (h : ranges sums a b = true) :
+    Ranges (fun p => implied sums p = true) a b := by
+  simp only [ranges, Bool.or_eq_true] at h
+  rcases h with ((below | above) | below) | above
+  · refine .below ⟨norm (sub b.start a.finish), fun v => by rw [eval_norm, eval_sub], fun m hm => ?_⟩
+    simpa using List.all_eq_true.1 below m hm
+  · refine .above ⟨norm (sub a.start b.finish), fun v => by rw [eval_norm, eval_sub], fun m hm => ?_⟩
+    simpa using List.all_eq_true.1 above m hm
+  · exact .below_held below
+  · exact .above_held above
+
+/-- Along each axis where `k` has no step, one thread, or one index that both are made at, as `fixedAlong` says. -/
+theorem fixed_of {sums : List Poly} {a b : Reach} {k : Axes Int} (fixed : fixedAlong sums a b k = true) (e : Fin 3)
+    (zero : k.get e = 0) : implied sums (sub (const 1) (threadsAlong e)) = true ∨
+      (a.pinned e = true ∧ b.pinned e = true ∧ a.least.get e = b.least.get e) := by
+  have := List.all_eq_true.1 fixed e (mem_axes e)
+  simp only [Bool.or_eq_true, bne_iff_ne, ne_eq, Bool.and_eq_true, beq_iff_eq] at this
+  rcases this with (nonzero | one) | ⟨⟨pa, pb⟩, least⟩
+  · exact absurd zero nonzero
+  · exact Or.inl one
+  · exact Or.inr ⟨pa, pb, least⟩
 
 theorem apart_sound {sums : List Poly} {a b : Reach} (h : apart sums a b = true) :
     Apart (fun p => implied sums p = true) a b := by
@@ -772,12 +802,12 @@ theorem apart_sound {sums : List Poly} {a b : Reach} (h : apart sums a b = true)
     · exact Or.inl one
     · exact Or.inr ⟨pa, pb, least⟩
   have stills : a.Still ∧ b.Still := ⟨still_of stilla, still_of stillb⟩
-  rcases how with (⟨steps, distance⟩ | below) | above
+  rcases how with (⟨steps, distance⟩ | ⟨⟨steps, fixed⟩, box⟩) | ranges
   · obtain ⟨⟨u, k⟩, flat', both⟩ := any_get distance
     simp only [Bool.and_eq_true] at both
     obtain ⟨⟨nest, fixed⟩, found⟩ := both
     obtain ⟨d, is, apart_⟩ := any_get found
-    refine .distance stills d u k steps flat' (fun v => ?_) (fun e f ef pos le => ?_) (fun e zero => ?_) apart_
+    refine .distance stills d u k steps flat' (fun v => ?_) (fun e f ef pos le => ?_) (fixed_of fixed) apart_
     · have := eval_constant is v
       rwa [eval_norm, eval_sub] at this
     · have := List.all_eq_true.1 (List.all_eq_true.1 nest e (mem_axes e)) f (mem_axes f)
@@ -787,16 +817,11 @@ theorem apart_sound {sums : List Poly} {a b : Reach} (h : apart sums a b = true)
       · exact absurd pos not
       · exact absurd le not
       · exact is
-    · have := List.all_eq_true.1 fixed e (mem_axes e)
-      simp only [Bool.or_eq_true, bne_iff_ne, ne_eq, Bool.and_eq_true, beq_iff_eq] at this
-      rcases this with (nonzero | one) | ⟨⟨pa, pb⟩, least⟩
-      · exact absurd zero nonzero
-      · exact Or.inl one
-      · exact Or.inr ⟨pa, pb, least⟩
-  · refine .below stills ⟨norm (sub b.start a.finish), fun v => by rw [eval_norm, eval_sub], fun m hm => ?_⟩
-    simpa using List.all_eq_true.1 below m hm
-  · refine .above stills ⟨norm (sub a.start b.finish), fun v => by rw [eval_norm, eval_sub], fun m hm => ?_⟩
-    simpa using List.all_eq_true.1 above m hm
+  · obtain ⟨d, is, apart_⟩ := any_get box
+    refine .box stills d steps (fun v => ?_) (fixed_of fixed) apart_
+    have := eval_constant is v
+    rwa [eval_norm, eval_sub] at this
+  · exact .ranges stills (ranges_of ranges)
 
 /-- The constant and the factor of `index`, a thread's or a block's, of a sum of those alone. -/
 def linear (index : Atom) : Poly → Option (Int × Int)
@@ -1092,7 +1117,8 @@ def copyChecks : List (String × Bool) :=
           apart c.conditions.sums r s),
    ("a thread reaches no byte that a copy of its own in flight reaches, where one of them writes",
       c.together.pending.all fun e => (c.reachAt e.1).all fun s => e.2.all fun x =>
-        (c.reachAt x.1).all fun r => !(r.write || s.write) || ownApart r s)]
+        (c.reachAt x.1).all fun r => !(r.write || s.write) || ownApart r s ||
+      still r && still s && ranges c.conditions.sums r s)]
 
 /-- Whether `a` and `b` may be made between the same barriers, one writing, and not both atomic of one size. -/
 def conflict (a b : SharedAccess) : Bool :=
@@ -1885,7 +1911,8 @@ structure Grid.CopiesOk (c : Grid) : Prop where
     (c.reachAt y).all fun s => !(c.flightSince x).any (c.flightSince y).contains || !(r.write || s.write) ||
       apart c.conditions.sums r s) = true
   own : (c.together.pending.all fun e => (c.reachAt e.1).all fun s => e.2.all fun x =>
-    (c.reachAt x.1).all fun r => !(r.write || s.write) || ownApart r s) = true
+    (c.reachAt x.1).all fun r => !(r.write || s.write) || ownApart r s ||
+      still r && still s && ranges c.conditions.sums r s) = true
 
 theorem copies_ok {c : Grid} (ok : c.copyChecks.all Prod.snd = true) : c.CopiesOk := by
   simp only [Grid.copyChecks, List.all_cons, List.all_nil, Bool.and_true, Bool.and_eq_true] at ok
@@ -1969,8 +1996,11 @@ def Grid.copiesProved (c : Grid) {decided : c.Decided} {ok : c.BarriersOk} (copi
     have := List.all_eq_true.1 copies.own _ member
     simp only [at_y, Option.all_some] at this
     have := List.all_eq_true.1 this _ inl
-    simp only [at_x, Option.all_some, writes, Bool.not_true, Bool.false_or] at this
-    exact this
+    simp only [at_x, Option.all_some, writes, Bool.not_true, Bool.false_or, Bool.or_eq_true, Bool.and_eq_true] at this
+    rcases this with apart | ⟨⟨stills, stills'⟩, ranges⟩
+    · exact Or.inl apart
+    · rw [holds]
+      exact Or.inr ⟨still_of stills, still_of stills', ranges_of ranges⟩
 
 /-- What a certificate says of a block's barriers and shared memory. -/
 structure SafeTogether (c : Grid) : Prop where

@@ -1,6 +1,7 @@
 /-
 The rules by which kernite's proof keeps the threads of a block apart in their shared memory between two barriers
-(`meet` of `crates/compile/src/proof.rs`, with `flat`, `line`, `distance_apart`, `ranges_apart` and `Proof::threads`):
+(`meet` of `crates/compile/src/proof.rs`, with `flat`, `line`, `distance_apart`, `box_apart`, `ranges`, `gap` and
+`Proof::threads`):
 GUIDE.md, "A safe kernel's shared memory", "kernite tells threads apart by how their addresses step from one to the
 next and by the compares that hold".
 -/
@@ -400,8 +401,7 @@ def indexOr (d : Fin 3) : Option Int → Poly
   | some k => const k
   | none => sub (atom (.launch (.threads d))) (const 1)
 
-/-- Along `d`, the index of the thread of `r` that reaches furthest up, if `up`, or down: `ranges_apart` of `proof.rs`.
--/
+/-- Along `d`, the index of the thread of `r` that reaches furthest up, if `up`, or down: `gap` of `proof.rs`. -/
 def Reach.far (r : Reach) (up : Bool) (d : Fin 3) : Poly :=
   if (decide (0 < r.steps.get d) == up) && r.steps.get d != 0 then indexOr d (r.most.get d) else const (r.least.get d)
 
@@ -416,8 +416,8 @@ def Reach.finish (a : Reach) : Poly := add (add a.shift (a.along true)) (const a
 /-- The least byte `b` reaches over its threads. -/
 def Reach.start (b : Reach) : Poly := add b.shift (b.along false)
 
-/-- `ranges_apart`: every byte `a` reaches is before every byte `b` does, as what is between them is a sum none of whose
-factors is below 0. -/
+/-- `ranges` of `proof.rs`: every byte `a` reaches is before every byte `b` does, as what is between them is a sum none
+of whose factors is below 0. -/
 def RangesApart (a b : Reach) : Prop :=
   ∃ gap : Poly, (∀ v, eval v gap = eval v b.start - eval v a.finish) ∧ Nonneg gap
 
@@ -468,16 +468,188 @@ theorem start_le {b : Reach} {v : Env} (valid : v.Valid) (of : b.Of v) : eval v 
   simp only [Reach.address, Reach.start, Reach.along, index, eval_add, eval_mul, eval_const]
   omega
 
+/-- `ranges` of `proof.rs`: the bytes of `a` all before those of `b` over the threads of a block, or all after them, as
+what is between them is a sum none of whose factors is below 0, or one that the launch holds, as `holds` says. -/
+inductive Ranges (holds : Poly → Prop) (a b : Reach) : Prop where
+  | below (ranges : RangesApart a b)
+  | above (ranges : RangesApart b a)
+  | below_held (gap : holds (sub b.start a.finish))
+  | above_held (gap : holds (sub a.start b.finish))
+
+/-- Where `Ranges` says so, a thread making `a` and a thread making `b`, whose atoms agree but for their indices and
+what a loop moves, the same thread or not, reach apart, on a launch that holds what `holds` says. -/
+theorem ranges_sound {holds : Poly → Prop} {a b : Reach} {v w : Env} (ranges : Ranges holds a b)
+    (still : a.Still ∧ b.Still) (valid : v.Valid) (valid' : w.Valid) (block : SameBlock v w)
+    (launch : ∀ p, holds p → 0 ≤ eval v p) (of : a.Of v) (of' : b.Of w) :
+    a.address v + a.bytes ≤ b.address w ∨ b.address w + b.bytes ≤ a.address v := by
+  have shift : eval v b.shift = eval w b.shift :=
+    eval_congr _ fun m hm x hx => block x (still.2 m hm x hx).1 (still.2 m hm x hx).2
+  have threads : ∀ d, v (.launch (.threads d)) = w (.launch (.threads d)) := fun d => block _ (by simp) rfl
+  have index' : ∀ d k, eval v (indexOr d k) = eval w (indexOr d k) := fun d k => by
+    cases k <;> simp [indexOr, threads]
+  have far : ∀ up d, eval v (b.far up d) = eval w (b.far up d) := fun up d => by
+    simp only [Reach.far]
+    split <;> simp [index']
+  have : eval v b.finish = eval w b.finish := by
+    simp only [Reach.finish, Reach.along, eval_add, eval_mul, eval_const, shift, far]
+  have : eval v b.start = eval w b.start := by
+    simp only [Reach.start, Reach.along, eval_add, eval_mul, eval_const, shift, far]
+  have := finish_le valid of
+  have := start_le valid of
+  have := finish_le valid' of'
+  have := start_le valid' of'
+  cases ranges with
+  | below r =>
+    obtain ⟨gap, is, factors⟩ := r
+    have := eval_nonneg valid.nonneg factors
+    have := is v
+    omega
+  | above r =>
+    obtain ⟨gap, is, factors⟩ := r
+    have := eval_nonneg valid.nonneg factors
+    have := is v
+    omega
+  | below_held gap =>
+    have := launch _ gap
+    simp only [eval_sub] at this
+    omega
+  | above_held gap =>
+    have := launch _ gap
+    simp only [eval_sub] at this
+    omega
+
+/-! ## Apart for each difference of two threads' indices -/
+
+/-- The numbers from `lo` to `hi`. -/
+def span (lo hi : Int) : List Int := (List.range (hi - lo + 1).toNat).map fun i : Nat => lo + i
+
+theorem mem_span {lo hi x : Int} (low : lo ≤ x) (high : x ≤ hi) : x ∈ span lo hi := by
+  simp only [span, List.mem_map, List.mem_range]
+  exact ⟨(x - lo).toNat, by omega, by omega⟩
+
+/-- `box_apart` of `proof.rs`: along `d`, the differences of the index of a thread making `a` less that of one making
+`b` that the compares let them have, where `a`'s address moves along `d`, and 0 where it does not; none where a compare
+keeps neither from the last of its block. -/
+def Reach.gaps (a b : Reach) (d : Fin 3) : Option (List Int) :=
+  if a.steps.get d = 0 then some [0]
+  else
+    match a.most.get d, b.most.get d with
+    | some m, some n => some (span (a.least.get d - n) (m - b.least.get d))
+    | _, _ => none
+
+theorem mem_gaps {a b : Reach} {v w : Env} (of : a.Of v) (of' : b.Of w) {d : Fin 3} {xs : List Int}
+    (h : a.gaps b d = some xs) : ∃ x ∈ xs, (a.steps.get d = 0 ∧ x = 0) ∨ x = v (.thread d) - w (.thread d) := by
+  unfold Reach.gaps at h
+  split at h
+  · rename_i zero
+    cases h
+    exact ⟨0, by simp, Or.inl ⟨zero, rfl⟩⟩
+  · split at h
+    · rename_i m n hm hn
+      cases h
+      have := of.least d
+      have := of.most d m hm
+      have := of'.least d
+      have := of'.most d n hn
+      exact ⟨_, mem_span (by omega) (by omega), Or.inr rfl⟩
+    · simp at h
+
+/-- `box_apart` of `proof.rs`: whether `a` and `b`, whose addresses move by `a`'s steps both, and of which `a`'s is `d`
+bytes past `b`'s for one thread, reach apart for two threads of a block by each difference of their indices that `gaps`
+has, but none along each axis. -/
+def boxApart (a b : Reach) (d : Int) : Bool :=
+  match a.gaps b 0, a.gaps b 1, a.gaps b 2 with
+  | some xs, some ys, some zs => xs.all fun x => ys.all fun y => zs.all fun z =>
+    (x == 0 && y == 0 && z == 0) || decide (d + a.steps.x * x + a.steps.y * y + a.steps.z * z + a.bytes ≤ 0) ||
+      decide (b.bytes ≤ d + a.steps.x * x + a.steps.y * y + a.steps.z * z)
+  | _, _, _ => false
+
+/-- Where `boxApart` says so, two threads of a block that differ, one making `a` and the other `b`, of one index along
+each axis that the steps do not move along, reach apart. -/
+theorem box_sound {a b : Reach} {v w : Env} {d : Int} (apart : boxApart a b d = true) (steps : a.steps = b.steps)
+    (is : eval v a.shift - eval w b.shift = d) (of : a.Of v) (of' : b.Of w)
+    (fixed : ∀ e, a.steps.get e = 0 → v (.thread e) = w (.thread e)) (others : ∃ e, v (.thread e) ≠ w (.thread e)) :
+    a.address v + a.bytes ≤ b.address w ∨ b.address w + b.bytes ≤ a.address v := by
+  unfold boxApart at apart
+  rcases h0 : a.gaps b 0 with _ | xs <;> rcases h1 : a.gaps b 1 with _ | ys <;>
+    rcases h2 : a.gaps b 2 with _ | zs <;> simp only [h0, h1, h2, Bool.false_eq_true] at apart
+  obtain ⟨x, hx, ex⟩ := mem_gaps of of' h0
+  obtain ⟨y, hy, ey⟩ := mem_gaps of of' h1
+  obtain ⟨z, hz, ez⟩ := mem_gaps of of' h2
+  have := List.all_eq_true.1 (List.all_eq_true.1 (List.all_eq_true.1 apart x hx) y hy) z hz
+  simp only [Bool.or_eq_true, Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at this
+  have fx := fixed 0
+  have fy := fixed 1
+  have fz := fixed 2
+  simp only [Axes.get_zero, Axes.get_one, Axes.get_two] at ex ey ez fx fy fz
+  have px : a.steps.x * x = a.steps.x * (v (.thread 0) - w (.thread 0)) := by
+    rcases ex with ⟨zero, -⟩ | rfl
+    · simp [zero]
+    · rfl
+  have py : a.steps.y * y = a.steps.y * (v (.thread 1) - w (.thread 1)) := by
+    rcases ey with ⟨zero, -⟩ | rfl
+    · simp [zero]
+    · rfl
+  have pz : a.steps.z * z = a.steps.z * (v (.thread 2) - w (.thread 2)) := by
+    rcases ez with ⟨zero, -⟩ | rfl
+    · simp [zero]
+    · rfl
+  have moved : a.address v - b.address w = d + a.steps.x * (v (.thread 0) - w (.thread 0)) +
+      a.steps.y * (v (.thread 1) - w (.thread 1)) + a.steps.z * (v (.thread 2) - w (.thread 2)) := by
+    simp only [Reach.address, index, ← steps, Int.mul_sub]
+    omega
+  rcases this with (⟨⟨rfl, rfl⟩, rfl⟩ | below) | above
+  · have sx : v (.thread 0) = w (.thread 0) := by
+      rcases ex with ⟨zero, -⟩ | is_x
+      · exact fx zero
+      · omega
+    have sy : v (.thread 1) = w (.thread 1) := by
+      rcases ey with ⟨zero, -⟩ | is_y
+      · exact fy zero
+      · omega
+    have sz : v (.thread 2) = w (.thread 2) := by
+      rcases ez with ⟨zero, -⟩ | is_z
+      · exact fz zero
+      · omega
+    obtain ⟨e, differ⟩ := others
+    have : e = 0 ∨ e = 1 ∨ e = 2 := by omega
+    rcases this with rfl | rfl | rfl <;> contradiction
+  · omega
+  · omega
+
 /-! ## The rule -/
 
 /-- The threads of a block along `d`: a number of the launch's. -/
 def threadsAlong (d : Fin 3) : Poly := atom (.launch (.threads d))
 
+/-- Two threads of a block have one index along `e` where a block has one thread along it, on a launch that holds what
+`holds` says, or where the compares keep the threads making `a` and `b` to one index there, the same. -/
+theorem alike {holds : Poly → Prop} {a b : Reach} {v w : Env} {e : Fin 3} (valid : v.Valid) (valid' : w.Valid)
+    (block : SameBlock v w) (launch : ∀ p, holds p → 0 ≤ eval v p) (of : a.Of v) (of' : b.Of w)
+    (one : holds (sub (const 1) (threadsAlong e)) ∨
+      (a.pinned e = true ∧ b.pinned e = true ∧ a.least.get e = b.least.get e)) :
+    v (.thread e) = w (.thread e) := by
+  rcases one with one | ⟨pa, pb, least⟩
+  · have := launch _ one
+    simp only [eval_sub, eval_const, threadsAlong, eval_atom] at this
+    have := valid.thread_lt e
+    have := valid'.thread_lt e
+    have := valid.nonneg (.thread e)
+    have := valid'.nonneg (.thread e)
+    have : v (.launch (.threads e)) = w (.launch (.threads e)) := block _ (by simp) rfl
+    omega
+  · simp only [Reach.pinned, beq_iff_eq] at pa pb
+    have := of.least e
+    have := of.most e _ pa
+    have := of'.least e
+    have := of'.most e _ pb
+    omega
+
 /-- `meet` says no: two variables; one thread that makes both, as along each axis a block has one thread or both
-accesses are made at one index; or addresses that no loop moves, apart for each two threads by their distance, or by
-their ranges. The distance is along an index that has, along each axis, a step that is past all that the threads of
-a block add along the axes of smaller ones, as the launch holds, `holds` says, and along an axis of no step, one
-thread, or one index both accesses are made at. -/
+accesses are made at one index; or addresses that no loop moves, apart for each two threads by their distance, by each
+difference of their indices, or by their ranges. The distance is along an index that has, along each axis, a step that
+is past all that the threads of a block add along the axes of smaller ones, as the launch holds, `holds` says; along an
+axis of no step, of the distance or of each difference, one thread, or one index both accesses are made at. -/
 inductive Apart (holds : Poly → Prop) (a b : Reach) : Prop where
   | variables (differ : a.array ≠ b.array)
   | one (along : ∀ e, holds (sub (const 1) (threadsAlong e)) ∨
@@ -489,8 +661,12 @@ inductive Apart (holds : Poly → Prop) (a b : Reach) : Prop where
       (fixed : ∀ e, k.get e = 0 → holds (sub (const 1) (threadsAlong e)) ∨
         (a.pinned e = true ∧ b.pinned e = true ∧ a.least.get e = b.least.get e))
       (apart : distanceApart (a.line u k) (b.line u k) d = true)
-  | below (still : a.Still ∧ b.Still) (ranges : RangesApart a b)
-  | above (still : a.Still ∧ b.Still) (ranges : RangesApart b a)
+  | box (still : a.Still ∧ b.Still) (d : Int) (steps : a.steps = b.steps)
+      (is : ∀ v, eval v a.shift - eval v b.shift = d)
+      (fixed : ∀ e, a.steps.get e = 0 → holds (sub (const 1) (threadsAlong e)) ∨
+        (a.pinned e = true ∧ b.pinned e = true ∧ a.least.get e = b.least.get e))
+      (apart : boxApart a b d = true)
+  | ranges (still : a.Still ∧ b.Still) (ranges : Ranges holds a b)
 
 /-- Two threads of one block that differ in their index along some axis, one making `a` and the other `b`, accesses
 that are apart, reach no byte of one variable both, on a launch that holds what `holds` says. -/
@@ -501,57 +677,19 @@ theorem shared_apart {holds : Poly → Prop} {a b : Reach} {v w : Env} (apart : 
   have shifts : ∀ r : Reach, r.Still → eval v r.shift = eval w r.shift := fun r still =>
     eval_congr _ fun m hm x hx => block x (still m hm x hx).1 (still m hm x hx).2
   have threads : ∀ d, v (.launch (.threads d)) = w (.launch (.threads d)) := fun d => block _ (by simp) rfl
-  have index' : ∀ d k, eval v (indexOr d k) = eval w (indexOr d k) := fun d k => by
-    cases k <;> simp [indexOr, threads]
-  have far : ∀ (r : Reach) up d, eval v (r.far up d) = eval w (r.far up d) := fun r up d => by
-    simp only [Reach.far]
-    split <;> simp [index']
-  have finish : ∀ r : Reach, r.Still → eval v r.finish = eval w r.finish := fun r still => by
-    simp only [Reach.finish, Reach.along, eval_add, eval_mul, eval_const, shifts r still, far]
-  have start : ∀ r : Reach, r.Still → eval v r.start = eval w r.start := fun r still => by
-    simp only [Reach.start, Reach.along, eval_add, eval_mul, eval_const, shifts r still, far]
   cases apart with
   | variables differ => exact absurd same differ
   | one along =>
     obtain ⟨e, differ⟩ := others
-    refine absurd ?_ differ
-    rcases along e with one | ⟨pa, pb, least⟩
-    · have := launch _ one
-      simp only [eval_sub, eval_const, threadsAlong, eval_atom] at this
-      have := valid.thread_lt e
-      have := valid'.thread_lt e
-      have := valid.nonneg (.thread e)
-      have := valid'.nonneg (.thread e)
-      have := threads e
-      omega
-    · simp only [Reach.pinned, beq_iff_eq] at pa pb
-      have := of.least e
-      have := of.most e _ pa
-      have := of'.least e
-      have := of'.most e _ pb
-      omega
+    exact absurd (alike valid valid' block launch of of' (along e)) differ
   | distance still d u k steps flat' is nest fixed apart =>
     obtain ⟨scaled, nonneg⟩ := flat_sound flat'
     have unequal : index k v ≠ index k w := by
-      refine index_ne valid valid' threads nonneg (fun e f ef pos le => ?_) (fun e zero => ?_) others
-      · have := launch _ (nest e f ef pos le)
-        simp only [eval_sub, eval_const, eval_mul, threadsAlong, eval_atom] at this
-        omega
-      · rcases fixed e zero with one | ⟨pa, pb, least⟩
-        · have := launch _ one
-          simp only [eval_sub, eval_const, threadsAlong, eval_atom] at this
-          have := valid.thread_lt e
-          have := valid'.thread_lt e
-          have := valid.nonneg (.thread e)
-          have := valid'.nonneg (.thread e)
-          have := threads e
-          omega
-        · simp only [Reach.pinned, beq_iff_eq] at pa pb
-          have := of.least e
-          have := of.most e _ pa
-          have := of'.least e
-          have := of'.most e _ pb
-          omega
+      refine index_ne valid valid' threads nonneg (fun e f ef pos le => ?_)
+        (fun e zero => alike valid valid' block launch of of' (fixed e zero)) others
+      have := launch _ (nest e f ef pos le)
+      simp only [eval_sub, eval_const, eval_mul, threadsAlong, eval_atom] at this
+      omega
     refine Classical.byContradiction fun meet => ?_
     have moved : a.address v - b.address w = d + u * (index k v - index k w) := by
       have := is v
@@ -564,22 +702,12 @@ theorem shared_apart {holds : Poly → Prop} {a b : Reach} {v w : Env} (apart : 
     have low' := line_least (u := u) of' nonneg
     exact distance_sound apart low (line_most (u := u) of nonneg) low' (line_most (u := u) of' nonneg) unequal
       (by simp only [Reach.line]; omega) (by simp only [Reach.line]; omega)
-  | below still ranges =>
-    obtain ⟨gap, is, factors⟩ := ranges
-    have := eval_nonneg valid.nonneg factors
+  | box still d steps is fixed apart =>
+    refine box_sound apart steps ?_ of of' (fun e zero => alike valid valid' block launch of of' (fixed e zero)) others
     have := is v
-    have := finish_le valid of
-    have := start_le valid' of'
-    have := start b still.2
+    have := shifts b still.2
     omega
-  | above still ranges =>
-    obtain ⟨gap, is, factors⟩ := ranges
-    have := eval_nonneg valid.nonneg factors
-    have := is v
-    have := finish_le valid' of'
-    have := finish b still.2
-    have := start_le valid of
-    omega
+  | ranges still ranges => exact ranges_sound ranges still valid valid' block launch of of'
 
 /-- GUIDE.md, "A safe kernel's shared memory": "Each access is inside its variable". `Proof::shared` keeps an access of
 `bytes` at `a` inside a variable of `size` bytes where what it is taken for, and the room after it, are not below 0. -/
