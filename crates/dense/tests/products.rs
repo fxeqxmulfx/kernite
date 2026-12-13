@@ -244,6 +244,38 @@ fn gemm_is_the_reference_of_the_input_in_bf16() -> Result {
     Ok(())
 }
 
+/// `gemm_shared`, of shapes of rows and tokens past a block's 128 and not, and of runs of 8 values past a step's 4 and
+/// not, is within f32's rounding of the products of the input rounded to BF16, and writes nothing past the tokens.
+#[test]
+fn gemm_shared_is_the_reference_of_the_input_in_bf16() -> Result {
+    let Some(cuda) = gpu()? else { return Ok(()) };
+    let k = Kernels::load(&cuda)?;
+    let mut u = numbers(19);
+    let shapes = [(80usize, 37usize, 2304usize), (1024, 300, 2304), (16, 1, 2304), (132, 129, 1200), (48, 9, 2312)];
+    for (rows, tokens, cols) in shapes {
+        let (halves, words) = matrix(rows * cols, &mut u);
+        let x: Vec<f32> = (0..tokens * cols).map(|_| 4.0 * u()).collect();
+        let rounded: Vec<f32> = x
+            .iter()
+            .map(|v| {
+                let b = v.to_bits();
+                f32::from_bits((b + 0x7fff + (b >> 16 & 1)) & 0xffff_0000)
+            })
+            .collect();
+        let want = products(&halves, cols, &rounded, None, 0.0);
+        let [q, w, n] = [rows / 4, cols / 8, tokens].map(|v| v as u32);
+        let (words, x) = (cuda.upload(&words)?, cuda.upload(&x)?);
+        let mut y = cuda.upload(&vec![BEYOND; (tokens + 1) * rows])?;
+        let blocks = Grid::of([rows.div_ceil(128), tokens.div_ceil(128), 1], [4, 8, 8]).with_shared(49728);
+        k.gemm_shared(blocks, &words, &x, &mut y, q, w, n)?;
+        let got = y.read()?;
+        let what = format!("{rows} rows of {cols} of {tokens} tokens");
+        assert_eq!(near(&got, &want, 1e-6), Ok(()), "{what}");
+        assert!(got[tokens * rows..].iter().all(|&v| v == BEYOND), "{what}");
+    }
+    Ok(())
+}
+
 /// `rms_norm` of vectors of `n` floats, of tokens, into rows `stride` apart, by blocks of a warp and more: each is within
 /// f32's rounding of `x / sqrt(mean(x²) + eps) w`, and what is between the rows is as it was.
 #[test]

@@ -15,6 +15,10 @@ release gives it its version.
   grid.threads[1]`, which the launcher checks, where they needed a compare, and where a launch on which each is made by
   two threads along each axis that either moves along holds it: so a pipeline's stages of the launch's shared memory
   are apart, and a thread's own read of one stage and its copies in flight to another.
+- kernite-dense: `gemm_shared` multiplies the rows of `w` by tokens of `x` as `gemm` does, of blocks of 128 rows and
+  128 tokens that stage both in shared memory, 3 steps of 32 values by `cp.async.ca`, and `ldmatrix`: on an RTX 5070 Ti,
+  6592 rows of 2304 of 2048 tokens in 789 µs, where `gemm::<1>` takes 955 µs, 1024 rows in 140 µs where `gemm::<4>`
+  takes 196 µs.
 
 ## 0.10.0 (2026-12-12)
 
