@@ -76,7 +76,7 @@
 //! [`Module::launch_cooperative`]: every block of the grid runs at once, so there are at most
 //! [`Module::resident`] of them, and the driver gives the launch a barrier for the grid.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::ffi::{CStr, CString, c_char, c_int, c_uint, c_void};
 use std::fmt;
 use std::marker::PhantomData;
@@ -469,6 +469,9 @@ struct Driver {
     device: c_int,
     /// The GPU's primary context, which the driver keeps while this holds it.
     context: Handle,
+    /// Streams apart that copies beside had, kept for the next: the driver took 5 to 12 us to make one, as long as a
+    /// copy beside took to queue otherwise.
+    apart: RefCell<Vec<Handle>>,
 }
 
 impl Driver {
@@ -677,6 +680,15 @@ impl Driver {
 
 impl Drop for Driver {
     fn drop(&mut self) {
+        let apart = std::mem::take(self.apart.get_mut());
+        // The streams kept are destroyed in the context, where it can be made current, and else left.
+        if let Ok(api) = self.current() {
+            for handle in apart {
+                // SAFETY: each was made, and given back once, by `Stream`'s drop, which did not destroy it. The driver
+                // runs the work queued on it first.
+                unsafe { (api.destroy_stream)(handle) };
+            }
+        }
         // SAFETY: `Cuda::on` retained the primary context, once for each `Driver`.
         unsafe { (self.api.release)(self.device) };
     }
@@ -753,7 +765,7 @@ impl Cuda {
         })?;
         // SAFETY: it writes the context to `context`.
         api.check("cuDevicePrimaryCtxRetain", unsafe { (api.retain)(&mut context, device) })?;
-        let driver = Rc::new(Driver { api, device, context });
+        let driver = Rc::new(Driver { api, device, context, apart: RefCell::new(vec![]) });
         driver.current()?;
         let (api, mut name) = (&driver.api, [0u8; 256]);
         // SAFETY: the name is written as a C string, cut to fit.
@@ -1851,7 +1863,12 @@ mod tests {
     /// call, with the words it was given.
     #[test]
     fn what_is_of_another_gpu_is_refused_by_one_check_that_each_call_gives_its_words() -> Result {
-        let on = |context| Driver { api: Api::refusing(), device: 0, context: ptr::without_provenance_mut(context) };
+        let on = |context| Driver {
+            api: Api::refusing(),
+            device: 0,
+            context: ptr::without_provenance_mut(context),
+            apart: RefCell::new(vec![]),
+        };
         assert_eq!(on(1).require_same_gpu(&on(1), "cuAnyCall", "any words"), Ok(()));
         let e = on(1).require_same_gpu(&on(2), "cuAnyCall", "any words").err().ok_or("the check gave Ok")?;
         assert_eq!((e.call, e.message.as_str()), ("cuAnyCall", "any words"));
@@ -2429,7 +2446,8 @@ mod tests {
         api.error_name = error_name;
         api.error_string = error_string;
         replace(&mut api);
-        let driver = Rc::new(Driver { api, device: 0, context: ptr::without_provenance_mut(context) });
+        let apart = RefCell::new(vec![]);
+        let driver = Rc::new(Driver { api, device: 0, context: ptr::without_provenance_mut(context), apart });
         Ok(Cuda::of(driver, String::new())?)
     }
 
@@ -3382,7 +3400,8 @@ mod tests {
     /// whichever stream is current, and an event recorded after it says when it is done: the copy is of its pieces
     /// alone, each from its elements of the one memory to its own of the other, and holds the memory until `wait`
     /// gives it back, or `join` has the current stream wait for it with no wait of the host's, or a drop waits for it.
-    /// A piece past the end of either memory is refused, and the driver is not asked.
+    /// Its stream goes back to the GPU, and the next copy beside takes it, with none made: the GPU destroys it when it
+    /// is dropped. A piece past the end of either memory is refused, and the driver is not asked.
     #[test]
     fn a_copy_beside_waits_for_the_null_stream_on_a_stream_of_its_own_and_holds_its_memory_until_done() -> Result {
         let cuda = gpu()?;
@@ -3406,13 +3425,14 @@ mod tests {
         assert!(copy.done()?);
         let (to, from) = copy.wait()?;
         let (to, from) = (to.into_inner(), from.into_inner());
-        let want = ["query 0x2000 in 1", "sync event 0x2000 in 1", "destroy event 0x2000 in 1", "destroy 0x200 in 1"];
+        let want = ["query 0x2000 in 1", "sync event 0x2000 in 1", "destroy event 0x2000 in 1"];
         assert_eq!(asked(), want);
-        // A join has the current stream wait for the copy's event, and the host does not.
+        // A join has the current stream wait for the copy's event, and the host does not. The copy took the stream.
         let copy = cuda.copy_beside(to, from, &[(0, 0..4)])?;
-        asked();
+        let took = asked();
+        assert!(took.iter().all(|a| !a.starts_with("create 0x")) && took.iter().any(|a| a.ends_with("on 0x200 in 1")));
         let (to, from) = running(&current, || copy.join())?;
-        let want = ["0x100 waits for 0x4000 with flags 0 in 1", "destroy event 0x4000 in 1", "destroy 0x300 in 1"];
+        let want = ["0x100 waits for 0x4000 with flags 0 in 1", "destroy event 0x4000 in 1"];
         assert_eq!(asked(), want);
         // A drop waits for the copy, and then drops the memory.
         drop(cuda.copy_beside(to, from, &[(4, 0..4)])?);
@@ -3434,6 +3454,9 @@ mod tests {
             let refused = asked();
             assert!(refused.iter().all(|a| a.starts_with("free")), "{refused:?}");
         }
+        drop((current, cuda));
+        let dropped = asked();
+        assert!(dropped.iter().any(|a| a == "destroy 0x200 in 1"), "{dropped:?}");
         Ok(())
     }
 

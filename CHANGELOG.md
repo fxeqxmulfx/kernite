@@ -20,6 +20,11 @@ release gives it its version.
   copies between parts of its products: on an RTX 5070 Ti, 6656 rows of 2304 of 2048 tokens in 730 µs, 86 TFLOPS,
   where `gemm::<1>` took 955 µs of 6592, and 1024 rows in 126 µs where `gemm::<4>` takes 196 µs.
 
+- kernite-cuda: `copy_beside` takes a stream that a copy beside before gave back by its drop, and queues behind
+  what that one queued there, where it made a stream each time: the driver took 5 to 12 µs to make one, of the 34 µs
+  that a copy of 4 pieces took to queue. A prompt of inkling-rs's that queues some 1600 copies beside its kernels took
+  0.4% less time.
+
 ## 0.10.0 (2026-12-12)
 
 - Breaks: a launcher's integer parameter is `impl Number<uN>`, so a value whose type Rust inferred from the parameter

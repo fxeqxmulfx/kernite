@@ -158,6 +158,18 @@ impl Cuda {
         self.stream_of(APART, priority)
     }
 
+    /// A stream apart for a copy beside: one that a copy beside had, where it gave one back, or a stream made, which
+    /// goes back to them where it is dropped.
+    pub(crate) fn stream_kept(&self) -> Result<Stream, Error> {
+        let kept = self.driver.apart.borrow_mut().pop();
+        let mut stream = match kept {
+            Some(handle) => Stream { driver: Rc::clone(&self.driver), handle, kept: false },
+            None => self.stream_apart(false)?,
+        };
+        stream.kept = true;
+        Ok(stream)
+    }
+
     /// A stream of this GPU with the driver's `flags`, at `priority`.
     fn stream_of(&self, flags: c_uint, priority: c_int) -> Result<Stream, Error> {
         let api = self.driver.current()?;
@@ -165,7 +177,7 @@ impl Cuda {
         // SAFETY: it writes the stream to `handle`.
         let made = unsafe { (api.create_stream)(&mut handle, flags, priority) };
         api.check("cuStreamCreateWithPriority", made)?;
-        Ok(Stream { driver: Rc::clone(&self.driver), handle })
+        Ok(Stream { driver: Rc::clone(&self.driver), handle, kept: false })
     }
 }
 
@@ -199,6 +211,9 @@ impl Cuda {
 pub struct Stream {
     pub(super) driver: Rc<Driver>,
     pub(super) handle: Handle,
+    /// Whether it goes back to the streams that its GPU keeps for copies beside where it is dropped, and is not
+    /// destroyed.
+    kept: bool,
 }
 
 impl Stream {
@@ -236,6 +251,11 @@ impl Stream {
 
 impl Drop for Stream {
     fn drop(&mut self) {
+        if self.kept {
+            // The work queued on it runs on, and that of the next copy that takes it after.
+            self.driver.apart.borrow_mut().push(self.handle);
+            return;
+        }
         // A stream whose GPU's context cannot be made current is left, and not destroyed in another's.
         if let Ok(api) = self.driver.current() {
             // SAFETY: the stream was made, and is destroyed once, here. The driver runs the work queued on it first.
