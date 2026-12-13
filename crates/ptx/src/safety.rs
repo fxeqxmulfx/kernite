@@ -586,7 +586,7 @@ pub(crate) fn prove(
     }
     // An access races with another that comes after it round a loop, so all are known before any is held against them.
     let waiting = |at| instruction(records, at).is_some_and(|step| passes(&step.name));
-    if let Some((at, why)) = races(&traced.program, &reaches, waiting, numbers.conditions.single()).map_err(whole)?
+    if let Some((at, why)) = races(&traced.program, &reaches, waiting, &mut numbers.conditions).map_err(whole)?
         && first.as_ref().is_none_or(|(first, _)| at < *first)
     {
         let step = instruction(records, at);
@@ -653,7 +653,7 @@ pub(crate) fn prove(
     }
     let waiting = |at| instruction(records, at).is_some_and(|step| passes(&step.name));
     if let Some((at, why)) =
-        kernite_compile::copies_meet(&traced.program, &reaches, &pending, waiting, numbers.conditions.single())
+        kernite_compile::copies_meet(&traced.program, &reaches, &pending, waiting, &mut numbers.conditions)
             .map_err(whole)?
         && first.as_ref().is_none_or(|(first, _)| at < *first)
     {

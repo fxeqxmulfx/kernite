@@ -1382,9 +1382,11 @@ fn line(r: &Reach, radix: [i128; 3]) -> Option<(i128, Option<i128>, i128)> {
     Some((from, to, r.bytes))
 }
 
-/// Whether two threads of a block, one running `a` and the other `b`, may reach one byte. Along the axes of `single`,
-/// a launch has one thread in a block.
-fn meet(a: &Reach, b: &Reach, single: [bool; 3]) -> bool {
+/// Whether two threads of a block, one running `a` and the other `b`, may reach one byte, on a launch that holds
+/// `conditions`, to which it adds what keeps them apart where only the launch can: along the axes of
+/// [`Conditions::single`], a launch has one thread in a block.
+fn meet(a: &Reach, b: &Reach, conditions: &mut Conditions) -> bool {
+    let single = conditions.single();
     if a.array != b.array {
         return false;
     }
@@ -1416,7 +1418,77 @@ fn meet(a: &Reach, b: &Reach, single: [bool; 3]) -> bool {
             let d = s.sub(&t).and_then(|d| d.constant());
             fixed(radix) && lines.zip(d).is_some_and(|((a, b), d)| distance_apart(a, b, unit, d))
         });
-    !(by_distance || ranges_apart(a, &s, v, b, &t, w) || ranges_apart(b, &t, w, a, &s, v))
+    // Or apart for each difference of the threads' indices that the compares let them have, as `box_apart` says.
+    let by_box = v == w && fixed(v) && s.sub(&t).and_then(|d| d.constant()).is_some_and(|d| box_apart(a, b, v, d));
+    !(by_distance || by_box || ranges(a, b, conditions))
+}
+
+/// Whether the bytes of `a` are all before those of `b` over the threads of a block, or all after them, where no loop
+/// moves either address: what is between them is not below 0 on any launch, or, a sum of the launch's numbers, each
+/// launch holds it, as the launcher checks, where no compare keeps a thread's index from the last of its block. The
+/// least launch on which each is made by two threads along each axis that either address moves along holds it: what
+/// keeps them apart where one is made by one thread alone, or by none, is a race.
+fn ranges(a: &Reach, b: &Reach, conditions: &mut Conditions) -> bool {
+    let (Some((s, v)), Some((t, w))) = (affine(&a.at), affine(&b.at)) else { return false };
+    let (Some(v), Some(w)) = (constants(&v), constants(&w)) else { return false };
+    let gaps = [gap(a, &s, v, b, &t, w), gap(b, &t, w, a, &s, v)];
+    if gaps.iter().flatten().any(|gap| gap.terms().all(|(_, c)| c >= 0)) {
+        return true;
+    }
+    // The threads of that launch along an axis, of whose numbers the gap's are, the others 1.
+    let threads = |d: usize| match (v.get(d)?, w.get(d)?) {
+        (0, 0) => Some(1),
+        _ => a.from.get(d)?.max(b.from.get(d)?).checked_add(2),
+    };
+    let number = |a: &Term<Atom>| match a {
+        Term::Its(Atom::Launch(Quantity::Threads(d))) => threads(usize::from(*d)),
+        _ => Some(1),
+    };
+    let held = |gap: &Number| {
+        let term = |(atoms, c): (&[Term<Atom>], i128)| atoms.iter().try_fold(c, |c, a| c.checked_mul(number(a)?));
+        gap.terms().try_fold(0_i128, |sum, t| sum.checked_add(term(t)?)).is_some_and(|sum| sum >= 0)
+    };
+    gaps.into_iter().flatten().any(|gap| held(&gap) && conditions.need([gap], Why::SharedApart))
+}
+
+/// The most differences of the indices of two threads that [`box_apart`] tries.
+const BOX: i128 = 1 << 16;
+
+/// Whether `a` and `b`, whose addresses move by `steps` along the axes, and of which `a`'s is `d` bytes past `b`'s for
+/// one thread, reach apart for each two threads of a block that differ, by each difference of their indices that the
+/// compares let them have: along an axis of a step, from the least of the one making `a` less the most of the other
+/// to its most less the other's least, where both mosts are some; along one of none, none, as `fixed` of [`meet`]
+/// keeps it. A padded layout's copies, `row + 130 piece + 64 j` of rows `g + 8 z` and pieces `c` say, are apart by
+/// it where no one index along the axes tells the threads apart. False where the differences are more than [`BOX`].
+fn box_apart(a: &Reach, b: &Reach, steps: [i128; 3], d: i128) -> bool {
+    let mut spans = [(0_i128, 0_i128); 3];
+    let mut count = 1_i128;
+    for (((span, step), (a_from, a_to)), (b_from, b_to)) in
+        spans.iter_mut().zip(steps).zip(a.from.into_iter().zip(a.to)).zip(b.from.into_iter().zip(b.to))
+    {
+        if step == 0 {
+            continue;
+        }
+        let (Some(a_to), Some(b_to)) = (a_to, b_to) else { return false };
+        let (Some(low), Some(high)) = (a_from.checked_sub(b_to), a_to.checked_sub(b_from)) else { return false };
+        *span = (low, high);
+        count = count.saturating_mul(high.saturating_sub(low).saturating_add(1).max(0));
+    }
+    if count > BOX {
+        return false;
+    }
+    let [(x0, x1), (y0, y1), (z0, z1)] = spans;
+    let [sx, sy, sz] = steps;
+    (x0..=x1).all(|x| {
+        (y0..=y1).all(|y| {
+            (z0..=z1).all(|z| {
+                let at = [sx.checked_mul(x), sy.checked_mul(y), sz.checked_mul(z)]
+                    .into_iter()
+                    .try_fold(d, |sum, p| sum.checked_add(p?));
+                (x, y, z) == (0, 0, 0) || at.is_some_and(|at| !(-a.bytes < at && at < b.bytes))
+            })
+        })
+    })
 }
 
 /// Whether `a` and `b`, each the least and the most index of its threads, where the most is some, and its bytes, whose
@@ -1446,10 +1518,10 @@ fn distance_apart(a: (i128, Option<i128>, i128), b: (i128, Option<i128>, i128), 
     first > last || first == 0 && last == 0
 }
 
-/// Whether every byte `a` reaches, whose address is `s` and `v[d]` times the thread's index along each axis `d`, is
-/// before every byte `b` does, whose is `t` and `w[d]` times it: for any launch, as each number of it is not less than
-/// 0.
-fn ranges_apart(a: &Reach, s: &Number, v: [i128; 3], b: &Reach, t: &Number, w: [i128; 3]) -> bool {
+/// What is between the last byte `a` reaches, whose address is `s` and `v[d]` times the thread's index along each axis
+/// `d`, and the first `b` does, whose is `t` and `w[d]` times it, over the threads of a block: not below 0 where every
+/// byte of `a` is before every byte of `b`. `None` where a factor is past `i128`.
+fn gap(a: &Reach, s: &Number, v: [i128; 3], b: &Reach, t: &Number, w: [i128; 3]) -> Option<Number> {
     // The index along `d` that `most` says, or else the last of a block's threads.
     let index = |d, most: Option<i128>| match most {
         Some(most) => Some(Poly::int(most)),
@@ -1465,16 +1537,15 @@ fn ranges_apart(a: &Reach, s: &Number, v: [i128; 3], b: &Reach, t: &Number, w: [
     };
     let a_end = reach(a, s, v, true).and_then(|p| p.add(&Poly::int(a.bytes)));
     let b_start = reach(b, t, w, false);
-    let gap = a_end.zip(b_start).and_then(|(end, start)| start.sub(&end));
-    gap.is_some_and(|gap| gap.terms().all(|(_, c)| c >= 0))
+    a_end.zip(b_start).and_then(|(end, start)| start.sub(&end))
 }
 
 /// The first access of `reaches`, by its item in `p`, that may reach a byte that it or one before it reaches by another
 /// thread of its block between the same barriers, one of the two writing it, and why not. `barrier` says which items
 /// are barriers, which each thread of a block is to pass in one order, as [`unequal`] says. Two accesses are between
 /// the same barriers where a way from one barrier, or from the top, comes to each before another barrier: whether or
-/// not a way goes from one to the other, as the threads of a block may take different ones. Along the axes of `single`,
-/// which [`Conditions::single`] gives, a block has one thread.
+/// not a way goes from one to the other, as the threads of a block may take different ones. A launch holds
+/// `conditions`, to which it adds what keeps two accesses apart where only the launch can.
 ///
 /// # Errors
 ///
@@ -1483,7 +1554,7 @@ pub fn races<Op>(
     p: &Program<Op>,
     reaches: &BTreeMap<usize, Reach>,
     barrier: impl Fn(usize) -> bool,
-    single: [bool; 3],
+    conditions: &mut Conditions,
 ) -> Result<Option<(usize, &'static str)>, Error> {
     let since = phases(p, barrier)?;
     let since = |at: usize| since.get(at).and_then(Option::as_ref);
@@ -1493,7 +1564,7 @@ pub fn races<Op>(
             (new.write || old.write)
                 && !(new.atomic && old.atomic && new.bytes == old.bytes)
                 && since(before).is_some_and(|other| !from.is_disjoint(other))
-                && meet(new, old, single)
+                && meet(new, old, conditions)
         });
         met.then_some((at, if new.write { MEETS_WRITE } else { MEETS_READ }))
     }))
@@ -1519,7 +1590,7 @@ fn phases<Op>(p: &Program<Op>, barrier: impl Fn(usize) -> bool) -> Result<Vec<Op
 /// is an access of `reaches` too, by the item that starts it, and `pending` says which copies may be in flight before
 /// each item, as [`pending`](crate::pending) gives them. A copy writes its bytes, or reads them, at any time while it
 /// is in flight; its thread is past it once it waits for it, and another thread past a barrier after that. `barrier`
-/// and `single` are as [`races`] takes them.
+/// and `conditions` are as [`races`] takes them.
 ///
 /// # Errors
 ///
@@ -1529,7 +1600,7 @@ pub fn copies_meet<Op>(
     reaches: &BTreeMap<usize, Reach>,
     pending: &[Option<Pending>],
     barrier: impl Fn(usize) -> bool,
-    single: [bool; 3],
+    conditions: &mut Conditions,
 ) -> Result<Option<(usize, &'static str)>, Error> {
     let since = phases(p, barrier)?;
     let since = |at: usize| since.get(at).and_then(Option::as_ref);
@@ -1549,7 +1620,7 @@ pub fn copies_meet<Op>(
         let phase = flight.get(&at).or_else(|| since(at));
         let writes = |copy: &Reach| copy.write || r.write;
         let met = phase.and_then(|phase| {
-            copies.iter().find(|(_, copy, ps)| !ps.is_disjoint(phase) && writes(copy) && meet(copy, r, single))
+            copies.iter().find(|(_, copy, ps)| !ps.is_disjoint(phase) && writes(copy) && meet(copy, r, conditions))
         });
         if let Some((_, copy, _)) = met {
             return Ok(Some((at, if copy.write { MEETS_COPY } else { MEETS_STORE })));
@@ -1557,7 +1628,7 @@ pub fn copies_meet<Op>(
         // A copy of its own thread's in flight before it.
         let held = pending.get(at).and_then(Option::as_ref);
         let mut own = held.into_iter().flat_map(|held| held.keys()).filter_map(|c| reaches.get(c));
-        if let Some(copy) = own.find(|copy| writes(copy) && !own_apart(copy, r)) {
+        if let Some(copy) = own.find(|copy| writes(copy) && !own_apart(copy, r, conditions)) {
             return Ok(Some((at, if copy.write { OWN_COPY } else { OWN_STORE })));
         }
     }
@@ -1565,8 +1636,9 @@ pub fn copies_meet<Op>(
 }
 
 /// Whether one thread's `a` and `b` reach apart wherever it makes each: of two variables, or at addresses a constant
-/// apart that no loop moves, and the thread's index alike in both.
-fn own_apart(a: &Reach, b: &Reach) -> bool {
+/// apart that no loop moves, and the thread's index alike in both, or by their [`ranges`] over the threads of a block,
+/// on a launch that holds `conditions`, to which it adds.
+fn own_apart(a: &Reach, b: &Reach, conditions: &mut Conditions) -> bool {
     if a.array != b.array {
         return true;
     }
@@ -1574,7 +1646,7 @@ fn own_apart(a: &Reach, b: &Reach) -> bool {
         return false;
     }
     let d = a.at.sub(&b.at).and_then(|d| d.constant());
-    d.is_some_and(|d| d >= b.bytes || d + a.bytes <= 0)
+    d.is_some_and(|d| d >= b.bytes || d + a.bytes <= 0) || ranges(a, b, conditions)
 }
 
 /// A jump that a guard decides, or a guarded end of a thread, at the item `at`, and what its guard compares: `None` for

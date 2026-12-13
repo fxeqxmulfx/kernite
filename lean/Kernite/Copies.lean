@@ -246,9 +246,9 @@ structure CopiesProved [DecidableEq Place] {k : Barriers g} (proved : SharedProv
   flights_free : ∀ o c a c' a' x y r s, (c, a) ∈ pending x → (c', a') ∈ pending y → k.Since o x → k.Since o y →
     proved.reach c = some r → proved.reach c' = some s → (r.write || s.write) = true → Apart proved.holds r s
   /-- And its own thread reaches no byte of a copy in flight, where one of them writes: one in another variable, or
-  at an address a constant apart that no loop moves. -/
+  at an address a constant apart that no loop moves, or by their ranges over the threads of a block. -/
   own : ∀ c a y r s, (c, a) ∈ pending y → proved.reach c = some r → proved.reach y = some s →
-    (r.write || s.write) = true → ownApart r s = true
+    (r.write || s.write) = true → ownApart r s = true ∨ (r.Still ∧ s.Still ∧ Ranges proved.holds r s)
 
 variable [DecidableEq Place] {b : Barriers g} {proved : SharedProved b}
 
@@ -333,18 +333,26 @@ theorem copies_race_free (cp : CopiesProved proved) {v w : Env} {run run' : List
     launch' (proved.of x' at_x) (proved.of y' at_y) others' same⟩
 
 /-- A thread's own access at place `t` of its run reaches no byte that a copy it has in flight there, as the groups
-say, reaches, where one of them writes, but in another variable. -/
+say, reaches, where one of them writes, but in another variable, on a launch that holds what `proved` says. -/
 theorem own_race_free (cp : CopiesProved proved) {v : Env} {run : List (Place × Env)} (thread : b.Thread v run)
-    (t : Nat) (ht : t < run.length) {j : Nat} {c : Place} {a : Int}
+    (launch : ∀ p, proved.holds p → 0 ≤ eval v p) (t : Nat) (ht : t < run.length) {j : Nat} {c : Place} {a : Int}
     (flies : ((j, c), a) ∈ cp.flight (run.map Prod.fst) t)
     {r s : Reach} (x : proved.reach c = some r) (y : proved.reach run[t].1 = some s)
     (writes : (r.write || s.write) = true) :
     ∃ hj : j < run.length, r.array ≠ s.array ∨
       r.address run[j].2 + r.bytes ≤ s.address run[t].2 ∨ s.address run[t].2 + s.bytes ≤ r.address run[j].2 := by
   obtain ⟨hj, started, e, held⟩ := flight_at thread cp.toCopies ht flies
-  obtain ⟨_, still⟩ := Barriers.Thread.at_ b thread j hj
-  obtain ⟨_, still'⟩ := Barriers.Thread.at_ b thread t ht
-  exact ⟨hj, ownApart_sound (cp.own _ e _ r s held x y writes) fun atom moves => by
-    rw [still atom moves, still' atom moves]⟩
+  obtain ⟨at_x, still⟩ := Barriers.Thread.at_ b thread j hj
+  obtain ⟨at_y, still'⟩ := Barriers.Thread.at_ b thread t ht
+  refine ⟨hj, ?_⟩
+  rcases cp.own _ e _ r s held x y writes with apart | ⟨stills, stills', ranges⟩
+  · exact ownApart_sound apart fun atom moves => by rw [still atom moves, still' atom moves]
+  · have launch' : ∀ p, proved.holds p → 0 ≤ eval run[j].2 p := fun p holds => by
+      rw [proved.launched p holds _ v still]
+      exact launch p holds
+    have x' : proved.reach run[j].1 = some r := by rw [started]; exact x
+    exact Or.inr (ranges_sound ranges ⟨stills, stills'⟩ (facts_hold proved.given at_x).1
+      (facts_hold proved.given at_y).1 (fun atom _ moves => by rw [still atom moves, still' atom moves]) launch'
+      (proved.of x' at_x) (proved.of y at_y))
 
 end Kernite

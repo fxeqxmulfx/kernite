@@ -2676,6 +2676,72 @@ fn a_copy_that_a_read_may_meet_in_flight_is_refused() -> Result {
     refused(&off, "[at_x], 4", odd)
 }
 
+/// A padded tile, whose steps are not each past what the threads along the others add, is each thread's own where it
+/// is for each difference of two threads' indices that the compares let them have: a write of rows 8 apart, and not
+/// one of rows 4 apart, which another thread's write reaches. Two stages of shared memory are apart where every byte of
+/// one is before every byte of the other over the block, as the launch holds where no compare keeps a thread's index
+/// from the last of its block: a read of one stage while the copies to the next are in flight, another thread's or its
+/// own, and not a read of its own copy's word.
+#[test]
+fn a_padded_tile_and_the_stages_of_a_pipeline_are_apart() -> Result {
+    let padded = |apart: u32| {
+        let second = format!("st.shared.v4.b32([put + {}], (zero, zero, zero, zero));", 16 * apart);
+        let mut lines = vec![
+            "let tile: shared<[u32; 2072], 16>;",
+            "let (c, g, z, base, put, zero): (u32, u32, u32, u32, u32, u32);",
+            "let past: pred;",
+            "mov.u32(c, tid.x);",
+            "mov.u32(g, tid.y);",
+            "mov.u32(z, tid.z);",
+            "mov.u32(zero, 0);",
+        ];
+        for bound in ["setp.ge.u32(past, c, 4);", "setp.ge.u32(past, g, 8);", "setp.ge.u32(past, z, 8);"] {
+            lines.extend([bound, "if past {", "    ret();", "}"]);
+        }
+        lines.extend([
+            "mov.u32(base, tile);",
+            "mad.lo.u32(put, c, 2080, base);",
+            "mad.lo.u32(put, z, 256, put);",
+            "mad.lo.u32(put, g, 16, put);",
+            "st.shared.v4.b32([put], (zero, zero, zero, zero));",
+            &second,
+        ]);
+        module("", &kernel("", &lines))
+    };
+    proved(&padded(8))?;
+    let race = "`st.shared.v4.b32` writes a word of shared memory that another thread of its block may reach between \
+                the same barriers";
+    refused(&padded(4), "[put + 64]", race)?;
+    let staged = |read: &str| {
+        let read = format!("ld.shared.u32(v, [{read}]);");
+        let lines = [
+            "let tile: shared<[u32; 2048], 16>;",
+            "let (i, t, base, mine, v): (u32, u32, u32, u32, u32);",
+            "global_index(i);",
+            "mov.u32(t, tid.x);",
+            "mov.u32(base, tile);",
+            "mad.lo.u32(mine, t, 4, base);",
+            "let at_x: u64;",
+            "mad.wide.u32(at_x, i, 4, x);",
+            "let inside: pred;",
+            "setp.lt.u32(inside, i, n);",
+            "if inside {",
+            "    cp.async.ca.shared.global([mine + 1024], [at_x], 4);",
+            "}",
+            "cp.async.commit_group();",
+            &read,
+            "cp.async.wait_all();",
+        ];
+        module("", &kernel("x: *const u32, n: u32", &lines))
+    };
+    let apart = staged("mine");
+    assert!(requires(&apart, "k")?.contains(&"-1*Threads(0) + 256 >= 0 (SharedApart)".to_string()), "{apart}");
+    proved(&apart)?;
+    let own = "`ld.shared.u32` reaches shared memory that a copy of its own thread, `cp.async`, may still write: \
+               `cp.async.wait_group` waits for it";
+    refused(&staged("mine + 1024"), "[mine + 1024]);", own)
+}
+
 /// Compares that each take out of a number what another put in, as many of one loop's count with another's as a kernel
 /// makes, leave the proof of a number that wraps an error at its instruction.
 #[test]

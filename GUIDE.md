@@ -825,10 +825,15 @@ refused: ``waits at a barrier that no constant names, or for a count of threads`
   threads below `half`, so a tree reduction is safe. Along y and z too: `tile[32 * tid.y + tid.x]` is each thread's
   own where the launch holds a row no wider than the step between rows, `32 >= grid.threads[0]`, and a block of one
   thread along an axis a write does not move along, `1 >= grid.threads[2]`, unless a compare keeps its threads to one
-  index there. Steps that are no multiples of the least, or of two signs, are refused. Variables never meet, nor two
-  accesses of one thread, as along each axis the block has one thread or the compares keep both to one index: under
-  `setp.lt.u32(first, t, 1); if first`, the first thread may write `tile[t]` and read `tile[0]`. A phase is every way
-  between its barriers.
+  index there. Steps that are no multiples of the least, or of two signs, are refused, but where the compares keep
+  each index under a most: then kernite tries each difference of two threads' indices, 65536 at most, so that a padded
+  tile, `tile[130 * tid.x + 16 * tid.z + tid.y + 8 * j]` under `tid.x < 4`, `tid.y < 8` and `tid.z < 8`, is each
+  thread's own. Two accesses whose bytes are all on one side of the other's over the block's threads are apart, each a
+  stage of a pipeline, say: where no compare keeps an index from the last thread of its block, the launch holds it,
+  `576 >= 16 * grid.threads[0] + 64 * grid.threads[1]`, but not where a launch on which each is made by two threads
+  along an axis either moves along would not: that is a race. Variables never meet, nor two accesses of one thread, as
+  along each axis the block has one thread or the compares keep both to one index: under `setp.lt.u32(first, t, 1); if
+  first`, the first thread may write `tile[t]` and read `tile[0]`. A phase is every way between its barriers.
 - Every thread of a block reaches each barrier, and as often: no barrier under an `if`, nor after a `ret`, `exit` or
   `trap` guarded by a number that differs between the block's threads; guard accesses with `if` instead. A guard on the
   block's index or the launch's numbers ends a block together. A jump on a number that differs between threads parts
@@ -981,8 +986,9 @@ commits and waits for all. They need `sm_80`. In a module of `#[kernite_macros::
 - A copy writes at any time until its thread waits for it. Until then no thread reaches its bytes: its own thread
   after the wait, another after the barrier after the wait, and the next round of a loop copies to them after the wait.
   A thread may read one group while a later one is in flight, after `cp.async.wait_group(1)`, where the later one does
-  not copy to (`across` of `fixtures/safe_gpu_loops.rs`). A commit or a wait under a guard counts for nothing, and a
-  thread ends with no copy in flight.
+  not copy to (`across` of `fixtures/safe_gpu_loops.rs`): at an address a constant apart, or all of whose bytes over
+  the block are on one side of those of the copies, as two threads' are. A commit or a wait under a guard counts for
+  nothing, and a thread ends with no copy in flight.
 
 Lean proves, in `lean/Kernite/Copies.lean`, that each copy a thread has in flight, as its groups say, is one the
 certificate says may be at the place the thread is at; that a thread that ends has none; and that no thread of its block
