@@ -976,7 +976,8 @@ pub(crate) mod tests {
         api.attribute = attribute;
         api.set_current = set_current;
         replace(&mut api);
-        let driver = Rc::new(Driver { api, device, context: ptr::without_provenance_mut(context) });
+        let apart = std::cell::RefCell::new(vec![]);
+        let driver = Rc::new(Driver { api, device, context: ptr::without_provenance_mut(context), apart });
         Ok(Cuda::of(driver, String::new())?)
     }
 

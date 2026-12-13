@@ -93,7 +93,8 @@ impl Cuda {
     /// Copies pieces of `from` to `to`, each `(at, range)` the elements `range` of `from` over those of `to` from `at`
     /// on, as [`copy`](Cuda::copy) does, on a stream apart of the copy's own: after the work that the null stream was
     /// given before, and beside the work that any stream is given after, which does not wait for it, so that a copy
-    /// over the bus runs while kernels do. The copy holds the two until it is done: [`Beside::wait`] gives them back
+    /// over the bus runs while kernels do. The stream is one that a copy beside before had, where one has given it
+    /// back by its drop, and the copy queues behind what that one queued there. The copy holds the two until it is done: [`Beside::wait`] gives them back
     /// then, [`Settled`]; [`Beside::join`] gives them back at once, to the work that the current stream is given after,
     /// which waits for it; and dropping it waits for it. So no work and no call of the host reaches them while it runs,
     /// but what waits for it. Each is memory that a `mem::forget` of the copy leaves to it for good, of `'static`: a
@@ -143,7 +144,7 @@ impl Cuda {
             within(range.start, range.end, from_len)?;
             within(*at, at.saturating_add(range.len()), to_len)?;
         }
-        let (stream, before, done) = (self.stream_apart(false)?, self.event()?, self.event()?);
+        let (stream, before, done) = (self.stream_kept()?, self.event()?, self.event()?);
         let queued = Run::of(&stream, None).during(|| {
             before.record_null()?;
             before.wait()?;

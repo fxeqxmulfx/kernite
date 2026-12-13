@@ -566,7 +566,8 @@ write, and Rust calls it with no `unsafe`. The driver here is NVIDIA's 620.70.10
   apart of its own after the null stream's work so far, beside what any stream is given after: a copy over the bus
   while kernels run. `done()`; `wait()` gives both back as `Settled`, which no work reaches: `host_mut()` waits for
   nothing, but for managed memory; `into_inner()` lends it again. `join()` gives both back at once, to the work the
-  current stream is given after, which waits for the copy on the GPU. Dropping it waits for the copy.
+  current stream is given after, which waits for the copy on the GPU. Dropping it waits for the copy, and gives its
+  stream back for the next copy beside, which queues behind it there: none makes a stream once one is back.
 - From Hopper's on, `sm_90`, `Module::load` writes `griddepcontrol.wait` first in each kernel of a module as kernite
   prints it, so that `launch` starts it early, by `cuLaunchKernelEx`, as the grid before it ends: a launch behind
   another costs ~0.2 µs less. Other PTX, and a driver before CUDA 12.0, launch as before. A kernel that kernite proved
