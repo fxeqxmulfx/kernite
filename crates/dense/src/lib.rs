@@ -2044,8 +2044,11 @@ pub mod kernels {
     /// Round `i` copies step `i` of the rows to stage `i % 3`, `cp.async` through L1, lane `c + 4 g` of warp z piece c
     /// of rows g and `g + 8` of tile z, so that a quarter warp reads 2 rows' 64 bytes; stores step `i - 1` of the
     /// tokens, rounded to BF16, piece c of token g of each of the warp's tiles, which it loaded the round before; loads
-    /// step i of them; and multiplies step `i - 2`. Of a run past the rows' last, zeros. Then each lane takes, of each
-    /// tile, 4 rows of a token from the others, as [`gemm`]'s do, and writes them.
+    /// step i of them; and multiplies step `i - 2`, in four parts: of each, a warp loads the fragments, then stores the
+    /// tokens, loads them, or copies rows g or `g + 8`, then multiplies, so that its tensor cores work while it copies.
+    /// Of 2048 tokens, 6656 rows of 2304 took 730 us so, and 813 with the copies before all the products. Of a run
+    /// past the rows' last, zeros. Then each lane takes, of each tile, 4 rows of a token from the others, as
+    /// [`gemm`]'s do, and writes them.
     #[reqntid(4, 8, 8)]
     #[minnctapersm(2)]
     pub extern "ptx-kernel" fn gemm_shared(
@@ -2104,6 +2107,14 @@ pub mod kernels {
             mov.f32(xv[i], 0.0);
         }
         mov.u32(rr, 0);
+        // The fragments of a part's tokens and rows, which a round of no products does not load.
+        let (b, fr): ([bf16x2; 4], [bf16x2; 16]);
+        for i in 0..4 {
+            mov.b32(b[i], zero);
+        }
+        for i in 0..16 {
+            mov.b32(fr[i], zero);
+        }
         label(each_triple);
         for st in 0..3 {
             // Round `i`, of runs `rr = 4 i` on: the copies of step `i - 2` in, and each warp done with step `i - 3`.
@@ -2119,95 +2130,118 @@ pub mod kernels {
             label(stay);
             cp.r#async.wait_group(1);
             bar.sync(0);
-            // None copies, stores or loads but the lanes of a block of `[4][8][8]`.
-            setp.ge.u32(past, c, 4);
-            if past {
-                bra(staged);
-            }
-            setp.ge.u32(past, g, 8);
-            if past {
-                bra(staged);
-            }
-            setp.ge.u32(past, z, 8);
-            if past {
-                bra(staged);
-            }
-            add.u32(run, rr, c);
-            for j in 0..2 {
-                setp.ge.u32(past, run, runs);
-                if past {
-                    st.shared.v4.b32([put + (16576 * st + 8288 + 128 * j) as u32], (zero, zero, zero, zero));
-                    bra(part_copied);
-                }
-                add.u32(row, r16, (8 * j) as u32);
-                setp.ge.u32(past, row, rows);
-                if past {
-                    bra(part_copied);
-                }
-                mad.lo.u32(e, row, runs, run);
-                mad.wide.u32(at, e, 16, w);
-                cp.r#async.ca.shared.global([put + (16576 * st + 8288 + 128 * j) as u32], [at], 16);
-                label(part_copied);
-            }
-            for j in 0..2 {
-                for i in 0..4 {
-                    cvt.rn.bf16x2.f32(packed[i], xv[8 * j + 2 * i + 1], xv[8 * j + 2 * i]);
-                }
-                st.shared.v4.b32(
-                    [put + (16576 * ((st + 2) % 3) + 128 * j) as u32],
-                    (packed[0], packed[1], packed[2], packed[3]),
-                );
-            }
-            for i in 0..16 {
-                mov.f32(xv[i], 0.0);
-            }
-            setp.ge.u32(past, run, runs);
-            if past {
-                bra(staged);
-            }
-            for j in 0..2 {
-                setp.ge.u32(past, tn[j], tokens);
-                if past {
-                    bra(loaded);
-                }
-                mad.lo.u32(e, tn[j], runs, run);
-                mad.wide.u32(at, e, 32, x);
-                let o = 8 * j;
-                ld.global.nc.v4.f32((xv[o], xv[o + 1], xv[o + 2], xv[o + 3]), [at]);
-                ld.global.nc.v4.f32((xv[o + 4], xv[o + 5], xv[o + 6], xv[o + 7]), [at + 16]);
-                label(loaded);
-            }
-            label(staged);
-            cp.r#async.commit_group();
-            // Step `i - 2`, of stage `(st + 1) % 3`: of half h, pieces 2h and 2h + 1, of the warp's two tiles of
-            // tokens, and of each 32 rows, of two tiles of the rows.
-            setp.lt.u32(past, rr, 8);
-            if past {
-                bra(multiplied);
-            }
+            // Step `i - 2`, of stage `(st + 1) % 3`, in four parts, of half `part / 2` and of 64 rows each, between
+            // which the warp stores, loads and copies: each part's fragments, then a piece of those, then its products.
             let s = 16576 * ((st + 1) % 3);
-            for h in 0..2 {
-                let (lo, hi, b): ([bf16x2; 4], [bf16x2; 4], [bf16x2; 4]);
-                ldmatrix.sync.aligned.m8n8.x2.shared.b16((b[0], b[1]), [mine + (s + 4160 * h) as u32]);
-                ldmatrix.sync.aligned.m8n8.x2.shared.b16((b[2], b[3]), [mine + (s + 4160 * h + 2080) as u32]);
-                for mp in 0..4 {
-                    let a = s + 8288 + 512 * mp + 4160 * h;
-                    ldmatrix.sync.aligned.m8n8.x4.shared.b16((lo[0], lo[1], lo[2], lo[3]), [get + a as u32]);
-                    ldmatrix.sync.aligned.m8n8.x4.shared.b16((hi[0], hi[1], hi[2], hi[3]), [get + (a + 2080) as u32]);
+            add.u32(run, rr, c);
+            for part in 0..4 {
+                let (h, m2) = (part / 2, 2 * (part % 2));
+                setp.lt.u32(past, rr, 8);
+                if past {
+                    bra(fragments);
+                }
+                if part % 2 == 0 {
+                    ldmatrix.sync.aligned.m8n8.x2.shared.b16((b[0], b[1]), [mine + (s + 4160 * h) as u32]);
+                    ldmatrix.sync.aligned.m8n8.x2.shared.b16((b[2], b[3]), [mine + (s + 4160 * h + 2080) as u32]);
+                }
+                for q in 0..2 {
+                    let (a, f) = (s + 8288 + 512 * (m2 + q) + 4160 * h, 8 * q);
+                    ldmatrix
+                        .sync
+                        .aligned
+                        .m8n8
+                        .x4
+                        .shared
+                        .b16((fr[f], fr[f + 1], fr[f + 2], fr[f + 3]), [get + a as u32]);
+                    let a = (a + 2080) as u32;
+                    ldmatrix.sync.aligned.m8n8.x4.shared.b16((fr[f + 4], fr[f + 5], fr[f + 6], fr[f + 7]), [get + a]);
+                }
+                label(fragments);
+                if part != 1 {
+                    // None writes shared memory but the lanes of a block of `[4][8][8]`.
+                    setp.ge.u32(past, c, 4);
+                    if past {
+                        bra(staged);
+                    }
+                    setp.ge.u32(past, g, 8);
+                    if past {
+                        bra(staged);
+                    }
+                    setp.ge.u32(past, z, 8);
+                    if past {
+                        bra(staged);
+                    }
+                }
+                if part == 0 {
+                    // Step `i - 1` of the tokens, rounded to BF16.
+                    for j in 0..2 {
+                        for i in 0..4 {
+                            cvt.rn.bf16x2.f32(packed[i], xv[8 * j + 2 * i + 1], xv[8 * j + 2 * i]);
+                        }
+                        st.shared.v4.b32(
+                            [put + (16576 * ((st + 2) % 3) + 128 * j) as u32],
+                            (packed[0], packed[1], packed[2], packed[3]),
+                        );
+                    }
+                    for i in 0..16 {
+                        mov.f32(xv[i], 0.0);
+                    }
+                } else if part == 1 {
+                    // Step i of them.
+                    setp.ge.u32(past, run, runs);
+                    if past {
+                        bra(staged);
+                    }
+                    for j in 0..2 {
+                        setp.ge.u32(past, tn[j], tokens);
+                        if past {
+                            bra(loaded);
+                        }
+                        mad.lo.u32(e, tn[j], runs, run);
+                        mad.wide.u32(at, e, 32, x);
+                        let o = 8 * j;
+                        ld.global.nc.v4.f32((xv[o], xv[o + 1], xv[o + 2], xv[o + 3]), [at]);
+                        ld.global.nc.v4.f32((xv[o + 4], xv[o + 5], xv[o + 6], xv[o + 7]), [at + 16]);
+                        label(loaded);
+                    }
+                } else {
+                    // Step i of row `g + 8 j` of the warp's tile.
+                    let j = part - 2;
+                    setp.ge.u32(past, run, runs);
+                    if past {
+                        st.shared.v4.b32([put + (16576 * st + 8288 + 128 * j) as u32], (zero, zero, zero, zero));
+                        bra(staged);
+                    }
+                    add.u32(row, r16, (8 * j) as u32);
+                    setp.ge.u32(past, row, rows);
+                    if past {
+                        bra(staged);
+                    }
+                    mad.lo.u32(e, row, runs, run);
+                    mad.wide.u32(at, e, 16, w);
+                    cp.r#async.ca.shared.global([put + (16576 * st + 8288 + 128 * j) as u32], [at], 16);
+                }
+                label(staged);
+                setp.lt.u32(past, rr, 8);
+                if past {
+                    bra(multiplied);
+                }
+                for q in 0..2 {
                     for side in 0..2 {
                         for n in 0..2 {
-                            let k = 8 * (2 * mp + side) + 4 * n;
+                            let (k, f) = (8 * (2 * (m2 + q) + side) + 4 * n, 8 * q + 2 * side);
                             mma.sync.aligned.m16n8k16.row.col.f32.bf16.bf16.f32(
                                 (acc[k], acc[k + 1], acc[k + 2], acc[k + 3]),
-                                (lo[2 * side], lo[2 * side + 1], hi[2 * side], hi[2 * side + 1]),
+                                (fr[f], fr[f + 1], fr[f + 4], fr[f + 5]),
                                 (b[n], b[n + 2]),
                                 (acc[k], acc[k + 1], acc[k + 2], acc[k + 3]),
                             );
                         }
                     }
                 }
+                label(multiplied);
             }
-            label(multiplied);
+            cp.r#async.commit_group();
             add.u32(rr, rr, 4);
         }
         bra(each_triple);
