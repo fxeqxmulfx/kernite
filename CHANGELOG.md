@@ -21,6 +21,10 @@ release gives it its version.
   `#[maxnreg(..)]`. It refuses one that PTX leaves undefined, a `.dec` to more registers than a thread has or an `.inc`
   to fewer, one that `ptxas` ignores, where it does not know how many a thread starts with, and one under an `if`, where
   `ptxas` would hold the warps that skip it to its registers as well.
+- A safe GPU kernel: what `and` makes of a number known now, `and.b32(k, t, 7)`, is at most that number, with no
+  compare; a compare of a sum bounds each index it adds, so that one, of `tid.x + 4 * tid.y`, tells the first thread of
+  a block; and a bulk copy may write the launch's shared memory, `shared<[u32], 16>`, and an mbarrier be in it, which
+  the launch holds to their bytes, `grid.shared >= 24576`. Each was refused.
 
 ## 0.10.1 (2026-12-13)
 

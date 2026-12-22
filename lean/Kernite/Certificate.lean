@@ -160,7 +160,7 @@ structure Bulk where
   array : Nat
   offset : Int
   bytes : Int
-  size : Int
+  size : Poly
   align : Int
 
 /-- An arrival at an mbarrier, `mbarrier.arrive.expect_tx`: its place, and the bytes it expects of the copies of its
@@ -824,17 +824,19 @@ theorem apart_sound {sums : List Poly} {a b : Reach} (h : apart sums a b = true)
     rwa [eval_norm, eval_sub] at this
   · exact .ranges stills (ranges_of ranges)
 
-/-- The constant and the factor of `index`, a thread's or a block's, of a sum of those alone. -/
+/-- The constant and the factor of `index`, a thread's or a block's, of a sum of those and of what it is less by, which
+is not below 0, as no number is: what the sum is at most. -/
 def linear (index : Atom) : Poly → Option (Int × Int)
   | [] => some (0, 0)
   | m :: p =>
     (linear index p).bind fun (c, k) =>
       if m.atoms = [] then some (c + m.coef, k)
       else if m.atoms = [index] then some (c, k + m.coef)
+      else if m.coef ≤ 0 then some (c, k)
       else none
 
-theorem eval_linear {index : Atom} {p : Poly} {c k : Int} (h : linear index p = some (c, k)) (v : Env) :
-    eval v p = c + k * v index := by
+theorem eval_linear {index : Atom} {p : Poly} {c k : Int} (h : linear index p = some (c, k)) {v : Env}
+    (valid : v.Valid) : eval v p ≤ c + k * v index := by
   induction p generalizing c k with
   | nil =>
     simp only [linear, Option.some.injEq, Prod.mk.injEq] at h
@@ -843,7 +845,8 @@ theorem eval_linear {index : Atom} {p : Poly} {c k : Int} (h : linear index p = 
   | cons m p ih =>
     simp only [linear, Option.bind_eq_some_iff] at h
     obtain ⟨⟨c', k'⟩, rest, h⟩ := h
-    rw [eval_cons, ih rest]
+    have ih := ih rest
+    rw [eval_cons]
     split at h
     · rename_i none
       simp only [Option.some.injEq, Prod.mk.injEq] at h
@@ -858,8 +861,13 @@ theorem eval_linear {index : Atom} {p : Poly} {c k : Int} (h : linear index p = 
         rw [one]
         simp only [product]
         grind
-      · simp at h
-
+      · split at h
+        · rename_i less
+          simp only [Option.some.injEq, Prod.mk.injEq] at h
+          obtain ⟨rfl, rfl⟩ := h
+          have := Int.mul_nonpos_of_nonpos_of_nonneg less (product_nonneg valid.nonneg m.atoms)
+          omega
+        · simp at h
 
 /-- Whether a fact keeps `index` to `n` or more, which none need for 0, and another to `n` or less: `Proof::pinned`, as
 `c + m index >= 0` keeps it at `-(c / m)` or more where `m` is above 0, and at `c / -m` or less where it is below. -/
@@ -873,7 +881,9 @@ theorem pinned_sound {facts : List Poly} {index : Atom} {n : Int} (h : pinnedBy 
   have value : ∀ f ∈ facts, ∀ c m, linear index (norm f) = some (c, m) → 0 ≤ c + m * v index := by
     intro f hf c m is
     have := held f hf
-    rwa [← eval_norm, eval_linear is] at this
+    have := eval_linear is valid
+    rw [eval_norm] at this
+    omega
   have least : n ≤ v index := by
     rcases h.1 with zero | low
     · have := valid.nonneg index
@@ -1192,7 +1202,8 @@ def mbarrierClaims (m : Mbarrier) : List (String × Bool) :=
   let named := s!"the mbarrier at byte {m.offset} of variable {m.array}"
   [(s!"{named} is set up at one place", m.inits.length == 1),
    (s!"{named} is set up, arrived at and copied to by the first thread of a block alone",
-    m.pinned.all fun p => (List.finRange 3).all fun d => proves (c.factsAt p) c.conditions (neg (atom (.thread d)))),
+    m.pinned.all fun p => (List.finRange 3).all fun d => pinnedBy (c.factsAt p) (.thread d) 0 ||
+      proves (c.factsAt p) c.conditions (neg (atom (.thread d)))),
    (s!"{named} is set up at most once on a thread's way", m.inits.all (c.onceAt m)),
    (s!"on the first thread's ways, {named} is set up before each place it says",
     !m.inited.contains c.entry && c.edges.all fun e =>
@@ -1223,8 +1234,8 @@ def mbarrierClaims (m : Mbarrier) : List (String × Bool) :=
       m.completesAt e.src e.dst || m.flight.contains e.dst) &&
       (m.flight ++ m.copies.map (·.place)).all fun p => !m.ends.contains p && c.edges.any (·.src == p)),
    (s!"{named}'s copies are inside their variables, at a multiple of 16 bytes",
-    m.copies.all fun b => decide (0 ≤ b.offset ∧ b.offset + b.bytes ≤ b.size ∧ 16 ∣ b.offset ∧ 16 ∣ b.align ∧
-      0 < b.bytes ∧ 16 ∣ b.bytes)),
+    m.copies.all fun b => implied c.conditions.sums (sub b.size (const (b.offset + b.bytes))) &&
+      decide (0 ≤ b.offset ∧ 16 ∣ b.offset ∧ 16 ∣ b.align ∧ 0 < b.bytes ∧ 16 ∣ b.bytes)),
    (s!"no other copy, `cp.async`, writes what {named}'s copies do",
     c.together.copies.all fun p => (c.reachAt p).all fun r => m.copies.all (·.array != r.array)),
    (s!"no access but {named}'s reaches its variable",
@@ -2083,13 +2094,13 @@ theorem safe_together {c : Grid} (facts : Facts c.flow c.factsAt) (ok : c.barrie
         · obtain ⟨f, hf, is⟩ := List.any_eq_true.1 found
           obtain ⟨⟨k, m⟩, linear_, both⟩ := any_get is
           simp only [Bool.and_eq_true, decide_eq_true_eq, beq_iff_eq] at both
-          exact Or.inr ⟨f, hf, k, m, fun v => by rw [← eval_norm]; exact eval_linear linear_ v, both.1, both.2⟩
+          exact Or.inr ⟨f, hf, k, m, fun v ok => by rw [← eval_norm]; exact eval_linear linear_ ok, both.1, both.2⟩
       · rcases most with none | found
         · exact Or.inl (by simpa using none)
         · obtain ⟨f, hf, is⟩ := List.any_eq_true.1 found
           obtain ⟨⟨k, m⟩, linear_, both⟩ := any_get is
           simp only [Bool.and_eq_true, decide_eq_true_eq, beq_iff_eq] at both
-          exact Or.inr ⟨f, hf, k, m, fun v => by rw [← eval_norm]; exact eval_linear linear_ v, both.1, both.2⟩
+          exact Or.inr ⟨f, hf, k, m, fun v ok => by rw [← eval_norm]; exact eval_linear linear_ ok, both.1, both.2⟩
     · obtain ⟨a, member, rfl, rfl⟩ := reach_of at_x
       obtain ⟨b, member', rfl, rfl⟩ := reach_of at_y
       have := List.all_eq_true.1 (each a member).2.2.2.2.2.1 b member'
@@ -2167,8 +2178,8 @@ structure MbarrierSafe (c : Grid) (m : Mbarrier) : Prop where
     (∀ q, (b.place :: post).getLast? = some q → (∀ w, ¬c.flow.way q w) ∨ q ∈ m.ends) →
       ∃ u w, [u, w] <:+: b.place :: post ∧ m.completesAt u w = true
   /-- Its copies are inside their variables, at a multiple of 16 bytes. -/
-  inside : ∀ b ∈ m.copies, 0 ≤ b.offset ∧ b.offset + b.bytes ≤ b.size ∧ 16 ∣ b.offset ∧ 16 ∣ b.align ∧
-    0 < b.bytes ∧ 16 ∣ b.bytes
+  inside : ∀ l, c.Meets l → ∀ v, l.Gives v → ∀ b ∈ m.copies, b.offset + b.bytes ≤ eval v b.size ∧ 0 ≤ b.offset ∧
+    16 ∣ b.offset ∧ 16 ∣ b.align ∧ 0 < b.bytes ∧ 16 ∣ b.bytes
   /-- No copy that `Copies.lean` follows, which its thread's fence and barrier may come before the end of, reaches what
   its copies write. -/
   uncopied : ∀ p ∈ c.together.copies, ∀ r, c.reachAt p = some r → ∀ b ∈ m.copies, b.array ≠ r.array
@@ -2291,11 +2302,13 @@ theorem mbarrier_safe {c : Grid} (facts : Facts c.flow c.factsAt) (ok : c.togeth
       exact ⟨r', step, List.contains_iff_mem.1 has⟩
     exact Machine.runs _ closed (List.contains_iff_mem.1 rounds.1) path head p last
   refine ⟨by simpa using one, ?_, fun p hp => once_at p (List.all_eq_true.1 once p hp), ?_, runs_to, ?_, ?_, ?_, ?_,
-    ?_, ?_, ?_, fun b hb => of_decide_eq_true (List.all_eq_true.1 inside b hb), ?_, ?_⟩
+    ?_, ?_, ?_, fun l meets v gives b hb => ?_, ?_, ?_⟩
   · intro l meets p hp v run gives d
     have proven := List.all_eq_true.1 (List.all_eq_true.1 first p hp) d (List.mem_finRange d)
-    obtain ⟨r, least, is⟩ := bounded meets proven
     obtain ⟨valid, held⟩ := facts_hold facts run
+    rcases Bool.or_eq_true _ _ ▸ proven with pinned | proven
+    · exact pinned_sound pinned valid held
+    obtain ⟨r, least, is⟩ := bounded meets proven
     have below := least_le valid held least
     have := is v gives
     have := valid.nonneg (.thread d)
@@ -2389,6 +2402,11 @@ theorem mbarrier_safe {c : Grid} (facts : Facts c.flow c.factsAt) (ok : c.togeth
         · rfl
         · exact absurd (List.mem_append_left _ (by simpa using is)) away
     exact ⟨u, w, inf, wait⟩
+  · have := List.all_eq_true.1 inside b hb
+    simp only [Bool.and_eq_true, decide_eq_true_eq] at this
+    have room := checked meets this.1 gives
+    simp only [eval_sub, eval_const] at room
+    exact ⟨by omega, this.2⟩
   · intro p hp r found b hb
     have := List.all_eq_true.1 uncopied p hp
     simp only [found, Option.all_some] at this

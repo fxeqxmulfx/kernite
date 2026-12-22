@@ -709,7 +709,9 @@ has `i < n`, as it does after any `ret`, `exit` or `trap` under an `if`.
   that two ways to a join leave different, a row loaded where `i < n` and `rows` where not, `mov.u32(e, rows); if past
   { bra(read); } ld.global.nc.u32(e, [at]); label(read);`, which `min.u32(r, e, rows)` then `if r > rows { .. }`
   bounds before a loop, once, for each round's reads. An address that two ways leave different is a number, of no
-  pointer or variable that kernite follows.
+  pointer or variable that kernite follows. An `and` of a number known now bounds what it makes with no compare:
+  `and.b32(k, t, 7)` is at most 7. A compare of a sum bounds each index it adds, as no number is below 0: where
+  `tid.x + 4 * tid.y < 1`, each is 0.
 - The compares on the way to a number keep it from wrapping below 0 too, and a compare's fact takes out a number of the
   launch's, with the thread's that it adds, where that leaves one that holds on every launch: the blocks past the
   first `split` that `if c < split { bra(first); }` sends on, `c` of `ctaid.z`, have `c - split`, and reach rows
@@ -1049,8 +1051,9 @@ ld.shared.f32(v, [mine]);
 - A copy reads, at a time kernite does not know, whole elements inside the memory of a `*const` pointer, from an address
   a multiple of 16 bytes from it, and the launch holds the memory at a multiple of 16 bytes. It writes some bytes, a
   multiple of 16, at a multiple of 16 bytes inside its variable, whose alignment is 16 or more; no two copies write one
-  byte, and none an mbarrier. No `cp.async` writes its variable: `` [..] copies to shared memory that a bulk copy writes
-  as well, which kernite does not follow ``.
+  byte, and none an mbarrier. The launch holds the bytes that copies write, and mbarriers take, of its own shared
+  memory, `shared<[f32], 16>`, as of any access of it: `grid.shared >= 1024`. No `cp.async` writes its variable:
+  `` [..] copies to shared memory that a bulk copy writes as well, which kernite does not follow ``.
 - Each thread waits for a round of the mbarrier, `mbarrier.try_wait.parity`, round a loop until the wait sees it
   complete, and out of it by a jump that the wait's result decides. The wait gives the parity of the round: 0 for the
   first, 1 for the next, and so on, as an even or an odd number of arrivals came before it on the thread's way, which

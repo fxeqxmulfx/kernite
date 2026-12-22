@@ -67,14 +67,14 @@ def SameBlock (v w : Env) : Prop := ∀ a, (∀ d, a ≠ .thread d) → a.moves 
 /-! ## What a compare says of a thread's index -/
 
 /-- `Proof::threads`: a fact `c + m * tid.x` with `m` below 0 keeps the index at `c / -m` or less, along each axis. -/
-theorem thread_most {v : Env} {d : Fin 3} {c m : Int} {f : Poly} (is : eval v f = c + m * v (.thread d))
+theorem thread_most {v : Env} {d : Fin 3} {c m : Int} {f : Poly} (is : eval v f ≤ c + m * v (.thread d))
     (held : 0 ≤ eval v f) (below : m < 0) : v (.thread d) ≤ c / -m := by
   refine (Int.le_ediv_iff_mul_le (by omega)).2 ?_
   have : v (.thread d) * -m = -(m * v (.thread d)) := by grind
   omega
 
 /-- `Proof::threads`: a fact `c + m * tid.x` with `m` above 0 keeps the index at `-(c / m)` or more. -/
-theorem thread_least {v : Env} {d : Fin 3} {c m : Int} {f : Poly} (is : eval v f = c + m * v (.thread d))
+theorem thread_least {v : Env} {d : Fin 3} {c m : Int} {f : Poly} (is : eval v f ≤ c + m * v (.thread d))
     (held : 0 ≤ eval v f) (above : 0 < m) : -(c / m) ≤ v (.thread d) := by
   have : -v (.thread d) ≤ c / m := by
     refine (Int.le_ediv_iff_mul_le above).2 ?_

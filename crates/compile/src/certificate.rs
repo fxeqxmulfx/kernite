@@ -122,8 +122,8 @@ pub struct Bulk {
     pub offset: i128,
     /// The bytes it copies.
     pub bytes: i128,
-    /// The bytes of the variable.
-    pub size: i128,
+    /// The bytes of the variable, a number known now or the launch's.
+    pub size: Number,
     /// What the variable's address is a multiple of.
     pub align: i128,
 }
@@ -1209,7 +1209,10 @@ impl Certificate {
             let copies: Vec<String> = m
                 .copies
                 .iter()
-                .map(|c| format!("⟨{}, {}, {}, {}, {}, {}⟩", c.place, c.array, c.offset, c.bytes, c.size, c.align))
+                .map(|c| {
+                    let size = self.poly(&c.size);
+                    format!("⟨{}, {}, {}, {}, {size}, {}⟩", c.place, c.array, c.offset, c.bytes, c.align)
+                })
                 .collect();
             let later: Vec<String> = f.later.iter().map(|(p, after)| format!("({p}, {})", set(after))).collect();
             let arrives: Vec<String> =

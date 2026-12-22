@@ -344,6 +344,37 @@ fn saxpy(ends: &str) -> String {
     body.replace("ENDS", ends)
 }
 
+/// What `and` makes of a number known now is a fact of the certificate where an address asks for it, and none where only
+/// a value does: a fact is kept at each place after it, for Lean to check there.
+#[test]
+fn an_and_is_a_fact_of_the_certificate_only_where_an_address_asks_for_it() -> Result {
+    let kernel = |from: &str, stored: &str| {
+        format!(
+            r#"
+pub extern "ptx-kernel" fn k(x: *const u32, y: *mut u32) {{
+    let (t, i, v, bits): (u32, u32, u32, u32);
+    let (from, to): (u64, u64);
+    mov.u32(t, tid.x);
+    and.b32(i, t, 251);
+    mad.wide.u32(from, {from}, 4, x);
+    mad.wide.u32(to, t, 4, y);
+    ld.global.nc.u32(v, [from]);
+    and.b32(bits, v, 0xffff_0000);
+    st.global.u32([to], {stored});
+}}
+"#
+        )
+    };
+    let says = |src: &str, most: u32| -> Result<bool> {
+        Ok(gpu(src)?.contains(&format!("⟨{most}, []⟩, ⟨-1, [.moving")))
+    };
+    let (index, value) = (kernel("i", "bits"), kernel("t", "i"));
+    assert!(says(&index, 251)?, "{}", gpu(&index)?);
+    assert!(!says(&index, 0xffff_0000)?, "{}", gpu(&index)?);
+    assert!(!says(&value, 251)?, "{}", gpu(&value)?);
+    Ok(())
+}
+
 /// The certificate of a grid's kernel says which pointers' memory it writes each element of below a bound, and Lean
 /// checks it: a thread whose index is below `n` passes the store of `y` before it ends, whether a guard on the store
 /// keeps the others from it or an end under a guard ends them. Lean refuses the claim where a thread below `n` may end

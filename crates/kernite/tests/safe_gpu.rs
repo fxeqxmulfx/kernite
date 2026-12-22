@@ -235,6 +235,53 @@ fn a_thread_may_read_at_an_index_of_div_or_rem_that_a_compare_bounds() -> Result
     Ok(())
 }
 
+/// What `and` makes of a number known now is at most that number, with no compare: a read at it asks the launch for as
+/// many elements and one more, or is inside a variable of shared memory that has them, and arithmetic on it does not
+/// wrap. Of a number not known now, under a guard, which may leave what the register held, or written again after, it is
+/// any number still.
+#[test]
+fn what_and_makes_of_a_number_known_now_is_at_most_that_number() -> Result {
+    let bound = "    let wrong: pred;\n    setp.ge.u32(wrong, e, m);\n    if wrong {\n        ret();\n    }\n";
+    let k = GATHER.replace("fn gather(", "fn k(").replace(bound, "");
+    let made = |lines: &str| module("", &k.replace("ld.global.nc.u32(e, [at]);", lines));
+    for (lines, elements) in [
+        ("and.b32(e, i, 255);", 256),
+        ("and.b32(e, 255, i);", 256),
+        ("and.b32(e, i, 255);\n    mad.lo.u32(e, e, 3, 1);", 767),
+        ("ld.global.nc.u32(e, [at]);\n    and.b32(e, e, 24);", 25),
+    ] {
+        let inside = format!("1*Len(1) + -{elements} >= 0 (Inside(1))");
+        assert!(requires(&made(lines), "k")?.contains(&inside), "{lines}: {:?}", requires(&made(lines), "k")?);
+    }
+    let unbound = "`ld.global.nc.f32` reaches an element at an index that no compare keeps below the memory's length";
+    for lines in ["and.b32(e, i, m);", "and.b32(e, i, 255);\n    ld.global.nc.u32(e, [at]);", "or.b32(e, i, 255);"] {
+        refused(&made(lines), "[from]", unbound).map_err(|e| format!("{lines}: {e}"))?;
+    }
+    let guarded = "mov.u32(e, 0);\n    let low: pred;\n    setp.lt.u32(low, i, m);\n    if low {\n        \
+                   and.b32(e, i, 255);\n    }";
+    let lost =
+        "`ld.global.nc.f32` reaches memory at an address that kernite cannot follow to a pointer of the kernel's";
+    refused(&made(guarded), "[from]", lost)?;
+    // Each thread writes its own of 8 words, and then reads that of the thread its index is, `and` 7: a block of 16
+    // threads reads inside the 8, with no compare and nothing asked of the launch.
+    let tile = |mask: u32| {
+        let read = format!("and.b32(j, t, {mask});");
+        let lines = [
+            "let tile: shared<[u32; 8]>;",
+            "let (t, j, v): (u32, u32, u32);",
+            "mov.u32(t, tid.x);",
+            &read,
+            "mov.u32(v, tile);",
+            "mad.lo.u32(j, j, 4, v);",
+            "ld.shared.u32(v, [j]);",
+        ];
+        kernel("", &lines)
+    };
+    assert_eq!(requires(&tile(7), "k")?, Vec::<String>::new());
+    let outside = "`ld.shared.u32` reaches memory before it starts, or past where it ends, whatever the launch is";
+    refused(&tile(8), "[j]", outside)
+}
+
 /// A number a thread loaded is bounded by the compares on it alone: a read at it that no compare keeps inside is
 /// refused, and so is arithmetic on it that none keeps from wrapping, a write at it, which another thread may make too,
 /// and a read of memory the kernel writes at it. What a load under a guard leaves is not followed, as it may be what
@@ -3185,7 +3232,31 @@ fn a_bulk_copy_that_each_thread_waits_for_at_an_mbarrier_is_safe() -> Result {
     ] {
         proved(&swap(&src, from, to))?;
     }
-    Ok(())
+    // Told from the others of a block of rows by one compare of a sum of its indices, each of which is 0 where it is.
+    let row = "let (ty, row): (u32, u32);\n    mov.u32(ty, tid.y);";
+    let summed = |sum: &str| {
+        let first = format!("let e: u32;\n    {sum}\n    setp.lt.u32(first, e, 1);");
+        let src = bulk_rows(&READS).replace("setp.lt.u32(first, t, 1);", &first);
+        assert!(src.contains(row) && src.contains(&first), "{src}");
+        src
+    };
+    proved(&summed("mad.lo.u32(e, ty, 4, t);"))?;
+    let other = "`mbarrier.init.shared::cta.b64` may run on another thread than the first of its block, of index 0 \
+                 along each axis, which alone sets up an mbarrier, arrives at it and copies";
+    refused(&summed("mov.u32(e, ty);"), "b64([bar], 1)", other)?;
+    // To the launch's shared memory, and an mbarrier in it: the launch holds the bytes of each.
+    let lent = |from: &str, to: &str| {
+        let src = src.replace(from, to);
+        requires(&src, "k").map(|held| (held, src))
+    };
+    let (held, tile) = lent("let tile: shared<[f32; 256], 16>;", "let tile: shared<[f32], 16>;")?;
+    let [threads, x, y, aligned] = want;
+    let threads = threads.replace("+ 256", "+ 1*Shared").replace("-1*", "-4*");
+    assert_eq!(held, [&threads, x, y, "1*Shared + -1024 >= 0 (SharedInside)", aligned]);
+    proved(&tile)?;
+    let (held, bar) = lent("let bar: shared<[u64; 1], 8>;", "let bar: shared<[u64], 8>;")?;
+    assert!(held.contains(&"1*Shared + -8 >= 0 (SharedInside)".into()), "{held:?}");
+    proved(&bar)
 }
 
 /// A bulk copy and its mbarrier are refused where kernite cannot prove them safe: where an mbarrier may be reached

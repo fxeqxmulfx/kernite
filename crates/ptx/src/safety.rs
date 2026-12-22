@@ -321,9 +321,23 @@ enum Reached {
 
 /// What the way from each jump or end at item `at` says, of its two: what it says where it jumps, or ends, and where it
 /// goes on. The threads that go on past a guarded end did not meet its guard, and each way of a jump says what it did.
+/// The way on from an `and` says that its number is at most the one known now that it is of, as `and_says` of
+/// `lean/Kernite/Flow.lean` has it.
 fn says(records: &BTreeMap<usize, Record>, traced: &Traced, at: usize) -> [Option<Poly>; 2] {
     let Some(step) = instruction(records, at) else { return [None, None] };
-    let Some((p, negated)) = step.guard else { return [None, None] };
+    let Some((p, negated)) = step.guard else {
+        // The program followed has the variable that it writes only where something asks for its number.
+        let asked = match traced.program.body.get(at) {
+            Some(Item::Inst(inst)) => inst.writes().next(),
+            _ => None,
+        };
+        return match (step.bound.form.op, step.args.as_slice(), asked) {
+            ("and", [_, Given::Int(n), _] | [_, _, Given::Int(n)], Some(made)) if *n >= 0 => {
+                [None, Poly::int(*n).sub(&Poly::atom(Term::Opaque { at, var: made.id }))]
+            }
+            _ => [None, None],
+        };
+    };
     let says = |holds| compare(records, traced, at, p, holds);
     match step.bound.form.op {
         "bra" => [says(!negated), says(negated)],
@@ -1058,6 +1072,11 @@ fn store(
     Ok((lent, rows))
 }
 
+/// The bytes of `array`, a variable of a block's shared memory: a number known now, or the launch's.
+fn bytes_of(array: &Memory) -> Poly {
+    array.bytes.map_or_else(|| launch(Quantity::Shared), |bytes| Poly::int(bytes.into()))
+}
+
 /// An instruction of an mbarrier's, `i` at item `at`, that does what `kind` says, as [`bulk`] says it: with the words
 /// that kernite proves it safe with, of an mbarrier at a constant place of a variable of shared memory, setting one up
 /// for one arrival, waiting for its first phase, and of a copy, reading whole elements of memory lent to be read, as a
@@ -1087,19 +1106,18 @@ fn mbarrier(
         Some(&Given::Int(n)) => Ok(n),
         _ => Err(Fault { arg: Some(arg), ..cannot(name, "takes a number that kernite does not know") }),
     };
-    // The variable of shared memory an address operand is in, and a constant number of bytes from its start.
+    // The variable of shared memory an address operand is in, a constant number of bytes from its start, and its size.
     let place = |arg: usize, what: &str| {
         let lost = || Fault { arg: Some(arg), ..cannot(name, what) };
         let Some(Given::Mem(m)) = i.args.get(arg) else { return Err(lost()) };
         let (j, a) = traced.before(at).and_then(|known| known.variable(m)).ok_or_else(lost)?;
         let array = memory.get(j).filter(|array| array.space == Space::Shared).ok_or_else(lost)?;
-        let (offset, size) = a.constant().zip(array.bytes).ok_or_else(lost)?;
-        Ok((j, offset, i128::from(size), i128::from(array.align)))
+        Ok((j, a.constant().ok_or_else(lost)?, bytes_of(array), i128::from(array.align)))
     };
-    let barrier = |arg: usize| {
+    let mut barrier = |arg: usize| {
         let (j, offset, size, align) =
             place(arg, "reaches an mbarrier at an address that is no constant place of a variable of the kernel's")?;
-        if offset < 0 || offset % 8 != 0 || align < 8 || offset + 8 > size {
+        if offset < 0 || offset % 8 != 0 || align < 8 || !numbers.conditions.room(&size, offset + 8) {
             let what = "reaches an mbarrier outside its variable, or at an address that is no multiple of 8 bytes";
             return Err(Fault { arg: Some(arg), ..cannot(name, what) });
         }
@@ -1128,7 +1146,7 @@ fn mbarrier(
             let to = "writes its answer to an address that is no constant place of a variable of the kernel's shared \
                       memory";
             let (array, offset, size, align) = place(0, to)?;
-            if offset < 0 || offset % 16 != 0 || align < 16 || offset + 16 > size {
+            if offset < 0 || offset % 16 != 0 || align < 16 || !numbers.conditions.room(&size, offset + 16) {
                 let what = "writes its answer outside its variable, or at an address that is no multiple of 16 bytes";
                 return Err(Fault { arg: Some(0), ..cannot(name, what) });
             }
@@ -1143,7 +1161,7 @@ fn mbarrier(
             }
             let to = "copies to an address that is no constant place of a variable of the kernel's shared memory";
             let (array, offset, size, align) = place(0, to)?;
-            if offset < 0 || offset % 16 != 0 || align < 16 || offset + bytes > size {
+            if offset < 0 || offset % 16 != 0 || align < 16 || !numbers.conditions.room(&size, offset + bytes) {
                 let what = "copies to bytes outside its variable, or at an address that is no multiple of 16 bytes";
                 return Err(Fault { arg: Some(0), ..cannot(name, what) });
             }
@@ -1677,7 +1695,7 @@ fn shared(
     if i128::from(array.align) < need || a.terms().any(|(_, c)| c.checked_rem(need) != Some(0)) {
         return Err(here(&format!("reaches shared memory at an address that may be no multiple of {need} bytes")));
     }
-    let size = array.bytes.map_or_else(|| launch(Quantity::Shared), |bytes| Poly::int(bytes.into()));
+    let size = bytes_of(array);
     let reach = proof.shared(&mut numbers.conditions, j, &size, &a, bytes, moves).map_err(here)?;
     let name = format!("`{name}` of `{}`", array.name);
     Ok((name, reach, size, array.align.into()))
@@ -1718,7 +1736,7 @@ fn remote(
     if i128::from(array.align) < bytes || a.terms().any(|(_, c)| c.checked_rem(bytes) != Some(0)) {
         return Err(here(&format!("reaches shared memory at an address that may be no multiple of {bytes} bytes")));
     }
-    let size = array.bytes.map_or_else(|| launch(Quantity::Shared), |bytes| Poly::int(bytes.into()));
+    let size = bytes_of(array);
     let reach = proof.shared(&mut numbers.conditions, j, &size, &a, bytes, (false, false)).map_err(here)?;
     proof.rank(&mut numbers.conditions, &rank).map_err(here)?;
     let name = format!("`{name}` of `{}`", array.name);

@@ -778,9 +778,11 @@ structure SharedProved {g : Flow Place} (k : Barriers g) where
   the least and the most index along each axis of an access from a compare's fact, and else from 0 on. -/
   narrowed : ∀ x a, reach x = some a → ∀ d : Fin 3,
     (a.least.get d = 0
-      ∨ ∃ f ∈ facts x, ∃ c m : Int, (∀ v, eval v f = c + m * v (.thread d)) ∧ 0 < m ∧ a.least.get d = -(c / m))
+      ∨ ∃ f ∈ facts x, ∃ c m : Int, (∀ v, v.Valid → eval v f ≤ c + m * v (.thread d)) ∧ 0 < m ∧
+        a.least.get d = -(c / m))
     ∧ (a.most.get d = none
-      ∨ ∃ f ∈ facts x, ∃ c m : Int, (∀ v, eval v f = c + m * v (.thread d)) ∧ m < 0 ∧ a.most.get d = some (c / -m))
+      ∨ ∃ f ∈ facts x, ∃ c m : Int, (∀ v, v.Valid → eval v f ≤ c + m * v (.thread d)) ∧ m < 0 ∧
+        a.most.get d = some (c / -m))
   /-- What a launch holds, of numbers of the launch's alone. -/
   holds : Poly → Prop
   launched : ∀ p, holds p → ∀ v w : Env, (∀ a, a.moves = false → v a = w a) → eval v p = eval w p
@@ -801,14 +803,14 @@ theorem SharedProved.of [DecidableEq Place] (proved : SharedProved k) {x : Place
     · rw [zero]
       exact valid.nonneg _
     · rw [is]
-      exact thread_least (eq v) (held f hf) above
+      exact thread_least (eq v valid) (held f hf) above
   · obtain ⟨_, most⟩ := proved.narrowed x a at_ d
     rcases most with none | ⟨f, hf, c, m, eq, below, same⟩
     · rw [none] at is
       cases is
     · rw [same] at is
       cases is
-      exact thread_most (eq v) (held f hf) below
+      exact thread_most (eq v valid) (held f hf) below
 
 /-- Two threads of a block, at places `i` and `j` of their runs between the same barriers, reach no byte of a variable
 of shared memory both, where one of them writes, but by two atomics of one size: whether they end or not, as a race
