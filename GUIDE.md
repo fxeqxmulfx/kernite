@@ -1450,7 +1450,8 @@ waiting; the sums wait for the second copy and run at once.
   `cpu0: copy(&x[..10], &mut x[10..])` is refused, at the tokens. A part past the memory is an error when the call is
   made: `a part from element 500 up to 1001 of memory of 1000 elements`. A call by hand:
   `cpu0.call(&mut g, (&x, y.part_mut(..4)), |(x, y)| ..)`, `&x` all of `x` to read and `&mut x` to write, nesting
-  tuples past 12 parts. The crate needs a dependency named `kernite-graph`, not renamed.
+  tuples past 12 parts. `y.part_mut(..).split_at(4)` is two parts of `y`, for one call
+  to write both, or to read one, `Read::from(part)`, and write the other. The crate needs a dependency named `kernite-graph`, not renamed.
 - `g.run()` makes the calls written so far and returns when the last has ended; each run starts from the first call, on
   what the last run and the host left. An error ends the run, the calls begun finish, and the error names the call:
   `the call at src/main.rs:20:9: ..`. A panic ends it too and goes on in the graph's thread. The graph runs again after

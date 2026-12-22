@@ -1,6 +1,7 @@
 //! The memory of a graph: what its calls read and write, the parts of it they say they do, and what a call is given of
 //! one.
 
+use std::marker::PhantomData;
 use std::ops::{Bound, RangeBounds};
 use std::slice;
 
@@ -314,7 +315,7 @@ impl<M: Memory + ?Sized> Mem<M> {
     /// ```
     pub fn part_mut(&mut self, range: impl RangeBounds<usize>) -> Write<'_, M> {
         let (from, to) = bounds(range, self.len);
-        Write { of: self, from, to }
+        Write { of: self, from, to, alone: PhantomData }
     }
 }
 
@@ -343,9 +344,41 @@ pub struct Read<'x, M: Memory + ?Sized> {
 
 /// A part of memory for a call to read and write, which [`Mem::part_mut`] gives.
 pub struct Write<'x, M: Memory + ?Sized> {
-    of: &'x mut Mem<M>,
+    of: &'x Mem<M>,
     from: usize,
     to: usize,
+    /// It borrows the memory mutably, so that no part but those split off it reaches the memory with it.
+    alone: PhantomData<&'x mut Mem<M>>,
+}
+
+/// The part for a call to read alone, `Read::from(part)`: one of those that a part was split in, say.
+impl<'x, M: Memory + ?Sized> From<Write<'x, M>> for Read<'x, M> {
+    fn from(part: Write<'x, M>) -> Read<'x, M> {
+        Read { of: part.of, from: part.from, to: part.to }
+    }
+}
+
+impl<M: Memory + ?Sized> Write<'_, M> {
+    /// The part's elements before its element `mid`, and those from it on, as `split_at_mut` splits a slice: two parts,
+    /// which one call is given both of, to read the one and write the other, say. Of a `mid` past the part's end, the
+    /// first is all of the part, and the second is an error of the call's that is given it, when it is made.
+    ///
+    /// ```
+    /// use kernite_graph::{Cpu, Graph};
+    ///
+    /// let mut g = Graph::new();
+    /// let cpu0 = g.cpu(Cpu::on(&kernite_cpu::cpus()?[..1])?);
+    /// let mut x = g.memory(vec![1, 2, 3, 0, 0, 0])?;
+    /// cpu0.call(&mut g, x.part_mut(..).split_at(3), |(from, to)| to.copy_from_slice(from));
+    /// g.run()?;
+    /// assert_eq!(x.host(&g)?, [1, 2, 3, 1, 2, 3]);
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn split_at(self, mid: usize) -> (Self, Self) {
+        let mid = self.from.saturating_add(mid);
+        // The first ends where the part does at the latest, so that it reaches none of what was split off the part.
+        (Write { to: mid.min(self.to), ..self }, Write { from: mid, ..self })
+    }
 }
 
 /// What a call at a place `P` reads and writes: a part of memory, or a tuple of parts, of 12 at most, or a tuple of
@@ -412,7 +445,7 @@ impl<P: ?Sized, M: Reach<P> + ?Sized> Access<P> for Write<'_, M> {
     type Kept = Kept<M::Lend>;
 
     fn keep(self, graph: u64, place: &P, uses: &mut Vec<Use>) -> Option<Kept<M::Lend>> {
-        let Write { of, from, to } = self;
+        let Write { of, from, to, alone: _ } = self;
         if of.graph != graph {
             return None;
         }

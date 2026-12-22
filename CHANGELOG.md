@@ -33,6 +33,8 @@ release gives it its version.
 - A safe GPU kernel: what `selp` chooses of whole numbers is any number, as what `div` works out is, which one compare
   bounds, whatever its predicate is of: `selp.u32(e, i, n, own)` then `setp.lt.u32(inside, e, n)` keeps out a load of
   the threads without `own`, where `own` is of several compares. It was refused.
+- kernite-graph: `Write::split_at` splits a part of memory in two, `x.part_mut(..).split_at(n)`, and `Read::from` makes
+  a part that a call may write one that it only reads, so that one call reads a part of a memory and writes another.
 
 ## 0.10.1 (2026-12-13)
 
