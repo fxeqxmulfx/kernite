@@ -1041,7 +1041,8 @@ ld.shared.f32(v, [mine]);
 - A copy reads, at a time kernite does not know, whole elements inside the memory of a `*const` pointer, from an address
   a multiple of 16 bytes from it, and the launch holds the memory at a multiple of 16 bytes. It writes some bytes, a
   multiple of 16, at a multiple of 16 bytes inside its variable, whose alignment is 16 or more; no two copies write one
-  byte, and none an mbarrier.
+  byte, and none an mbarrier. No `cp.async` writes its variable: `` [..] copies to shared memory that a bulk copy writes
+  as well, which kernite does not follow ``.
 - Each thread waits for a round of the mbarrier, `mbarrier.try_wait.parity`, round a loop until the wait sees it
   complete, and out of it by a jump that the wait's result decides. The wait gives the parity of the round: 0 for the
   first, 1 for the next, and so on, as an even or an odd number of arrivals came before it on the thread's way, which
@@ -1055,9 +1056,13 @@ ld.shared.f32(v, [mine]);
   of the round's copies: `` `mbarrier.arrive.expect_tx.shared::cta.b64` expects 1024 bytes of the copies that
   complete at its mbarrier, which copy 512 ``.
 - An arrival or a copy arms the mbarrier for another round only past a barrier of the block that comes after the wait
-  that saw the last complete, and where no thread reaches what the copies write between that barrier and the arrival or
-  copy: `` `mbarrier.arrive.expect_tx.release.cta.shared::cta.b64` arms its mbarrier for another round on a way where
-  no barrier comes after the wait that saw the last complete ``.
+  that saw the last complete: `` `mbarrier.arrive.expect_tx.release.cta.shared::cta.b64` arms its mbarrier for another
+  round on a way where no barrier comes after the wait that saw the last complete ``.
+- A copy writes by PTX's async proxy, and the threads reach what it wrote by the generic one, which a barrier alone does
+  not order before the next copy: a load may still wait to read when its thread passes the barrier. So each thread that
+  reaches what the copies write fences that, `fence.proxy.async.shared::cta` or `fence.proxy.async`, and then waits at a
+  barrier, before another round is armed: else `` [..] arms its mbarrier for another round on a way where a thread
+  reaches what its copies write with no fence, `fence.proxy.async.shared::cta`, and then a barrier after it ``.
 - An mbarrier that has more than one arrival, or whose arrival or copy runs again on a thread's way, has rounds. Then
   every thread of the block comes to each of its arrivals and copies as often, in turn, as to a barrier, though the
   first thread alone runs them: else `` `mbarrier.arrive.expect_tx.release.cta.shared::cta.b64` is on the way of a
@@ -1067,7 +1072,7 @@ ld.shared.f32(v, [mine]);
 
 An mbarrier of rounds may bring tile after tile to the same shared memory (`tile_rounds` of
 `fixtures/safe_gpu_loops.rs`): each time round its loop, the first thread arms the mbarrier, every thread waits for
-parity 0 and reads its float, and all wait at a barrier; then the same again for parity 1, and a barrier before the next
+parity 0, reads its float and fences that, and all wait at a barrier; then the same again for parity 1, before the next
 time round.
 
 A block may ask to cancel the launch of a block of the grid that has not started,
@@ -1105,7 +1110,8 @@ clusterlaunchcontrol.query_cancel.is_canceled.pred.b128(canceled, r);
   every ask writes its answer to one variable. Else `` [..] may ask to cancel a launch again on a thread's way that
   took no jump where the answer of the ask before said it canceled one, which PTX leaves undefined once an ask failed
   ``. Each round of the mbarrier is of the parity after the last, so a loop that asks round after round asks twice in a
-  round of it, waiting for parity 0, then 1 (`cancel_all` of `fixtures/safe_gpu_loops.rs`).
+  round of it, waiting for parity 0, then 1, and each thread fences its load of each answer (`cancel_all` of
+  `fixtures/safe_gpu_loops.rs`).
 - `clusterlaunchcontrol.query_cancel.get_first_ctaid::x.b32.b128`, and of `y` and `z`, gives the index of the block
   whose launch the ask canceled, which PTX leaves undefined where it canceled none: on every way from the load of the
   answer that it asks of, a jump on whether the ask canceled one went the way where it did, else `` [..] asks for the
@@ -1122,7 +1128,8 @@ and a wait for a parity sees its phase complete once the mbarrier is in the phas
 first thread of a block alone sets up, arrives and copies, and sets up at most once on its way; that on a thread's way
 from the entry, an instruction of the mbarrier has a barrier before it that comes after the first thread set it up and
 fenced; that each thread's way takes the machine of the mbarrier's rounds through steps its rules let it take, to an
-access of a copy's variable only in a round that a wait saw complete; that a copy in flight meets such a wait before
+access of a copy's variable only in a round that a wait saw complete; that a fence of the thread's for the async proxy
+and then a barrier come between such an access and an arrival or a copy; that a copy in flight meets such a wait before
 its thread ends; that the copies of one round write apart, and those of different mbarriers always, inside their
 variable, and away from the mbarrier; and, where the mbarrier has rounds, that every thread of the block passes its
 turns and the barriers in turn, and that the first thread runs each arrival and copy that it comes to. So the threads

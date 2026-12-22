@@ -537,8 +537,9 @@ pub mod gpu {
     /// `r` below `n` that it goes round its loop, where `k = 2 * (b * n + r)` and `j` is the thread's index in the grid
     /// past `r` times the grid's threads, if that is below `m`. The first thread of each block sets up one mbarrier,
     /// `bar`, and each time round arms it for two rounds, each time arriving and copying a tile of 256 floats of `x` to
-    /// `tile` in bulk; each thread waits for the first round, of parity 0, reads its float, and waits at the block's
-    /// barrier, so that the second, of parity 1, copies to `tile` again; and waits at it again before the next time.
+    /// `tile` in bulk; each thread waits for the first round, of parity 0, reads its float, fences that for the async
+    /// proxy and waits at the block's barrier, so that the second, of parity 1, copies to `tile` again; and does so again
+    /// before the next time.
     pub extern "ptx-kernel" fn tile_rounds(x: *const f32, y: *mut f32, n: u32, m: u32) {
         let tile: shared<[f32; 256], 16>;
         let bar: shared<[u64; 1], 8>;
@@ -586,6 +587,7 @@ pub mod gpu {
             bra(wait0);
         }
         ld.shared.f32(v, [mine]);
+        fence.proxy.r#async.shared__cta();
         bar.sync(1);
         if first {
             mbarrier.arrive.expect_tx.release.cta.shared__cta.b64(_, [bar], 1024);
@@ -599,6 +601,7 @@ pub mod gpu {
             bra(wait1);
         }
         ld.shared.f32(w, [mine]);
+        fence.proxy.r#async.shared__cta();
         bar.sync(2);
         mad.wide.u32(at_y, j, 4, y);
         add.rn.f32(v, v, w);
@@ -887,7 +890,7 @@ pub mod cancels {
     /// `y[b]` gains 1 from each thread of the block that does the work of block `b`, for each `b < n`: each block does
     /// its own, then asks to cancel the launch of another, round after round, and does the work of each block whose
     /// launch it canceled, until an ask cancels none. A round of its loop asks twice, as the rounds of the mbarrier are
-    /// of parity 0 and 1 in turn.
+    /// of parity 0 and 1 in turn, each past a fence of the read of the answer before and a barrier.
     pub extern "ptx-kernel" fn cancel_all(y: *mut u32, n: u32) {
         let answer: shared<[u64; 2], 16>;
         let bar: shared<[u64; 1], 8>;
@@ -922,6 +925,7 @@ pub mod cancels {
             bra(wait0);
         }
         ld.shared.b128(r, [answer]);
+        fence.proxy.r#async.shared__cta();
         clusterlaunchcontrol.query_cancel.is_canceled.pred.b128(canceled, r);
         if !canceled {
             bra(finish);
@@ -945,6 +949,7 @@ pub mod cancels {
             bra(wait1);
         }
         ld.shared.b128(r, [answer]);
+        fence.proxy.r#async.shared__cta();
         clusterlaunchcontrol.query_cancel.is_canceled.pred.b128(canceled, r);
         if !canceled {
             bra(finish);

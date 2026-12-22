@@ -108,9 +108,8 @@ fn clustered(name: &str) -> Option<bool> {
 /// shared memory as a copy does; or waits for one to complete, `mbarrier.try_wait.parity`.
 fn bulk(name: &str) -> Option<Bulking> {
     match name {
-        "fence.proxy.async.shared::cta" | "fence.proxy.async" | "fence.mbarrier_init.release.cluster" => {
-            Some(Bulking::Fences)
-        }
+        "fence.proxy.async.shared::cta" | "fence.proxy.async" => Some(Bulking::Fences(true)),
+        "fence.mbarrier_init.release.cluster" => Some(Bulking::Fences(false)),
         _ if name.starts_with("mbarrier.init.") => Some(Bulking::Inits),
         _ if name.starts_with("mbarrier.arrive.expect_tx.") => Some(Bulking::Arrives),
         _ if name.starts_with("mbarrier.try_wait.parity.") => Some(Bulking::Waits),
@@ -124,7 +123,8 @@ fn bulk(name: &str) -> Option<Bulking> {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Bulking {
     Inits,
-    Fences,
+    /// Whether for the async proxy, by which a copy writes, so that it fences what the thread reached as well.
+    Fences(bool),
     Arrives,
     Copies,
     Cancels,
@@ -140,7 +140,8 @@ type Key = (usize, i128);
 /// the bytes it expects, and of a wait, the parity it waits for.
 enum Found {
     Inits(Key),
-    Fences,
+    /// A fence, and whether for the async proxy.
+    Fences(bool),
     Arrives(Key, i128),
     /// A copy, and what it reads of a pointer's memory, if it reads any: an answer of `clusterlaunchcontrol.try_cancel`
     /// reads none.
@@ -494,7 +495,7 @@ pub(crate) fn prove(
             proof.facts = held.iter().cloned().chain(own.clone()).collect();
             mbarrier(&mut proof, numbers, traced, memory, (at, step), kind).and_then(|found| {
                 let counted = step.guard.is_none() || own.is_some();
-                if !counted && !matches!(found, Found::Fences | Found::Waits(..)) {
+                if !counted && !matches!(found, Found::Fences(_) | Found::Waits(..)) {
                     return Err(cannot(&step.name, "runs under a guard that kernite does not follow"));
                 }
                 let place = certificate.place(at, own.as_ref(), skips.as_ref());
@@ -1072,7 +1073,7 @@ fn mbarrier(
     let name = &i.name;
     let words: &[&str] = match kind {
         Bulking::Inits => &["init", "shared", "shared::cta", "b64"],
-        Bulking::Fences => return Ok(Found::Fences),
+        Bulking::Fences(_) => &["proxy", "async", "shared::cta", "mbarrier_init", "release", "cluster"],
         Bulking::Arrives => &["arrive", "expect_tx", "release", "cta", "shared", "shared::cta", "b64"],
         Bulking::Copies => &["async", "bulk", "shared::cta", "global", "mbarrier::complete_tx::bytes"],
         Bulking::Cancels => &["try_cancel", "async", "shared::cta", "mbarrier::complete_tx::bytes", "b128"],
@@ -1119,7 +1120,7 @@ fn mbarrier(
                 ..cannot(name, &format!("waits for parity {n} of its mbarrier, of 0 and 1"))
             }),
         },
-        Bulking::Fences => Ok(Found::Fences),
+        Bulking::Fences(proxy) => Ok(Found::Fences(proxy)),
         // The answer is 16 bytes, which it writes to shared memory at a multiple of 16 bytes, as a copy does.
         Bulking::Cancels => {
             let key = barrier(1)?;
@@ -1177,13 +1178,20 @@ fn mbarrier(
     }
 }
 
+/// The places of the fences for the async proxy, `fence.proxy.async`, among `bulks`.
+fn proxies(bulks: &BTreeMap<usize, (Found, usize)>) -> Vec<usize> {
+    bulks.values().filter_map(|(found, place)| matches!(found, Found::Fences(true)).then_some(*place)).collect()
+}
+
 /// That the mbarriers of the kernel are safe, as the items of `bulks` reach them, each at its place in `certificate`,
 /// whose blocks have one thread along the axes that `single` says: or the item where one is not, and why. Each is set
 /// up by one instruction, for one arrival, which one instruction makes, expecting the bytes that the copies that complete
 /// at it copy; the first thread of a block alone runs those, each at most once on its way, and fences what set it up
 /// before a barrier that comes before each of the others and each wait for it; a wait that sees it complete comes
-/// before each access of the shared memory that its copies write, on every way, and before a thread ends; and no
-/// instruction but an mbarrier's reaches its memory, nor do two copies write one byte.
+/// before each access of the shared memory that its copies write, on every way, and before a thread ends; a fence of
+/// the async proxy, by which a copy writes, and then a barrier come after each such access before another round is
+/// armed; and no instruction but an mbarrier's reaches its memory, nor do two copies write one byte, nor a copy of
+/// `cp.async` the memory that they do.
 fn mbarriers(
     certificate: &mut Certificate,
     records: &BTreeMap<usize, Record>,
@@ -1197,7 +1205,8 @@ fn mbarriers(
     let refuse =
         |at: usize, arg: Option<usize>, what: &str| (at, Fault { arg, ..cannot(named(records, traced, at), what) });
     let fences: Vec<usize> =
-        bulks.values().filter_map(|(found, place)| matches!(found, Found::Fences).then_some(*place)).collect();
+        bulks.values().filter_map(|(found, place)| matches!(found, Found::Fences(_)).then_some(*place)).collect();
+    let proxies = proxies(bulks);
     let ends: Vec<usize> =
         (0..traced.program.body.len()).filter(|&at| ends(records, traced, at)).map(|at| 2 * at).collect();
     let barriers: BTreeSet<usize> = records
@@ -1210,12 +1219,13 @@ fn mbarriers(
     for (&at, (found, place)) in bulks {
         let key = match found {
             Found::Inits(key) | Found::Arrives(key, _) | Found::Copies(key, ..) | Found::Waits(key, _) => *key,
-            Found::Fences => continue,
+            Found::Fences(_) => continue,
         };
         let m = all.entry(key).or_insert_with(|| Mbarrier {
             array: key.0,
             offset: key.1,
             fences: fences.clone(),
+            proxies: proxies.clone(),
             ends: ends.clone(),
             ..Mbarrier::default()
         });
@@ -1228,7 +1238,7 @@ fn mbarriers(
             Found::Arrives(_, bytes) => m.arrives.push(Arrival { place: *place, bytes: *bytes }),
             Found::Copies(_, _, bulk) => m.copies.push(Bulk { place: *place, ..bulk.clone() }),
             Found::Waits(..) => m.waits.push(*place),
-            Found::Fences => {}
+            Found::Fences(_) => {}
         }
     }
     // The ways a thread takes once a wait saw a round of its mbarrier complete: out of a jump whose guard holds what
@@ -1337,6 +1347,18 @@ fn mbarriers(
         .enumerate()
         .flat_map(|(k, (m, _))| m.copies.iter().enumerate().map(move |(i, c)| (k, i, c)))
         .collect();
+    // A copy of `cp.async` writes until its thread waits for it, past a fence and a barrier.
+    let plain = |place: usize| {
+        instruction(records, place / 2).is_some_and(|s| copying(&s.name) == Some((Copying::Starts, false)))
+    };
+    if let Some((place, _)) = certificate
+        .shared_places()
+        .filter(|&(p, array)| plain(p) && copies.iter().any(|(.., c)| c.array == array))
+        .min()
+    {
+        let what = "copies to shared memory that a bulk copy writes as well, which kernite does not follow";
+        return Err(refuse(place / 2, Some(0), what));
+    }
     for (n, &(k, i, c)) in copies.iter().enumerate() {
         if arrays.contains(&c.array) {
             let what = "copies to the memory of an mbarrier, which the instructions of an mbarrier alone may reach";
@@ -1441,13 +1463,13 @@ fn stuck(
         |at: usize, arg: Option<usize>, what: &str| (at, Fault { arg, ..cannot(named(records, traced, at), what) });
     let again = |at: usize, stage: Stage| {
         let what = match stage {
-            Stage::Done => {
+            Stage::Seen { passed: false, .. } => {
                 "arms its mbarrier for another round on a way where no barrier comes after the wait that saw the last \
                  complete"
             }
-            Stage::Spent { reached: true } => {
-                "arms its mbarrier for another round on a way where a thread reaches what its copies write after the \
-                 last barrier"
+            Stage::Seen { .. } => {
+                "arms its mbarrier for another round on a way where a thread reaches what its copies write with no \
+                 fence, `fence.proxy.async.shared::cta`, and then a barrier after it"
             }
             _ => "arrives at its mbarrier again before a wait saw its round complete",
         };
@@ -1492,7 +1514,7 @@ fn stuck(
             let wait = waited.get(&(from, to)).copied().unwrap_or(from / 2);
             refuse(wait, None, "waits again for a round of its mbarrier that a wait saw complete")
         }
-        (Event::Reaches | Event::Barrier, _) => {
+        (Event::Reaches | Event::Barrier | Event::Fences, _) => {
             let what = "reaches shared memory that a bulk copy writes, `cp.async.bulk`, on a way where no wait that saw \
                         its mbarrier complete comes before it";
             let arg = instruction(records, from / 2).and_then(Step::memory).map(|(arg, _)| arg);
@@ -1516,11 +1538,7 @@ fn stored(
 ) -> Result<(), (usize, Fault)> {
     let refuse =
         |at: usize, arg: Option<usize>, what: &str| (at, Fault { arg, ..cannot(named(records, traced, at), what) });
-    let proxy = |at: &usize| {
-        instruction(records, *at)
-            .is_some_and(|s| matches!(s.name.as_str(), "fence.proxy.async.shared::cta" | "fence.proxy.async"))
-    };
-    let fences: Vec<usize> = bulks.iter().filter(|(at, _)| proxy(at)).map(|(_, (_, place))| *place).collect();
+    let fences = proxies(bulks);
     let barriers: Vec<usize> = records
         .keys()
         .filter(|&&at| instruction(records, at).is_some_and(|s| passes(&s.name)))

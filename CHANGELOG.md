@@ -5,6 +5,18 @@ break a crate built on the one before raises the minor version, as Cargo reads i
 0.5.0, and 0.3.2 may not break what built with 0.3.1. Unreleased is what master has that no release has yet, and a
 release gives it its version.
 
+## Unreleased
+
+- Breaks: a safe GPU kernel whose mbarrier has rounds, tiles that bulk copies bring one after another to the same shared
+  memory or asks to cancel a launch one after another, fences what it read of the last, `fence.proxy.async.shared::cta`,
+  before the barrier that the next comes after. A bulk copy writes by PTX's async proxy, which a barrier alone does not
+  order after the loads before it: on an RTX 5070 Ti, a kernel that waited at `bar.sync` alone gave wrong sums in 26 of
+  78 launches beside other work, and in none with the fence. kernite proved such a kernel safe, and now refuses it:
+  ``arms its mbarrier for another round on a way where a thread reaches what its copies write with no fence,
+  `fence.proxy.async.shared::cta`, and then a barrier after it``.
+- Breaks: a safe kernel's `cp.async` no longer copies to a variable that a bulk copy writes: it may still write past the
+  fence and the barrier, beside the next bulk copy, which kernite did not see.
+
 ## 0.10.1 (2026-12-13)
 
 - A safe kernel's shared memory: two threads' accesses at addresses whose steps are not each past what the threads
