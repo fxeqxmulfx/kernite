@@ -21,6 +21,11 @@ release gives it its version.
   `#[maxnreg(..)]`. It refuses one that PTX leaves undefined, a `.dec` to more registers than a thread has or an `.inc`
   to fewer, one that `ptxas` ignores, where it does not know how many a thread starts with, and one under an `if`, where
   `ptxas` would hold the warps that skip it to its registers as well.
+- kernite-dense: `packed`, a module of `sm_90` with the fastest products of a prompt's tokens: `pack_rows` packs the
+  BF16 rows once, as FP16 scaled by row, `pack_tokens` the tokens, and `gemm` multiplies them by FP16 sums, its stages
+  filled by bulk copies. On an RTX 5070 Ti, with `pack_tokens` before each, 6656 rows of 2304 of 2048 tokens in 398 µs,
+  158 TFLOPS, where `gemm_shared` took 733 µs, and of 512 tokens in 103 µs where it took 189; the error is a third of
+  its, and a token's products are the same bit for bit in any batch.
 - A safe GPU kernel: what `and` makes of a number known now, `and.b32(k, t, 7)`, is at most that number, with no
   compare; a compare of a sum bounds each index it adds, so that one, of `tid.x + 4 * tid.y`, tells the first thread of
   a block; and a bulk copy may write the launch's shared memory, `shared<[u32], 16>`, and an mbarrier be in it, which

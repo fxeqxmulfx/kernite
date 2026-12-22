@@ -14,7 +14,10 @@
 //!   of 8 bits, by which `screen` bounds each tile of 16 rows' logits on the tensor cores; `limit` keeps the tiles that
 //!   may hold a token's greatest; `gemv_mma` of `S = 1` sums only theirs; and `best` picks it.
 //!
-//! The PTX is of `sm_80`, so each kernel runs on Ampere and the GPUs after it.
+//! The PTX is of `sm_80`, so each kernel runs on Ampere and the GPUs after it. [`packed`] has the kernels of a prompt's
+//! products of a matrix packed for them, the fastest, for the GPUs from `sm_90` on.
+
+pub mod packed;
 
 /// The kernels, as functions that launch them, and their module of PTX, which [`Kernels::load`](kernels::Kernels::load)
 /// loads on a GPU.
