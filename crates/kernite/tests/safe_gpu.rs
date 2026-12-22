@@ -213,8 +213,8 @@ fn a_thread_may_read_at_an_index_it_loaded_that_a_compare_bounds() -> Result {
     Ok(())
 }
 
-/// An integer that `div`, `rem`, `and` or `shr` works out, which the proof does not follow, it takes as any number, as
-/// one a thread loads: a read at it is inside where a compare keeps it, and refused where none does.
+/// An integer that `div`, `rem`, `and`, `shr` or `selp` works out, which the proof does not follow, it takes as any
+/// number, as one a thread loads: a read at it is inside where a compare keeps it, and refused where none does.
 #[test]
 fn a_thread_may_read_at_an_index_of_div_or_rem_that_a_compare_bounds() -> Result {
     let k = GATHER
@@ -232,7 +232,28 @@ fn a_thread_may_read_at_an_index_of_div_or_rem_that_a_compare_bounds() -> Result
     let bound = "    let wrong: pred;\n    setp.ge.u32(wrong, e, m);\n    if wrong {\n        ret();\n    }\n";
     let unbound = "`ld.global.nc.f32` reaches an element at an index that no compare keeps below the memory's length";
     refused(&module("", &k.replace(bound, "")), "[from]", unbound)?;
-    Ok(())
+    // What `selp` chooses is a number as well, whatever its predicate is of, a compare of a compare say: one compare of
+    // it then keeps out the threads that the predicate does.
+    let chosen = "let own: pred;\n    setp.lt.u32(own, i, 7);\n    setp.ge.and.u32(own, i, 3, own);\n    \
+                  selp.u32(e, i, m, own);";
+    let k = k.replace("rem.u32(e, i, m);", chosen);
+    assert_eq!(
+        requires(&module("", &k), "k")?,
+        ["-1*Param(2) + 1*Len(1) >= 0 (Inside(1))", "-1*Param(3) + 1*Len(0) >= 0 (Inside(0))"]
+    );
+    refused(&module("", &k.replace(bound, "")), "[from]", unbound)?;
+    // An address that it chooses is none of one pointer's, and a number of an operand that is not followed is not.
+    let lost =
+        "`ld.global.nc.f32` reaches memory at an address that kernite cannot follow to a pointer of the kernel's";
+    let from = "ld.global.nc.f32(";
+    let either = k.replacen(from, &format!("selp.u64(from, from, to, own);\n    {from}"), 1);
+    assert_ne!(either, k);
+    refused(&module("", &either), "[from]", lost)?;
+    let guarded = k.replace(
+        "selp.u32(e, i, m, own);",
+        "mov.u32(e, 0);\n    if own {\n        mov.u32(e, i);\n    }\n    selp.u32(e, e, m, own);",
+    );
+    refused(&module("", &guarded), "[from]", lost)
 }
 
 /// What `and` makes of a number known now is at most that number, with no compare: a read at it asks the launch for as

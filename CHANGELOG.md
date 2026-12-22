@@ -30,6 +30,9 @@ release gives it its version.
   compare; a compare of a sum bounds each index it adds, so that one, of `tid.x + 4 * tid.y`, tells the first thread of
   a block; and a bulk copy may write the launch's shared memory, `shared<[u32], 16>`, and an mbarrier be in it, which
   the launch holds to their bytes, `grid.shared >= 24576`. Each was refused.
+- A safe GPU kernel: what `selp` chooses of whole numbers is any number, as what `div` works out is, which one compare
+  bounds, whatever its predicate is of: `selp.u32(e, i, n, own)` then `setp.lt.u32(inside, e, n)` keeps out a load of
+  the threads without `own`, where `own` is of several compares. It was refused.
 
 ## 0.10.1 (2026-12-13)
 

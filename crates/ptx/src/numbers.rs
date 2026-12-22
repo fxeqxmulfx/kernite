@@ -552,6 +552,8 @@ impl Known<'_> {
             return EACH_LOADS.into();
         }
         let unfollowed = |a: &Given<Var>| match (a, self.val(a)) {
+            // Whichever way a predicate chooses, `selp`'s, what it chooses is some bits.
+            (Given::Var(Var::Reg { ty, .. }), _) if ty.kind() == Kind::Pred => None,
             (Given::Special(s), None) => Some(format!("`{s}`, which kernite does not follow")),
             (_, Some(Val::Lost(why))) => Some(why),
             (_, Some(held)) if held.loaded() => Some(LOADED.into()),

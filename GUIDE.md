@@ -705,7 +705,8 @@ has `i < n`, as it does after any `ret`, `exit` or `trap` under an `if`.
   the addresses that `mad.wide` and `add` make of a pointer and a number. A loaded whole number is any number not below
   0, bounded by compares on it alone: a gather at a loaded index `e` is safe after `if e >= rows { ret(); }`
   (`gather_rows` of `fixtures/safe_gpu_loops.rs` of `crates/macros`). So is an integer that another instruction on
-  registers alone works out, `div`, `rem`, `and` or `shr` say: `rem.u32(r, q, n)` then `if r >= n { ret(); }`; and one
+  registers alone works out, `div`, `rem`, `and`, `shr` or `selp` say: `rem.u32(r, q, n)` then `if r >= n { ret(); }`,
+  or `selp.u32(e, i, n, own)`, which sends a thread without `own` past the end, then `setp.lt.u32(inside, e, n)`; and one
   that two ways to a join leave different, a row loaded where `i < n` and `rows` where not, `mov.u32(e, rows); if past
   { bra(read); } ld.global.nc.u32(e, [at]); label(read);`, which `min.u32(r, e, rows)` then `if r > rows { .. }`
   bounds before a loop, once, for each round's reads. An address that two ways leave different is a number, of no
