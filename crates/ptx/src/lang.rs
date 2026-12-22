@@ -143,6 +143,8 @@ pub struct Kernel {
     cooperative: bool,
     /// Its tuning directives as PTX writes them, `.maxntid 16, 16`.
     directives: Vec<String>,
+    /// The registers a thread starts with, where its directives say them.
+    registers: Option<i128>,
     /// Each variable the source declares in a register, and where: what goes wrong with it
     /// when the program is checked is placed there.
     pub(crate) decls: Vec<(VReg, Span)>,
@@ -279,6 +281,7 @@ impl Kernel {
             outside: vec![],
             cooperative: false,
             directives: vec![],
+            registers: None,
             decls: vec![],
             at: Span::default(),
             operands_at: vec![],
@@ -374,6 +377,10 @@ impl Kernel {
             });
             Unfinished { at, message: fault.message }
         };
+        if let Some(start) = self.registers {
+            crate::tuning::resized(&self.p, &self.records, start)
+                .map_err(|(item, fault)| unfinished(&self.records, item, fault))?;
+        }
         // The numbers the threads of a block have the same are those of items that they all run as often, which kernite
         // knows once it follows them: it follows the kernel again with the items it took for so that are not.
         let mut parted = BTreeSet::new();
@@ -1975,7 +1982,7 @@ impl Target for Kernel {
     }
 
     fn directives(&mut self, given: &[(&str, Vec<i128>)]) -> Result<(), (usize, Fault)> {
-        self.directives = crate::tuning::lines(given)?;
+        (self.directives, self.registers) = crate::tuning::lines(given)?;
         // A cluster of blocks, which came with PTX 7.8 and Hopper's GPU, is the launch's: its blocks are those of
         // `cluster_nctarank`, and the grid has a multiple of them along x.
         if let Some(&n) = given.iter().find(|(name, _)| *name == "reqnctapercluster").and_then(|(_, v)| v.first()) {
@@ -2149,6 +2156,18 @@ impl Target for Kernel {
             reach: w.reach,
         };
         self.refuse(&step)?;
+        if op == "setmaxnreg" && self.registers.is_none() {
+            return Err(Fault::new(
+                "`setmaxnreg` goes in a kernel with `#[maxnreg(..)]`, the registers a thread starts with: `ptxas` \
+                 ignores it where it does not know them",
+            ));
+        }
+        if op == "setmaxnreg" && guard.is_some() {
+            return Err(Fault::new(
+                "`setmaxnreg` goes under no `if`: `ptxas` holds the code after it to the fewest registers of the threads \
+                 that run it and those that skip it, so a kernel jumps to the work of each warpgroup, on a way of its own",
+            ));
+        }
         let needs = self.needs.and(b.needs).and(w.needs);
         if needs.targets().is_empty() {
             let targets: Vec<String> = b.needs.targets().into_iter().map(|(_, t)| format!("`{t}`")).collect();

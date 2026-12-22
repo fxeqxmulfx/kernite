@@ -16,6 +16,11 @@ release gives it its version.
   `fence.proxy.async.shared::cta`, and then a barrier after it``.
 - Breaks: a safe kernel's `cp.async` no longer copies to a variable that a bulk copy writes: it may still write past the
   fence and the barrier, beside the next bulk copy, which kernite did not see.
+- kernite takes `setmaxnreg`, by which the warps of a block share out its registers as it runs, for the GPUs of
+  `sm_100f`, `sm_110f` and `sm_120f`: `setmaxnreg.dec.sync.aligned.u32(40)` and `.inc`, in an `unsafe` kernel with
+  `#[maxnreg(..)]`. It refuses one that PTX leaves undefined, a `.dec` to more registers than a thread has or an `.inc`
+  to fewer, one that `ptxas` ignores, where it does not know how many a thread starts with, and one under an `if`, where
+  `ptxas` would hold the warps that skip it to its registers as well.
 
 ## 0.10.1 (2026-12-13)
 

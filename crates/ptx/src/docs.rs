@@ -378,6 +378,9 @@ nanosleep : Suspends the thread for about as many nanoseconds as the operand say
 pmevent : Triggers performance monitor events, as the operand says: the event that it names, 0 to 15, or, with
     `.mask`, each one whose bit it has set.
 trap : Ends the kernel with an error, which the host sees as one of the launch.
+setmaxnreg : Changes how many registers each thread of the warpgroup may use to as many as the operand says, 24 to 256,
+    as the word says. The kernel says with `maxnreg` how many a thread starts with. The warps of a warpgroup wait for
+    each other between two of these.
 "#;
 
 /// What each word of a name means, in a phrase: a line for each set of words, then ` : `, then the phrase, which goes
@@ -646,6 +649,9 @@ sync : the threads that take part wait for each other, and all run this instruct
 aligned : every thread of the warp runs this instruction, as PTX requires
 barrier.aligned : every thread of the CTA runs this instruction, as PTX requires; of `barrier.cluster`, every thread of
     the warp
+setmaxnreg.aligned : every thread of the warpgroup, four warps, runs this instruction, as PTX requires
+setmaxnreg.inc : takes registers from the pool of the CTA, and waits until it has enough; a thread has no more before
+setmaxnreg.dec : gives registers back to the pool of the CTA; a thread has no fewer before
 barrier.sync bar.sync : waits until all the threads that take part have arrived
 barrier.arrive bar.arrive : says that the thread has arrived, and goes on without waiting
 barrier.red bar.red : waits as `.sync` does, and reduces a predicate over the threads
@@ -1181,7 +1187,7 @@ fn chapter(b: &Bound) -> Option<&'static str> {
         | "vavrg2" | "vabsdiff2" | "vmin2" | "vmax2" | "vset2" | "vadd4" | "vsub4" | "vavrg4" | "vabsdiff4"
         | "vmin4" | "vmax4" | "vset4" => "Video Instructions",
         "stacksave" | "stackrestore" | "alloca" => "Stack Manipulation Instructions",
-        "brkpt" | "nanosleep" | "pmevent" | "trap" => "Miscellaneous Instructions",
+        "brkpt" | "nanosleep" | "pmevent" | "trap" | "setmaxnreg" => "Miscellaneous Instructions",
         _ => return None,
     })
 }

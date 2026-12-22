@@ -61,6 +61,7 @@ const REFUSED: &[(&str, &str)] = &[
     ("cp sured multimem", "reaches memory that other threads reach at once"),
     ("tex tld4 txq istypep suld sust suq", "reaches a texture or a surface"),
     ("brx", "jumps through a table of labels"),
+    ("setmaxnreg", "changes the registers of a warpgroup, whose warps run it together, which kernite does not follow"),
     ("call", "calls a function"),
     (
         "cvta getctarank ldu prefetch prefetchu applypriority discard stacksave stackrestore alloca tensormap \

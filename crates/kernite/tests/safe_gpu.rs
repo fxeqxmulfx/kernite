@@ -825,6 +825,16 @@ fn what_kernite_cannot_prove_safe_is_refused_unless_the_kernel_is_unsafe() -> Re
             cannot("`brx.idx` jumps through a table of labels"),
         ),
         case(
+            "#[maxnreg(128)]",
+            "",
+            &["setmaxnreg.dec.sync.aligned.u32(40);"],
+            "u32(40",
+            cannot(
+                "`setmaxnreg.dec.sync.aligned.u32` changes the registers of a warpgroup, whose warps run it together, \
+                 which kernite does not follow",
+            ),
+        ),
+        case(
             "",
             "n: u32",
             &[

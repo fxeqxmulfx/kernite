@@ -656,6 +656,14 @@ write, and Rust calls it with no `unsafe`. The driver here is NVIDIA's 620.70.10
   with `reqntid`, one twice, `minnctapersm` without either or of more than 16 blocks or 32 warps, `maxnreg` below 24,
   past 255 or past what a block's threads get, a cluster of no block or of more than 8, and `maxnctapersm`. A launch
   outside them is an error.
+- `setmaxnreg.dec.sync.aligned.u32(40)` leaves each thread of a warpgroup, four warps, 40 registers, and gives the rest
+  to its block, and `.inc` waits until the block has as many as it takes: warps that multiply have more than those that
+  load (`resize` of `fixtures/own_gpu.rs`). It goes in a kernel with `#[maxnreg(..)]`, the registers a thread starts
+  with, or a helper inlined there: `ptxas` ignores it elsewhere. `ptxas` holds code to the fewest registers of any way
+  to it, so each warpgroup's work is on a way of its own, past a jump: `setmaxnreg` is refused under an `if`. So is a
+  `.dec` to more than a thread has on any way to it, an `.inc` to fewer, and what `ptxas` refuses, a `.dec` to more than
+  the kernel's largest `.inc`. The warps of a warpgroup all run it, and wait for each other before the next, which
+  kernite does not follow: the kernel is an `unsafe fn`.
 - A kernel is named as C++ names a function of the namespaces of its workspace, crate and modules,
   `kernite::my_app::gpu::saxpy`, and an instance as a template's. `[workspace.metadata.kernite] name = "kernite"` names
   the workspace, and `""` leaves it out.
