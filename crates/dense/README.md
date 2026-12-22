@@ -4,8 +4,9 @@ kernite-dense is the dense products of a model's decoder, as safe kernels of ker
 those after: a BF16 matrix, as a checkpoint stores it, times the f32 vectors of tokens each alone, on the CUDA cores or
 the tensor cores, each token's products the same bit for bit of any count of tokens; a prompt's tokens at once; rms
 norms; and the most likely token of a vocabulary head, exact, by a sketch of the head that bounds each tile of rows, so
-that the head's product reads only the rows that may hold it. A crate that decodes on a GPU adds it, beside
-`kernite-cuda`.
+that the head's product reads only the rows that may hold it. For Hopper and the GPUs after it, a module of its own,
+`packed`, has a prompt's products of a matrix packed for them, which an RTX 5070 Ti makes in as little as 0.54 of the
+time. A crate that decodes on a GPU adds it, beside `kernite-cuda`.
 
 ```sh
 cargo add kernite-dense kernite-cuda

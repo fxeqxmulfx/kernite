@@ -122,8 +122,8 @@ pub struct Bulk {
     pub offset: i128,
     /// The bytes it copies.
     pub bytes: i128,
-    /// The bytes of the variable.
-    pub size: i128,
+    /// The bytes of the variable, a number known now or the launch's.
+    pub size: Number,
     /// What the variable's address is a multiple of.
     pub align: i128,
 }
@@ -139,9 +139,10 @@ pub struct Arrival {
 
 /// An mbarrier of a block's, at a number of bytes from the start of a variable of its shared memory, and the places of
 /// what reaches it, by its items' or under their guards: those that set it up, `mbarrier.init`, and that fence what
-/// set it up, of any mbarrier, its arrivals, those copies that complete at it, and those that wait for it,
-/// `mbarrier.try_wait.parity`; and the ways out of a jump that a thread takes once a wait saw a round of the mbarrier
-/// complete, each with the parity the wait gave, and the places that end a thread.
+/// set it up, of any mbarrier, those that fence for the async proxy, `fence.proxy.async`, its arrivals, those copies
+/// that complete at it, and those that wait for it, `mbarrier.try_wait.parity`; and the ways out of a jump that a
+/// thread takes once a wait saw a round of the mbarrier complete, each with the parity the wait gave, and the places
+/// that end a thread.
 #[derive(Clone, Debug, Default)]
 pub struct Mbarrier {
     /// The variable, by its place among the kernel's memory.
@@ -152,6 +153,8 @@ pub struct Mbarrier {
     pub inits: Vec<usize>,
     /// The places that fence what set up any mbarrier.
     pub fences: Vec<usize>,
+    /// The places that fence what the thread reaches for the async proxy, by which a copy writes.
+    pub proxies: Vec<usize>,
     /// Its arrivals.
     pub arrives: Vec<Arrival>,
     /// The copies that complete at it.
@@ -201,11 +204,13 @@ pub enum Stage {
         issued: u64,
     },
     /// Past a wait that saw the round complete.
-    Done,
-    /// Past a barrier after that.
-    Spent {
-        /// Whether the thread reached what the copies write since the barrier.
+    Seen {
+        /// Whether a barrier came after the wait.
+        passed: bool,
+        /// Whether the thread reached what the copies write, with no fence for the async proxy and a barrier after.
         reached: bool,
+        /// Whether it did with no such fence after.
+        unfenced: bool,
     },
 }
 
@@ -229,6 +234,8 @@ pub enum Event {
     Completes(u32),
     /// Passes a barrier of the block.
     Barrier,
+    /// Fences what the thread reached for the async proxy.
+    Fences,
     /// Comes from an access of what its copies write.
     Reaches,
 }
@@ -296,7 +303,8 @@ impl Mbarrier {
             self.copies.iter().enumerate().filter(|&(i, _)| i < 64 && issued >> i & 1 == 1).map(|(_, c)| c.bytes).sum()
         };
         let armed = |odd, arrival, issued| Some(Round { odd, stage: Stage::Armed { arrival, issued } });
-        let fresh = matches!(stage, Stage::Fresh | Stage::Spent { reached: false });
+        let seen = |passed, reached, unfenced| Some(Round { odd, stage: Stage::Seen { passed, reached, unfenced } });
+        let fresh = matches!(stage, Stage::Fresh | Stage::Seen { passed: true, reached: false, .. });
         match (event, stage) {
             (None, _) => Some(round),
             (Some(Event::Arrives(i)), _) if fresh => armed(!odd, Some(i), 0),
@@ -308,16 +316,14 @@ impl Mbarrier {
             (Some(Event::Completes(parity)), Stage::Armed { arrival: Some(a), issued })
                 if self.arrives.get(a).is_some_and(|a| a.bytes == bytes(issued)) && (parity == 0) == odd =>
             {
-                Some(Round { odd, stage: Stage::Done })
+                seen(false, false, false)
             }
-            (Some(Event::Completes(parity)), Stage::Done) if (parity == 0) == odd => Some(round),
-            (Some(Event::Completes(0)), Stage::Fresh) if single => Some(Round { odd, stage: Stage::Done }),
-            (Some(Event::Barrier), Stage::Fresh | Stage::Armed { .. }) => Some(round),
-            (Some(Event::Barrier), Stage::Done | Stage::Spent { .. }) => {
-                Some(Round { odd, stage: Stage::Spent { reached: false } })
-            }
-            (Some(Event::Reaches), Stage::Done) => Some(round),
-            (Some(Event::Reaches), Stage::Spent { .. }) => Some(Round { odd, stage: Stage::Spent { reached: true } }),
+            (Some(Event::Completes(parity)), Stage::Seen { passed: false, .. }) if (parity == 0) == odd => Some(round),
+            (Some(Event::Completes(0)), Stage::Fresh) if single => seen(false, false, false),
+            (Some(Event::Barrier), Stage::Seen { unfenced, .. }) => seen(true, unfenced, unfenced),
+            (Some(Event::Fences), Stage::Seen { passed, reached, .. }) => seen(passed, reached, false),
+            (Some(Event::Barrier | Event::Fences), _) => Some(round),
+            (Some(Event::Reaches), Stage::Seen { passed, .. }) => seen(passed, true, true),
             _ => None,
         }
     }
@@ -1045,6 +1051,8 @@ impl Certificate {
                 Some(Event::Completes(parity))
             } else if barriers.contains(&u) {
                 Some(Event::Barrier)
+            } else if m.proxies.contains(&u) {
+                Some(Event::Fences)
             } else {
                 self.shared.iter().any(|a| a.place == u && copied(a.reach.array)).then_some(Event::Reaches)
             }
@@ -1193,8 +1201,7 @@ impl Certificate {
                 Stage::Fresh => ".fresh".to_string(),
                 Stage::Armed { arrival: None, issued } => format!(".armed none {issued}"),
                 Stage::Armed { arrival: Some(a), issued } => format!(".armed (some {a}) {issued}"),
-                Stage::Done => ".done".to_string(),
-                Stage::Spent { reached } => format!(".spent {reached}"),
+                Stage::Seen { passed, reached, unfenced } => format!(".seen {passed} {reached} {unfenced}"),
             };
             format!("⟨{}, {stage}⟩", r.odd)
         };
@@ -1202,7 +1209,10 @@ impl Certificate {
             let copies: Vec<String> = m
                 .copies
                 .iter()
-                .map(|c| format!("⟨{}, {}, {}, {}, {}, {}⟩", c.place, c.array, c.offset, c.bytes, c.size, c.align))
+                .map(|c| {
+                    let size = self.poly(&c.size);
+                    format!("⟨{}, {}, {}, {}, {size}, {}⟩", c.place, c.array, c.offset, c.bytes, c.align)
+                })
                 .collect();
             let later: Vec<String> = f.later.iter().map(|(p, after)| format!("({p}, {})", set(after))).collect();
             let arrives: Vec<String> =
@@ -1213,13 +1223,15 @@ impl Certificate {
                 .map(|(p, rs)| format!("({p}, [{}])", rs.iter().map(round).collect::<Vec<_>>().join(", ")))
                 .collect();
             format!(
-                "{{\n      array := {}, offset := {}, inits := {}, fences := {}, arrives := [{}],\n      \
+                "{{\n      array := {}, offset := {}, inits := {}, fences := {}, proxies := {}, \
+                 arrives := [{}],\n      \
                  copies := [{}], waits := {}, completes := {}, ends := {},\n      inited := {}, fenced := {}, \
                  ready := {}, flight := {},\n      later := [{}],\n      rounds := [{}] }}",
                 m.array,
                 integer(m.offset),
                 numbers(&m.inits),
                 numbers(&m.fences),
+                numbers(&m.proxies),
                 arrives.join(", "),
                 copies.join(", "),
                 numbers(&m.waits),

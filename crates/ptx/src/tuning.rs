@@ -36,8 +36,18 @@
 //!   `.maxntid 1024` alone, which gives a kernel 64 registers, and for `.minnctapersm`, but keeps
 //!   `.maxnreg 128` beside `.maxntid 1024`: a kernel that uses its 128 registers has no block of
 //!   1024 threads that can launch, and the driver says `CUDA_ERROR_LAUNCH_OUT_OF_RESOURCES`.
+//!
+//! `.maxnreg` is also what a thread has until the kernel's first `setmaxnreg`, or fewer where the blocks that
+//! `.minnctapersm` has an SM hold leave it fewer: `ptxas` counts the warps of all of them by fours there, not of each.
+//! [`resized`] holds each `setmaxnreg` to what a thread has where it runs.
 
-use kernite_lang::Fault;
+use std::collections::BTreeMap;
+
+use kernite_core::Program;
+use kernite_lang::{Fault, Operand as Given};
+
+use crate::entry::Op;
+use crate::numbers::Record;
 
 /// The most threads a block has along x, y and z, whatever the GPU, from Kepler's on.
 const AXES: [(&str, i128); 3] = [("x", 1024), ("y", 1024), ("z", 64)];
@@ -65,8 +75,9 @@ const BLOCK_REGISTERS: i128 = 65536;
 
 /// The tuning directives of a kernel's `.entry` as PTX writes them, `.maxntid 16, 16`, one for
 /// each directive of `given`, by its name and the whole numbers it gives, in the order written;
-/// or which of them is wrong, by its place among them, and what is wrong with it.
-pub fn lines(given: &[(&str, Vec<i128>)]) -> Result<Vec<String>, (usize, Fault)> {
+/// and the registers a thread starts with, where `maxnreg` says them; or which of them is wrong, by its place among
+/// them, and what is wrong with it.
+pub fn lines(given: &[(&str, Vec<i128>)]) -> Result<(Vec<String>, Option<i128>), (usize, Fault)> {
     for (i, (name, values)) in given.iter().enumerate() {
         match *name {
             "maxntid" | "reqntid" => block(name, values),
@@ -121,8 +132,64 @@ pub fn lines(given: &[(&str, Vec<i128>)]) -> Result<Vec<String>, (usize, Fault)>
             return Err((i, Fault::at(0, message)));
         }
     }
+    let start = number("maxnreg").map(|(_, n)| match (number("minnctapersm"), threads) {
+        (Some((_, blocks)), Some(threads)) => n.min(BLOCK_REGISTERS / (WARP * up(blocks * warps(threads), 4)) / 8 * 8),
+        _ => n,
+    });
     let join = |values: &[i128]| values.iter().map(i128::to_string).collect::<Vec<_>>().join(", ");
-    Ok(given.iter().map(|(name, values)| format!(".{name} {}", join(values))).collect())
+    Ok((given.iter().map(|(name, values)| format!(".{name} {}", join(values))).collect(), start))
+}
+
+/// Holds each `setmaxnreg` of the kernel `p`, whose threads start with `start` registers, to what PTX defines and
+/// `ptxas` takes: no `.dec` is to more than a thread has on every way to it, nor to more than the largest `.inc` of the
+/// kernel, and no `.inc` to fewer than a thread has on every way. Else, which item is wrong, and what is wrong with it.
+pub(crate) fn resized(
+    p: &Program<Op>,
+    records: &BTreeMap<usize, Record>,
+    start: i128,
+) -> Result<(), (Option<usize>, Fault)> {
+    // Whether an item is an `.inc`, and the registers it goes to.
+    let resize = |at: usize| match records.get(&at) {
+        Some(Record::Inst { step, .. }) if step.bound.form.op == "setmaxnreg" => match step.args.first() {
+            Some(&Given::Int(n)) => Some((step.bound.has("inc"), n)),
+            _ => None,
+        },
+        _ => None,
+    };
+    let largest = records.keys().filter_map(|&at| resize(at)).filter(|&(inc, _)| inc).map(|(_, n)| n).max();
+    // To 256 is to all that a thread may have, 255.
+    let held = |n: i128| n.min(REGISTERS.1);
+    // The fewest and the most registers a thread has before each item, of every way to it.
+    let had = kernite_compile::forward(
+        p,
+        (start, start),
+        |a, b, _| (a.0.min(b.0), a.1.max(b.1)),
+        |at, _, now| {
+            let before = *now;
+            *now = resize(at).map_or(before, |(_, n)| (held(n), held(n)));
+            before
+        },
+        |_, _, _| {},
+    )
+    .map_err(|e| (None, Fault::new(e.to_string())))?;
+    for (at, had) in had.into_iter().enumerate() {
+        let (Some((least, most)), Some((inc, n))) = (had, resize(at)) else { continue };
+        let message = match largest {
+            _ if inc && held(n) < least => format!(
+                "a thread has {least} registers at least here: PTX leaves a `setmaxnreg.inc` to fewer, {n}, undefined"
+            ),
+            _ if !inc && held(n) > most => format!(
+                "a thread has {most} registers at most here: PTX leaves a `setmaxnreg.dec` to more, {n}, undefined"
+            ),
+            Some(largest) if !inc && n > largest => format!(
+                "`ptxas` refuses a `setmaxnreg.dec` to more registers, {n}, than the largest `setmaxnreg.inc` of the \
+                 kernel, {largest}"
+            ),
+            _ => continue,
+        };
+        return Err((Some(at), Fault::at(0, message)));
+    }
+    Ok(())
 }
 
 /// `n`, 1 or more, rounded up to a multiple of `unit`.

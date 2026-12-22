@@ -656,6 +656,14 @@ write, and Rust calls it with no `unsafe`. The driver here is NVIDIA's 620.70.10
   with `reqntid`, one twice, `minnctapersm` without either or of more than 16 blocks or 32 warps, `maxnreg` below 24,
   past 255 or past what a block's threads get, a cluster of no block or of more than 8, and `maxnctapersm`. A launch
   outside them is an error.
+- `setmaxnreg.dec.sync.aligned.u32(40)` leaves each thread of a warpgroup, four warps, 40 registers, and gives the rest
+  to its block, and `.inc` waits until the block has as many as it takes: warps that multiply have more than those that
+  load (`resize` of `fixtures/own_gpu.rs`). It goes in a kernel with `#[maxnreg(..)]`, the registers a thread starts
+  with, or a helper inlined there: `ptxas` ignores it elsewhere. `ptxas` holds code to the fewest registers of any way
+  to it, so each warpgroup's work is on a way of its own, past a jump: `setmaxnreg` is refused under an `if`. So is a
+  `.dec` to more than a thread has on any way to it, an `.inc` to fewer, and what `ptxas` refuses, a `.dec` to more than
+  the kernel's largest `.inc`. The warps of a warpgroup all run it, and wait for each other before the next, which
+  kernite does not follow: the kernel is an `unsafe fn`.
 - A kernel is named as C++ names a function of the namespaces of its workspace, crate and modules,
   `kernite::my_app::gpu::saxpy`, and an instance as a template's. `[workspace.metadata.kernite] name = "kernite"` names
   the workspace, and `""` leaves it out.
@@ -697,11 +705,14 @@ has `i < n`, as it does after any `ret`, `exit` or `trap` under an `if`.
   the addresses that `mad.wide` and `add` make of a pointer and a number. A loaded whole number is any number not below
   0, bounded by compares on it alone: a gather at a loaded index `e` is safe after `if e >= rows { ret(); }`
   (`gather_rows` of `fixtures/safe_gpu_loops.rs` of `crates/macros`). So is an integer that another instruction on
-  registers alone works out, `div`, `rem`, `and` or `shr` say: `rem.u32(r, q, n)` then `if r >= n { ret(); }`; and one
+  registers alone works out, `div`, `rem`, `and`, `shr` or `selp` say: `rem.u32(r, q, n)` then `if r >= n { ret(); }`,
+  or `selp.u32(e, i, n, own)`, which sends a thread without `own` past the end, then `setp.lt.u32(inside, e, n)`; and one
   that two ways to a join leave different, a row loaded where `i < n` and `rows` where not, `mov.u32(e, rows); if past
   { bra(read); } ld.global.nc.u32(e, [at]); label(read);`, which `min.u32(r, e, rows)` then `if r > rows { .. }`
   bounds before a loop, once, for each round's reads. An address that two ways leave different is a number, of no
-  pointer or variable that kernite follows.
+  pointer or variable that kernite follows. An `and` of a number known now bounds what it makes with no compare:
+  `and.b32(k, t, 7)` is at most 7. A compare of a sum bounds each index it adds, as no number is below 0: where
+  `tid.x + 4 * tid.y < 1`, each is 0.
 - The compares on the way to a number keep it from wrapping below 0 too, and a compare's fact takes out a number of the
   launch's, with the thread's that it adds, where that leaves one that holds on every launch: the blocks past the
   first `split` that `if c < split { bra(first); }` sends on, `c` of `ctaid.z`, have `c - split`, and reach rows
@@ -1041,7 +1052,9 @@ ld.shared.f32(v, [mine]);
 - A copy reads, at a time kernite does not know, whole elements inside the memory of a `*const` pointer, from an address
   a multiple of 16 bytes from it, and the launch holds the memory at a multiple of 16 bytes. It writes some bytes, a
   multiple of 16, at a multiple of 16 bytes inside its variable, whose alignment is 16 or more; no two copies write one
-  byte, and none an mbarrier.
+  byte, and none an mbarrier. The launch holds the bytes that copies write, and mbarriers take, of its own shared
+  memory, `shared<[f32], 16>`, as of any access of it: `grid.shared >= 1024`. No `cp.async` writes its variable:
+  `` [..] copies to shared memory that a bulk copy writes as well, which kernite does not follow ``.
 - Each thread waits for a round of the mbarrier, `mbarrier.try_wait.parity`, round a loop until the wait sees it
   complete, and out of it by a jump that the wait's result decides. The wait gives the parity of the round: 0 for the
   first, 1 for the next, and so on, as an even or an odd number of arrivals came before it on the thread's way, which
@@ -1055,9 +1068,13 @@ ld.shared.f32(v, [mine]);
   of the round's copies: `` `mbarrier.arrive.expect_tx.shared::cta.b64` expects 1024 bytes of the copies that
   complete at its mbarrier, which copy 512 ``.
 - An arrival or a copy arms the mbarrier for another round only past a barrier of the block that comes after the wait
-  that saw the last complete, and where no thread reaches what the copies write between that barrier and the arrival or
-  copy: `` `mbarrier.arrive.expect_tx.release.cta.shared::cta.b64` arms its mbarrier for another round on a way where
-  no barrier comes after the wait that saw the last complete ``.
+  that saw the last complete: `` `mbarrier.arrive.expect_tx.release.cta.shared::cta.b64` arms its mbarrier for another
+  round on a way where no barrier comes after the wait that saw the last complete ``.
+- A copy writes by PTX's async proxy, and the threads reach what it wrote by the generic one, which a barrier alone does
+  not order before the next copy: a load may still wait to read when its thread passes the barrier. So each thread that
+  reaches what the copies write fences that, `fence.proxy.async.shared::cta` or `fence.proxy.async`, and then waits at a
+  barrier, before another round is armed: else `` [..] arms its mbarrier for another round on a way where a thread
+  reaches what its copies write with no fence, `fence.proxy.async.shared::cta`, and then a barrier after it ``.
 - An mbarrier that has more than one arrival, or whose arrival or copy runs again on a thread's way, has rounds. Then
   every thread of the block comes to each of its arrivals and copies as often, in turn, as to a barrier, though the
   first thread alone runs them: else `` `mbarrier.arrive.expect_tx.release.cta.shared::cta.b64` is on the way of a
@@ -1067,7 +1084,7 @@ ld.shared.f32(v, [mine]);
 
 An mbarrier of rounds may bring tile after tile to the same shared memory (`tile_rounds` of
 `fixtures/safe_gpu_loops.rs`): each time round its loop, the first thread arms the mbarrier, every thread waits for
-parity 0 and reads its float, and all wait at a barrier; then the same again for parity 1, and a barrier before the next
+parity 0, reads its float and fences that, and all wait at a barrier; then the same again for parity 1, before the next
 time round.
 
 A block may ask to cancel the launch of a block of the grid that has not started,
@@ -1105,7 +1122,8 @@ clusterlaunchcontrol.query_cancel.is_canceled.pred.b128(canceled, r);
   every ask writes its answer to one variable. Else `` [..] may ask to cancel a launch again on a thread's way that
   took no jump where the answer of the ask before said it canceled one, which PTX leaves undefined once an ask failed
   ``. Each round of the mbarrier is of the parity after the last, so a loop that asks round after round asks twice in a
-  round of it, waiting for parity 0, then 1 (`cancel_all` of `fixtures/safe_gpu_loops.rs`).
+  round of it, waiting for parity 0, then 1, and each thread fences its load of each answer (`cancel_all` of
+  `fixtures/safe_gpu_loops.rs`).
 - `clusterlaunchcontrol.query_cancel.get_first_ctaid::x.b32.b128`, and of `y` and `z`, gives the index of the block
   whose launch the ask canceled, which PTX leaves undefined where it canceled none: on every way from the load of the
   answer that it asks of, a jump on whether the ask canceled one went the way where it did, else `` [..] asks for the
@@ -1122,7 +1140,8 @@ and a wait for a parity sees its phase complete once the mbarrier is in the phas
 first thread of a block alone sets up, arrives and copies, and sets up at most once on its way; that on a thread's way
 from the entry, an instruction of the mbarrier has a barrier before it that comes after the first thread set it up and
 fenced; that each thread's way takes the machine of the mbarrier's rounds through steps its rules let it take, to an
-access of a copy's variable only in a round that a wait saw complete; that a copy in flight meets such a wait before
+access of a copy's variable only in a round that a wait saw complete; that a fence of the thread's for the async proxy
+and then a barrier come between such an access and an arrival or a copy; that a copy in flight meets such a wait before
 its thread ends; that the copies of one round write apart, and those of different mbarriers always, inside their
 variable, and away from the mbarrier; and, where the mbarrier has rounds, that every thread of the block passes its
 turns and the barriers in turn, and that the first thread runs each arrival and copy that it comes to. So the threads

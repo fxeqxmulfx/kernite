@@ -416,6 +416,12 @@ impl Conditions {
         self.need(high, Why::Fits) && low
     }
 
+    /// Makes each launch hold that `end` bytes from where a variable of shared memory starts are inside its `size`:
+    /// `false` if no launch can.
+    pub fn room(&mut self, size: &Number, end: i128) -> bool {
+        size.sub(&Poly::int(end)).is_some_and(|slack| self.need([slack], Why::SharedInside))
+    }
+
     /// Makes each launch hold that the memory of pointer parameter `pointer` is at a multiple of `bytes`, which an
     /// access through it moves at once.
     pub fn align(&mut self, pointer: usize, bytes: u64) {
@@ -977,11 +983,14 @@ impl Proof {
         let (mut from, mut to) = (0, None::<i128>);
         for f in &self.facts {
             let (rest, c) = f.split();
-            let mut terms = rest.terms();
-            let (Some((&[Term::Its(a)], m)), None) = (terms.next(), terms.next()) else { continue };
-            // `c + m * tid.x >= 0`: `tid.x <= floor(c / -m)`, or `tid.x >= -floor(c / m)`.
-            if a != index {
-            } else if m < 0 {
+            // `c + m * tid.x >= 0`: `tid.x <= floor(c / -m)`, or `tid.x >= -floor(c / m)`; and so where the sum is less
+            // by other numbers, none of which is below 0: `-tid.x - 4 * tid.y >= 0` keeps each at 0.
+            let (its, others): (Vec<_>, Vec<_>) = rest.terms().partition(|(k, _)| *k == [Term::Its(index)]);
+            let m = its.iter().map(|(_, m)| m).sum::<i128>();
+            if others.iter().any(|(_, m)| *m > 0) {
+                continue;
+            }
+            if m < 0 {
                 let most = c.div_euclid(m.saturating_neg());
                 to = Some(to.map_or(most, |t| t.min(most)));
             } else if m > 0 {

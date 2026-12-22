@@ -213,8 +213,8 @@ fn a_thread_may_read_at_an_index_it_loaded_that_a_compare_bounds() -> Result {
     Ok(())
 }
 
-/// An integer that `div`, `rem`, `and` or `shr` works out, which the proof does not follow, it takes as any number, as
-/// one a thread loads: a read at it is inside where a compare keeps it, and refused where none does.
+/// An integer that `div`, `rem`, `and`, `shr` or `selp` works out, which the proof does not follow, it takes as any
+/// number, as one a thread loads: a read at it is inside where a compare keeps it, and refused where none does.
 #[test]
 fn a_thread_may_read_at_an_index_of_div_or_rem_that_a_compare_bounds() -> Result {
     let k = GATHER
@@ -232,7 +232,75 @@ fn a_thread_may_read_at_an_index_of_div_or_rem_that_a_compare_bounds() -> Result
     let bound = "    let wrong: pred;\n    setp.ge.u32(wrong, e, m);\n    if wrong {\n        ret();\n    }\n";
     let unbound = "`ld.global.nc.f32` reaches an element at an index that no compare keeps below the memory's length";
     refused(&module("", &k.replace(bound, "")), "[from]", unbound)?;
-    Ok(())
+    // What `selp` chooses is a number as well, whatever its predicate is of, a compare of a compare say: one compare of
+    // it then keeps out the threads that the predicate does.
+    let chosen = "let own: pred;\n    setp.lt.u32(own, i, 7);\n    setp.ge.and.u32(own, i, 3, own);\n    \
+                  selp.u32(e, i, m, own);";
+    let k = k.replace("rem.u32(e, i, m);", chosen);
+    assert_eq!(
+        requires(&module("", &k), "k")?,
+        ["-1*Param(2) + 1*Len(1) >= 0 (Inside(1))", "-1*Param(3) + 1*Len(0) >= 0 (Inside(0))"]
+    );
+    refused(&module("", &k.replace(bound, "")), "[from]", unbound)?;
+    // An address that it chooses is none of one pointer's, and a number of an operand that is not followed is not.
+    let lost =
+        "`ld.global.nc.f32` reaches memory at an address that kernite cannot follow to a pointer of the kernel's";
+    let from = "ld.global.nc.f32(";
+    let either = k.replacen(from, &format!("selp.u64(from, from, to, own);\n    {from}"), 1);
+    assert_ne!(either, k);
+    refused(&module("", &either), "[from]", lost)?;
+    let guarded = k.replace(
+        "selp.u32(e, i, m, own);",
+        "mov.u32(e, 0);\n    if own {\n        mov.u32(e, i);\n    }\n    selp.u32(e, e, m, own);",
+    );
+    refused(&module("", &guarded), "[from]", lost)
+}
+
+/// What `and` makes of a number known now is at most that number, with no compare: a read at it asks the launch for as
+/// many elements and one more, or is inside a variable of shared memory that has them, and arithmetic on it does not
+/// wrap. Of a number not known now, under a guard, which may leave what the register held, or written again after, it is
+/// any number still.
+#[test]
+fn what_and_makes_of_a_number_known_now_is_at_most_that_number() -> Result {
+    let bound = "    let wrong: pred;\n    setp.ge.u32(wrong, e, m);\n    if wrong {\n        ret();\n    }\n";
+    let k = GATHER.replace("fn gather(", "fn k(").replace(bound, "");
+    let made = |lines: &str| module("", &k.replace("ld.global.nc.u32(e, [at]);", lines));
+    for (lines, elements) in [
+        ("and.b32(e, i, 255);", 256),
+        ("and.b32(e, 255, i);", 256),
+        ("and.b32(e, i, 255);\n    mad.lo.u32(e, e, 3, 1);", 767),
+        ("ld.global.nc.u32(e, [at]);\n    and.b32(e, e, 24);", 25),
+    ] {
+        let inside = format!("1*Len(1) + -{elements} >= 0 (Inside(1))");
+        assert!(requires(&made(lines), "k")?.contains(&inside), "{lines}: {:?}", requires(&made(lines), "k")?);
+    }
+    let unbound = "`ld.global.nc.f32` reaches an element at an index that no compare keeps below the memory's length";
+    for lines in ["and.b32(e, i, m);", "and.b32(e, i, 255);\n    ld.global.nc.u32(e, [at]);", "or.b32(e, i, 255);"] {
+        refused(&made(lines), "[from]", unbound).map_err(|e| format!("{lines}: {e}"))?;
+    }
+    let guarded = "mov.u32(e, 0);\n    let low: pred;\n    setp.lt.u32(low, i, m);\n    if low {\n        \
+                   and.b32(e, i, 255);\n    }";
+    let lost =
+        "`ld.global.nc.f32` reaches memory at an address that kernite cannot follow to a pointer of the kernel's";
+    refused(&made(guarded), "[from]", lost)?;
+    // Each thread writes its own of 8 words, and then reads that of the thread its index is, `and` 7: a block of 16
+    // threads reads inside the 8, with no compare and nothing asked of the launch.
+    let tile = |mask: u32| {
+        let read = format!("and.b32(j, t, {mask});");
+        let lines = [
+            "let tile: shared<[u32; 8]>;",
+            "let (t, j, v): (u32, u32, u32);",
+            "mov.u32(t, tid.x);",
+            &read,
+            "mov.u32(v, tile);",
+            "mad.lo.u32(j, j, 4, v);",
+            "ld.shared.u32(v, [j]);",
+        ];
+        kernel("", &lines)
+    };
+    assert_eq!(requires(&tile(7), "k")?, Vec::<String>::new());
+    let outside = "`ld.shared.u32` reaches memory before it starts, or past where it ends, whatever the launch is";
+    refused(&tile(8), "[j]", outside)
 }
 
 /// A number a thread loaded is bounded by the compares on it alone: a read at it that no compare keeps inside is
@@ -823,6 +891,16 @@ fn what_kernite_cannot_prove_safe_is_refused_unless_the_kernel_is_unsafe() -> Re
             &["label(a);", "brx.idx(n, (a,));"],
             "idx(n",
             cannot("`brx.idx` jumps through a table of labels"),
+        ),
+        case(
+            "#[maxnreg(128)]",
+            "",
+            &["setmaxnreg.dec.sync.aligned.u32(40);"],
+            "u32(40",
+            cannot(
+                "`setmaxnreg.dec.sync.aligned.u32` changes the registers of a warpgroup, whose warps run it together, \
+                 which kernite does not follow",
+            ),
         ),
         case(
             "",
@@ -3175,7 +3253,31 @@ fn a_bulk_copy_that_each_thread_waits_for_at_an_mbarrier_is_safe() -> Result {
     ] {
         proved(&swap(&src, from, to))?;
     }
-    Ok(())
+    // Told from the others of a block of rows by one compare of a sum of its indices, each of which is 0 where it is.
+    let row = "let (ty, row): (u32, u32);\n    mov.u32(ty, tid.y);";
+    let summed = |sum: &str| {
+        let first = format!("let e: u32;\n    {sum}\n    setp.lt.u32(first, e, 1);");
+        let src = bulk_rows(&READS).replace("setp.lt.u32(first, t, 1);", &first);
+        assert!(src.contains(row) && src.contains(&first), "{src}");
+        src
+    };
+    proved(&summed("mad.lo.u32(e, ty, 4, t);"))?;
+    let other = "`mbarrier.init.shared::cta.b64` may run on another thread than the first of its block, of index 0 \
+                 along each axis, which alone sets up an mbarrier, arrives at it and copies";
+    refused(&summed("mov.u32(e, ty);"), "b64([bar], 1)", other)?;
+    // To the launch's shared memory, and an mbarrier in it: the launch holds the bytes of each.
+    let lent = |from: &str, to: &str| {
+        let src = src.replace(from, to);
+        requires(&src, "k").map(|held| (held, src))
+    };
+    let (held, tile) = lent("let tile: shared<[f32; 256], 16>;", "let tile: shared<[f32], 16>;")?;
+    let [threads, x, y, aligned] = want;
+    let threads = threads.replace("+ 256", "+ 1*Shared").replace("-1*", "-4*");
+    assert_eq!(held, [&threads, x, y, "1*Shared + -1024 >= 0 (SharedInside)", aligned]);
+    proved(&tile)?;
+    let (held, bar) = lent("let bar: shared<[u64; 1], 8>;", "let bar: shared<[u64], 8>;")?;
+    assert!(held.contains(&"1*Shared + -8 >= 0 (SharedInside)".into()), "{held:?}");
+    proved(&bar)
 }
 
 /// A bulk copy and its mbarrier are refused where kernite cannot prove them safe: where an mbarrier may be reached
@@ -3550,6 +3652,7 @@ fn canceling() -> String {
             format!("    bra(wait{parity});"),
             "}".into(),
             "ld.shared.b128(r, [answer]);".into(),
+            "fence.proxy.async.shared__cta();".into(),
             "clusterlaunchcontrol.query_cancel.is_canceled.pred.b128(canceled, r);".into(),
             "if !canceled {".into(),
             "    bra(finish);".into(),
@@ -4158,13 +4261,13 @@ const WAIT_B: [&str; 5] = [
 ];
 const READ_A: [&str; 1] = ["ld.shared.f32(v, [mine]);"];
 const READ_B: [&str; 1] = ["ld.shared.f32(w, [mine]);"];
-const MIDDLE: [&str; 1] = ["bar.sync(1);"];
+const MIDDLE: [&str; 2] = ["fence.proxy.async.shared__cta();", "bar.sync(1);"];
 
 /// Kernel `k`, whose blocks each go round a loop `n` times, each time over two tiles of 256 floats of `x`: the first
 /// thread arms one mbarrier for a round, arriving and copying tile `2 * (b * n + r)` in bulk, every thread waits for
-/// the round, of parity 0, reads its float of the tile, and waits at a barrier; then the same for the next tile, of
-/// parity 1; and each thread stores the sum of its two floats in `y`, at its index in the grid past `r` times the grid's
-/// threads, if that is below `m`. Then each thread does `lines`.
+/// the round, of parity 0, reads its float of the tile, fences that, and waits at a barrier; then the same for the next
+/// tile, of parity 1; and each thread stores the sum of its two floats in `y`, at its index in the grid past `r` times
+/// the grid's threads, if that is below `m`. Then each thread does `lines`.
 fn rounding(lines: &[&str]) -> String {
     let head = [
         "let tile: shared<[f32; 256], 16>;",
@@ -4203,6 +4306,7 @@ fn rounding(lines: &[&str]) -> String {
         "mad.wide.u32(at_z, e, 1024, x);",
     ];
     let tail = [
+        "fence.proxy.async.shared__cta();",
         "bar.sync(2);",
         "mad.wide.u32(at_y, j, 4, y);",
         "add.rn.f32(v, v, w);",
@@ -4222,8 +4326,10 @@ fn rounding(lines: &[&str]) -> String {
 
 /// An mbarrier may go round after round in a loop: each round the first thread arms it, arriving and copying, and each
 /// thread waits for it at the parity of its arrivals so far, 0 for the first round and 1 for the next, reads what the
-/// copies wrote, and waits at a barrier before the next round's arrival or copy. The loop goes round two rounds, so a
-/// wait has the same parity whichever round of the loop it is. The PTX is that of the kernel with `unsafe`.
+/// copies wrote, fences that for the async proxy, by which a copy writes, and waits at a barrier before the next
+/// round's arrival or copy. The loop goes round two rounds, so a wait has the same parity whichever round of the loop
+/// it is. The PTX is that of the kernel with `unsafe`. The fence may be of all memory, come more than once, and come
+/// where a thread has read nothing.
 #[test]
 fn an_mbarrier_may_go_round_after_round_with_a_barrier_between() -> Result {
     let src = rounding(&[]);
@@ -4237,6 +4343,9 @@ fn an_mbarrier_may_go_round_after_round_with_a_barrier_between() -> Result {
     ];
     assert_eq!(requires(&src, "k")?, want);
     proved(&src)?;
+    proved(&swap(&src, &MIDDLE, &["fence.proxy.async();", "fence.proxy.async();", "bar.sync(1);", "bar.sync(1);"]))?;
+    // The second tile, which no thread reads, needs no fence before the round after.
+    proved(&swap(&src, &[&READ_B[..], &["fence.proxy.async.shared__cta();"]].concat(), &["mov.f32(w, 0.0);"]))?;
     Ok(())
 }
 
@@ -4247,10 +4356,12 @@ fn at(src: &str, line: &str, word: &str) -> String {
 }
 
 /// An mbarrier of rounds is refused where kernite cannot prove it safe: where an arrival or a copy arms it for another
-/// round with no barrier after the wait that saw the last complete, or with a read of what its copies write after the
-/// last barrier; where a copy runs twice in one round; where a wait gives another parity than its round's, or its
-/// round may be of either, or no arrival came in it, or a wait saw it complete before; where not every thread of the
-/// block comes to an arrival, or to the way on from a wait, as often, or another way comes there.
+/// round with no barrier after the wait that saw the last complete, or with a read of what its copies write that no
+/// fence of the async proxy and then a barrier come after; where a copy of `cp.async` writes what its copies do, which
+/// may be in flight past a fence and a barrier; where a copy runs twice in one round; where a wait gives another parity
+/// than its round's, or its round may be of either, or no arrival came in it, or a wait saw it complete before; where
+/// not every thread of the block comes to an arrival, or to the way on from a wait, as often, or another way comes
+/// there.
 #[test]
 fn an_mbarrier_of_rounds_that_kernite_cannot_prove_safe_is_refused() -> Result {
     let src = rounding(&[]);
@@ -4258,6 +4369,9 @@ fn an_mbarrier_of_rounds_that_kernite_cannot_prove_safe_is_refused() -> Result {
     let (arrive_b, wait_b) = ("release.cta.shared__cta", "(done, [bar], 1)");
     let arrival = "`mbarrier.arrive.expect_tx.release.cta.shared::cta.b64`";
     let wait = "`mbarrier.try_wait.parity.shared::cta.b64`";
+    let reached = "a thread reaches what its copies write with no fence, `fence.proxy.async.shared::cta`, and then a \
+                   barrier after it";
+    let unfenced = format!("{arrival} {again} {reached}");
     let swapped = |from: &[&str], to: &[&str]| swap(&src, from, to);
     let twice = [
         "if first {",
@@ -4300,17 +4414,50 @@ fn an_mbarrier_of_rounds_that_kernite_cannot_prove_safe_is_refused() -> Result {
         "}",
     ];
     let one = ["mov.f32(w, 0.0);"];
+    let copied = [
+        &["let at_c: u64;", "mad.wide.u32(at_c, t, 4, x);", "cp.async.ca.shared.global([mine], [at_c], 4);"][..],
+        &["cp.async.commit_group();"],
+        &MIDDLE,
+        &["cp.async.wait_all();"],
+    ]
+    .concat();
     // Each case: its kernel, the line and the word of it where kernite refuses it, and why.
     let cases: Vec<(String, (&str, &str), String)> = vec![
+        (
+            swapped(&MIDDLE, &copied),
+            ("cp.async.ca", "[mine]"),
+            "`cp.async.ca.shared.global` copies to shared memory that a bulk copy writes as well, which kernite does \
+             not follow"
+                .into(),
+        ),
         (
             swapped(&MIDDLE, &[]),
             (arrive_b, "b64(_"),
             format!("{arrival} {again} no barrier comes after the wait that saw the last complete"),
         ),
+        (swapped(&MIDDLE, &["bar.sync(1);"]), (arrive_b, "b64(_"), unfenced.clone()),
+        (swapped(&MIDDLE, &["bar.sync(1);", MIDDLE[0]]), (arrive_b, "b64(_"), unfenced.clone()),
         (
-            swapped(&MIDDLE, &["bar.sync(1);", "ld.shared.f32(w, [mine]);"]),
+            swapped(&MIDDLE, &["fence.mbarrier_init.release.cluster();", "bar.sync(1);"]),
             (arrive_b, "b64(_"),
-            format!("{arrival} {again} a thread reaches what its copies write after the last barrier"),
+            unfenced.clone(),
+        ),
+        (
+            swapped(&MIDDLE, &["if first {", "    fence.proxy.async.shared__cta();", "}", "bar.sync(1);"]),
+            (arrive_b, "b64(_"),
+            unfenced.clone(),
+        ),
+        (
+            swapped(&MIDDLE, &[&MIDDLE[..], &["ld.shared.f32(w, [mine]);"]].concat()),
+            (arrive_b, "b64(_"),
+            unfenced.clone(),
+        ),
+        (swapped(&MIDDLE, &[MIDDLE[0], "ld.shared.f32(w, [mine]);", MIDDLE[1]]), (arrive_b, "b64(_"), unfenced.clone()),
+        // The last read of the loop's, which the first round of the next time round it comes after.
+        (
+            swapped(&[&READ_B[..], &MIDDLE[..1]].concat(), &READ_B),
+            ("shared__cta.b64(_", "b64(_"),
+            format!("`mbarrier.arrive.expect_tx.shared::cta.b64` {again} {reached}"),
         ),
         (
             swapped(&ARM_A, &twice),

@@ -2192,7 +2192,7 @@ fn kernite_knows_every_instruction_ptx_has_for_sm_20_to_sm_86() -> Result {
          vset2.u32.u32.lt vadd4.u32.u32.u32 vsub4.u32.u32.u32 vavrg4.u32.u32.u32 vabsdiff4.u32.u32.u32 \
          vmin4.u32.u32.u32 vmax4.u32.u32.u32 vset4.u32.u32.lt",
         // Miscellaneous.
-        "brkpt nanosleep.u32 pmevent trap",
+        "brkpt nanosleep.u32 pmevent trap setmaxnreg.dec.sync.aligned.u32",
     ];
     let names: Vec<&str> = isa.iter().flat_map(|s| s.split_whitespace()).collect();
     for name in &names {
@@ -4654,6 +4654,11 @@ fn instance(n: usize, name: &str, b: &Bound, style: Style, retype: bool) -> Resu
         packed_place: String::new(),
     };
     m.kernel.callee("f", "f", Callee::Calls(Prototype { params: vec![], returns: Returns::Nothing }));
+    if b.form.op == "setmaxnreg" {
+        // An `.inc` goes up from the fewest registers, and a `.dec` down from the most.
+        let start = if b.has("inc") { 24 } else { 255 };
+        m.kernel.directives(&[("maxnreg", vec![start])]).map_err(|(_, fault)| fault.message)?;
+    }
     let addr = m.kernel.var("a", "u64")?;
     let narrow = if style == Style::Narrow { Some(m.kernel.var("n", "u32")?) } else { None };
     let mut spaces = b.spaces().into_iter();
@@ -6908,6 +6913,172 @@ fn a_kernel_with_maxnreg_uses_no_more_registers_than_it_says() -> Result {
         let held = used(&format!("#[maxnreg({most})]"), &format!("held_{most}"))?;
         assert!(held <= most, "`#[maxnreg({most})]` and {held} registers, not {free}");
     }
+    Ok(())
+}
+
+/// A kernel of the attributes `attrs` that does nothing but `body`, with a predicate `p` of the first warpgroup.
+fn resizing(attrs: &str, body: &str) -> String {
+    format!(
+        "{attrs}\nunsafe extern \"ptx-kernel\" fn k() {{\nlet (p, t): (pred, u32);\nmov.u32(t, tid.x);\nsetp.lt.u32(p, t, 128);\n{body}\n}}"
+    )
+}
+
+/// `setmaxnreg.dec`, or `.inc`, to `n` registers.
+fn to(word: &str, n: u32) -> String {
+    format!("setmaxnreg.{word}.sync.aligned.u32({n});")
+}
+
+/// The first warpgroup does `first`, and the second `second`, each on a way of its own.
+fn two_ways(first: &str, second: &str) -> String {
+    format!("if p {{ bra(first); }} {second} bra(done); label(first); {first} label(done);")
+}
+
+/// A `setmaxnreg` goes from the registers a thread has, on some way to it at least, down by a `.dec` and up by an
+/// `.inc`, and `ptxas` takes each that kernite does without a word: it ignores none.
+#[test]
+fn setmaxnreg_goes_from_the_registers_a_thread_has() -> Result {
+    let (dec, inc) = (|n| to("dec", n), |n| to("inc", n));
+    let taken = [
+        dec(40),
+        dec(128),
+        inc(256),
+        dec(40) + &inc(232) + &dec(136),
+        two_ways(&dec(40), &inc(216)),
+        two_ways(&dec(40), &inc(216)) + &dec(200),
+        two_ways(&dec(40), "") + &inc(64),
+        format!("for _ in 0..2 {{ {} {} }}", dec(40), inc(128)),
+        format!("label(again); {} {} if p {{ bra(again); }}", dec(40), inc(128)),
+    ];
+    let ptxas = ptxas();
+    if ptxas.is_none() {
+        eprintln!("no ptxas here: it is given none of them; set PTXAS to run it");
+    }
+    for (i, body) in taken.iter().enumerate() {
+        let text = kernite::ptx_str(&resizing("#[maxnreg(128)]", body)).map_err(|e| format!("{body}: {e}"))?;
+        let Some(ptxas) = &ptxas else { continue };
+        let run = assembled(ptxas, &text, "sm_100", &format!("resized_{i}"), &[])?;
+        assert!(run.status.success() && run.stderr.is_empty(), "{body}: {}", String::from_utf8_lossy(&run.stderr));
+    }
+    let more = |most: u32, n: u32| {
+        format!("a thread has {most} registers at most here: PTX leaves a `setmaxnreg.dec` to more, {n}, undefined")
+    };
+    let fewer = |least: u32, n: u32| {
+        format!("a thread has {least} registers at least here: PTX leaves a `setmaxnreg.inc` to fewer, {n}, undefined")
+    };
+    let refused = [
+        (dec(136), more(128, 136)),
+        (dec(256), more(128, 256)),
+        (dec(160) + &inc(200), more(128, 160)),
+        (dec(40) + &dec(64), more(40, 64)),
+        (inc(120), fewer(128, 120)),
+        (inc(232) + &dec(40) + &inc(32), fewer(40, 32)),
+        (two_ways(&dec(40), &dec(48)) + &dec(56), more(48, 56)),
+        (
+            dec(64) + &dec(24) + &inc(40),
+            "`ptxas` refuses a `setmaxnreg.dec` to more registers, 64, than the largest `setmaxnreg.inc` of the kernel, 40"
+                .into(),
+        ),
+    ];
+    for (body, want) in refused {
+        let said = kernite::ptx_str(&resizing("#[maxnreg(128)]", &body)).err().ok_or(format!("{body} is taken"))?;
+        assert!(said.to_string().ends_with(&format!(": {want}")), "{body}: {said}");
+    }
+    // The first at fault is the one refused, at its operand.
+    let said = kernite::ptx_str(&resizing("#[maxnreg(128)]", &dec(136))).err().ok_or("a `.dec` to more is taken")?;
+    assert_eq!(said.to_string(), format!("6:33: {}", more(128, 136)));
+    Ok(())
+}
+
+/// A `setmaxnreg` goes where the registers a thread starts with are known, in a kernel that says them, and a helper
+/// inlined there; elsewhere `ptxas` ignores it.
+#[test]
+fn setmaxnreg_goes_in_a_kernel_that_says_the_registers_a_thread_starts_with() -> Result {
+    let why = "`setmaxnreg` goes in a kernel with `#[maxnreg(..)]`, the registers a thread starts with: `ptxas` \
+               ignores it where it does not know them";
+    let dec = to("dec", 40);
+    let said = kernite::ptx_str(&resizing("", &dec)).err().ok_or("a kernel with no `maxnreg` is taken")?;
+    assert_eq!(said.to_string(), format!("6:29: {why}"));
+    let f = format!("unsafe extern \"ptx-func\" fn f() {{\n{dec}\n}}");
+    assert_eq!(kernite::ptx_str(&f).err().ok_or("a function is taken")?.to_string(), format!("2:29: {why}"));
+    let helper = format!("fn h() {{ {dec} }}\n#[maxnreg(128)] unsafe extern \"ptx-kernel\" fn k() {{ h(); }}");
+    assert!(kernite::ptx_str(&helper)?.contains("\tsetmaxnreg.dec.sync.aligned.u32 40;\n"));
+    let Some(ptxas) = ptxas() else {
+        eprintln!("no ptxas here: skipped; set PTXAS to run it");
+        return Ok(());
+    };
+    let text = kernite::ptx_str(&resizing("#[maxnreg(128)]", &dec))?.replace(".maxnreg 128\n", "");
+    let run = assembled(&ptxas, &text, "sm_100", "resized_unknown", &[])?;
+    let said = String::from_utf8_lossy(&run.stderr);
+    assert!(said.contains("'setmaxnreg' ignored; unable to determine register count at entry"), "{said}");
+    Ok(())
+}
+
+/// A `setmaxnreg` goes under no `if`, which kernite writes as a guard: `ptxas` holds the code after a guarded one to the
+/// fewest registers of the threads that run it and those that skip it. A kernel that holds 150 words at once keeps them
+/// in the 216 registers that an `.inc` takes, and spills some past the 128 it starts with where the `.inc` is guarded.
+#[test]
+fn setmaxnreg_goes_under_no_if() -> Result {
+    let guarded = resizing("#[maxnreg(128)]", &format!("if p {{ {} }}", to("inc", 216)));
+    let why = "`setmaxnreg` goes under no `if`: `ptxas` holds the code after it to the fewest registers of the threads \
+               that run it and those that skip it, so a kernel jumps to the work of each warpgroup, on a way of its own";
+    assert_eq!(kernite::ptx_str(&guarded).err().ok_or("a guarded one is taken")?.to_string(), format!("6:36: {why}"));
+    let Some(ptxas) = ptxas() else {
+        eprintln!("no ptxas here: skipped; set PTXAS to run it");
+        return Ok(());
+    };
+    let work = "let (x, sum): (u64, u32);
+        let v: [u32; 150];
+        mov.u64(x, 4096);
+        for k in 0..150 { ld.global.u32(v[k], [x + 1024 * k]); }
+        mov.u32(sum, 0);
+        for k in 0..150 { mad.lo.u32(sum, v[k], v[149 - k], sum); }
+        st.global.u32([x], sum);";
+    let text = kernite::ptx_str(&resizing("#[maxnreg(128)]", &(to("inc", 216) + work)))?;
+    for (guard, spills) in [("", false), ("@%p ", true)] {
+        let text = text.replace("\tsetmaxnreg", &format!("\t{guard}setmaxnreg"));
+        let run = assembled(&ptxas, &text, "sm_100", &format!("under_{spills}"), &["-v"])?;
+        let said = String::from_utf8_lossy(&run.stderr);
+        assert!(run.status.success() && said.contains(", 0 bytes spill stores") != spills, "`{guard}`: {said}");
+    }
+    Ok(())
+}
+
+/// kernite counts the registers a thread starts with as `ptxas` does: those `maxnreg` says, or fewer where the blocks
+/// that `minnctapersm` has an SM hold leave it fewer. `ptxas` refuses a `.dec` to more, and says how many they are.
+#[test]
+fn the_registers_a_thread_starts_with_are_those_ptxas_counts() -> Result {
+    let Some(ptxas) = ptxas() else {
+        eprintln!("no ptxas here: skipped; set PTXAS to run it");
+        return Ok(());
+    };
+    let cases = [
+        (384, 1, 168, 168),
+        (384, 1, 160, 160),
+        (384, 2, 168, 80),
+        (288, 2, 168, 96),
+        (160, 2, 248, 168),
+        (96, 4, 248, 168),
+        (100, 3, 248, 168),
+        (64, 8, 248, 128),
+        (96, 10, 248, 64),
+        (128, 2, 248, 248),
+    ];
+    for (threads, blocks, most, start) in cases {
+        let attrs = format!("#[reqntid({threads})] #[minnctapersm({blocks})] #[maxnreg({most})]");
+        let said = kernite::ptx_str(&resizing(&attrs, &to("dec", 256))).err().ok_or("a `.dec` to 256 is taken")?;
+        assert!(said.to_string().contains(&format!("a thread has {start} registers at most here")), "{attrs}: {said}");
+        let text = kernite::ptx_str(&resizing(&attrs, &to("dec", 24)))?.replace(".u32 24;", ".u32 256;");
+        let run = assembled(&ptxas, &text, "sm_100", &format!("starts_{threads}_{blocks}_{most}"), &[])?;
+        let said = String::from_utf8_lossy(&run.stderr);
+        let want = format!("larger than the largest temporal register count in the program ({start})");
+        assert!(!run.status.success() && said.contains(&want), "{attrs}: {said}");
+    }
+    // What the largest `.inc` takes is all that `ptxas` lets a `.dec` go to, though a thread starts with more.
+    let text = kernite::ptx_str(&resizing("#[maxnreg(128)]", &(to("dec", 24) + &to("inc", 40))))?
+        .replace(".dec.sync.aligned.u32 24;", ".dec.sync.aligned.u32 64;");
+    let run = assembled(&ptxas, &text, "sm_100", "starts_largest", &[])?;
+    let said = String::from_utf8_lossy(&run.stderr);
+    assert!(!run.status.success() && said.contains("largest temporal register count in the program (40)"), "{said}");
     Ok(())
 }
 

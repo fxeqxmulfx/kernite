@@ -15,7 +15,8 @@ structure Flow (Place : Type) where
   way : Place → Place → Prop
   /-- GUIDE.md, "A safe GPU kernel": "a thread that goes on has `i < n`, as it does after any `ret`, `exit` or `trap`
   under an `if`", and what a conditional jump says on each of its ways; "A safe kernel on a grid": "A `cmp` of two of
-  them, or a `test` of one with itself, is a fact on each way of a conditional jump that reads it". -/
+  them, or a `test` of one with itself, is a fact on each way of a conditional jump that reads it". And what the way on
+  from an `and` says, `and_says`. -/
   says : Place → Place → List Poly
   changes : Place → Place → Atom → Prop
 
@@ -46,6 +47,11 @@ theorem facts_hold {Place : Type} {g : Flow Place} {facts : Place → List Poly}
     · rw [eval_congr f fun m hm a ha => kept a (same m hm a ha)]
       exact ih.2 f had
     · exact said f now
+
+/-- GUIDE.md, "A safe GPU kernel": "An `and` of a number known now bounds what it makes with no compare". -/
+theorem and_says (x known : Nat) : 0 ≤ (known : Int) - ((x &&& known : Nat) : Int) := by
+  have : x &&& known ≤ known := Nat.and_le_right
+  omega
 
 /-- GUIDE.md, "A safe GPU kernel": "A number that a loop changes by the same step each round ... kernite follows as
 what it is where the loop starts and the step times the rounds". -/

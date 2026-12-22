@@ -1140,6 +1140,9 @@ nanosleep.u32 : ~T @6.2 @sm70
 pmevent : #4 @1.4
 pmevent.mask : #16 @3.0
 trap @1.0
+# `ptxas` 13.5 takes the count as an `.s32` too, and writes the code of a `.u32`. Hopper's own target, `sm_90a`, has
+# `setmaxnreg` as well, for which the table has no instruction.
+setmaxnreg(.inc|.dec).sync.aligned(.u32|.s32) : #=24|32|40|48|56|64|72|80|88|96|104|112|120|128|136|144|152|160|168|176|184|192|200|208|216|224|232|240|248|256 @8.8 @sm100f+110f+120f
 "#;
 
 /// An instruction's form.
@@ -1626,7 +1629,7 @@ pub fn forms() -> &'static [Form] {
 pub const NEWER: &str = "
 sm_90a: cp.multicast::cluster
 sm_107f: cp.multicast::cluster::32b cp.mbarrier::report::disabled
-sm_90a: setmaxnreg wgmma
+sm_90a: wgmma
 sm_100: fabric createpolicy.fabric
 sm_100a: tcgen05 cvt.rs cvt.s2f6x2
 sm_100f: cp.tile::scatter4 cp.im2col::w::128 cp.cta_group::1 cp.cta_group::2

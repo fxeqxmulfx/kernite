@@ -5,6 +5,35 @@ break a crate built on the one before raises the minor version, as Cargo reads i
 0.5.0, and 0.3.2 may not break what built with 0.3.1. Unreleased is what master has that no release has yet, and a
 release gives it its version.
 
+## Unreleased
+
+- Breaks: a safe GPU kernel whose mbarrier has rounds, tiles that bulk copies bring one after another to the same shared
+  memory or asks to cancel a launch one after another, fences what it read of the last, `fence.proxy.async.shared::cta`,
+  before the barrier that the next comes after. A bulk copy writes by PTX's async proxy, which a barrier alone does not
+  order after the loads before it: on an RTX 5070 Ti, a kernel that waited at `bar.sync` alone gave wrong sums in 26 of
+  78 launches beside other work, and in none with the fence. kernite proved such a kernel safe, and now refuses it:
+  ``arms its mbarrier for another round on a way where a thread reaches what its copies write with no fence,
+  `fence.proxy.async.shared::cta`, and then a barrier after it``.
+- Breaks: a safe kernel's `cp.async` no longer copies to a variable that a bulk copy writes: it may still write past the
+  fence and the barrier, beside the next bulk copy, which kernite did not see.
+- kernite takes `setmaxnreg`, by which the warps of a block share out its registers as it runs, for the GPUs of
+  `sm_100f`, `sm_110f` and `sm_120f`: `setmaxnreg.dec.sync.aligned.u32(40)` and `.inc`, in an `unsafe` kernel with
+  `#[maxnreg(..)]`. It refuses one that PTX leaves undefined, a `.dec` to more registers than a thread has or an `.inc`
+  to fewer, one that `ptxas` ignores, where it does not know how many a thread starts with, and one under an `if`, where
+  `ptxas` would hold the warps that skip it to its registers as well.
+- kernite-dense: `packed`, a module of `sm_90` with the fastest products of a prompt's tokens: `pack_rows` packs the
+  BF16 rows once, as FP16 scaled by row, `pack_tokens` the tokens, and `gemm` multiplies them by FP16 sums, its stages
+  filled by bulk copies. On an RTX 5070 Ti, with `pack_tokens` before each, 6656 rows of 2304 of 2048 tokens in 398 µs,
+  158 TFLOPS, where `gemm_shared` took 733 µs, and of 512 tokens in 103 µs where it took 189; the error is a third of
+  its, and a token's products are the same bit for bit in any batch.
+- A safe GPU kernel: what `and` makes of a number known now, `and.b32(k, t, 7)`, is at most that number, with no
+  compare; a compare of a sum bounds each index it adds, so that one, of `tid.x + 4 * tid.y`, tells the first thread of
+  a block; and a bulk copy may write the launch's shared memory, `shared<[u32], 16>`, and an mbarrier be in it, which
+  the launch holds to their bytes, `grid.shared >= 24576`. Each was refused.
+- A safe GPU kernel: what `selp` chooses of whole numbers is any number, as what `div` works out is, which one compare
+  bounds, whatever its predicate is of: `selp.u32(e, i, n, own)` then `setp.lt.u32(inside, e, n)` keeps out a load of
+  the threads without `own`, where `own` is of several compares. It was refused.
+
 ## 0.10.1 (2026-12-13)
 
 - A safe kernel's shared memory: two threads' accesses at addresses whose steps are not each past what the threads
