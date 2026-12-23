@@ -5,7 +5,7 @@ break a crate built on the one before raises the minor version, as Cargo reads i
 0.5.0, and 0.3.2 may not break what built with 0.3.1. Unreleased is what master has that no release has yet, and a
 release gives it its version.
 
-## Unreleased
+## 0.11.0 (2026-12-23)
 
 - Breaks: a safe GPU kernel whose mbarrier has rounds, tiles that bulk copies bring one after another to the same shared
   memory or asks to cancel a launch one after another, fences what it read of the last, `fence.proxy.async.shared::cta`,
