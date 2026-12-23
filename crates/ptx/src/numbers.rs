@@ -11,9 +11,9 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 
 use kernite_compile::{
-    Atom, Cmp, Conditions, Followed, Quantity, Term, Vars, WAYS, follow, grid_atom, launch, may_fit, sources,
+    Atom, Cmp, Conditions, Followed, Quantity, Term, Vars, WAYS, edges, follow, grid_atom, launch, may_fit, sources,
 };
-use kernite_core::{Item, Program, VReg};
+use kernite_core::{Inst, Item, Program, VReg};
 use kernite_lang::{Mem, Operand as Given, Span};
 
 use crate::entry::Op;
@@ -54,6 +54,9 @@ const EACH_LOADS: &str = "what each thread loads from memory";
 /// a kernel proved safe, which follows it as it does a loaded one: a register holds some bits, a number not below 0,
 /// which a compare bounds as well as any.
 const EACH_WORKS: &str = "what each thread works out by ";
+
+/// The vote whose answer is a number, which has a bit of each lane of its warp: each lane has the same.
+const BALLOT: &str = "vote.sync.ballot.b32";
 
 /// Whether a kernel proved safe follows a number of its own, not worked out for `why`, as any number not below 0: one
 /// that a thread loads, or works out by an instruction that kernite does not follow, and one that two ways to a join
@@ -229,6 +232,9 @@ pub(crate) struct Traced {
     /// The numbers of their own that the threads of a block have the same each time they run the instruction that
     /// gives them, [`Term::Opaque`] by its item and its variable, each with the numbers it is worked out from.
     pub(crate) common: BTreeMap<(usize, u32), Vec<Poly>>,
+    /// Those of `common` that a vote of a warp answers, or that are worked out from such an answer, which the threads
+    /// of a warp have the same, and those of a block may not.
+    pub(crate) votes: BTreeSet<(usize, u32)>,
     /// Whether the kernel is one to prove safe.
     proved: bool,
 }
@@ -256,7 +262,8 @@ pub(crate) fn trace(
 ) -> Result<Result<Traced, usize>, kernite_compile::Error> {
     let mut program = p.clone();
     // The rest hold nothing that anything asks for, and `follow` keeps what each variable holds before each item.
-    let read = read(&program, records);
+    let asked = asked(&program, records);
+    let read = sources(&program, asked.iter().map(|&(_, var)| var).collect());
     for item in &mut program.body {
         if let Item::Inst(inst) = item {
             for args in [&mut inst.args, &mut inst.implicit] {
@@ -266,8 +273,12 @@ pub(crate) fn trace(
     }
     let worked = RefCell::new(BTreeMap::new());
     let common = RefCell::new(BTreeMap::new());
+    let votes = RefCell::new(BTreeSet::new());
+    // The items that work out a number.
+    let gives = RefCell::new(BTreeSet::new());
     let followed = follow(&program, numbers.start.clone(), |at, _, vars, followed, var| {
         common.borrow_mut().remove(&(at, var.id));
+        votes.borrow_mut().remove(&(at, var.id));
         let why = match records.get(&at) {
             Some(Record::Inst { step, .. }) => {
                 let known = Known { vars, followed, proved };
@@ -278,6 +289,7 @@ pub(crate) fn trace(
                     if let Some(bits) = bits {
                         worked.borrow_mut().insert(at, (number.clone(), bits));
                     }
+                    gives.borrow_mut().insert(at);
                     return Ok(number);
                 }
                 if !proved && step.guard.is_none() && known.alike(step) {
@@ -294,6 +306,14 @@ pub(crate) fn trace(
                     let same = proved && step.guard.is_none() && !parted.contains(&at) && any(&why);
                     let from = same.then(|| known.common(step, &common.borrow())).flatten();
                     if let Some(from) = from {
+                        let voted = |a: &Term<Atom>| match a {
+                            Term::Opaque { at, var } => votes.borrow().contains(&(*at, *var)),
+                            _ => false,
+                        };
+                        let by = from.iter().flat_map(|p| p.terms()).any(|(atoms, _)| atoms.iter().any(voted));
+                        if by || step.name == BALLOT {
+                            votes.borrow_mut().insert((at, var.id));
+                        }
                         common.borrow_mut().insert((at, var.id), from);
                     }
                     why
@@ -302,42 +322,77 @@ pub(crate) fn trace(
             Some(Record::Call { .. }) | None => "what a function returns".into(),
         };
         worked.borrow_mut().remove(&at);
+        gives.borrow_mut().remove(&at);
         Err(why)
     })?;
-    let (worked, common) = (worked.into_inner(), common.into_inner());
-    Ok(followed.map(|followed| Traced { program, followed, worked, common, proved }))
+    let (mut worked, common, gives) = (worked.into_inner(), common.into_inner(), gives.into_inner());
+    let votes = votes.into_inner();
+    // A number may wrap where only what kernite does not work out is worked out from it, which is any number.
+    let read_on = read_on(&program, asked, &gives);
+    worked.retain(|at, _| read_on.contains(at));
+    Ok(followed.map(|followed| Traced { program, followed, worked, common, votes, proved }))
 }
 
-/// The variables that the kernel's numbers are asked about: those of the addresses of its instructions, of what `setp`
-/// compares, of its guards and of what its calls are passed, and those that these are worked out from.
-fn read(p: &Program<Op>, records: &BTreeMap<usize, Record>) -> BTreeSet<u32> {
+/// The items among those that work out a number, `gives`, whose numbers the variables that are `asked` hold there, or
+/// that these are worked out from.
+fn read_on(p: &Program<Op>, asked: BTreeSet<(usize, u32)>, gives: &BTreeSet<usize>) -> BTreeSet<usize> {
+    let mut before: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    for (from, to, _) in edges(p) {
+        before.entry(to).or_default().push(from);
+    }
+    let mut found = BTreeSet::new();
+    let (mut seen, mut next) = (asked.clone(), Vec::from_iter(asked));
+    while let Some((at, var)) = next.pop() {
+        for &from in before.get(&at).into_iter().flatten() {
+            let inst = instruction(p, from).filter(|inst| inst.writes().any(|v| v.id == var));
+            let held = match inst {
+                None => vec![var],
+                Some(inst) if gives.contains(&from) => {
+                    found.insert(from);
+                    inst.reads().map(|v| v.id).collect()
+                }
+                Some(_) => vec![],
+            };
+            next.extend(held.into_iter().map(|var| (from, var)).filter(|&asked| seen.insert(asked)));
+        }
+    }
+    found
+}
+
+/// Item `at` of the body, where it is an instruction.
+fn instruction(p: &Program<Op>, at: usize) -> Option<&Inst<Op, VReg>> {
+    match p.body.get(at) {
+        Some(Item::Inst(inst)) => Some(inst),
+        _ => None,
+    }
+}
+
+/// The variables whose numbers the kernel asks about, each with the item that does: those of the addresses of its
+/// instructions, of what `setp` compares, of its guards and of what its calls are passed.
+fn asked(p: &Program<Op>, records: &BTreeMap<usize, Record>) -> BTreeSet<(usize, u32)> {
     let reg = |v: &Var| match v {
         Var::Reg { reg, .. } | Var::Part { reg, .. } => Some(reg.id),
         Var::Mem(_) => None,
     };
-    let instruction = |at: usize| match p.body.get(at) {
-        Some(Item::Inst(inst)) => Some(inst),
-        _ => None,
-    };
-    let mut read = BTreeSet::new();
+    let mut asked = BTreeSet::new();
     for (&at, record) in records {
-        match record {
+        let vars: Vec<u32> = match record {
             Record::Inst { step, .. } => {
                 let bases = step.args.iter().filter_map(|a| match a {
                     Given::Mem(m) => m.base.as_ref().and_then(reg),
                     _ => None,
                 });
-                read.extend(bases.chain(step.guard.map(|(p, _)| p.id)));
-                if step.bound.form.op == "setp" {
-                    read.extend(instruction(at).into_iter().flat_map(|inst| inst.reads()).map(|v| v.id));
-                }
+                let compared = instruction(p, at).filter(|_| step.bound.form.op == "setp");
+                let compared = compared.into_iter().flat_map(Inst::reads).map(|v| v.id);
+                bases.chain(step.guard.map(|(p, _)| p.id)).chain(compared).collect()
             }
             Record::Call { passed, .. } => {
-                read.extend(passed.iter().filter_map(|a| if let Given::Var(v) = a { reg(v) } else { None }));
+                passed.iter().filter_map(|a| if let Given::Var(v) = a { reg(v) } else { None }).collect()
             }
-        }
+        };
+        asked.extend(vars.into_iter().map(|var| (at, var)));
     }
-    sources(p, read)
+    asked
 }
 
 /// What the variables hold before one instruction.
@@ -478,7 +533,8 @@ impl Known<'_> {
     /// run it, as `common` says of the numbers of their own that it is worked out from: a plain load of the block's
     /// shared memory at a place of a variable that is the same for them, its offset there; or an instruction on
     /// registers alone of numbers that they have the same, or one that asks the answer of an ask to cancel a launch for
-    /// the block whose launch it canceled, those numbers. Where they run it is for [`crate::safety::Parts::uncommon`]
+    /// the block whose launch it canceled, those numbers; or a vote, whose answer the threads of a warp have the same.
+    /// Where they run it is for [`crate::safety::Parts::uncommon`]
     /// to check.
     fn common(&self, i: &Step, common: &BTreeMap<(usize, u32), Vec<Poly>>) -> Option<Vec<Poly>> {
         let same = |p: &Poly| {
@@ -489,6 +545,9 @@ impl Known<'_> {
             })
         };
         let op = i.bound.form.op;
+        if i.name == BALLOT {
+            return Some(vec![]);
+        }
         if op == "ld" {
             let ordered = |w: &str| matches!(w, "volatile" | "relaxed" | "acquire" | "mmio" | "shared::cluster");
             if i.bound.spaces().first() != Some(&Space::Shared) || i.bound.words().any(ordered) {
@@ -548,7 +607,7 @@ impl Known<'_> {
         if i.guard.is_some() {
             return "an instruction under a guard".into();
         }
-        if matches!(i.bound.form.op, "ld" | "ldu") {
+        if matches!(i.bound.form.op, "ld" | "ldu" | "atom") {
             return EACH_LOADS.into();
         }
         let unfollowed = |a: &Given<Var>| match (a, self.val(a)) {
@@ -566,7 +625,7 @@ impl Known<'_> {
             Given::Var(Var::Reg { ty, .. }) => matches!(ty.kind(), Kind::Bit | Kind::Unsigned | Kind::Signed),
             _ => false,
         };
-        let asks = first_ctaid(&i.name);
+        let asks = first_ctaid(&i.name) || i.name == BALLOT;
         match self.proved && i.args.first().is_some_and(int) && (pure(i.bound.form.op) || asks) {
             true => format!("{EACH_WORKS}`{}`", i.name),
             false => format!("what `{}` works out, which kernite does not follow", i.name),

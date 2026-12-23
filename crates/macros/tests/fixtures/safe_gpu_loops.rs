@@ -3,7 +3,7 @@
 //! threads load, rows that the lanes of blocks that `mma` parts write, the sums of each warp's floats by shuffles,
 //! rounds that exchange a block's numbers through its shared memory between barriers, one of which reads all of a
 //! block's in a loop, and one that goes round as often as a count that the block's first thread loads and shares, a
-//! histogram and a block's sums by atomics, a chain of kernels that each wait for the one before on their own, tiles of
+//! histogram, places to append values to and a block's sums by atomics, a chain of kernels that each wait for the one before on their own, tiles of
 //! shared memory that copies fill, tiles that a bulk copy brings, which each thread waits for at an mbarrier, tiles
 //! that one brings round after round, blocks that each ask once to cancel the launch of another, and blocks that do the
 //! work of each block whose launch they cancel, round after round. Each is held to a scalar reference, bit for bit, on
@@ -454,6 +454,34 @@ pub mod gpu {
         red.global.add.u32([at_c], 1);
     }
 
+    /// Each `x[i]`, `i < n`, of `least` or more, into a place of its own of `y`, from 0 up, in any order, and how many
+    /// into `count[0]`, which is 0 before: what an atomic gives a thread, no other thread is given, so it is the place
+    /// that the thread's value goes to, by an atomic store, as a compare alone says where the place is.
+    pub extern "ptx-kernel" fn append(x: *const u32, y: *mut u32, count: *mut u32, n: u32, least: u32) {
+        let i: u32;
+        global_index(i);
+        let past: pred;
+        setp.ge.u32(past, i, n);
+        if past {
+            ret();
+        }
+        let (at_x, at_y): (u64, u64);
+        mad.wide.u32(at_x, i, 4, x);
+        let (v, place): (u32, u32);
+        ld.global.nc.u32(v, [at_x]);
+        setp.lt.u32(past, v, least);
+        if past {
+            ret();
+        }
+        atom.global.add.u32(place, [count], 1);
+        setp.ge.u32(past, place, n);
+        if past {
+            ret();
+        }
+        mad.wide.u32(at_y, place, 4, y);
+        st.relaxed.gpu.global.u32([at_y], v);
+    }
+
     /// `sums[b]`, the sum of `x[i]` for each `i < n` of block `b`, which its threads add into a word of shared memory
     /// by atomics between two barriers; and `total[0]` gains it, by an atomic of the block's first thread.
     pub extern "ptx-kernel" fn block_sums(x: *const u32, sums: *mut u32, total: *mut u32, n: u32) {
@@ -682,6 +710,40 @@ pub mod gpu {
         barrier.cluster.wait.acquire.aligned();
         if inside {
             st.global.f32([at_y], w);
+        }
+    }
+
+    /// `y[i]`, how many different words of `x` the threads of thread `i`'s warp have, for each `i < n`: round after
+    /// round the warp's threads that still have one vote, the last of them gives its own to all, and those that have
+    /// the same are done, until none is left. Each warp goes round as often as it has different words.
+    pub extern "ptx-kernel" fn warp_kinds(x: *const u32, y: *mut u32, n: u32) {
+        let (i, v, one, lanes, lane, kinds): (u32, u32, u32, u32, u32, u32);
+        global_index(i);
+        let (inside, left, none): (pred, pred, pred);
+        setp.lt.u32(inside, i, n);
+        let (at_x, at_y): (u64, u64);
+        mad.wide.u32(at_x, i, 4, x);
+        mad.wide.u32(at_y, i, 4, y);
+        mov.u32(v, 0);
+        if inside {
+            ld.global.nc.u32(v, [at_x]);
+        }
+        mov.u32(kinds, 0);
+        setp.lt.u32(left, i, n);
+        label(kind);
+        vote.sync.ballot.b32(lanes, left, 0xffffffff);
+        setp.eq.u32(none, lanes, 0);
+        if none {
+            bra(counted);
+        }
+        bfind.u32(lane, lanes);
+        shfl.sync.idx.b32(one, v, lane, 31, 0xffffffff);
+        setp.ne.and.u32(left, v, one, left);
+        add.u32(kinds, kinds, 1);
+        bra(kind);
+        label(counted);
+        if inside {
+            st.global.u32([at_y], kinds);
         }
     }
 
@@ -1276,6 +1338,22 @@ mod tests {
         Ok(())
     }
 
+    /// Each thread's count is that of the different words of its warp, of warps of one word, of some and of 32.
+    #[test]
+    fn warps_that_vote_go_round_until_none_of_their_threads_has_work_left() -> Result {
+        let Some((cuda, kernels)) = first_gpu()? else { return Ok(()) };
+        let n = 128 * 40 - 5usize;
+        let word = |i: usize| (i as u32).wrapping_mul(0x9e37_79b1) >> 8 & ((1 << (i / 32 % 9)) - 1);
+        let x: Vec<u32> = (0..n).map(word).collect();
+        let kinds = |warp: &[u32]| warp.iter().collect::<std::collections::BTreeSet<_>>().len() as u32;
+        let want: Vec<u32> = x.chunks(32).flat_map(|warp| vec![kinds(warp); warp.len()]).collect();
+        let (xs, mut ys) = (cuda.upload(&x)?, cuda.alloc::<u32>(n)?);
+        kernels.warp_kinds(Grid::new((n as u32).div_ceil(128), 128), &xs, &mut ys, n as u32)?;
+        assert_eq!(ys.read()?, want);
+        assert!(want.contains(&1) && want.iter().any(|&k| k > 20));
+        Ok(())
+    }
+
     /// Each block's tile comes to its shared memory by one bulk copy, which each thread waits for at the block's
     /// mbarrier; a launch whose `x` has no whole tile for each block is refused.
     #[test]
@@ -1392,6 +1470,24 @@ mod tests {
         assert_eq!(got, want);
         let error = kernels.histogram(Grid::new(1, 32), &xs, &mut counts, 32, bins + 1).err().ok_or("launched")?;
         assert!(error.to_string().contains("`counts.len()` is 37"), "{error}");
+        Ok(())
+    }
+
+    #[test]
+    fn values_appended_by_an_atomic_count_are_those_of_the_reference() -> Result {
+        let Some((cuda, kernels)) = first_gpu()? else { return Ok(()) };
+        let x: Vec<u32> = (0..100_000u32).map(|t| t.wrapping_mul(2_654_435_761) >> 8).collect();
+        let (n, least) = (x.len() as u32, 1 << 23);
+        let mut want: Vec<u32> = x.iter().copied().filter(|&v| v >= least).collect();
+        let (xs, mut ys, mut count) = (cuda.upload(&x)?, cuda.upload(&vec![0u32; x.len()])?, cuda.upload(&[0u32])?);
+        kernels.append(Grid::new(n.div_ceil(256), 256), &xs, &mut ys, &mut count, n, least)?;
+        assert_eq!(count.read()?, [want.len() as u32]);
+        // The first places, in any order, and nothing past them.
+        let mut got = ys.read()?;
+        assert!(got.split_off(want.len()).iter().all(|&v| v == 0));
+        got.sort_unstable();
+        want.sort_unstable();
+        assert_eq!(got, want);
         Ok(())
     }
 

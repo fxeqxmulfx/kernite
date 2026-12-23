@@ -274,6 +274,10 @@ def check():
     shutil.rmtree(certificates, ignore_errors=True)
     asked = {"KERNITE_CERTIFY": str(certificates / str(time.time_ns()))}
     sh(["cargo", "test", "-q", "--all-targets"], env=asked)
+    # The kernels of kernite-dense's `packed` that its feature `sm_80` builds, for Ampere.
+    ampere = ["-p", "kernite-dense", "--features", "sm_80"]
+    sh(["cargo", "clippy", "-q", "--all-targets", *ampere, *deny])
+    sh(["cargo", "test", "-q", "--test", "packed", *ampere], env=asked)
     # Rustdoc checks the error code of a `compile_fail,E0502` doctest only as a nightly build, which `RUSTC_BOOTSTRAP=1`
     # makes it: on stable it passes the doctest on any error, a typo's too. The doctests alone run so: the other tests,
     # and the crates their fixtures build, see the stable rustc a user has, and a nightly words some errors otherwise.

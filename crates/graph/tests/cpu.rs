@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::Duration;
 
-use kernite_graph::{Cpu, Error, Graph, Timing};
+use kernite_graph::{Cpu, Error, Graph, Read, Timing};
 
 type Result<T = (), E = Box<dyn std::error::Error + Send + Sync>> = std::result::Result<T, E>;
 
@@ -105,6 +105,37 @@ fn parts_of_one_memory_that_do_not_overlap_are_written_at_once() -> Result {
         g.run()
     })?;
     assert_eq!(x, [1, 1, 2, 2, 0]);
+    Ok(())
+}
+
+/// One call is given parts of one memory that are split of a part of it, and split again: it reads some and writes the
+/// others. A part split past its end keeps to itself, and what is past is an error, when the call is made.
+#[test]
+fn a_call_is_given_the_parts_that_one_part_is_split_in() -> Result {
+    let [cpu0, cpu1] = places()?;
+    let mut g = Graph::new();
+    let (cpu0, cpu1) = (g.cpu(cpu0), g.cpu(cpu1));
+    let mut x = g.memory(vec![1, 2, 3, 4, 5, 6, 7, 8])?;
+    let (a, rest) = x.part_mut(1..7).split_at(2);
+    let (b, c) = rest.split_at(2);
+    cpu0.call(&mut g, (a, b, c), |(a, b, c)| (0..2).for_each(|i| c[i] = 10 * a[i] + b[i]));
+    // It waits for what the call wrote, and only reads the first part.
+    let (from, to) = x.part_mut(..).split_at(6);
+    cpu1.call(&mut g, (Read::from(from), to), |(x, y): (&[i32], _)| y.copy_from_slice(&x[4..]));
+    g.run()?;
+    assert_eq!(x.host(&g)?, [1, 2, 3, 4, 5, 24, 5, 24]);
+    g.clear();
+    // The first of a part split past its end is the part, and none of the part beside it.
+    let (a, b) = x.part_mut(..).split_at(5);
+    let (all, _) = a.split_at(7);
+    cpu0.call(&mut g, (all, b), |(all, b)| (all.fill(0), b.fill(1)).0);
+    g.run()?;
+    assert_eq!(x.host(&g)?, [0, 0, 0, 0, 0, 1, 1, 1]);
+    g.clear();
+    let (_, past) = x.part_mut(2..6).split_at(5);
+    cpu0.call(&mut g, past, |_| ());
+    let error = g.run().err().ok_or("run gave Ok")?;
+    assert_eq!(error.why().to_string(), "a part from element 7 up to 6 of memory of 8 elements");
     Ok(())
 }
 

@@ -346,23 +346,26 @@ fn says(records: &BTreeMap<usize, Record>, traced: &Traced, at: usize) -> [Optio
     }
 }
 
-/// Which items the threads of a block, of a warp of one row and of a cluster may not all run as often, as [`unequal`]
-/// says, and the jumps and ends that make it so.
+/// Which items the threads of a block, of a warp and of a cluster may not all run as often, as [`unequal`] says, and
+/// the jumps and ends that make it so.
 pub(crate) struct Parts {
     splits: Vec<Split>,
     apart: Vec<Option<usize>>,
-    by_rows: Vec<Option<usize>>,
+    by_warp: Vec<Option<usize>>,
     by_cluster: Vec<Option<usize>>,
     /// The items of the instructions of a warp's.
     warping: Vec<usize>,
-    /// Whether the threads of a block part where one of them is.
-    warped: bool,
+    /// Whose threads `by_warp` is of: a block's, where none of them parts where one of those is, else a warp's, or a
+    /// warp's of one row.
+    peers: Peers,
 }
 
 /// What [`Parts`] are of the kernel that `traced` follows, whose instructions are `records`.
 pub(crate) fn parts(records: &BTreeMap<usize, Record>, traced: &Traced) -> Result<Parts, Unproved> {
     let whole = |e: kernite_compile::Error| (None, Fault::new(e.to_string()));
-    let common: BTreeSet<(usize, u32)> = traced.common.keys().copied().collect();
+    // A vote's answer is common to the threads of its warp alone.
+    let of_warp: BTreeSet<(usize, u32)> = traced.common.keys().copied().collect();
+    let common = &of_warp - &traced.votes;
     // Which instructions the threads of a block may not all run as often: after a jump or an end they take apart.
     let splits: Vec<Split> = records
         .keys()
@@ -382,16 +385,18 @@ pub(crate) fn parts(records: &BTreeMap<usize, Record>, traced: &Traced) -> Resul
         })
         .collect();
     let apart = unequal(&traced.program, &splits, Peers::Block, &common).map_err(whole)?;
-    // The threads of a warp part where those of a block do, but at a compare of the index along x with a multiple of
-    // 32, which parts no warp of one row: where an instruction of a warp's is after one, the launch gives each block
-    // whole warps along x.
+    // The threads of a warp part where those of a block do, but at a compare of what a vote answered; and at one of the
+    // index along x with a multiple of 32, which parts no warp of one row: where an instruction of a warp's is after
+    // one, the launch gives each block whole warps along x.
     let warping = |at| instruction(records, at).is_some_and(|step| warp(step.bound.form.op));
     let warping: Vec<usize> = records.keys().copied().filter(|&at| warping(at)).collect();
-    let warped = warping.iter().any(|&at| apart.get(at).copied().flatten().is_some());
-    let by_rows = match warped {
-        true => unequal(&traced.program, &splits, Peers::Warp, &common).map_err(whole)?,
-        false => apart.clone(),
-    };
+    let parted = |apart: &[Option<usize>]| warping.iter().any(|&at| apart.get(at).copied().flatten().is_some());
+    let (mut by_warp, mut peers) = (apart.clone(), Peers::Block);
+    for of in [Peers::Warp, Peers::Row] {
+        if parted(&by_warp) {
+            (by_warp, peers) = (unequal(&traced.program, &splits, of, &of_warp).map_err(whole)?, of);
+        }
+    }
     // The threads of a cluster part where those of a block do, and at a compare of the block's index, or its rank in
     // the cluster: where a barrier of the cluster is.
     let clustering = |at| instruction(records, at).is_some_and(|step| clustered(&step.name).is_some());
@@ -399,32 +404,39 @@ pub(crate) fn parts(records: &BTreeMap<usize, Record>, traced: &Traced) -> Resul
         true => unequal(&traced.program, &splits, Peers::Cluster, &common).map_err(whole)?,
         false => apart.clone(),
     };
-    Ok(Parts { splits, apart, by_rows, by_cluster, warping, warped })
+    Ok(Parts { splits, apart, by_warp, by_cluster, warping, peers })
 }
 
 impl Parts {
     /// Whether the threads of a block, and those of a warp, all run item `at` as often.
     fn together(&self, at: usize) -> bool {
-        [&self.apart, &self.by_rows].iter().all(|parted| parted.get(at).is_some_and(Option::is_none))
+        self.apart.get(at).is_some_and(Option::is_none) && self.in_warp(at)
+    }
+
+    /// Whether the threads of a warp all run item `at` as often.
+    fn in_warp(&self, at: usize) -> bool {
+        self.by_warp.get(at).is_some_and(Option::is_none)
     }
 
     /// The items of the numbers that `traced` takes for ones the threads of a block have the same, which they, or those
-    /// of a warp, may not all run as often, or not in the same round of a loop around it, or that are worked out from
-    /// rounds of a loop they may not all go round as often, or from such numbers: `Grid.commonOk` of
-    /// `lean/Kernite/Certificate.lean`.
+    /// of a warp, or the latter alone of a vote's answer, may not all run as often, or not in the same round of a loop
+    /// around it, or that are worked out from rounds of a loop they may not all go round as often, or from such
+    /// numbers: `Grid.commonOk` of `lean/Kernite/Certificate.lean`.
     pub(crate) fn uncommon(&self, traced: &Traced) -> BTreeSet<usize> {
         let loops = |at: usize| traced.followed.loops.get(at).cloned().unwrap_or_default();
-        let same = |from: &[Poly]| {
-            from.iter().flat_map(|p| p.terms().flat_map(|(atoms, _)| atoms.to_vec())).all(|a| match a {
-                Term::Round(head) | Term::Rounds(head) => self.together(head),
+        let mut uncommon = BTreeSet::new();
+        for (number, from) in &traced.common {
+            let together = |at: usize| match traced.votes.contains(number) {
+                true => self.in_warp(at),
+                false => self.together(at),
+            };
+            let same = from.iter().flat_map(|p| p.terms().flat_map(|(atoms, _)| atoms.to_vec())).all(|a| match a {
+                Term::Round(head) | Term::Rounds(head) => together(head),
                 Term::Opaque { at, var } => traced.common.contains_key(&(at, var)),
                 Term::Its(_) => true,
-            })
-        };
-        let mut uncommon = BTreeSet::new();
-        for (&(at, _), from) in &traced.common {
-            if !self.together(at) || !loops(at).into_iter().all(|head| self.together(head)) || !same(from) {
-                uncommon.insert(at);
+            });
+            if !together(number.0) || !loops(number.0).into_iter().all(together) || !same {
+                uncommon.insert(number.0);
             }
         }
         uncommon
@@ -450,8 +462,8 @@ pub(crate) fn prove(
     let guarded =
         |&at: &usize| ends(records, traced, at) && instruction(records, at).is_some_and(|s| s.guard.is_some());
     certificate.stops((0..traced.program.body.len()).filter(guarded).map(|at| (at, says(at)[1].clone())).collect());
-    // The numbers that the threads of a block have the same, each with what it is worked out from and the rounds of
-    // each loop around it.
+    // The numbers that the threads of a block, or of a warp, have the same, each with what it is worked out from and
+    // the rounds of each loop around it.
     let loops = |at: usize| traced.followed.loops.get(at).cloned().unwrap_or_default();
     certificate.common(
         traced
@@ -462,6 +474,7 @@ pub(crate) fn prove(
                 ((at, var), from.iter().cloned().chain(rounds).collect())
             })
             .collect(),
+        traced.votes.clone(),
     );
     // The pointers whose memory an atomic writes, or may read while another thread's atomic writes it: atomics alone
     // reach it.
@@ -477,12 +490,15 @@ pub(crate) fn prove(
     for (&i, p) in numbers.pointers.iter().filter(|(_, p)| p.bytes > 0) {
         certificate.pointer(i, p.bytes, p.bytes, p.writable, atomics.contains(&i));
     }
-    let Parts { splits, apart, by_rows, by_cluster, warping, warped: parted } = parts;
-    if parted {
-        numbers.conditions.rows();
-        let jumps = splits.iter().filter(|s| !s.ends);
-        let compares = jumps.filter_map(|s| Some((s.at, by_warps(s.fact.as_ref()?)?)));
-        certificate.warps(&by_rows, compares.collect());
+    let Parts { splits, apart, by_warp, by_cluster, warping, peers } = parts;
+    if peers != Peers::Block {
+        let mut compares = vec![];
+        if peers == Peers::Row {
+            numbers.conditions.rows();
+            let jumps = splits.iter().filter(|s| !s.ends);
+            compares.extend(jumps.filter_map(|s| Some((s.at, by_warps(s.fact.as_ref()?)?))));
+        }
+        certificate.warps(&by_warp, compares);
     }
     let mut proof = Proof::default();
     let mut reaches: BTreeMap<usize, Reach> = BTreeMap::new();
@@ -547,7 +563,7 @@ pub(crate) fn prove(
         } else if warp(step.bound.form.op) {
             numbers.conditions.warps();
             proof.facts.clone_from(held);
-            together(records, step, by_rows.get(at).copied().flatten()).and_then(|()| {
+            together(records, step, by_warp.get(at).copied().flatten()).and_then(|()| {
                 if !matches!(step.bound.form.op, "ldmatrix" | "stmatrix") {
                     return Ok(());
                 }

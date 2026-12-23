@@ -121,6 +121,9 @@ structure Together where
   /-- The numbers of their own that the threads of a block have the same, `.common k`, each with the numbers it is
   worked out from and the rounds of each loop around it: GUIDE.md, "A safe kernel's common numbers". -/
   commons : List (Nat × List Poly) := []
+  /-- Those of `commons` that are the answer of a vote, `vote.sync.ballot`, or worked out from one, which the threads of
+  its warp alone have the same: GUIDE.md, "A safe kernel's warps". -/
+  votes : List Nat := []
   /-- Each loop, by its head's item, with its places. -/
   loops : List (Nat × List Nat) := []
   /-- The places that the threads of a block may not all run as often. -/
@@ -734,7 +737,7 @@ def axes : List (Fin 3) := [0, 1, 2]
 theorem mem_axes (d : Fin 3) : d ∈ axes := by revert d; decide
 
 /-- Whether, for each two axes along which `k` has steps in order, the launch holds the greater past all that the
-threads of a block add along the other: `Proof::shared` makes each a condition. -/
+threads of a block add along the other: `nested` of `proof.rs` makes each a condition. -/
 def nested (sums : List Poly) (k : Axes Int) : Bool :=
   axes.all fun e => axes.all fun f => e == f || !decide (0 < k.get e) || !decide (k.get e ≤ k.get f) ||
     implied sums (sub (const (k.get f)) (mul (const (k.get e)) (threadsAlong e)))
@@ -999,18 +1002,25 @@ def wait (p : Nat) : Bool := c.together.waits.contains p
 
 def warp (p : Nat) : Bool := c.together.warps.contains p
 
-/-- Whether the threads of a block, where `blocks`, or else of a cluster, that part at the places `parted` alone have
-the atom the same: `Atom.Same`. -/
-def sameAtom (blocks : Bool) (parted : Nat → Bool) : Atom → Bool
-  | .block _ | .rank | .common _ => blocks
+/-- Whether the threads of a block have the common number `.common k` the same, and not those of a warp alone. -/
+def ofBlock (k : Nat) : Bool := !c.together.votes.contains k
+
+/-- Whether the threads of a block, where `blocks`, or else of a cluster, that part at the places `parted` alone and
+have the common numbers the same that `shares` says, have the atom the same: `Atom.Same`. -/
+def sameAtom (blocks : Bool) (shares : Nat → Bool) (parted : Nat → Bool) : Atom → Bool
+  | .block _ | .rank => blocks
+  | .common k => shares k
   | .launch _ => true
   | .rounds loop => !parted (2 * loop)
   | .thread _ | .moving _ => false
 
-/-- Whether every thread of a block, where `blocks`, or else of a cluster, that parts at the places `parted` alone
-takes the same way from `u`. -/
-def alikeAt (blocks : Bool) (parted : Nat → Bool) (u : Nat) : Bool :=
-  (c.decidesAt u).any fun ns => ns.all fun p => p.all fun m => m.atoms.all (sameAtom blocks parted)
+/-- Whether every thread of a block, where `blocks`, or else of a cluster, that parts at the places `parted` alone and
+has the common numbers the same that `shares` says, takes the same way from `u`. -/
+def alikeAt (blocks : Bool) (shares : Nat → Bool) (parted : Nat → Bool) (u : Nat) : Bool :=
+  (c.decidesAt u).any fun ns => ns.all fun p => p.all fun m => m.atoms.all (sameAtom blocks shares parted)
+
+/-- Whether every thread of a block takes the same way from `u`. -/
+def blockAlikeAt (u : Nat) : Bool := c.alikeAt true c.ofBlock c.isParted u
 
 /-- The places that the threads of a warp may not all run as often: those the certificate says, or else a block's. -/
 def warpParted : List Nat := c.together.warpParted.getD c.together.parted
@@ -1037,8 +1047,9 @@ def splitOk (u : Nat) (f : Poly) : Bool :=
       e.saysAs f && e'.saysAs (sub (const (-1)) f) || e.saysAs (sub (const (-1)) f) && e'.saysAs f
 
 /-- Whether every thread of a warp takes the same way from `u`: as every thread of a block does, of those that part at
-the places a warp's threads do, or as a split says. -/
-def warpAlikeAt (u : Nat) : Bool := c.alikeAt true c.isWarpParted u || (c.together.splits.lookup u).isSome
+the places a warp's threads do and have every common number the same, or as a split says. -/
+def warpAlikeAt (u : Nat) : Bool :=
+  c.alikeAt true (fun _ => true) c.isWarpParted u || (c.together.splits.lookup u).isSome
 
 def jump (u : Nat) : Jump := (c.together.jumps.find? fun j => j.place == u).getD ⟨u, none, []⟩
 
@@ -1056,20 +1067,22 @@ def jumpOk (parted : Nat → Bool) (u : Nat) : Bool :=
 
 def since (p : Nat) : List (Option Nat) := (c.together.since.lookup p).getD []
 
-/-- Whether the number `.common k` that the threads of a block have the same, worked out from the numbers `ns`, is
-worked out from numbers they have the same, and given on ways from places that they, and those of a warp, all run as
-often and leave alike, in loops whose rounds are among `ns`. -/
+/-- Whether the common number `.common k`, worked out from the numbers `ns`, is worked out from numbers that the threads
+of a warp have the same, and given on ways from places that they all run as often and leave alike, in loops whose
+rounds are among `ns`; and one that no vote gives, so of a block's threads too. -/
 def commonOk (k : Nat) (ns : List Poly) : Bool :=
-  (ns.all fun p => p.all fun m => m.atoms.all fun a => sameAtom true c.isParted a && sameAtom true c.isWarpParted a)
+  (ns.all fun p => p.all fun m => m.atoms.all fun a =>
+    sameAtom true (fun _ => true) c.isWarpParted a && (!c.ofBlock k || sameAtom true c.ofBlock c.isParted a))
     && c.edges.all fun e => !Certificate.changes c.together.commons e.src e.dst (.common k) ||
-      !c.isParted e.src && !c.isWarpParted e.src && c.alikeAt true c.isParted e.src && c.warpAlikeAt e.src &&
+      !c.isWarpParted e.src && c.warpAlikeAt e.src &&
+        (!c.ofBlock k || !c.isParted e.src && c.blockAlikeAt e.src) &&
         c.together.loops.all fun l => !c.inLoop l.1 e.src || ns.contains (atom (.rounds l.1))
 
 def barrierChecks : List (String × Bool) :=
   [("a loop is entered at its head", c.together.loops.all fun l =>
       c.edges.all fun e => !c.inLoop l.1 e.dst || c.inLoop l.1 e.src || e.dst == 2 * l.1),
    ("the places a block's threads part at keep their ways apart",
-      c.edges.all fun e => c.alikeAt true c.isParted e.src || c.jumpOk c.isParted e.src),
+      c.edges.all fun e => c.blockAlikeAt e.src || c.jumpOk c.isParted e.src),
    ("no barrier is where a block's threads part", c.together.parted.all fun p => !c.wait p),
    ("the barriers passed last are those of every way", (c.since c.entry).contains none &&
       c.edges.all fun e => (if c.wait e.src then [some e.src] else c.since e.src).all (c.since e.dst).contains),
@@ -1082,8 +1095,8 @@ def barrierChecks : List (String × Bool) :=
       c.together.splits.all fun s => c.splitOk s.1 s.2),
    ("a block has whole warps where they work together", c.together.warps.isEmpty || c.whole),
    ("a block has whole warps along x where a compare parts it by warps", c.together.splits.isEmpty || c.rows),
-   ("each number that the threads of a block have the same is given where they all run as often and leave alike, \
-      from numbers they have the same and the rounds of each loop around it",
+   ("each number that the threads of a block, or of a warp, have the same is given where they all run as often and \
+      leave alike, from numbers they have the same and the rounds of each loop around it",
       c.together.commons.all fun (k, ns) => c.commonOk k ns)]
 
 def reachAt (x : Nat) : Option Reach := (c.together.accesses.find? fun a => a.place == x).map (·.reach)
@@ -1359,12 +1372,15 @@ def clusterWait (p : Nat) : Bool := c.together.cluster.waits.contains p
 
 def isClusterParted (p : Nat) : Bool := c.together.cluster.parted.contains p
 
+/-- Whether every thread of a cluster takes the same way from `u`. -/
+def clusterAlikeAt (u : Nat) : Bool := c.alikeAt false (fun _ => false) c.isClusterParted u
+
 def clusterSince (p : Nat) : List (Option Nat) := (c.together.cluster.since.lookup p).getD []
 
 /-- GUIDE.md, "A safe kernel's clusters": the threads of a cluster reach each barrier of the cluster, and as often. -/
 def clusterChecks : List (String × Bool) :=
   [("the places a cluster's threads part at keep their ways apart",
-      c.edges.all fun e => c.alikeAt false c.isClusterParted e.src || c.jumpOk c.isClusterParted e.src),
+      c.edges.all fun e => c.clusterAlikeAt e.src || c.jumpOk c.isClusterParted e.src),
    ("no barrier of a cluster is where a cluster's threads part",
       c.together.cluster.parted.all fun p => !c.clusterWait p),
    ("the barriers of a cluster passed last are those of every way", (c.clusterSince c.entry).contains none &&
@@ -1410,12 +1426,17 @@ def safeChecks (gpu : Bool) : List (String × Bool) :=
 each element of. -/
 def checks (gpu : Bool) : List (String × Bool) := c.safeChecks gpu ++ c.covers.map c.coverClaim
 
+/-- The threads that have the common number `.common n` the same: those of a warp, of a vote's answer, and else those of
+a block. -/
+def Sharers (n : Nat) (v w : Env) : Prop := if c.ofBlock n then SameBlock v w else Warp c.rows v w
+
 /-- What the certificate assumes of each guard that parts its threads: those for which the numbers it compares are the
 same go the same way. And of each number of its own that the threads of a block have the same: GUIDE.md, "A safe
 kernel's common numbers". Threads of one block for which the numbers it is worked out from, and the rounds of each loop
 around it, are the same have it the same past the way that gives it: an instruction on registers gives the same of the
 same, and a load of shared memory at one address, in the same round of each loop, is between the same barriers, where
-no thread writes what it reads. -/
+no thread writes what it reads. And threads of one warp have the answer of a vote that they make in the same round of
+each loop the same: `vote.sync.ballot` gives each lane of its mask the one word of its lanes' predicates. -/
 def Decided : Prop := (∀ u ns, c.together.decides.lookup u = some ns → ∀ v w v' x y x',
   Step c.flow (2 * ·) (fun loop p => c.inLoop loop p = true) u v w v' →
   Step c.flow (2 * ·) (fun loop p => c.inLoop loop p = true) u x y x' →
@@ -1423,7 +1444,7 @@ def Decided : Prop := (∀ u ns, c.together.decides.lookup u = some ns → ∀ v
   ∀ n ns, c.together.commons.lookup n = some ns → ∀ u w v v' x x', c.flow.changes u w (.common n) →
     Step c.flow (2 * ·) (fun loop p => c.inLoop loop p = true) u v w v' →
     Step c.flow (2 * ·) (fun loop p => c.inLoop loop p = true) u x w x' →
-    SameBlock v x → (∀ p ∈ ns, eval v p = eval x p) → v' (.common n) = x' (.common n)
+    c.Sharers n v x → (∀ p ∈ ns, eval v p = eval x p) → v' (.common n) = x' (.common n)
 
 end Grid
 
@@ -1448,9 +1469,10 @@ theorem mem_successors {c : Grid} {u w : Nat} (way : c.flow.way u w) : w ∈ c.s
   obtain ⟨e, he, rfl, rfl⟩ := way
   exact List.mem_map.2 ⟨e, List.mem_filter.2 ⟨he, by simp⟩, rfl⟩
 
-theorem alike_of {c : Grid} {blocks : Bool} {parted : Nat → Bool} {u : Nat} (is : c.alikeAt blocks parted u = true)
-    (decides : Nat → Option (List Poly)) (same : decides u = c.decidesAt u) :
-    Alike blocks decides (2 * ·) (fun p => parted p = true) u := by
+theorem alike_of {c : Grid} {blocks : Bool} {shares parted : Nat → Bool} {u : Nat}
+    (is : c.alikeAt blocks shares parted u = true) (decides : Nat → Option (List Poly))
+    (same : decides u = c.decidesAt u) :
+    Alike blocks shares decides (2 * ·) (fun p => parted p = true) u := by
   obtain ⟨ns, found, all⟩ := any_get is
   refine ⟨ns, same ▸ found, fun p hp m hm a ha => ?_⟩
   have := List.all_eq_true.1 (List.all_eq_true.1 (List.all_eq_true.1 all p hp) m hm) a ha
@@ -1524,7 +1546,7 @@ theorem used_lookup {c : Grid} {loop p : Nat} (is : c.inLoop loop p = true) :
 structure Grid.BarriersOk (c : Grid) : Prop where
   entered : (c.together.loops.all fun l =>
     c.edges.all fun e => !c.inLoop l.1 e.dst || c.inLoop l.1 e.src || e.dst == 2 * l.1) = true
-  ways : (c.edges.all fun e => c.alikeAt true c.isParted e.src || c.jumpOk c.isParted e.src) = true
+  ways : (c.edges.all fun e => c.blockAlikeAt e.src || c.jumpOk c.isParted e.src) = true
   between : (c.together.parted.all fun p => !c.wait p) = true
   since : (c.since c.entry).contains none = true ∧
     (c.edges.all fun e => (if c.wait e.src then [some e.src] else c.since e.src).all (c.since e.dst).contains) = true
@@ -1543,8 +1565,8 @@ theorem barriers_ok {c : Grid} (ok : c.barrierChecks.all Prod.snd = true) : c.Ba
   exact ⟨entered, ways, between, since, nodup, warpWays, warpBetween, splits, whole, rows, commons⟩
 
 /-- A place that not every thread that parts at `parted` alone takes the same way from has a way on. -/
-theorem successors_of {c : Grid} {blocks : Bool} {parted : Nat → Bool} {u : Nat}
-    (not : c.alikeAt blocks parted u = false) :
+theorem successors_of {c : Grid} {blocks : Bool} {shares parted : Nat → Bool} {u : Nat}
+    (not : c.alikeAt blocks shares parted u = false) :
     c.successors u ≠ [] := by
   intro none
   simp [Grid.alikeAt, Grid.decidesAt, none] at not
@@ -1580,8 +1602,9 @@ theorem Grid.decided_at {c : Grid} (decided : c.Decided) : ∀ u ns, c.decidesAt
   · exact decided.1 u ns decides v w v' x y x' one other same
 
 /-- An atom that a certificate says the threads that part at `parted` alone have the same is one they have the same. -/
-theorem same_of {blocks : Bool} {parted : Nat → Bool} {a : Atom} (same : Grid.sameAtom blocks parted a = true) :
-    Atom.Same blocks (2 * ·) (fun p => parted p = true) a := by
+theorem same_of {blocks : Bool} {shares parted : Nat → Bool} {a : Atom}
+    (same : Grid.sameAtom blocks shares parted a = true) :
+    Atom.Same blocks shares (2 * ·) (fun p => parted p = true) a := by
   cases a with
   | block d => simpa [Grid.sameAtom, Atom.Same] using same
   | rank => simpa [Grid.sameAtom, Atom.Same] using same
@@ -1591,42 +1614,40 @@ theorem same_of {blocks : Bool} {parted : Nat → Bool} {a : Atom} (same : Grid.
   | moving k => simp [Grid.sameAtom] at same
   | common k => simpa [Grid.sameAtom, Atom.Same] using same
 
-/-- Of peers of one block, that part at `parted` alone and take the jumps `alike` alike, those that agree on what they
-have the same have a number that the threads of a block have the same alike past the way that gives it, where the
-certificate says that the way is from a place that they all run as often and leave alike, and that the numbers it is
-worked out from are of atoms they have the same. -/
-theorem Grid.common_of {c : Grid} (decided : c.Decided) {peers : Env → Env → Prop} {parted alike : Nat → Bool}
-    (block : ∀ v w, peers v w → SameBlock v w)
-    (claim : ∀ e ∈ c.edges, ∀ n ns, c.together.commons.lookup n = some ns →
+/-- Of peers that part at `parted` alone and take the jumps `alike` alike, those that agree on what they have the same
+have a common number that `shares` says is theirs alike past the way that gives it, where the certificate says that the
+way is from a place that they all run as often and leave alike, and that the numbers it is worked out from are of atoms
+they have the same. -/
+theorem Grid.common_of {c : Grid} (decided : c.Decided) {peers : Env → Env → Prop} {shares parted alike : Nat → Bool}
+    (sharers : ∀ v w n, shares n = true → peers v w → c.Sharers n v w)
+    (claim : ∀ e ∈ c.edges, ∀ n ns, shares n = true → c.together.commons.lookup n = some ns →
       Certificate.changes c.together.commons e.src e.dst (.common n) = true →
       parted e.src = false ∧ alike e.src = true ∧
-        ∀ p ∈ ns, ∀ m ∈ p, ∀ a ∈ m.atoms, Grid.sameAtom true parted a = true) :
-    true = true → ∀ u w n, c.flow.way u w → c.flow.changes u w (.common n) → parted u = false ∧ alike u = true ∧
+        ∀ p ∈ ns, ∀ m ∈ p, ∀ a ∈ m.atoms, Grid.sameAtom true shares parted a = true) :
+    ∀ u w n, shares n = true → c.flow.way u w → c.flow.changes u w (.common n) → parted u = false ∧ alike u = true ∧
       ∀ v v' x x', Step c.flow (2 * ·) (fun loop p => c.inLoop loop p = true) u v w v' →
         Step c.flow (2 * ·) (fun loop p => c.inLoop loop p = true) u x w x' →
-        (∀ a, Atom.Same true (2 * ·) (fun p => parted p = true) a → v a = x a) → peers v x →
+        (∀ a, Atom.Same true shares (2 * ·) (fun p => parted p = true) a → v a = x a) → peers v x →
         v' (.common n) = x' (.common n) := by
-  intro _ u w n way changed
+  intro u w n shared way changed
   obtain ⟨e, he, rfl, rfl⟩ := way
   have given : Certificate.changes c.together.commons e.src e.dst (.common n) = true := changed
   obtain ⟨ns, found⟩ : ∃ ns, c.together.commons.lookup n = some ns := by
     simp only [Certificate.changes, Bool.and_eq_true] at given
     exact Option.isSome_iff_exists.1 given.1.1
-  obtain ⟨unparted, alike, same⟩ := claim e he n ns found given
+  obtain ⟨unparted, alike, same⟩ := claim e he n ns shared found given
   refine ⟨unparted, alike, fun v v' x x' one other agree peer => ?_⟩
-  exact decided.2 n ns found e.src e.dst v v' x x' changed one other (block v x peer) fun p hp =>
+  exact decided.2 n ns found e.src e.dst v v' x x' changed one other (sharers v x n shared peer) fun p hp =>
     eval_congr p fun m hm a ha => agree a (same_of (same p hp m hm a ha))
 
-/-- What the certificate claims of each way that gives a number that the threads of a block have the same, of the
-threads of a block, where `warps`, and else of a warp. -/
-theorem Grid.common_claim {c : Grid} (ok : c.BarriersOk) (warps : Bool) :
-    ∀ e ∈ c.edges, ∀ n ns, c.together.commons.lookup n = some ns →
-      Certificate.changes c.together.commons e.src e.dst (.common n) = true →
-      (if warps then c.isWarpParted e.src else c.isParted e.src) = false ∧
-      (if warps then c.warpAlikeAt e.src else c.alikeAt true c.isParted e.src) = true ∧
-      ∀ p ∈ ns, ∀ m ∈ p, ∀ a ∈ m.atoms,
-        Grid.sameAtom true (if warps then c.isWarpParted else c.isParted) a = true := by
-  intro e he n ns found changed
+/-- What a certificate claims of a common number, of each way that gives it. -/
+theorem Grid.common_claim {c : Grid} (ok : c.BarriersOk) {e : Edge} (he : e ∈ c.edges) {n : Nat} {ns : List Poly}
+    (found : c.together.commons.lookup n = some ns)
+    (changed : Certificate.changes c.together.commons e.src e.dst (.common n) = true) :
+    (c.isWarpParted e.src = false ∧ c.warpAlikeAt e.src = true ∧
+      ∀ p ∈ ns, ∀ m ∈ p, ∀ a ∈ m.atoms, Grid.sameAtom true (fun _ => true) c.isWarpParted a = true) ∧
+    (c.ofBlock n = true → c.isParted e.src = false ∧ c.blockAlikeAt e.src = true ∧
+      ∀ p ∈ ns, ∀ m ∈ p, ∀ a ∈ m.atoms, Grid.sameAtom true c.ofBlock c.isParted a = true) := by
   obtain ⟨before, after, split, _⟩ := List.lookup_eq_some_iff.1 found
   have member : (n, ns) ∈ c.together.commons := by rw [split]; simp
   have claim := List.all_eq_true.1 ok.commons (n, ns) member
@@ -1635,12 +1656,15 @@ theorem Grid.common_claim {c : Grid} (ok : c.BarriersOk) (warps : Bool) :
   have edge := List.all_eq_true.1 edges e he
   rw [changed] at edge
   simp only [Bool.not_true, Bool.false_or, Bool.and_eq_true, Bool.not_eq_true'] at edge
-  obtain ⟨⟨⟨⟨parted, warpParted⟩, alike⟩, warpAlike⟩, _⟩ := edge
-  refine ⟨by cases warps <;> simp [parted, warpParted], by cases warps <;> simp [alike, warpAlike],
-    fun p hp m hm a ha => ?_⟩
-  have := List.all_eq_true.1 (List.all_eq_true.1 (List.all_eq_true.1 atoms p hp) m hm) a ha
-  simp only [Bool.and_eq_true] at this
-  cases warps <;> simp [this.1, this.2]
+  obtain ⟨⟨⟨warpParted, warpAlike⟩, which⟩, _⟩ := edge
+  have same := fun p hp m hm a ha =>
+    List.all_eq_true.1 (List.all_eq_true.1 (List.all_eq_true.1 atoms p hp) m hm) a ha
+  simp only [Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true'] at same
+  refine ⟨⟨warpParted, warpAlike, fun p hp m hm a ha => (same p hp m hm a ha).1⟩, fun block => ?_⟩
+  rw [block] at which
+  simp only [Bool.not_true, Bool.false_or, Bool.and_eq_true, Bool.not_eq_true'] at which
+  exact ⟨which.1, which.2, fun p hp m hm a ha =>
+    (same p hp m hm a ha).2.resolve_left (by simp [block])⟩
 
 /-- A step keeps the numbers that no loop moves. -/
 theorem Grid.step_kept {c : Grid} {inLoop : Nat → Nat → Prop} {u w : Nat} {v v' : Env}
@@ -1731,26 +1755,27 @@ theorem Grid.split_way {c : Grid} (ok : c.BarriersOk) {u : Nat} {f : Poly} (spli
 /-- The barriers of the threads that `peers` says that a certificate whose checks hold says: those that wait at the
 places `wait`, which part at the places `parted` alone, as the jumps that are not `alike` say. -/
 def Grid.peers (c : Grid) (ok : c.BarriersOk) (peers : Env → Env → Prop) (blocks : Bool)
-    (wait parted alike : Nat → Bool)
+    (wait shares parted alike : Nat → Bool)
     (same_way : ∀ u, alike u = true → ∀ v w v' x y x',
       Step c.flow (2 * ·) (fun loop p => c.inLoop loop p = true) u v w v' →
       Step c.flow (2 * ·) (fun loop p => c.inLoop loop p = true) u x y x' →
-      (∀ a, Atom.Same blocks (2 * ·) (fun p => parted p = true) a → v a = x a) → peers v x → w = y)
+      (∀ a, Atom.Same blocks shares (2 * ·) (fun p => parted p = true) a → v a = x a) → peers v x → w = y)
     (jumps : ∀ u, alike u = false → c.jumpOk parted u = true) (between : ∀ p, parted p = true → wait p = false)
     (kin : ∀ v w, peers v w → (∀ q, v (.launch q) = w (.launch q)) ∧ (blocks = true → SameBlock v w))
     (symm : ∀ v w, peers v w → peers w v)
     (still : ∀ v w v' w', (∀ a, a.moves = false → v' a = v a) → (∀ a, a.moves = false → w' a = w a) → peers v w →
       peers v' w')
-    (common : blocks = true → ∀ u w n, c.flow.way u w → c.flow.changes u w (.common n) → parted u = false ∧
+    (common : ∀ u w n, shares n = true → c.flow.way u w → c.flow.changes u w (.common n) → parted u = false ∧
       alike u = true ∧ ∀ v v' x x', Step c.flow (2 * ·) (fun loop p => c.inLoop loop p = true) u v w v' →
       Step c.flow (2 * ·) (fun loop p => c.inLoop loop p = true) u x w x' →
-      (∀ a, Atom.Same blocks (2 * ·) (fun p => parted p = true) a → v a = x a) → peers v x →
+      (∀ a, Atom.Same blocks shares (2 * ·) (fun p => parted p = true) a → v a = x a) → peers v x →
       v' (.common n) = x' (.common n)) : Barriers c.flow peers blocks where
   wait := wait
   head := (2 * ·)
   inLoop loop p := c.inLoop loop p = true
   parted p := parted p = true
   alike u := alike u = true
+  shares := shares
   same_way := same_way
   join u := (c.jump u).join
   entered u w loop way inside outside := by
@@ -1766,8 +1791,8 @@ def Grid.peers (c : Grid) (ok : c.BarriersOk) (peers : Env → Env → Prop) (bl
   fixed u w a changed := by
     cases a <;> simp [Grid.flow, Certificate.changes, Atom.moves] at changed ⊢
   counted u loop _ := by simp [Grid.flow, Certificate.changes]
-  common same u w n way changed := by
-    obtain ⟨unparted, alike, agree⟩ := common same u w n way changed
+  common u w n same way changed := by
+    obtain ⟨unparted, alike, agree⟩ := common u w n same way changed
     exact ⟨by simp [unparted], alike, agree⟩
   meets u j rest differ join ends := jumpOk_meets (jumps u (Bool.eq_false_iff.2 differ)) join rest ends
   parts u v differ within := by
@@ -1801,13 +1826,14 @@ def Grid.peers (c : Grid) (ok : c.BarriersOk) (peers : Env → Env → Prop) (bl
 `Decided`, of those that wait at the places `wait`, of which none parts the block. -/
 def Grid.blockBarriers (c : Grid) (decided : c.Decided) (ok : c.BarriersOk) (wait : Nat → Bool)
     (between : ∀ p, c.isParted p = true → wait p = false) : Barriers c.flow :=
-  c.peers ok SameBlock true wait c.isParted (c.alikeAt true c.isParted)
+  c.peers ok SameBlock true wait c.ofBlock c.isParted c.blockAlikeAt
     (fun _ alike _ _ _ _ _ _ one other agree _ =>
       Alike.same_way (Grid.decided_at decided) (alike_of alike _ rfl) one other agree)
     (fun _ not => jump_of_edges ok.ways not (successors_of not)) between
     (fun _ _ block => ⟨fun _ => block _ (by simp) rfl, fun _ => block⟩) (fun _ _ block => block.symm)
     (fun _ _ _ _ kept kept' block => block.still kept kept')
-    (Grid.common_of decided (fun _ _ block => block) (by simpa using Grid.common_claim ok false))
+    (Grid.common_of decided (fun _ _ _ shared block => by simpa [Grid.Sharers, shared] using block)
+      fun _ he _ _ shared found changed => (Grid.common_claim ok he found changed).2 shared)
 
 /-- No place that parts the threads of a block is a barrier. -/
 theorem Grid.not_between {c : Grid} (ok : c.BarriersOk) (p : Nat) (parted : c.isParted p = true) :
@@ -1823,7 +1849,7 @@ def Grid.barriers (c : Grid) (decided : c.Decided) (ok : c.BarriersOk) : Barrier
 /-- The barriers of the threads of a warp that a certificate whose checks hold says, where its guards are `Decided`:
 the instructions of a warp's are among the places they wait at, and its splits are jumps they take the same way. -/
 def Grid.warpBarriers (c : Grid) (decided : c.Decided) (ok : c.BarriersOk) : Barriers c.flow (Warp c.rows) :=
-  c.peers ok (Warp c.rows) true (fun p => c.wait p || c.warp p) c.isWarpParted c.warpAlikeAt
+  c.peers ok (Warp c.rows) true (fun p => c.wait p || c.warp p) (fun _ => true) c.isWarpParted c.warpAlikeAt
     (fun _ alike _ _ _ _ _ _ one other agree warp => by
       simp only [Grid.warpAlikeAt, Bool.or_eq_true] at alike
       rcases alike with alike | split
@@ -1831,7 +1857,7 @@ def Grid.warpBarriers (c : Grid) (decided : c.Decided) (ok : c.BarriersOk) : Bar
       · obtain ⟨f, is⟩ := Option.isSome_iff_exists.1 split
         exact Grid.split_way ok is one other warp)
     (fun u not => by
-      have alike : c.alikeAt true c.isWarpParted u = false := by
+      have alike : c.alikeAt true (fun _ => true) c.isWarpParted u = false := by
         simp only [Grid.warpAlikeAt, Bool.or_eq_false_iff] at not
         exact not.1
       exact jump_of_edges ok.warpWays not (successors_of alike))
@@ -1841,7 +1867,8 @@ def Grid.warpBarriers (c : Grid) (decided : c.Decided) (ok : c.BarriersOk) : Bar
       simp [this.1, this.2])
     (fun _ _ warp => ⟨fun _ => warp.1 _ (by simp) rfl, fun _ => warp.1⟩) (fun _ _ warp => warp.symm)
     (fun _ _ _ _ kept kept' warp => warp.still kept kept')
-    (Grid.common_of decided (fun _ _ warp => warp.1) (by simpa using Grid.common_claim ok true))
+    (Grid.common_of decided (fun _ _ n _ warp => by unfold Grid.Sharers; split <;> first | exact warp.1 | exact warp)
+      fun _ he _ _ _ found changed => (Grid.common_claim ok he found changed).1)
 
 /-- Two threads of one block of a launch that holds what a certificate asks, which are of one 32 of the block's
 threads in turn, are of one warp as `Warp` says. -/
@@ -2483,7 +2510,7 @@ theorem store_safe {c : Grid} {s : Store} (claims : ∀ claim ∈ c.storeClaims 
 /-! ## Clusters -/
 
 structure Grid.ClusterOk (c : Grid) : Prop where
-  ways : (c.edges.all fun e => c.alikeAt false c.isClusterParted e.src || c.jumpOk c.isClusterParted e.src) = true
+  ways : (c.edges.all fun e => c.clusterAlikeAt e.src || c.jumpOk c.isClusterParted e.src) = true
   between : (c.together.cluster.parted.all fun p => !c.clusterWait p) = true
   since : (c.clusterSince c.entry).contains none = true ∧
     (c.edges.all fun e =>
@@ -2499,7 +2526,7 @@ They are taken as those of the threads of a launch, which take a jump the same w
 decide it, and part where the block's index or its rank in its cluster does. -/
 def Grid.clusterBarriers (c : Grid) (decided : c.Decided) (ok : c.BarriersOk) (cluster : c.ClusterOk) :
     Barriers c.flow SameLaunch false :=
-  c.peers ok SameLaunch false c.clusterWait c.isClusterParted (c.alikeAt false c.isClusterParted)
+  c.peers ok SameLaunch false c.clusterWait (fun _ => false) c.isClusterParted c.clusterAlikeAt
     (fun _ alike _ _ _ _ _ _ one other agree _ =>
       Alike.same_way (Grid.decided_at decided) (alike_of alike _ rfl) one other agree)
     (fun _ not => jump_of_edges cluster.ways not (successors_of not))
@@ -2508,7 +2535,7 @@ def Grid.clusterBarriers (c : Grid) (decided : c.Decided) (ok : c.BarriersOk) (c
       simpa using this)
     (fun _ _ same => ⟨same, fun no => by cases no⟩) (fun _ _ same q => (same q).symm)
     (fun _ _ _ _ kept kept' same q => by rw [kept (.launch q) rfl, kept' (.launch q) rfl]; exact same q)
-    (fun no => by cases no)
+    (fun _ _ _ no => by cases no)
 
 /-- Each barrier of the cluster that may be passed last at a place is among those the certificate says. -/
 theorem cluster_since_mem {c : Grid} {decided : c.Decided} {ok : c.BarriersOk} {cluster : c.ClusterOk}

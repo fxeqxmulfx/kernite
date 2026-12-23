@@ -1,4 +1,5 @@
-//! The kernels of `packed` on a GPU, `sm_90` or newer, against a reference in f64.
+//! The kernels of `packed` on a GPU, `sm_90` or newer, or with the feature `sm_80` that or newer, against a reference
+//! in f64.
 
 mod common;
 
@@ -8,6 +9,9 @@ use common::{BEYOND, Result, gpu, matrix, near, numbers, products, value, words}
 use kernite_cuda::Grid;
 use kernite_dense::packed::kernels::Kernels;
 
+/// The oldest GPU that the kernels run on, as the crate is built.
+const OLDEST: u32 = if cfg!(feature = "sm_80") { 80 } else { 90 };
+
 /// `gemm` of what `pack_rows` and `pack_tokens` packed, of shapes of rows and tokens past a panel's 128 and not, of
 /// runs of 8 values past a round's 24 and not, of an even count of rounds and an odd one, and of blocks that pack with
 /// fewer threads than a round has and more: each product is within `2^-12`, a rounding of FP16, of the magnitudes of
@@ -16,8 +20,8 @@ use kernite_dense::packed::kernels::Kernels;
 #[test]
 fn gemm_of_what_the_kernels_packed_is_the_reference() -> Result {
     let Some(cuda) = gpu()? else { return Ok(()) };
-    if cuda.sm() < 90 {
-        eprintln!("the {} is older than Hopper, sm_90: skipped", cuda.name());
+    if cuda.sm() < OLDEST {
+        eprintln!("the {} is older than sm_{OLDEST}: skipped", cuda.name());
         return Ok(());
     }
     let k = Kernels::load(&cuda)?;
@@ -61,8 +65,8 @@ fn gemm_of_what_the_kernels_packed_is_the_reference() -> Result {
 #[test]
 fn a_tokens_products_are_the_same_bits_in_any_batch() -> Result {
     let Some(cuda) = gpu()? else { return Ok(()) };
-    if cuda.sm() < 90 {
-        eprintln!("the {} is older than Hopper, sm_90: skipped", cuda.name());
+    if cuda.sm() < OLDEST {
+        eprintln!("the {} is older than sm_{OLDEST}: skipped", cuda.name());
         return Ok(());
     }
     let k = Kernels::load(&cuda)?;

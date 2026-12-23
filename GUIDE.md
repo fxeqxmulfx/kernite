@@ -738,7 +738,9 @@ has `i < n`, as it does after any `ret`, `exit` or `trap` under an `if`.
   changes is not followed, and one that two ways leave different is any number. Loops count up or down and nest. A
   grid-stride loop, `ntid.x * nctaid.x` a round, keeps each thread's part; a step of `ntid.x` alone does not. A number
   worked out round a loop that an address or a compare reads must be kept from wrapping by compares, with what the
-  launch holds, `n + ntid.x * nctaid.x <= 2^32`; else it is an error at its instruction. A loop's number that a
+  launch holds, `n + ntid.x * nctaid.x <= 2^32`; else it is an error at its instruction. So must one worked out from a
+  number a thread loads or that kernite does not work out. One that only instructions kernite does not work out read
+  may wrap, for what they give is any number: `mul.lo.u32(h, e, 0x9e37_79b1); shr.u32(h, h, 12)`. A loop's number that a
   compare keeps above another keeps an address that goes down with it below where it is there: the rows
   `row + rows - j` past `if j > row`, below `rows`.
 - Memory is at a multiple of the bytes of one of its numbers, as Rust lays it out, and kernite takes it to be at no
@@ -838,7 +840,8 @@ refused: ``waits at a barrier that no constant names, or for a count of threads`
   own where the launch holds a row no wider than the step between rows, `32 >= grid.threads[0]`, and a block of one
   thread along an axis a write does not move along, `1 >= grid.threads[2]`, unless a compare keeps its threads to one
   index there. Steps that are no multiples of the least, or of two signs, are refused, but where the compares keep
-  each index under a most: then kernite tries each difference of two threads' indices, 65536 at most, so that a padded
+  each index of both accesses under a most: then kernite tries each difference of two threads' indices, 65536 at most,
+  whatever the steps, and asks no width of the launch where all are apart, so that a padded
   tile, `tile[130 * tid.x + 16 * tid.z + tid.y + 8 * j]` under `tid.x < 4`, `tid.y < 8` and `tid.z < 8`, is each
   thread's own. Two accesses whose bytes are all on one side of the other's over the block's threads are apart, each a
   stage of a pipeline, say: where no compare keeps an index from the last thread of its block, the launch holds it,
@@ -899,6 +902,12 @@ warp together, [..]: `grid.threads` is [48, 1, 1]``. A thread past `n` works on 
 nothing (`warp_sums` of `fixtures/safe_gpu_loops.rs`). Each row `ldmatrix` and `stmatrix` move is its thread's own
 access of shared memory, and the addresses `.x1` and `.x2` do not use are held inside too.
 
+What `vote.sync.ballot.b32` answers the threads of its warp have the same, and what an instruction on registers alone
+works out from it and from common numbers. A jump on a compare of it parts a block by warps, and no warp, of any shape:
+`setp.eq.u32(none, lanes, 0)` leaves a loop once no lane of the warp has work, though other warps go on (`warp_kinds` of
+`fixtures/safe_gpu_loops.rs`), and past `if none { bra(done); }` a warp skips together what none of its lanes needs.
+What `vote.sync.any.pred` gives is no number, and is not followed.
+
 A compare parts a block by warps, and no warp, where each warp is of one row: a compare of the index along x with a
 multiple of 32 of what is the same for the threads of such a warp, as `setp.ge.u32(later, t, 32)` where `t` is `tid.x`;
 or a compare of what is the same for them alone, as of `tid.y`. Past it, the warps that take one way work together as
@@ -912,7 +921,9 @@ not reach it.
 Lean proves, in `lean/Kernite/Phases.lean`, that two threads of a warp of one row are on one side of 0 in such a
 compare, so take one way from it, and that the warp's threads then pass the instructions of a warp's, with the
 barriers, in turn, as a block's threads pass the barriers; it checks from the certificate the compares, where a warp
-parts, and that the launch gives whole warps, along x where a compare parts a block by warps.
+parts, and that the launch gives whole warps, along x where a compare parts a block by warps. It takes the threads of a
+warp that vote in the same round of each loop to have the same answer, as PTX says, and checks that each such number is
+given where the warp's threads all come as often, from numbers they have the same.
 
 ### A safe kernel's common numbers
 
@@ -954,7 +965,8 @@ A safe kernel may reach memory by atomics: `atom` and `red` of global or shared 
 - An atomic is checked as a load or a store is: whole elements, at an address worked out from a pointer, at a multiple
   of the bytes it moves, inside the memory lent; `atom` and `red` write, so through a `*mut` pointer. A vector,
   `red.global.add.v4.f32`, is an atomic of each element, and asks the launch for its memory at a multiple of its bytes.
-  What an atomic loads is any number, as a loaded one is.
+  What an atomic loads is any number, as a loaded one is, so a count's `atom.add` may give each thread a place of its
+  own in memory that atomics alone reach (`append` of `fixtures/safe_gpu_loops.rs`).
 - A pointer whose memory an atomic reaches is reached by atomics alone, each of whole elements, at a multiple of an
   element's bytes: the threads may then reach one element together, at any index the compares keep inside, a
   histogram's bin (`histogram` of `fixtures/safe_gpu_loops.rs`). A plain load or store of that memory is refused, as
@@ -1450,7 +1462,8 @@ waiting; the sums wait for the second copy and run at once.
   `cpu0: copy(&x[..10], &mut x[10..])` is refused, at the tokens. A part past the memory is an error when the call is
   made: `a part from element 500 up to 1001 of memory of 1000 elements`. A call by hand:
   `cpu0.call(&mut g, (&x, y.part_mut(..4)), |(x, y)| ..)`, `&x` all of `x` to read and `&mut x` to write, nesting
-  tuples past 12 parts. The crate needs a dependency named `kernite-graph`, not renamed.
+  tuples past 12 parts. `y.part_mut(..).split_at(4)` is two parts of `y`, for one call
+  to write both, or to read one, `Read::from(part)`, and write the other. The crate needs a dependency named `kernite-graph`, not renamed.
 - `g.run()` makes the calls written so far and returns when the last has ended; each run starts from the first call, on
   what the last run and the host left. An error ends the run, the calls begun finish, and the error names the call:
   `the call at src/main.rs:20:9: ..`. A panic ends it too and goes on in the graph's thread. The graph runs again after

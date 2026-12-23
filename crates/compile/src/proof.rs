@@ -933,23 +933,12 @@ impl Proof {
         self.within(c, size, a, bytes, Why::SharedInside, &Number::default())?;
         c.note(a);
         let (from, to) = self.threads();
-        // A write's threads are apart by their indices along the axes it moves along, as a launch keeps each axis's
-        // steps past all that the threads add along the axes of smaller ones; and along each other, one thread.
+        // A write's threads are apart by their indices along the axes it moves along, and along each other, one thread.
         let steps = affine(a).and_then(|(_, steps)| constants(&steps));
         if let Some(steps) = steps.filter(|_| write && !atomic) {
             for ((d, step), (from, to)) in AXES.into_iter().zip(steps).zip(from.into_iter().zip(to)) {
                 if step == 0 && to != Some(from) {
                     c.unmoved |= 1 << d;
-                }
-            }
-            if let Some((_, radix)) = flat(steps) {
-                for (d, r) in AXES.into_iter().zip(radix) {
-                    for (e, q) in AXES.into_iter().zip(radix) {
-                        if d != e && 0 < r && r <= q {
-                            let room = launch(Quantity::Threads(d)).scale(-r).and_then(|p| p.add(&Poly::int(q)));
-                            c.need([room.ok_or(FAR)?], Why::SharedApart);
-                        }
-                    }
                 }
             }
         }
@@ -1311,7 +1300,7 @@ pub fn not_reached(ends: bool, peers: Peers) -> &'static str {
         (true, Peers::Block) => {
             "comes after a guard that ends some threads of a block and not others, which would not reach it"
         }
-        (true, Peers::Warp) => {
+        (true, Peers::Warp | Peers::Row) => {
             "comes after a guard that ends some threads of a warp and not others, which would not reach it"
         }
         (true, Peers::Cluster) => {
@@ -1321,7 +1310,7 @@ pub fn not_reached(ends: bool, peers: Peers) -> &'static str {
             "is on the way of a jump that not every thread of its block takes alike, so that they may not all reach \
              it as often"
         }
-        (false, Peers::Warp) => {
+        (false, Peers::Warp | Peers::Row) => {
             "is on the way of a jump that not every thread of its warp takes alike, so that they may not all reach \
              it as often"
         }
@@ -1421,15 +1410,26 @@ fn meet(a: &Reach, b: &Reach, conditions: &mut Conditions) -> bool {
             k != 0 || one || a_to == Some(a_from) && b_to == Some(b_from) && a_from == b_from
         })
     };
-    let by_distance = v == w
-        && flat(v).is_some_and(|(unit, radix)| {
+    let d = s.sub(&t).and_then(|d| d.constant()).filter(|_| v == w && fixed(v));
+    // Apart for each difference of the threads' indices that the compares let them have, as `box_apart` says; or by
+    // one index, on a launch that has room for it.
+    !(d.is_some_and(|d| box_apart(a, b, v, d))
+        || d.zip(flat(v)).is_some_and(|(d, (unit, radix))| {
             let lines = line(a, radix).zip(line(b, radix));
-            let d = s.sub(&t).and_then(|d| d.constant());
-            fixed(radix) && lines.zip(d).is_some_and(|((a, b), d)| distance_apart(a, b, unit, d))
-        });
-    // Or apart for each difference of the threads' indices that the compares let them have, as `box_apart` says.
-    let by_box = v == w && fixed(v) && s.sub(&t).and_then(|d| d.constant()).is_some_and(|d| box_apart(a, b, v, d));
-    !(by_distance || by_box || ranges(a, b, conditions))
+            lines.is_some_and(|(a, b)| distance_apart(a, b, unit, d)) && nested(radix, conditions)
+        })
+        || ranges(a, b, conditions))
+}
+
+/// Has a launch keep the number in `radix` of each axis past all that the threads of a block add along the axes of
+/// smaller ones, so that no two of them have one index of [`flat`]'s; and whether it may.
+fn nested(radix: [i128; 3], conditions: &mut Conditions) -> bool {
+    let pairs = AXES.into_iter().zip(radix).flat_map(|at| AXES.into_iter().zip(radix).map(move |other| (at, other)));
+    let mut rooms = pairs.filter(|&((d, r), (e, q))| d != e && 0 < r && r <= q);
+    rooms.all(|((d, r), (_, q))| {
+        let room = launch(Quantity::Threads(d)).scale(-r).and_then(|p| p.add(&Poly::int(q)));
+        room.is_some_and(|room| conditions.need([room], Why::SharedApart))
+    })
 }
 
 /// Whether the bytes of `a` are all before those of `b` over the threads of a block, or all after them, where no loop
@@ -1695,18 +1695,21 @@ pub fn by_warps(fact: &Number) -> Option<Number> {
 pub enum Peers {
     /// A block's.
     Block,
-    /// A warp's of one row.
+    /// A warp's.
     Warp,
+    /// A warp's of one row.
+    Row,
     /// A cluster's, which may differ in their blocks' indices and ranks.
     Cluster,
 }
 
 /// For each item of `p`'s body that the `peers`' threads may not all run as often, the item of `splits` that makes it
-/// so: one whose compare is not the same for each of them, and for a warp's threads, one that is not [`by_warps`]. What
+/// so: one whose compare is not the same for each of them, and for those of a warp of one row, one that is not
+/// [`by_warps`]. What
 /// a thread runs from it until the first place that every way from it runs, where they come together again, is theirs
 /// alone. A loop that has such an item is one they may not go round as often, and so is each number that counts its
-/// rounds. The threads of a block, and of a warp, have the same each number of its own, [`Term::Opaque`], that
-/// `common` has by its item and its variable.
+/// rounds. The peers, of a block or of a warp, have the same each number of its own, [`Term::Opaque`], that `common`
+/// has by its item and its variable.
 ///
 /// # Errors
 ///
@@ -1731,7 +1734,7 @@ pub fn unequal<Op>(
                 Term::Round(head) | Term::Rounds(head) => apart.get(*head).is_some_and(Option::is_none),
             })
         };
-        let rows = |s: &Split| peers == Peers::Warp && s.fact.as_ref().and_then(by_warps).is_some();
+        let rows = |s: &Split| peers == Peers::Row && s.fact.as_ref().and_then(by_warps).is_some();
         let splitting = splits.iter().filter(|s| !rows(s) && !s.compared.as_ref().is_some_and(|c| c.iter().all(alike)));
         let next = parted(p, &splitting.map(|s| s.at).collect::<Vec<_>>(), &leaves)?;
         // What parts an item is what was first found to, before what it made a loop of.

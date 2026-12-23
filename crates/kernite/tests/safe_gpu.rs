@@ -318,6 +318,11 @@ fn a_number_a_thread_loaded_is_bounded_by_the_compares_on_it_alone() -> Result {
     let wrapped = k.replace(bound, &format!("    add.u32(e, e, 1);\n{bound}"));
     let wraps = "`add.u32` works out a number that no compare keeps from wrapping past what 32 bits hold";
     refused(&module("", &wrapped), "u32(e, e, 1)", wraps)?;
+    // It may wrap where `shr` alone reads it, whose number the compare bounds.
+    let hashed = k.replace(bound, &format!("    mul.lo.u32(e, e, 0x9e37_79b1);\n    shr.u32(e, e, 12);\n{bound}"));
+    assert_eq!(requires(&module("", &hashed), "k")?, requires(&module("", &k), "k")?);
+    let unshifted = hashed.replace("    shr.u32(e, e, 12);\n", "");
+    refused(&module("", &unshifted), "u32(e, e, 0x9e37", &wraps.replace("add.u32", "mul.lo.u32"))?;
     let written = k.replace("mad.wide.u32(to, i, 4, y);", "mad.wide.u32(to, e, 4, y);");
     refused(&module("", &written), "[to]", "`st.global.f32` writes at an address that is not only its thread's")?;
     let back =
@@ -547,6 +552,52 @@ fn the_threads_of_a_warp_may_work_together_past_a_compare_that_parts_a_block_by_
     let barrier = skip("x", "setp.ge.u32(skip, t, 32);").replacen("    shfl", "    bar.sync(0);\n    shfl", 1);
     let block = "`bar.sync` is on the way of a jump that not every thread of its block takes alike, so that they may \
                  not all reach it as often";
+    refused(&module("", &barrier), "sync(0)", block)?;
+    Ok(())
+}
+
+/// What a vote answers the threads of its warp have the same, and what registers alone work out from it: a jump on it
+/// parts a block by warps of any shape, so that the launch gives whole warps, and no more of its grid, and a warp may
+/// go round a loop as often as its threads vote to. One on a number that no vote answered parts a warp, and one on a
+/// vote's answer a block, whose barrier is refused past it.
+#[test]
+fn the_threads_of_a_warp_may_work_together_past_a_jump_on_what_they_voted() -> Result {
+    let vote = "vote.sync.ballot.b32(lanes, some, 0xffffffff);";
+    let skip = |lines: &[&str]| {
+        let head = ["let lanes: u32;", "let some: pred;", "setp.lt.u32(some, i, n);"];
+        warps_of(&[&head, lines, &["if some {", "    bra(summed);", "}"]].concat())
+    };
+    let none = "setp.eq.u32(some, lanes, 0);";
+    let accepted = ["-1*Param(2) + 1*Len(0) >= 0 (Inside(0))", "-1*Param(2) + 1*Len(1) >= 0 (Inside(1))", "Warps"];
+    let ended =
+        skip(&[vote, none]).replace("        bra(summed);", "        ret();").replace("    label(summed);\n", "");
+    // The warps add their floats until no thread of theirs has a bit left of `i % 4`.
+    let rounds = warps_of(&[
+        "let (left, lanes): (u32, u32);",
+        "let some: pred;",
+        "and.b32(left, i, 3);",
+        "label(again);",
+    ])
+    .replace(
+        "    if inside {\n        st.global",
+        &format!(
+            "    setp.gt.u32(some, left, 0);\n    {vote}\n    shr.u32(left, left, 1);\n    setp.ne.u32(some, lanes, \
+                 0);\n    if some {{\n        bra(again);\n    }}\n    if inside {{\n        st.global"
+        ),
+    );
+    for src in [skip(&[vote, none]), skip(&[vote, "popc.b32(lanes, lanes);", none]), ended, rounds] {
+        let src = module("", &src);
+        assert_eq!(requires(&src, "k")?, accepted, "{src}");
+        assert_eq!(kernite::ptx_str(&src)?, kernite::ptx_str(&trusted(&src))?);
+    }
+    let often = "`shfl.sync.bfly.b32` is on the way of a jump that not every thread of its warp takes alike, so that \
+                 they may not all reach it as often";
+    for lines in [&["popc.b32(lanes, i);", none][..], &[vote, "xor.b32(lanes, lanes, i);", none], &[vote]] {
+        refused(&module("", &skip(lines)), "b32(w, v, 16", often)?;
+    }
+    let block = "`bar.sync` is on the way of a jump that not every thread of its block takes alike, so that they may \
+                 not all reach it as often";
+    let barrier = skip(&[vote, none]).replacen("    shfl", "    bar.sync(0);\n    shfl", 1);
     refused(&module("", &barrier), "sync(0)", block)?;
     Ok(())
 }
@@ -1153,7 +1204,24 @@ fn atomics_may_reach_one_element_together_where_atomics_alone_reach_its_memory()
         "mad.wide.u32(at, t, 4, y);",
         "st.global.u32([at], v);",
     ];
-    let cases: [(&str, Vec<&str>, Vec<&str>); 6] = [
+    // What an atomic gives a thread is a place, which the compare keeps inside.
+    let taken = [
+        "let (place, at): (u32, u64);",
+        "atom.global.add.u32(place, [count], 1);",
+        "let out: pred;",
+        "setp.ge.u32(out, place, n);",
+        "if out {",
+        "    ret();",
+        "}",
+        "mad.wide.u32(at, place, 4, y);",
+        "st.relaxed.gpu.global.u32([at], place);",
+    ];
+    let cases: [(&str, Vec<&str>, Vec<&str>); 7] = [
+        (
+            "y: *mut u32, count: *mut u32, n: u32",
+            taken.to_vec(),
+            vec!["-1*Param(2) + 1*Len(0) >= 0 (Inside(0))", "1*Len(1) + -1 >= 0 (Inside(1))"],
+        ),
         (
             "y: *mut u32, x: *const u32, bins: u32",
             [&counted[..], &["let old: u32;", "atom.global.add.u32(old, [at], 1);"]].concat(),
@@ -3027,6 +3095,39 @@ fn a_kernel_of_a_matrix_is_proved_along_each_of_its_axes() -> Result {
     Ok(())
 }
 
+/// The threads of a block whose index along x a compare keeps below 4 write `tile[4 * tid.y + tid.x]`, each its own
+/// word, on a launch of any width, as the compares keep both indices under a most; the compare of `tid.y` too, without
+/// which the launch holds that a row is 4 threads. So it holds where a thread that no compare keeps reads the word at
+/// its own such index before the next barrier, which a thread of the next row may write.
+#[test]
+fn a_row_that_the_compares_keep_within_the_step_asks_no_width_of_the_launch() -> Result {
+    let lines = |high: &'static str, reads: &'static str| {
+        [
+            "let tile: shared<[u32; 1024]>;",
+            "let (x, y, at, v): (u32, u32, u32, u32);",
+            "let past: pred;",
+            "mov.u32(x, tid.x); mov.u32(y, tid.y);",
+            "mov.u32(at, tile); mad.lo.u32(at, y, 16, at); mad.lo.u32(at, x, 4, at);",
+            "mov.u32(v, 0);",
+            reads,
+            "setp.ge.u32(past, x, 4); if past { bra(written); }",
+            high,
+            "st.shared.u32([at], x);",
+            "label(written);",
+            "bar.sync(0);",
+        ]
+    };
+    let rows = "setp.ge.u32(past, y, 64); if past { bra(written); }";
+    let row = "-1*Threads(0) + 4 >= 0 (SharedApart)";
+    for (high, reads, asks) in [(rows, "", false), ("", "", true), (rows, "ld.shared.u32(v, [at]);", true)] {
+        let src = kernel("", &lines(high, reads));
+        let held = requires(&src, "k")?;
+        assert_eq!(held.iter().any(|r| r == row), asks, "{high} {reads}: {held:?}");
+        assert_eq!(kernite::ptx_str(&src)?, kernite::ptx_str(&trusted(&src))?);
+    }
+    Ok(())
+}
+
 /// A block in rows and columns writes a tile of shared memory, each thread its own word at `32 * tid.y + tid.x`,
 /// and reads it the other way round after a barrier; past a guard that keeps row 0 alone, it writes a word for each
 /// column. The launch holds that a row is no wider than the tile's, and that the block is flat along z, which no access
@@ -3036,7 +3137,7 @@ fn a_kernel_of_a_matrix_is_proved_along_each_of_its_axes() -> Result {
 fn a_block_in_rows_writes_its_own_shared_words_and_reads_them_the_other_way_round() -> Result {
     let lines = |write: &'static str| {
         [
-            "let (tile, row): (shared<[u32; 1024]>, shared<[u32; 32]>);",
+            "let (tile, row): (shared<[u32; 1024]>, shared<[u32; 64]>);",
             "let (x, y, i, base, at, v): (u32, u32, u32, u32, u32, u32);",
             "mov.u32(x, tid.x);",
             "mov.u32(y, tid.y);",
