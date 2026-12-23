@@ -39,6 +39,9 @@ release gives it its version.
 - A safe GPU kernel: the threads of a warp have what `vote.sync.ballot.b32` answers the same, and what registers alone
   work out from it, so that a jump on it parts no warp: a warp goes round a loop until none of its lanes has work, or
   skips what none needs, and `shfl.sync` and the rest may be on the way. It was refused.
+- A safe GPU kernel: two accesses of shared memory that the compares keep apart ask nothing of the launch: of
+  `tile[4 * tid.y + tid.x]` under `tid.x < 4` and `tid.y < 64`, a block of any width. The launch had to hold a row no
+  wider than the step, `4 >= grid.threads[0]`.
 - A safe GPU kernel: a number that only an instruction kernite does not work out reads may wrap, `mul.lo.u32(h, e,
   0x9e37_79b1)` that `shr.u32(h, h, 12)` cuts, as what that gives is any number. It was refused.
 - kernite-dense: the feature `sm_80` builds `packed` for Ampere and the GPUs after it: `gemm` fills its stages by

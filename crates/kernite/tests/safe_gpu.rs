@@ -3095,6 +3095,39 @@ fn a_kernel_of_a_matrix_is_proved_along_each_of_its_axes() -> Result {
     Ok(())
 }
 
+/// The threads of a block whose index along x a compare keeps below 4 write `tile[4 * tid.y + tid.x]`, each its own
+/// word, on a launch of any width, as the compares keep both indices under a most; the compare of `tid.y` too, without
+/// which the launch holds that a row is 4 threads. So it holds where a thread that no compare keeps reads the word at
+/// its own such index before the next barrier, which a thread of the next row may write.
+#[test]
+fn a_row_that_the_compares_keep_within_the_step_asks_no_width_of_the_launch() -> Result {
+    let lines = |high: &'static str, reads: &'static str| {
+        [
+            "let tile: shared<[u32; 1024]>;",
+            "let (x, y, at, v): (u32, u32, u32, u32);",
+            "let past: pred;",
+            "mov.u32(x, tid.x); mov.u32(y, tid.y);",
+            "mov.u32(at, tile); mad.lo.u32(at, y, 16, at); mad.lo.u32(at, x, 4, at);",
+            "mov.u32(v, 0);",
+            reads,
+            "setp.ge.u32(past, x, 4); if past { bra(written); }",
+            high,
+            "st.shared.u32([at], x);",
+            "label(written);",
+            "bar.sync(0);",
+        ]
+    };
+    let rows = "setp.ge.u32(past, y, 64); if past { bra(written); }";
+    let row = "-1*Threads(0) + 4 >= 0 (SharedApart)";
+    for (high, reads, asks) in [(rows, "", false), ("", "", true), (rows, "ld.shared.u32(v, [at]);", true)] {
+        let src = kernel("", &lines(high, reads));
+        let held = requires(&src, "k")?;
+        assert_eq!(held.iter().any(|r| r == row), asks, "{high} {reads}: {held:?}");
+        assert_eq!(kernite::ptx_str(&src)?, kernite::ptx_str(&trusted(&src))?);
+    }
+    Ok(())
+}
+
 /// A block in rows and columns writes a tile of shared memory, each thread its own word at `32 * tid.y + tid.x`,
 /// and reads it the other way round after a barrier; past a guard that keeps row 0 alone, it writes a word for each
 /// column. The launch holds that a row is no wider than the tile's, and that the block is flat along z, which no access
@@ -3104,7 +3137,7 @@ fn a_kernel_of_a_matrix_is_proved_along_each_of_its_axes() -> Result {
 fn a_block_in_rows_writes_its_own_shared_words_and_reads_them_the_other_way_round() -> Result {
     let lines = |write: &'static str| {
         [
-            "let (tile, row): (shared<[u32; 1024]>, shared<[u32; 32]>);",
+            "let (tile, row): (shared<[u32; 1024]>, shared<[u32; 64]>);",
             "let (x, y, i, base, at, v): (u32, u32, u32, u32, u32, u32);",
             "mov.u32(x, tid.x);",
             "mov.u32(y, tid.y);",

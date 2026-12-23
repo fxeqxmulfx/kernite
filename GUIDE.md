@@ -840,7 +840,8 @@ refused: ``waits at a barrier that no constant names, or for a count of threads`
   own where the launch holds a row no wider than the step between rows, `32 >= grid.threads[0]`, and a block of one
   thread along an axis a write does not move along, `1 >= grid.threads[2]`, unless a compare keeps its threads to one
   index there. Steps that are no multiples of the least, or of two signs, are refused, but where the compares keep
-  each index under a most: then kernite tries each difference of two threads' indices, 65536 at most, so that a padded
+  each index of both accesses under a most: then kernite tries each difference of two threads' indices, 65536 at most,
+  whatever the steps, and asks no width of the launch where all are apart, so that a padded
   tile, `tile[130 * tid.x + 16 * tid.z + tid.y + 8 * j]` under `tid.x < 4`, `tid.y < 8` and `tid.z < 8`, is each
   thread's own. Two accesses whose bytes are all on one side of the other's over the block's threads are apart, each a
   stage of a pipeline, say: where no compare keeps an index from the last thread of its block, the launch holds it,

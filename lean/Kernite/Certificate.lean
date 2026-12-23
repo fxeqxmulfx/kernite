@@ -737,7 +737,7 @@ def axes : List (Fin 3) := [0, 1, 2]
 theorem mem_axes (d : Fin 3) : d ∈ axes := by revert d; decide
 
 /-- Whether, for each two axes along which `k` has steps in order, the launch holds the greater past all that the
-threads of a block add along the other: `Proof::shared` makes each a condition. -/
+threads of a block add along the other: `nested` of `proof.rs` makes each a condition. -/
 def nested (sums : List Poly) (k : Axes Int) : Bool :=
   axes.all fun e => axes.all fun f => e == f || !decide (0 < k.get e) || !decide (k.get e ≤ k.get f) ||
     implied sums (sub (const (k.get f)) (mul (const (k.get e)) (threadsAlong e)))

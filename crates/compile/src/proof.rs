@@ -933,23 +933,12 @@ impl Proof {
         self.within(c, size, a, bytes, Why::SharedInside, &Number::default())?;
         c.note(a);
         let (from, to) = self.threads();
-        // A write's threads are apart by their indices along the axes it moves along, as a launch keeps each axis's
-        // steps past all that the threads add along the axes of smaller ones; and along each other, one thread.
+        // A write's threads are apart by their indices along the axes it moves along, and along each other, one thread.
         let steps = affine(a).and_then(|(_, steps)| constants(&steps));
         if let Some(steps) = steps.filter(|_| write && !atomic) {
             for ((d, step), (from, to)) in AXES.into_iter().zip(steps).zip(from.into_iter().zip(to)) {
                 if step == 0 && to != Some(from) {
                     c.unmoved |= 1 << d;
-                }
-            }
-            if let Some((_, radix)) = flat(steps) {
-                for (d, r) in AXES.into_iter().zip(radix) {
-                    for (e, q) in AXES.into_iter().zip(radix) {
-                        if d != e && 0 < r && r <= q {
-                            let room = launch(Quantity::Threads(d)).scale(-r).and_then(|p| p.add(&Poly::int(q)));
-                            c.need([room.ok_or(FAR)?], Why::SharedApart);
-                        }
-                    }
                 }
             }
         }
@@ -1421,15 +1410,26 @@ fn meet(a: &Reach, b: &Reach, conditions: &mut Conditions) -> bool {
             k != 0 || one || a_to == Some(a_from) && b_to == Some(b_from) && a_from == b_from
         })
     };
-    let by_distance = v == w
-        && flat(v).is_some_and(|(unit, radix)| {
+    let d = s.sub(&t).and_then(|d| d.constant()).filter(|_| v == w && fixed(v));
+    // Apart for each difference of the threads' indices that the compares let them have, as `box_apart` says; or by
+    // one index, on a launch that has room for it.
+    !(d.is_some_and(|d| box_apart(a, b, v, d))
+        || d.zip(flat(v)).is_some_and(|(d, (unit, radix))| {
             let lines = line(a, radix).zip(line(b, radix));
-            let d = s.sub(&t).and_then(|d| d.constant());
-            fixed(radix) && lines.zip(d).is_some_and(|((a, b), d)| distance_apart(a, b, unit, d))
-        });
-    // Or apart for each difference of the threads' indices that the compares let them have, as `box_apart` says.
-    let by_box = v == w && fixed(v) && s.sub(&t).and_then(|d| d.constant()).is_some_and(|d| box_apart(a, b, v, d));
-    !(by_distance || by_box || ranges(a, b, conditions))
+            lines.is_some_and(|(a, b)| distance_apart(a, b, unit, d)) && nested(radix, conditions)
+        })
+        || ranges(a, b, conditions))
+}
+
+/// Has a launch keep the number in `radix` of each axis past all that the threads of a block add along the axes of
+/// smaller ones, so that no two of them have one index of [`flat`]'s; and whether it may.
+fn nested(radix: [i128; 3], conditions: &mut Conditions) -> bool {
+    let pairs = AXES.into_iter().zip(radix).flat_map(|at| AXES.into_iter().zip(radix).map(move |other| (at, other)));
+    let mut rooms = pairs.filter(|&((d, r), (e, q))| d != e && 0 < r && r <= q);
+    rooms.all(|((d, r), (_, q))| {
+        let room = launch(Quantity::Threads(d)).scale(-r).and_then(|p| p.add(&Poly::int(q)));
+        room.is_some_and(|room| conditions.need([room], Why::SharedApart))
+    })
 }
 
 /// Whether the bytes of `a` are all before those of `b` over the threads of a block, or all after them, where no loop
