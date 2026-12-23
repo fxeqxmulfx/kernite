@@ -43,20 +43,21 @@ inductive Region (g : Flow Place) (u : Place) (join : Option Place) : Place → 
 /-! ## Jumps and loops -/
 
 /-- An atom that the threads of a block have the same, where `blocks`, or else those of a cluster: the block's index
-and its rank in its cluster, and a number that the threads of a block have the same, of a block's threads, the numbers
-of the launch, and the rounds of a loop whose head they all run as often. GUIDE.md: "A guard that compares the block's
+and its rank in its cluster, of a block's threads, a common number of theirs, one that `shares` says, the numbers of
+the launch, and the rounds of a loop whose head they all run as often. GUIDE.md: "A guard that compares the block's
 index or numbers of the launch's ends a block's threads together". -/
-def Atom.Same (blocks : Bool) (head : Nat → Place) (parted : Place → Prop) : Atom → Prop
-  | .block _ | .rank | .common _ => blocks = true
+def Atom.Same (blocks : Bool) (shares : Nat → Bool) (head : Nat → Place) (parted : Place → Prop) : Atom → Prop
+  | .block _ | .rank => blocks = true
+  | .common n => shares n = true
   | .launch _ => True
   | .rounds loop => ¬parted (head loop)
   | .thread _ | .moving _ => False
 
 /-- A jump that every thread of a block, or of a cluster where not `blocks`, takes the same way: one whose way numbers
 decide that kernite follows, and each atom of them is the same for the threads, as `alike` of `unequal` says. -/
-def Alike (blocks : Bool) (decides : Place → Option (List Poly)) (head : Nat → Place) (parted : Place → Prop)
-    (u : Place) : Prop :=
-  ∃ ns, decides u = some ns ∧ ∀ p ∈ ns, ∀ m ∈ p, ∀ a ∈ m.atoms, Atom.Same blocks head parted a
+def Alike (blocks : Bool) (shares : Nat → Bool) (decides : Place → Option (List Poly)) (head : Nat → Place)
+    (parted : Place → Prop) (u : Place) : Prop :=
+  ∃ ns, decides u = some ns ∧ ∀ p ∈ ns, ∀ m ∈ p, ∀ a ∈ m.atoms, Atom.Same blocks shares head parted a
 
 omit [DecidableEq Place] in
 /-- Threads of one block are so either of either. -/
@@ -161,13 +162,13 @@ structure Step (g : Flow Place) (head : Nat → Place) (inLoop : Nat → Place �
 omit [DecidableEq Place] in
 /-- Where the numbers that decide the way from each place, `decides`, decide it, the threads that agree on the numbers a
 block's threads have the same take a jump that they make `Alike` the same way. -/
-theorem Alike.same_way {g : Flow Place} {blocks : Bool} {decides : Place → Option (List Poly)} {head : Nat → Place}
-    {inLoop : Nat → Place → Prop} {parted : Place → Prop}
+theorem Alike.same_way {g : Flow Place} {blocks : Bool} {shares : Nat → Bool}
+    {decides : Place → Option (List Poly)} {head : Nat → Place} {inLoop : Nat → Place → Prop} {parted : Place → Prop}
     (decided : ∀ u ns, decides u = some ns → ∀ v w v' x y x', Step g head inLoop u v w v' →
       Step g head inLoop u x y x' → (∀ p ∈ ns, eval v p = eval x p) → w = y)
-    {u : Place} (alike : Alike blocks decides head parted u) {v x v' x' : Env} {w y : Place}
+    {u : Place} (alike : Alike blocks shares decides head parted u) {v x v' x' : Env} {w y : Place}
     (one : Step g head inLoop u v w v') (other : Step g head inLoop u x y x')
-    (agree : ∀ a, Atom.Same blocks head parted a → v a = x a) : w = y := by
+    (agree : ∀ a, Atom.Same blocks shares head parted a → v a = x a) : w = y := by
   obtain ⟨ns, is, same⟩ := alike
   exact decided u ns is v w v' x y x' one other fun p hp => eval_congr p fun m hm a ha => agree a (same p hp m hm a ha)
 
@@ -183,9 +184,11 @@ structure Barriers (g : Flow Place) (peers : Env → Env → Prop := SameBlock) 
   /-- The jumps that peers take the same way, as `alike` of `unequal` says: one whose way numbers that do not differ
   between them decide, `Alike`, or, of a warp's threads, one that compares the index along x with a multiple of 32. -/
   alike : Place → Prop
+  /-- The common numbers that peers have the same: of a warp's threads, those of its block's and its votes' answers. -/
+  shares : Nat → Bool
   /-- Peers that agree on the numbers that they have the same take such a jump the same way. -/
   same_way : ∀ u, alike u → ∀ v w v' x y x', Step g head inLoop u v w v' → Step g head inLoop u x y x' →
-    (∀ a, Atom.Same blocks head parted a → v a = x a) → peers v x → w = y
+    (∀ a, Atom.Same blocks shares head parted a → v a = x a) → peers v x → w = y
   /-- Where the ways of a jump that is not alike meet again, if they do before the end. -/
   join : Place → Option Place
   /-- A loop is entered at its head: kernite refuses a jump into its middle. -/
@@ -194,12 +197,12 @@ structure Barriers (g : Flow Place) (peers : Env → Env → Prop := SameBlock) 
   fixed : ∀ u w a, g.changes u w a → a.moves = true
   /-- A way into a loop's head changes its rounds. -/
   counted : ∀ u loop, g.way u (head loop) → g.changes u (head loop) (.rounds loop)
-  /-- GUIDE.md, "A safe kernel's common numbers": of peers of a block, a way changes a number that they have the same
-  only from a place that they all run as often, which they leave alike, and peers that agree on what they have the
-  same there have it the same past it. -/
-  common : blocks = true → ∀ u w n, g.way u w → g.changes u w (.common n) → ¬parted u ∧ alike u ∧ ∀ v v' x x',
-    Step g head inLoop u v w v' → Step g head inLoop u x w x' → (∀ a, Atom.Same blocks head parted a → v a = x a) →
-    peers v x → v' (.common n) = x' (.common n)
+  /-- GUIDE.md, "A safe kernel's common numbers": a way changes a common number that peers have the same only from a
+  place that they all run as often, which they leave alike, and peers that agree on what they have the same there have
+  it the same past it. -/
+  common : ∀ u w n, shares n = true → g.way u w → g.changes u w (.common n) → ¬parted u ∧ alike u ∧ ∀ v v' x x',
+    Step g head inLoop u v w v' → Step g head inLoop u x w x' →
+    (∀ a, Atom.Same blocks shares head parted a → v a = x a) → peers v x → v' (.common n) = x' (.common n)
   /-- Every thread that takes a jump that is not alike, and ends, comes to where its ways meet. -/
   meets : ∀ u j rest, ¬alike u → join u = some j → Ends g (u :: rest) → j ∈ rest
   /-- GUIDE.md: "A jump that compares numbers that differ between the threads of a block parts them until their ways
@@ -407,8 +410,8 @@ theorem Thread.at_ {v : Env} {run : List (Place × Env)} (thread : k.Thread v ru
 
 /-! ## Peers -/
 
-/-- Two threads' numbers agree on every atom that the threads of a block have the same, and they are peers. -/
-def Agrees (v w : Env) : Prop := (∀ a, Atom.Same blocks k.head k.parted a → v a = w a) ∧ peers v w
+/-- Two threads' numbers agree on every atom that peers have the same, and they are peers. -/
+def Agrees (v w : Env) : Prop := (∀ a, Atom.Same blocks k.shares k.head k.parted a → v a = w a) ∧ peers v w
 
 omit [DecidableEq Place] in
 /-- Along the steps of a run through the places of `seg`, all parted, to the next, `j`, no number that is still changes,
@@ -416,10 +419,10 @@ no loop whose head is not parted is gone round before the step into `j`, and fro
 that the threads of a block have the same, none of those changes. -/
 theorem along {j : Place} {tail : List (Place × Env)} {vj : Env} (seg : List (Place × Env)) :
     ∀ (x : Place) (e : Env), k.Goes ((x, e) :: seg ++ (j, vj) :: tail) →
-      (∀ p ∈ seg, k.parted p.1) → (blocks = true → ∀ w n, g.way x w → ¬g.changes x w (.common n)) →
+      (∀ p ∈ seg, k.parted p.1) → (∀ w n, k.shares n = true → g.way x w → ¬g.changes x w (.common n)) →
       ∃ z ez, Step g k.head k.inLoop z ez j vj ∧ (∀ a, a.moves = false → ez a = e a)
         ∧ (∀ loop, ¬k.parted (k.head loop) → ez (.rounds loop) = e (.rounds loop))
-        ∧ (blocks = true → ∀ n, ez (.common n) = e (.common n))
+        ∧ (∀ n, k.shares n = true → ez (.common n) = e (.common n))
         ∧ (z = x ∨ ∃ p ∈ seg, p.1 = z) := by
   induction seg with
   | nil =>
@@ -434,14 +437,14 @@ theorem along {j : Place} {tail : List (Place × Env)} {vj : Env} (seg : List (P
       have parted_y : k.parted y := all (y, ey) (List.mem_cons_self ..)
       obtain ⟨z, ez, last, still, rounds, commons, which⟩ :=
         ih y ey on (fun q hq => all q (List.mem_cons_of_mem _ hq))
-          fun same w n way changed => (k.common same y w n way changed).1 parted_y
-      refine ⟨z, ez, last, fun a moves => ?_, fun loop same => ?_, fun same n => ?_, Or.inr ?_⟩
+          fun w n same way changed => (k.common y w n same way changed).1 parted_y
+      refine ⟨z, ez, last, fun a moves => ?_, fun loop same => ?_, fun n same => ?_, Or.inr ?_⟩
       · rw [still a moves]
         exact still_kept k step moves
       · rw [rounds loop same]
         exact step.stays loop fun is => same (is ▸ parted_y)
-      · rw [commons same n]
-        exact step.kept _ (fun _ => by simp) (quiet same y n step.way)
+      · rw [commons n same]
+        exact step.kept _ (fun _ => by simp) (quiet y n same step.way)
       · rcases which with rfl | ⟨q, hq, is⟩
         · exact ⟨(z, ey), List.mem_cons_self .., rfl⟩
         · exact ⟨q, List.mem_cons_of_mem _ hq, is⟩
@@ -474,7 +477,7 @@ theorem at_join {u j : Place} {v vj : Env} {seg tail : List (Place × Env)}
       (j ≠ k.head loop → vj (.rounds loop) = v (.rounds loop))
       ∧ (j = k.head loop → k.inLoop loop u → vj (.rounds loop) = v (.rounds loop) + 1)
       ∧ (j = k.head loop → ¬k.inLoop loop u → vj (.rounds loop) = 0))
-      ∧ (blocks = true → ∀ n, vj (.common n) = v (.common n)) := by
+      ∧ (∀ n, k.shares n = true → vj (.common n) = v (.common n)) := by
   -- The places of the segment are in the jump's region.
   have region : ∀ p ∈ seg, Region g u (k.join u) p.1 := by
     intro p hp
@@ -489,9 +492,9 @@ theorem at_join {u j : Place} {v vj : Env} {seg tail : List (Place × Env)}
       simpa using fun is : j = p'.1 => first p' hp' is.symm
   have parted : ∀ p ∈ seg, k.parted p.1 := fun p hp => k.parts u p.1 differ (region p hp)
   obtain ⟨z, ez, last, still, rounds, commons, which⟩ :=
-    along k seg u v goes parted fun same w n way changed => differ (k.common same u w n way changed).2.1
+    along k seg u v goes parted fun w n same way changed => differ (k.common u w n same way changed).2.1
   refine ⟨fun a moves => ?_, fun loop same => ⟨fun other => ?_, fun at_head inside => ?_, fun at_head out => ?_⟩,
-    fun same n => ?_⟩
+    fun n same => ?_⟩
   · rw [still_kept k last moves, still a moves]
   · rw [last.stays loop other, rounds loop same]
   · have inside_z : k.inLoop loop z := by
@@ -506,11 +509,11 @@ theorem at_join {u j : Place} {v vj : Env} {seg tail : List (Place × Env)}
       · exact outside k at_head seg u v goes out first p hp
     exact last.into loop at_head out_z
   · have quiet : ¬g.changes z j (.common n) := fun changed => by
-      obtain ⟨unparted, alike, _⟩ := k.common same z j n last.way changed
+      obtain ⟨unparted, alike, _⟩ := k.common z j n same last.way changed
       rcases which with rfl | ⟨p, hp, rfl⟩
       · exact differ alike
       · exact unparted (parted p hp)
-    rw [last.kept _ (fun _ => by simp) quiet, commons same n]
+    rw [last.kept _ (fun _ => by simp) quiet, commons n same]
 
 /-- A run that comes to `j` is what is before the first time, and from there on. -/
 theorem split_at {j : Place} (run : List (Place × Env)) (comes : j ∈ run.map Prod.fst) :
@@ -575,7 +578,7 @@ theorem ahead (a b : List (Place × Env)) (u : Place) (v w : Env) (first : k.Goe
                 | moving n => exact absurd same id
                 | common n =>
                   by_cases changed : g.changes u x (.common n)
-                  · exact (k.common same u x n one.way changed).2.2 v vx w wy one other agree.1 agree.2
+                  · exact (k.common u x n same one.way changed).2.2 v vx w wy one other agree.1 agree.2
                   · rw [one.kept _ (fun _ => by simp) changed, other.kept _ (fun _ => by simp) changed]
                     exact agree.1 _ same
                 | rounds loop =>
@@ -631,7 +634,7 @@ theorem ahead (a b : List (Place × Env)) (u : Place) (v w : Env) (first : k.Goe
               | launch q => rw [one.1 _ rfl, other.1 _ rfl]; exact agree.1 _ same
               | thread d => exact absurd same id
               | moving n => exact absurd same id
-              | common n => rw [one.2.2 same n, other.2.2 same n]; exact agree.1 _ same
+              | common n => rw [one.2.2 n same, other.2.2 n same]; exact agree.1 _ same
               | rounds loop =>
                 have had := agree.1 (.rounds loop) same
                 obtain ⟨away, round, into⟩ := one.2.1 loop same

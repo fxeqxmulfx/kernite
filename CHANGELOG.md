@@ -36,6 +36,11 @@ release gives it its version.
 - A safe GPU kernel: what `atom` gives a thread is any number, as GUIDE.md says it is, which a compare keeps inside
   memory: `atom.global.add.u32(place, [count], 1)`, and a store at `place` by an atomic, appends by a count. It was
   refused.
+- A safe GPU kernel: the threads of a warp have what `vote.sync.ballot.b32` answers the same, and what registers alone
+  work out from it, so that a jump on it parts no warp: a warp goes round a loop until none of its lanes has work, or
+  skips what none needs, and `shfl.sync` and the rest may be on the way. It was refused.
+- A safe GPU kernel: a number that only an instruction kernite does not work out reads may wrap, `mul.lo.u32(h, e,
+  0x9e37_79b1)` that `shr.u32(h, h, 12)` cuts, as what that gives is any number. It was refused.
 - kernite-graph: `Write::split_at` splits a part of memory in two, `x.part_mut(..).split_at(n)`, and `Read::from` makes
   a part that a call may write one that it only reads, so that one call reads a part of a memory and writes another.
 

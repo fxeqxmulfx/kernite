@@ -1851,15 +1851,16 @@ fn a_gpu_kernel_that_is_no_unsafe_fn_has_a_safe_launcher_and_a_crate_that_forbid
 /// and of each block's by its first warp past a compare that parts the block by warps, rounds that exchange a block's
 /// numbers through its shared memory between barriers, one of which reads all of a block's in a loop, and one that goes
 /// round as often as a count that the block's first thread loads and shares, a histogram, places to
-/// append values to and a block's sums by atomics, a chain of kernels that each wait for the one before on their own, tiles that bulk copies bring to shared memory,
-/// which an mbarrier waits for, round after round, and take from it, tiles that the blocks of a cluster swap through
+/// append values to and a block's sums by atomics, a chain of kernels that each wait for the one before on their own,
+/// warps that go round until they vote that none of their threads has work left, tiles that bulk copies bring to shared
+/// memory, which an mbarrier waits for, round after round, and take from it, tiles that the blocks of a cluster swap through
 /// each other's shared memory, and blocks that each ask once to cancel the launch of another, and blocks that do the
 /// work of each block whose launch they cancel, round after round. Each is held to a scalar reference bit for bit on
 /// the GPU, or to what the hardware promises, and a launch that does not hold what the loops reach is an error.
 #[test]
 fn safe_gpu_kernels_that_jump_run_as_their_references_say() -> Result {
     let printed = runs_quietly(&["test"], "safe_gpu_loops")?;
-    assert!(printed.contains("test result: ok. 24 passed"), "fixtures/safe_gpu_loops.rs printed:\n{printed}");
+    assert!(printed.contains("test result: ok. 25 passed"), "fixtures/safe_gpu_loops.rs printed:\n{printed}");
     Ok(())
 }
 

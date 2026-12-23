@@ -713,6 +713,40 @@ pub mod gpu {
         }
     }
 
+    /// `y[i]`, how many different words of `x` the threads of thread `i`'s warp have, for each `i < n`: round after
+    /// round the warp's threads that still have one vote, the last of them gives its own to all, and those that have
+    /// the same are done, until none is left. Each warp goes round as often as it has different words.
+    pub extern "ptx-kernel" fn warp_kinds(x: *const u32, y: *mut u32, n: u32) {
+        let (i, v, one, lanes, lane, kinds): (u32, u32, u32, u32, u32, u32);
+        global_index(i);
+        let (inside, left, none): (pred, pred, pred);
+        setp.lt.u32(inside, i, n);
+        let (at_x, at_y): (u64, u64);
+        mad.wide.u32(at_x, i, 4, x);
+        mad.wide.u32(at_y, i, 4, y);
+        mov.u32(v, 0);
+        if inside {
+            ld.global.nc.u32(v, [at_x]);
+        }
+        mov.u32(kinds, 0);
+        setp.lt.u32(left, i, n);
+        label(kind);
+        vote.sync.ballot.b32(lanes, left, 0xffffffff);
+        setp.eq.u32(none, lanes, 0);
+        if none {
+            bra(counted);
+        }
+        bfind.u32(lane, lanes);
+        shfl.sync.idx.b32(one, v, lane, 31, 0xffffffff);
+        setp.ne.and.u32(left, v, one, left);
+        add.u32(kinds, kinds, 1);
+        bra(kind);
+        label(counted);
+        if inside {
+            st.global.u32([at_y], kinds);
+        }
+    }
+
     /// `y[b]`, the sum of `x[i]` for each `i < n` of block `b`, of 1024 threads at most: each warp adds its threads'
     /// floats by shuffles, and each thread puts its warp's sum in shared memory; past a barrier, the first warp adds
     /// the warps' sums by shuffles, while the others jump past it, and its first thread stores the block's.
@@ -1301,6 +1335,22 @@ mod tests {
         let mut y = vec![f32::NAN; blocks];
         ys.read_into(&mut y)?;
         assert_eq!(bits(&y), bits(&want));
+        Ok(())
+    }
+
+    /// Each thread's count is that of the different words of its warp, of warps of one word, of some and of 32.
+    #[test]
+    fn warps_that_vote_go_round_until_none_of_their_threads_has_work_left() -> Result {
+        let Some((cuda, kernels)) = first_gpu()? else { return Ok(()) };
+        let n = 128 * 40 - 5usize;
+        let word = |i: usize| (i as u32).wrapping_mul(0x9e37_79b1) >> 8 & ((1 << (i / 32 % 9)) - 1);
+        let x: Vec<u32> = (0..n).map(word).collect();
+        let kinds = |warp: &[u32]| warp.iter().collect::<std::collections::BTreeSet<_>>().len() as u32;
+        let want: Vec<u32> = x.chunks(32).flat_map(|warp| vec![kinds(warp); warp.len()]).collect();
+        let (xs, mut ys) = (cuda.upload(&x)?, cuda.alloc::<u32>(n)?);
+        kernels.warp_kinds(Grid::new((n as u32).div_ceil(128), 128), &xs, &mut ys, n as u32)?;
+        assert_eq!(ys.read()?, want);
+        assert!(want.contains(&1) && want.iter().any(|&k| k > 20));
         Ok(())
     }
 

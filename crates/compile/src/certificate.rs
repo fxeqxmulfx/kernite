@@ -65,8 +65,10 @@ pub struct Certificate {
     /// ask canceled one, and the asks of the block whose launch one canceled.
     cancels: (Vec<Ask>, Vec<Canceled>, Vec<Ctaid>),
     /// The numbers of their own that the threads of a block have the same, by item and variable, each with the numbers
-    /// it is worked out from and the rounds of each loop around it.
+    /// it is worked out from and the rounds of each loop around it; and those of them that the threads of a warp alone
+    /// have the same.
     common: BTreeMap<(usize, u32), Vec<Number>>,
+    votes: BTreeSet<(usize, u32)>,
     /// The copies of shared memory to global memory in bulk.
     stores: Vec<Store>,
     /// The loads of the shared memory of a block of the cluster, each with the block's rank in the cluster and the
@@ -430,6 +432,7 @@ impl Certificate {
             mbarriers: vec![],
             cancels: (vec![], vec![], vec![]),
             common: BTreeMap::new(),
+            votes: BTreeSet::new(),
             stores: vec![],
             remote: vec![],
             stops: vec![],
@@ -719,10 +722,11 @@ impl Certificate {
     }
 
     /// The numbers of their own that the threads of a block have the same, by item and variable, each with the numbers
-    /// it is worked out from and the rounds of each loop around it: `Grid.Decided` of `lean/Kernite/Certificate.lean`
-    /// takes threads of one block for which these are the same to have it the same.
-    pub fn common(&mut self, common: BTreeMap<(usize, u32), Vec<Number>>) {
-        self.common = common;
+    /// it is worked out from and the rounds of each loop around it, and those of them, `votes`, that the threads of a
+    /// warp alone have the same: `Grid.Decided` of `lean/Kernite/Certificate.lean` takes threads of one block, or of
+    /// one warp, for which these are the same to have it the same.
+    pub fn common(&mut self, common: BTreeMap<(usize, u32), Vec<Number>>, votes: BTreeSet<(usize, u32)>) {
+        (self.common, self.votes) = (common, votes);
     }
 
     /// Whether the kernel has barriers or accesses of shared memory, which the threads of a block reach together.
@@ -789,7 +793,14 @@ impl Certificate {
             false => {
                 let each =
                     self.common.iter().map(|(&(at, var), from)| format!("({}, {})", own(at, var), self.polys(from)));
-                format!("\n    commons := [{}]", each.collect::<Vec<_>>().join(", "))
+                let votes = match self.votes.is_empty() {
+                    true => String::new(),
+                    false => {
+                        let votes: Vec<String> = self.votes.iter().map(|&(at, var)| own(at, var).to_string()).collect();
+                        format!("\n    votes := [{}]", votes.join(", "))
+                    }
+                };
+                format!("\n    commons := [{}]{votes}", each.collect::<Vec<_>>().join(", "))
             }
         };
         let accesses: Vec<String> = self.shared.iter().map(|a| self.shared_access(a)).collect();

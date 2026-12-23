@@ -316,6 +316,7 @@ def waits : Barriers reverse where
   inLoop _ _ := False
   parted _ := False
   alike _ := True
+  shares _ := true
   join _ := none
   same_way u _ _ w _ _ y _ one other _ _ := by
     have : w.val = u.val + 1 := one.way
@@ -356,7 +357,8 @@ def counting : Flow (Fin 4) where
 /-- What decides a way of `counting`, the rounds and the parameter at its head, is the same for a block's threads, as
 none of its places is parted. -/
 theorem counted_alike (u : Fin 4) :
-    Alike true (fun u => some (if u = (1 : Fin 4) then [atom (.rounds 0), atom (.launch (.param 0))] else []))
+    Alike true (fun _ => true)
+      (fun u => some (if u = (1 : Fin 4) then [atom (.rounds 0), atom (.launch (.param 0))] else []))
       (fun loop => if loop = 0 then (1 : Fin 4) else 0) (fun _ => False) u := by
   refine ⟨_, rfl, ?_⟩
   split <;> simp [atom, Atom.Same]
@@ -409,7 +411,9 @@ def counted : Barriers counting where
   head loop := if loop = 0 then 1 else 0
   inLoop loop p := loop = 0 ∧ (p = 1 ∨ p = 2)
   parted _ := False
-  alike := Alike true (fun u => some (if u = (1 : Fin 4) then [atom (.rounds 0), atom (.launch (.param 0))] else []))
+  shares _ := true
+  alike := Alike true (fun _ => true)
+    (fun u => some (if u = (1 : Fin 4) then [atom (.rounds 0), atom (.launch (.param 0))] else []))
     (fun loop => if loop = 0 then (1 : Fin 4) else 0) (fun _ => False)
   same_way _ alike _ _ _ _ _ _ one other agree _ := Alike.same_way counted_decided alike one other agree
   join _ := none

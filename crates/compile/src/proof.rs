@@ -1311,7 +1311,7 @@ pub fn not_reached(ends: bool, peers: Peers) -> &'static str {
         (true, Peers::Block) => {
             "comes after a guard that ends some threads of a block and not others, which would not reach it"
         }
-        (true, Peers::Warp) => {
+        (true, Peers::Warp | Peers::Row) => {
             "comes after a guard that ends some threads of a warp and not others, which would not reach it"
         }
         (true, Peers::Cluster) => {
@@ -1321,7 +1321,7 @@ pub fn not_reached(ends: bool, peers: Peers) -> &'static str {
             "is on the way of a jump that not every thread of its block takes alike, so that they may not all reach \
              it as often"
         }
-        (false, Peers::Warp) => {
+        (false, Peers::Warp | Peers::Row) => {
             "is on the way of a jump that not every thread of its warp takes alike, so that they may not all reach \
              it as often"
         }
@@ -1695,18 +1695,21 @@ pub fn by_warps(fact: &Number) -> Option<Number> {
 pub enum Peers {
     /// A block's.
     Block,
-    /// A warp's of one row.
+    /// A warp's.
     Warp,
+    /// A warp's of one row.
+    Row,
     /// A cluster's, which may differ in their blocks' indices and ranks.
     Cluster,
 }
 
 /// For each item of `p`'s body that the `peers`' threads may not all run as often, the item of `splits` that makes it
-/// so: one whose compare is not the same for each of them, and for a warp's threads, one that is not [`by_warps`]. What
+/// so: one whose compare is not the same for each of them, and for those of a warp of one row, one that is not
+/// [`by_warps`]. What
 /// a thread runs from it until the first place that every way from it runs, where they come together again, is theirs
 /// alone. A loop that has such an item is one they may not go round as often, and so is each number that counts its
-/// rounds. The threads of a block, and of a warp, have the same each number of its own, [`Term::Opaque`], that
-/// `common` has by its item and its variable.
+/// rounds. The peers, of a block or of a warp, have the same each number of its own, [`Term::Opaque`], that `common`
+/// has by its item and its variable.
 ///
 /// # Errors
 ///
@@ -1731,7 +1734,7 @@ pub fn unequal<Op>(
                 Term::Round(head) | Term::Rounds(head) => apart.get(*head).is_some_and(Option::is_none),
             })
         };
-        let rows = |s: &Split| peers == Peers::Warp && s.fact.as_ref().and_then(by_warps).is_some();
+        let rows = |s: &Split| peers == Peers::Row && s.fact.as_ref().and_then(by_warps).is_some();
         let splitting = splits.iter().filter(|s| !rows(s) && !s.compared.as_ref().is_some_and(|c| c.iter().all(alike)));
         let next = parted(p, &splitting.map(|s| s.at).collect::<Vec<_>>(), &leaves)?;
         // What parts an item is what was first found to, before what it made a loop of.
