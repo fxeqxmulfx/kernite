@@ -6,7 +6,8 @@ the tensor cores, each token's products the same bit for bit of any count of tok
 norms; and the most likely token of a vocabulary head, exact, by a sketch of the head that bounds each tile of rows, so
 that the head's product reads only the rows that may hold it. For Hopper and the GPUs after it, a module of its own,
 `packed`, has a prompt's products of a matrix packed for them, which an RTX 5070 Ti makes in as little as 0.54 of the
-time. A crate that decodes on a GPU adds it, beside `kernite-cuda`.
+time; built with the feature `sm_80` it is for Ampere too, and takes 1.16 times as long as without. A crate that decodes
+on a GPU adds it, beside `kernite-cuda`.
 
 ```sh
 cargo add kernite-dense kernite-cuda

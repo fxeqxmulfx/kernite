@@ -9,6 +9,10 @@ repository.workspace = true
 keywords.workspace = true
 categories.workspace = true
 
+# `sm_80`: the kernels of `packed` for the GPUs from Ampere's on, which have no bulk copies; without it, from Hopper's.
+[features]
+sm_80 = []
+
 [dependencies]
 kernite-macros = { workspace = true }
 kernite-cuda = { workspace = true }

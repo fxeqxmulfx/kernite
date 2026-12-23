@@ -15,7 +15,8 @@
 //!   may hold a token's greatest; `gemv_mma` of `S = 1` sums only theirs; and `best` picks it.
 //!
 //! The PTX is of `sm_80`, so each kernel runs on Ampere and the GPUs after it. [`packed`] has the kernels of a prompt's
-//! products of a matrix packed for them, the fastest, for the GPUs from `sm_90` on.
+//! products of a matrix packed for them, the fastest, for the GPUs from `sm_90` on, or with the feature `sm_80` from
+//! that on.
 
 pub mod packed;
 

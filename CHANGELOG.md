@@ -41,6 +41,8 @@ release gives it its version.
   skips what none needs, and `shfl.sync` and the rest may be on the way. It was refused.
 - A safe GPU kernel: a number that only an instruction kernite does not work out reads may wrap, `mul.lo.u32(h, e,
   0x9e37_79b1)` that `shr.u32(h, h, 12)` cuts, as what that gives is any number. It was refused.
+- kernite-dense: the feature `sm_80` builds `packed` for Ampere and the GPUs after it: `gemm` fills its stages by
+  `cp.async` in place of bulk copies, and gives the same bits, in 1.16 times as long on an RTX 5070 Ti.
 - kernite-graph: `Write::split_at` splits a part of memory in two, `x.part_mut(..).split_at(n)`, and `Read::from` makes
   a part that a call may write one that it only reads, so that one call reads a part of a memory and writes another.
 

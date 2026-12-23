@@ -12,11 +12,29 @@
 //! least, zeros past the columns, and past the last row. A panel takes 48 KB a round, `12288 rounds` words, and 128
 //! scales.
 //!
-//! The PTX is of `sm_90`, as bulk copies need, so the kernels run on Hopper and the GPUs after it.
+//! The PTX is of `sm_90`, as bulk copies need, so the kernels run on Hopper and the GPUs after it. Built with the
+//! crate's feature `sm_80`, `gemm` fills its stages by `cp.async`, for Ampere and the GPUs after it: the same bits, in
+//! 1.16 times as long on an RTX 5070 Ti.
+
+/// What fills the stages of `gemm`.
+#[cfg(not(feature = "sm_80"))]
+#[kernite_macros::consts]
+mod stages {
+    /// Whether bulk copies do, which need `sm_90`, or `cp.async`.
+    pub const BULK: bool = true;
+}
+
+/// What fills the stages of `gemm`.
+#[cfg(feature = "sm_80")]
+#[kernite_macros::consts]
+mod stages {
+    /// Whether bulk copies do, which need `sm_90`, or `cp.async`.
+    pub const BULK: bool = false;
+}
 
 /// The kernels, as functions that launch them, and their module of PTX, which [`Kernels::load`](kernels::Kernels::load)
 /// loads on a GPU.
-#[kernite_macros::kernels]
+#[kernite_macros::kernels(consts = crate::packed::stages)]
 pub mod kernels {
     /// Packs row `row` of the `many` rows of `from`, of `runs` runs of 8 values, f32 where `F32` and else BF16, as row
     /// `ctaid.x` of `W` of group `ctaid.y` of panel `ctaid.z`, by a block of 2 threads along y. A step of 16 values of
@@ -245,34 +263,81 @@ pub mod kernels {
         add.rn.f32(b, b, h);
     }
 
-    /// The first thread of a block copies quarter `S` of the round at `from`, 3 steps of the tokens' panel and of the
-    /// rows', 12 KB each, to the stage at `to`, the rows' past the tokens': they complete at the mbarrier at `bar`.
+    /// Copies quarter `S` of the round at `from`, 3 steps of the tokens' panel and of the rows', 12 KB each, to the
+    /// stage at `to`, the rows' past the tokens': by the first thread of the block, whose copies complete at the
+    /// mbarrier at `bar`, or by each of its 256, 96 bytes a thread, which it waits for.
     fn copy<const S: usize>(first: pred, from: [u64; 2], to: u32, bar: u32) {
-        if first {
-            mbarrier.arrive.expect_tx.shared__cta.b64(_, [bar], 24576);
-        }
-        for a in 0..2 {
+        if BULK {
             if first {
-                cp.r#async.bulk.shared__cta.global.mbarrier__complete_tx__bytes(
-                    [to + 12288 * a as u32],
-                    [from[a] + 12288 * S as u32],
-                    12288,
-                    [bar],
-                );
+                mbarrier.arrive.expect_tx.shared__cta.b64(_, [bar], 24576);
             }
+            for a in 0..2 {
+                if first {
+                    cp.r#async.bulk.shared__cta.global.mbarrier__complete_tx__bytes(
+                        [to + 12288 * a as u32],
+                        [from[a] + 12288 * S as u32],
+                        12288,
+                        [bar],
+                    );
+                }
+            }
+        } else {
+            let (c, g, z, k, e): (u32, u32, u32, u32, u32);
+            let past: pred;
+            let at: u64;
+            mov.u32(c, tid.x);
+            mov.u32(g, tid.y);
+            mov.u32(z, tid.z);
+            setp.ge.u32(past, c, 4);
+            if past {
+                bra(copied);
+            }
+            setp.ge.u32(past, g, 32);
+            if past {
+                bra(copied);
+            }
+            setp.ge.u32(past, z, 2);
+            if past {
+                bra(copied);
+            }
+            mad.lo.u32(k, g, 4, c);
+            mad.lo.u32(k, z, 128, k);
+            mad.lo.u32(e, k, 16, to);
+            for a in 0..2 {
+                mad.wide.u32(at, k, 16, from[a]);
+                for j in 0..3 {
+                    let (to_j, from_j) = ((12288 * a + 4096 * j) as u32, (12288 * S + 4096 * j) as u32);
+                    cp.r#async.ca.shared.global([e + to_j], [at + from_j], 16);
+                }
+            }
+            label(copied);
+            cp.r#async.commit_group();
         }
     }
 
-    /// Waits for the copies of quarter `S` of a round, of parity `S / 2` of the mbarrier at `bar`, and adds its
+    /// The block's threads are done with what they read of a stage, and with the copies to the other where they made
+    /// them.
+    fn wait() {
+        if BULK {
+            fence.proxy.r#async.shared__cta();
+        } else {
+            cp.r#async.wait_all();
+        }
+        bar.sync(0);
+    }
+
+    /// Waits for the bulk copies of quarter `S` of a round, of parity `S / 2` of the mbarrier at `bar`, and adds its
     /// products to the sums `t`, of the tokens at `ax` and the rows at `aw`. At one step in 12, which hangs on a tile's
     /// rows alone, for a token's sums to be the same of any batch, its sums go to `acc`: 192 products of 256 at most
     /// are within what FP16 holds.
     fn multiply<const S: usize>(bar: u32, ax: u32, aw: u32, t: [f16x2; 32], acc: [f32; 64]) {
-        let done: pred;
-        label(wait);
-        mbarrier.try_wait.parity.shared__cta.b64(done, [bar], (S / 2) as u32);
-        if !done {
-            bra(wait);
+        if BULK {
+            let done: pred;
+            label(copying);
+            mbarrier.try_wait.parity.shared__cta.b64(done, [bar], (S / 2) as u32);
+            if !done {
+                bra(copying);
+            }
         }
         let (xf, wf): ([f16x2; 8], [f16x2; 4]);
         for j in 0..3 {
@@ -311,7 +376,7 @@ pub mod kernels {
     }
 
     /// Quarters `S` and `S + 1` of a round, each from its stage, and then the copies to it of the quarter two after, of
-    /// the round at `from`: once each thread has fenced what it read of the stage and waited for the block.
+    /// the round at `from`: once each thread has waited for the block to be done with the stage, [`wait`].
     fn turn<const S: usize>(
         first: pred,
         from: [u64; 2],
@@ -324,8 +389,7 @@ pub mod kernels {
     ) {
         for s in 0..2 {
             multiply::<{ S + s }>(bar[s], ax[s], aw[s], t, acc);
-            fence.proxy.r#async.shared__cta();
-            bar.sync(0);
+            wait();
             copy::<{ (S + s + 2) % 4 }>(first, from, stage[s], bar[s]);
         }
     }
@@ -336,7 +400,7 @@ pub mod kernels {
     /// shared memory at least.
     ///
     /// A block has a panel of each, and two stages of a quarter round, 3 steps of 16 values: the block multiplies one
-    /// while the first thread's bulk copies fill the other. A warp has 32 tokens and 64 rows, of which its tensor core
+    /// while the copies of the next fill the other. A warp has 32 tokens and 64 rows, of which its tensor core
     /// adds FP16 products to FP16 sums, and each tile's sums go to f32 ones every 12 steps. On an RTX 5070 Ti, with
     /// `pack_tokens` before each, 6656 rows of 2304 of 2048 tokens took 398 us, 158 TFLOPS, where [`gemm_shared`] took
     /// 737, and of 512 tokens 106 where it took 195; the error is a third of its, whose tokens are rounded to BF16.
@@ -355,7 +419,6 @@ pub mod kernels {
         tokens: u32,
     ) {
         let near: shared<[u32; 6144], 16>;
-        let bars: shared<[u64; 2], 8>;
         let far: shared<[u32], 16>;
         let (c, g, z, bx, by, e, k, r): (u32, u32, u32, u32, u32, u32, u32, u32);
         let (first, past): (pred, pred);
@@ -368,18 +431,24 @@ pub mod kernels {
         let (stage, bar, ax, aw): ([u32; 2], [u32; 2], [u32; 2], [u32; 2]);
         mov.u32(stage[0], near);
         mov.u32(stage[1], far);
-        mov.u32(bar[0], bars);
-        add.u32(bar[1], bar[0], 8);
         mad.lo.u32(k, g, 4, c);
         mad.lo.u32(e, z, 128, k);
         setp.lt.u32(first, e, 1);
-        for s in 0..2 {
-            if first {
-                mbarrier.init.shared__cta.b64([bar[s]], 1);
+        if BULK {
+            let bars: shared<[u64; 2], 8>;
+            for s in 0..2 {
+                mov.u32(bar[s], bars);
+                add.u32(bar[s], bar[s], 8 * s as u32);
+                if first {
+                    mbarrier.init.shared__cta.b64([bar[s]], 1);
+                }
+            }
+            wait();
+        } else {
+            for s in 0..2 {
+                mov.u32(bar[s], 0);
             }
         }
-        fence.proxy.r#async.shared__cta();
-        bar.sync(0);
         setp.ge.u32(past, 0, rounds);
         if past {
             ret();
@@ -406,9 +475,11 @@ pub mod kernels {
         for i in 0..64 {
             mov.f32(acc[i], 0.0);
         }
-        for s in 0..2 {
-            copy::<{ s }>(first, from, stage[s], bar[s]);
+        copy::<0>(first, from, stage[0], bar[0]);
+        if !BULK {
+            wait();
         }
+        copy::<1>(first, from, stage[1], bar[1]);
         turn::<0>(first, from, stage, bar, ax, aw, t, acc);
         // Round r, as quarters 2 and 3 of the one before are on their way.
         mov.u32(r, 1);
@@ -426,9 +497,11 @@ pub mod kernels {
         add.u32(r, r, 1);
         bra(each_round);
         label(last);
-        for s in 0..2 {
-            multiply::<{ s + 2 }>(bar[s], ax[s], aw[s], t, acc);
+        multiply::<2>(bar[0], ax[0], aw[0], t, acc);
+        if !BULK {
+            wait();
         }
+        multiply::<3>(bar[1], ax[1], aw[1], t, acc);
         for i in 0..32 {
             add_halves(t[i], acc[2 * i], acc[2 * i + 1]);
         }
