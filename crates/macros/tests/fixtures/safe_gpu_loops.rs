@@ -3,7 +3,7 @@
 //! threads load, rows that the lanes of blocks that `mma` parts write, the sums of each warp's floats by shuffles,
 //! rounds that exchange a block's numbers through its shared memory between barriers, one of which reads all of a
 //! block's in a loop, and one that goes round as often as a count that the block's first thread loads and shares, a
-//! histogram and a block's sums by atomics, a chain of kernels that each wait for the one before on their own, tiles of
+//! histogram, places to append values to and a block's sums by atomics, a chain of kernels that each wait for the one before on their own, tiles of
 //! shared memory that copies fill, tiles that a bulk copy brings, which each thread waits for at an mbarrier, tiles
 //! that one brings round after round, blocks that each ask once to cancel the launch of another, and blocks that do the
 //! work of each block whose launch they cancel, round after round. Each is held to a scalar reference, bit for bit, on
@@ -452,6 +452,34 @@ pub mod gpu {
         }
         mad.wide.u32(at_c, b, 4, counts);
         red.global.add.u32([at_c], 1);
+    }
+
+    /// Each `x[i]`, `i < n`, of `least` or more, into a place of its own of `y`, from 0 up, in any order, and how many
+    /// into `count[0]`, which is 0 before: what an atomic gives a thread, no other thread is given, so it is the place
+    /// that the thread's value goes to, by an atomic store, as a compare alone says where the place is.
+    pub extern "ptx-kernel" fn append(x: *const u32, y: *mut u32, count: *mut u32, n: u32, least: u32) {
+        let i: u32;
+        global_index(i);
+        let past: pred;
+        setp.ge.u32(past, i, n);
+        if past {
+            ret();
+        }
+        let (at_x, at_y): (u64, u64);
+        mad.wide.u32(at_x, i, 4, x);
+        let (v, place): (u32, u32);
+        ld.global.nc.u32(v, [at_x]);
+        setp.lt.u32(past, v, least);
+        if past {
+            ret();
+        }
+        atom.global.add.u32(place, [count], 1);
+        setp.ge.u32(past, place, n);
+        if past {
+            ret();
+        }
+        mad.wide.u32(at_y, place, 4, y);
+        st.relaxed.gpu.global.u32([at_y], v);
     }
 
     /// `sums[b]`, the sum of `x[i]` for each `i < n` of block `b`, which its threads add into a word of shared memory
@@ -1392,6 +1420,24 @@ mod tests {
         assert_eq!(got, want);
         let error = kernels.histogram(Grid::new(1, 32), &xs, &mut counts, 32, bins + 1).err().ok_or("launched")?;
         assert!(error.to_string().contains("`counts.len()` is 37"), "{error}");
+        Ok(())
+    }
+
+    #[test]
+    fn values_appended_by_an_atomic_count_are_those_of_the_reference() -> Result {
+        let Some((cuda, kernels)) = first_gpu()? else { return Ok(()) };
+        let x: Vec<u32> = (0..100_000u32).map(|t| t.wrapping_mul(2_654_435_761) >> 8).collect();
+        let (n, least) = (x.len() as u32, 1 << 23);
+        let mut want: Vec<u32> = x.iter().copied().filter(|&v| v >= least).collect();
+        let (xs, mut ys, mut count) = (cuda.upload(&x)?, cuda.upload(&vec![0u32; x.len()])?, cuda.upload(&[0u32])?);
+        kernels.append(Grid::new(n.div_ceil(256), 256), &xs, &mut ys, &mut count, n, least)?;
+        assert_eq!(count.read()?, [want.len() as u32]);
+        // The first places, in any order, and nothing past them.
+        let mut got = ys.read()?;
+        assert!(got.split_off(want.len()).iter().all(|&v| v == 0));
+        got.sort_unstable();
+        want.sort_unstable();
+        assert_eq!(got, want);
         Ok(())
     }
 

@@ -548,7 +548,7 @@ impl Known<'_> {
         if i.guard.is_some() {
             return "an instruction under a guard".into();
         }
-        if matches!(i.bound.form.op, "ld" | "ldu") {
+        if matches!(i.bound.form.op, "ld" | "ldu" | "atom") {
             return EACH_LOADS.into();
         }
         let unfollowed = |a: &Given<Var>| match (a, self.val(a)) {

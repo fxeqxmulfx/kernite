@@ -1153,7 +1153,24 @@ fn atomics_may_reach_one_element_together_where_atomics_alone_reach_its_memory()
         "mad.wide.u32(at, t, 4, y);",
         "st.global.u32([at], v);",
     ];
-    let cases: [(&str, Vec<&str>, Vec<&str>); 6] = [
+    // What an atomic gives a thread is a place, which the compare keeps inside.
+    let taken = [
+        "let (place, at): (u32, u64);",
+        "atom.global.add.u32(place, [count], 1);",
+        "let out: pred;",
+        "setp.ge.u32(out, place, n);",
+        "if out {",
+        "    ret();",
+        "}",
+        "mad.wide.u32(at, place, 4, y);",
+        "st.relaxed.gpu.global.u32([at], place);",
+    ];
+    let cases: [(&str, Vec<&str>, Vec<&str>); 7] = [
+        (
+            "y: *mut u32, count: *mut u32, n: u32",
+            taken.to_vec(),
+            vec!["-1*Param(2) + 1*Len(0) >= 0 (Inside(0))", "1*Len(1) + -1 >= 0 (Inside(1))"],
+        ),
         (
             "y: *mut u32, x: *const u32, bins: u32",
             [&counted[..], &["let old: u32;", "atom.global.add.u32(old, [at], 1);"]].concat(),

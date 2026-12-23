@@ -954,7 +954,8 @@ A safe kernel may reach memory by atomics: `atom` and `red` of global or shared 
 - An atomic is checked as a load or a store is: whole elements, at an address worked out from a pointer, at a multiple
   of the bytes it moves, inside the memory lent; `atom` and `red` write, so through a `*mut` pointer. A vector,
   `red.global.add.v4.f32`, is an atomic of each element, and asks the launch for its memory at a multiple of its bytes.
-  What an atomic loads is any number, as a loaded one is.
+  What an atomic loads is any number, as a loaded one is, so a count's `atom.add` may give each thread a place of its
+  own in memory that atomics alone reach (`append` of `fixtures/safe_gpu_loops.rs`).
 - A pointer whose memory an atomic reaches is reached by atomics alone, each of whole elements, at a multiple of an
   element's bytes: the threads may then reach one element together, at any index the compares keep inside, a
   histogram's bin (`histogram` of `fixtures/safe_gpu_loops.rs`). A plain load or store of that memory is refused, as
